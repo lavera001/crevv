@@ -1,8 +1,10 @@
 //! JSON-RPC methods for the resident core.
 //!
-//! Responsible for ping, shutdown, adapter calls, and adapter status.
-//! Session startup is outside the timed section: the core starts or
-//! handshakes a stub first, then records only the warm call.
+//! Responsible for ping, shutdown, adapter ensure/call, and adapter status.
+//! Callers establish a session with `adapter.cli.ensure` or
+//! `adapter.mcp.ensure` before issuing `adapter.cli.call` or
+//! `adapter.mcp.call`; cold calls are rejected rather than starting a session,
+//! so timed calls only measure an already-warm session.
 //!
 //! Not responsible for socket framing or for the stub implementations.
 
@@ -36,6 +38,8 @@ impl Core {
                 ok(request.id, status_body(&self.adapters)),
                 AfterResponse::Continue,
             ),
+            "adapter.cli.ensure" => self.ensure_cli(request),
+            "adapter.mcp.ensure" => self.ensure_mcp(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             other => (
@@ -45,12 +49,27 @@ impl Core {
         }
     }
 
-    fn timed_cli(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+    fn ensure_cli(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         if let Err(err) = self.adapters.ensure_cli() {
             return (adapter_error(request.id, err), AfterResponse::Continue);
         }
+        (
+            ok(request.id, snapshot_body(&self.adapters.cli_snapshot())),
+            AfterResponse::Continue,
+        )
+    }
+
+    fn ensure_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.adapters.ensure_mcp();
+        (
+            ok(request.id, snapshot_body(&self.adapters.mcp_snapshot())),
+            AfterResponse::Continue,
+        )
+    }
+
+    fn timed_cli(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let input = input_text(request);
-        // Startup already happened. This interval is only the warm call.
+        // Startup happens in `adapter.cli.ensure`. This interval is only the warm call.
         let started = Instant::now();
         match self.adapters.invoke_cli(&input) {
             Ok(stats) => {
@@ -65,8 +84,8 @@ impl Core {
     }
 
     fn timed_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        self.adapters.ensure_mcp();
         let input = input_text(request);
+        // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
         match self.adapters.invoke_mcp(&input) {
             Ok(stats) => {
@@ -110,15 +129,40 @@ fn error(id: u64, code: i64, message: impl Into<String>) -> JsonRpcResponse {
         jsonrpc: "2.0".into(),
         id,
         result: None,
-        error: Some(JsonRpcErrorObject {
-            code,
-            message: message.into(),
-        }),
+        error: Some(JsonRpcErrorObject::new(code, message)),
+    }
+}
+
+fn error_with_data(
+    id: u64,
+    code: i64,
+    message: impl Into<String>,
+    data: serde_json::Value,
+) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".into(),
+        id,
+        result: None,
+        error: Some(JsonRpcErrorObject::with_data(code, message, data)),
     }
 }
 
 fn adapter_error(id: u64, err: AdapterError) -> JsonRpcResponse {
-    error(id, -32000, err.to_string())
+    match err {
+        AdapterError::CliCold => error_with_data(
+            id,
+            -32001,
+            err.to_string(),
+            serde_json::json!({ "reason": "cli_not_ready" }),
+        ),
+        AdapterError::McpCold => error_with_data(
+            id,
+            -32002,
+            err.to_string(),
+            serde_json::json!({ "reason": "mcp_not_ready" }),
+        ),
+        AdapterError::CliStopped => error(id, -32000, err.to_string()),
+    }
 }
 
 fn stats_body(stats: &SessionStats, overhead_ns: u128) -> serde_json::Value {
@@ -179,45 +223,68 @@ mod tests {
         assert_eq!(status["cli"]["warm"], false);
         assert_eq!(status["mcp"]["warm"], false);
 
-        let (first, keep) = core.dispatch(&JsonRpcRequest::new(
+        let (cli_ensure, keep) = core.dispatch(&JsonRpcRequest::new(
             2,
+            "adapter.cli.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        let cli_ensure = cli_ensure.result.unwrap();
+        assert_eq!(cli_ensure["establishments"], 1);
+        assert_eq!(cli_ensure["warm"], true);
+
+        let (first, keep) = core.dispatch(&JsonRpcRequest::new(
+            3,
             "adapter.cli.call",
             serde_json::json!({ "input": "one" }),
         ));
         assert_eq!(keep, AfterResponse::Continue);
         let (second, _) = core.dispatch(&JsonRpcRequest::new(
-            3,
+            4,
             "adapter.cli.call",
             serde_json::json!({ "input": "two" }),
         ));
         let first = first.result.unwrap();
         let second = second.result.unwrap();
+        assert_eq!(cli_ensure["session_id"], first["session_id"]);
         assert_eq!(first["session_id"], second["session_id"]);
         assert_eq!(second["establishments"], 1);
         assert_eq!(second["calls"], 2);
+        assert_eq!(second["warm"], true);
         assert_eq!(second["output"], "cli:two");
         assert!(second["core_overhead_ns"].is_number());
 
+        let (mcp_ensure, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let mcp_ensure = mcp_ensure.result.unwrap();
+        assert_eq!(mcp_ensure["establishments"], 1);
+        assert_eq!(mcp_ensure["warm"], true);
+
         let (mcp1, _) = core.dispatch(&JsonRpcRequest::new(
-            4,
+            6,
             "adapter.mcp.call",
             serde_json::json!({ "input": "one" }),
         ));
         let (mcp2, _) = core.dispatch(&JsonRpcRequest::new(
-            5,
+            7,
             "adapter.mcp.call",
             serde_json::json!({ "input": "two" }),
         ));
         let mcp1 = mcp1.result.unwrap();
         let mcp2 = mcp2.result.unwrap();
+        assert_eq!(mcp_ensure["session_id"], mcp1["session_id"]);
         assert_eq!(mcp1["session_id"], mcp2["session_id"]);
         assert_ne!(mcp2["session_id"], second["session_id"]);
         assert_eq!(mcp2["establishments"], 1);
         assert_eq!(mcp2["calls"], 2);
+        assert_eq!(mcp2["warm"], true);
         assert_eq!(mcp2["output"], "mcp:two");
 
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
-            6,
+            8,
             "adapter.status",
             serde_json::json!({}),
         ));
@@ -229,6 +296,219 @@ mod tests {
     }
 
     #[test]
+    fn cold_cli_call_is_rejected_without_changing_state() {
+        let mut core = Core::new();
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.cli.call",
+            serde_json::json!({ "input": "cold" }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        assert!(resp.result.is_none());
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32001);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "cli_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["cli"]["establishments"], 0);
+        assert_eq!(status["cli"]["calls"], 0);
+        assert_eq!(status["cli"]["session_id"], 0);
+        assert_eq!(status["cli"]["warm"], false);
+    }
+
+    #[test]
+    fn cold_mcp_call_is_rejected_without_changing_state() {
+        let mut core = Core::new();
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "cold" }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        assert!(resp.result.is_none());
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["establishments"], 0);
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["session_id"], 0);
+        assert_eq!(status["mcp"]["warm"], false);
+    }
+
+    #[test]
+    fn ensuring_one_adapter_does_not_warm_the_other() {
+        let mut cli_only = Core::new();
+        let (cli_ensure, _) = cli_only.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.cli.ensure",
+            serde_json::json!({}),
+        ));
+        assert!(cli_ensure.result.is_some());
+        let (cold_mcp, _) = cli_only.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "nope" }),
+        ));
+        let mcp_err = cold_mcp.error.unwrap();
+        assert_eq!(mcp_err.code, -32002);
+        assert_eq!(
+            mcp_err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+        let (status, _) = cli_only.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["establishments"], 0);
+
+        let mut mcp_only = Core::new();
+        let (mcp_ensure, _) = mcp_only.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert!(mcp_ensure.result.is_some());
+        let (cold_cli, _) = mcp_only.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.cli.call",
+            serde_json::json!({ "input": "nope" }),
+        ));
+        let cli_err = cold_cli.error.unwrap();
+        assert_eq!(cli_err.code, -32001);
+        assert_eq!(
+            cli_err.data,
+            Some(serde_json::json!({ "reason": "cli_not_ready" }))
+        );
+        let (status, _) = mcp_only.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["cli"]["establishments"], 0);
+    }
+
+    #[test]
+    fn ensure_is_idempotent_for_cli_and_mcp() {
+        let mut core = Core::new();
+
+        let (cli1, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.cli.ensure",
+            serde_json::json!({}),
+        ));
+        let (cli2, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.cli.ensure",
+            serde_json::json!({}),
+        ));
+        let cli1 = cli1.result.unwrap();
+        let cli2 = cli2.result.unwrap();
+        assert_eq!(cli1["session_id"], cli2["session_id"]);
+        assert_eq!(cli1["establishments"], 1);
+        assert_eq!(cli2["establishments"], 1);
+        assert_eq!(cli2["calls"], 0);
+        assert_eq!(cli2["warm"], true);
+
+        let (mcp1, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let (mcp2, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let mcp1 = mcp1.result.unwrap();
+        let mcp2 = mcp2.result.unwrap();
+        assert_eq!(mcp1["session_id"], mcp2["session_id"]);
+        assert_eq!(mcp1["establishments"], 1);
+        assert_eq!(mcp2["establishments"], 1);
+        assert_eq!(mcp2["calls"], 0);
+        assert_eq!(mcp2["warm"], true);
+    }
+
+    #[test]
+    fn calls_succeed_after_cold_rejection_and_ensure() {
+        let mut core = Core::new();
+
+        let (cold_cli, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.cli.call",
+            serde_json::json!({ "input": "early" }),
+        ));
+        assert_eq!(cold_cli.error.unwrap().code, -32001);
+
+        let (cold_mcp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "early" }),
+        ));
+        assert_eq!(cold_mcp.error.unwrap().code, -32002);
+
+        let (cli_ensure, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.cli.ensure",
+            serde_json::json!({}),
+        ));
+        let cli_ensure = cli_ensure.result.unwrap();
+        let (cli_call, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.cli.call",
+            serde_json::json!({ "input": "ready" }),
+        ));
+        let cli_call = cli_call.result.unwrap();
+        assert_eq!(cli_call["session_id"], cli_ensure["session_id"]);
+        assert_eq!(cli_call["establishments"], 1);
+        assert_eq!(cli_call["calls"], 1);
+        assert_eq!(cli_call["warm"], true);
+
+        let (mcp_ensure, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let mcp_ensure = mcp_ensure.result.unwrap();
+        let (mcp_call, _) = core.dispatch(&JsonRpcRequest::new(
+            6,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "ready" }),
+        ));
+        let mcp_call = mcp_call.result.unwrap();
+        assert_eq!(mcp_call["session_id"], mcp_ensure["session_id"]);
+        assert_eq!(mcp_call["establishments"], 1);
+        assert_eq!(mcp_call["calls"], 1);
+        assert_eq!(mcp_call["warm"], true);
+    }
+
+    #[test]
+    fn cli_stopped_maps_to_server_error_without_cold_reason() {
+        let resp = adapter_error(1, AdapterError::CliStopped);
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32000);
+        assert!(err.data.is_none());
+    }
+
+    #[test]
     fn shutdown_is_the_only_stop_signal() {
         let mut core = Core::new();
         let (pong, keep) = core.dispatch(&JsonRpcRequest::ping(1));
@@ -236,7 +516,9 @@ mod tests {
         assert_eq!(pong.result, Some(serde_json::json!({ "ok": true })));
         let (missing, keep) = core.dispatch(&JsonRpcRequest::new(2, "nope", serde_json::json!({})));
         assert_eq!(keep, AfterResponse::Continue);
-        assert_eq!(missing.error.unwrap().code, -32601);
+        let missing_err = missing.error.unwrap();
+        assert_eq!(missing_err.code, -32601);
+        assert!(missing_err.data.is_none());
         let (_, stop) = core.dispatch(&JsonRpcRequest::new(3, "shutdown", serde_json::json!({})));
         assert_eq!(stop, AfterResponse::Shutdown);
     }

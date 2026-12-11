@@ -4,18 +4,15 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crevv_core::{roundtrip, JsonRpcRequest};
+use crevv_core::{roundtrip, JsonRpcRequest, JsonRpcResponse};
 
 struct ChildGuard(std::process::Child);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        match self.0.try_wait() {
-            Ok(None) => {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-            _ => {}
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
 }
@@ -45,15 +42,19 @@ fn binary_stays_up_and_reuses_warm_sessions() {
         "core exited after requests"
     );
 
-    let cli_a = call(&socket, 3, "adapter.cli.call", "one");
-    let cli_b = call(&socket, 4, "adapter.cli.call", "two");
+    let cli_ensure = ensure(&socket, 3, "adapter.cli.ensure");
+    let cli_a = call(&socket, 4, "adapter.cli.call", "one");
+    let cli_b = call(&socket, 5, "adapter.cli.call", "two");
+    assert_eq!(cli_ensure["session_id"], cli_a["session_id"]);
     assert_eq!(cli_a["session_id"], cli_b["session_id"]);
     assert_eq!(cli_b["establishments"], 1);
     assert_eq!(cli_b["calls"], 2);
     assert_eq!(cli_b["warm"], true);
 
-    let mcp_a = call(&socket, 5, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 6, "adapter.mcp.call", "two");
+    let mcp_ensure = ensure(&socket, 6, "adapter.mcp.ensure");
+    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
+    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_eq!(mcp_b["establishments"], 1);
     assert_eq!(mcp_b["calls"], 2);
@@ -62,7 +63,7 @@ fn binary_stays_up_and_reuses_warm_sessions() {
 
     let shutdown = roundtrip(
         &socket,
-        &JsonRpcRequest::new(7, "shutdown", serde_json::json!({})),
+        &JsonRpcRequest::new(9, "shutdown", serde_json::json!({})),
     )
     .expect("shutdown");
     assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
@@ -76,6 +77,89 @@ fn binary_stays_up_and_reuses_warm_sessions() {
         err_text.contains("profile="),
         "startup line should name the compiled data profile, got {err_text:?}"
     );
+}
+
+#[test]
+fn binary_rejects_cold_calls_before_ensure() {
+    let socket = std::env::temp_dir().join(format!("crevv-it-cold-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = Command::new(core_binary())
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let cold_cli = rpc(
+        &socket,
+        2,
+        "adapter.cli.call",
+        serde_json::json!({ "input": "cold" }),
+    );
+    assert!(cold_cli.result.is_none());
+    let cli_err = cold_cli.error.expect("cold cli error");
+    assert_eq!(cli_err.code, -32001);
+    assert_eq!(
+        cli_err.data,
+        Some(serde_json::json!({ "reason": "cli_not_ready" }))
+    );
+
+    let cold_mcp = rpc(
+        &socket,
+        3,
+        "adapter.mcp.call",
+        serde_json::json!({ "input": "cold" }),
+    );
+    assert!(cold_mcp.result.is_none());
+    let mcp_err = cold_mcp.error.expect("cold mcp error");
+    assert_eq!(mcp_err.code, -32002);
+    assert_eq!(
+        mcp_err.data,
+        Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+    );
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["cli"]["establishments"], 0);
+    assert_eq!(status["cli"]["calls"], 0);
+    assert_eq!(status["cli"]["session_id"], 0);
+    assert_eq!(status["cli"]["warm"], false);
+    assert_eq!(status["mcp"]["establishments"], 0);
+    assert_eq!(status["mcp"]["calls"], 0);
+    assert_eq!(status["mcp"]["session_id"], 0);
+    assert_eq!(status["mcp"]["warm"], false);
+
+    let cli_ensure = ensure(&socket, 5, "adapter.cli.ensure");
+    let cli_a = call(&socket, 6, "adapter.cli.call", "one");
+    let cli_b = call(&socket, 7, "adapter.cli.call", "two");
+    assert_eq!(cli_ensure["session_id"], cli_a["session_id"]);
+    assert_eq!(cli_a["session_id"], cli_b["session_id"]);
+    assert_eq!(cli_b["establishments"], 1);
+    assert_eq!(cli_b["calls"], 2);
+    assert_eq!(cli_b["warm"], true);
+
+    let mcp_ensure = ensure(&socket, 8, "adapter.mcp.ensure");
+    let mcp_a = call(&socket, 9, "adapter.mcp.call", "one");
+    let mcp_b = call(&socket, 10, "adapter.mcp.call", "two");
+    assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
+    assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
+    assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
+    assert_eq!(mcp_b["establishments"], 1);
+    assert_eq!(mcp_b["calls"], 2);
+    assert_eq!(mcp_b["warm"], true);
+
+    let shutdown = rpc(&socket, 11, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+
+    let exit_status = wait_exit(&mut guard.0);
+    assert!(exit_status.success(), "core exit status {exit_status}");
 }
 
 fn core_binary() -> std::path::PathBuf {
@@ -95,14 +179,26 @@ fn core_binary() -> std::path::PathBuf {
     panic!("crevv-core binary not found");
 }
 
+fn rpc(
+    socket: &std::path::Path,
+    id: u64,
+    method: &str,
+    params: serde_json::Value,
+) -> JsonRpcResponse {
+    roundtrip(socket, &JsonRpcRequest::new(id, method, params))
+        .unwrap_or_else(|err| panic!("{method} failed: {err}"))
+}
+
+fn ensure(socket: &std::path::Path, id: u64, method: &str) -> serde_json::Value {
+    rpc(socket, id, method, serde_json::json!({}))
+        .result
+        .unwrap_or_else(|| panic!("{method} returned an error"))
+}
+
 fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_json::Value {
-    roundtrip(
-        socket,
-        &JsonRpcRequest::new(id, method, serde_json::json!({ "input": input })),
-    )
-    .unwrap_or_else(|err| panic!("{method} failed: {err}"))
-    .result
-    .unwrap_or_else(|| panic!("{method} returned an error"))
+    rpc(socket, id, method, serde_json::json!({ "input": input }))
+        .result
+        .unwrap_or_else(|| panic!("{method} returned an error"))
 }
 
 fn wait_until_ping(socket: &std::path::Path) {

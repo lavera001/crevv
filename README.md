@@ -31,7 +31,7 @@ crates/store/     Local data layout
 crevv-core --socket /tmp/crevv.sock
 ```
 
-The core keeps two local sessions: a synthetic CLI stand-in and a synthetic MCP stand-in. Each session is started or handshaken once and reused for later calls. These stand-ins are part of Crevv. They are not user-installed CLIs and they do not connect to an MCP server.
+The core keeps two local sessions: a synthetic CLI stand-in and a synthetic MCP stand-in. Callers establish each session first with `adapter.cli.ensure` or `adapter.mcp.ensure` before sending `adapter.cli.call` or `adapter.mcp.call`; calls on an unready session are rejected rather than auto-started, and once ready the session is reused for later calls. These stand-ins are part of Crevv. They are not user-installed CLIs and they do not connect to an MCP server.
 
 ## Build
 
