@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          cargo --version
+          rustc --version
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+      - name: cargo test --workspace --features dev-data
+        run: cargo test --workspace --features dev-data
