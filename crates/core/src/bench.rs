@@ -44,12 +44,35 @@ pub fn format_bench_report(report: &BenchReport) -> String {
 /// `base` is a parent directory for this run. The socket is placed in the
 /// data directory selected at compile time.
 pub fn run_bench(base: &Path) -> Result<BenchReport, CoreError> {
+    run_bench_building(base, ResidentCore::spawn)
+}
+
+/// Same run, with adapters configured up front. Test-only: the production
+/// entry point above still starts a plain `Core::new()`.
+#[cfg(test)]
+pub(crate) fn run_bench_with(
+    base: &Path,
+    cli: Option<crevv_adapters::LaunchSpec>,
+    mcp: Option<crevv_adapters::LaunchSpec>,
+) -> Result<BenchReport, CoreError> {
+    run_bench_building(base, move |socket| {
+        ResidentCore::spawn_with_adapters(
+            socket,
+            crevv_adapters::AdapterSupervisor::new_with_launchers(cli, mcp),
+        )
+    })
+}
+
+fn run_bench_building<F>(base: &Path, spawn: F) -> Result<BenchReport, CoreError>
+where
+    F: FnOnce(std::path::PathBuf) -> Result<ResidentCore, CoreError>,
+{
     let layout = DataLayout::open(&DataRoots::under(base));
     let socket = socket_path(&layout);
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let core = ResidentCore::spawn(socket.clone())?;
+    let core = spawn(socket.clone())?;
     let result = collect(&core, &socket);
     let shutdown = core.shutdown();
     let report = result?;
@@ -203,7 +226,12 @@ mod tests {
     #[test]
     fn report_keeps_the_three_measurements_apart() {
         let tmp = tempdir().unwrap();
-        let report = run_bench(tmp.path()).unwrap();
+        let report = run_bench_with(
+            tmp.path(),
+            Some(crate::test_support::cli_spec()),
+            Some(crate::test_support::mcp_spec("modern")),
+        )
+        .unwrap();
         assert!(report.local_socket_roundtrip_ns > 0);
         assert!(report.external_cold_start_ns > 0);
         let text = format_bench_report(&report);
@@ -231,6 +259,28 @@ mod tests {
         assert!(
             !roots.path_for(other).exists(),
             "benchmark opened the data directory this build cannot use"
+        );
+    }
+
+    #[test]
+    fn bench_overhead_stays_inside_client_wait() {
+        let tmp = tempdir().unwrap();
+        let report = run_bench_with(
+            tmp.path(),
+            Some(crate::test_support::cli_spec()),
+            Some(crate::test_support::mcp_spec("modern")),
+        )
+        .unwrap();
+        // `warm_overhead` already fails when the core's figure exceeds the
+        // client's wait for the same call; a zero figure would mean no warm
+        // call was measured at all.
+        assert!(
+            report.core_warm_cli_overhead_ns > 0,
+            "cli warm overhead must be measured"
+        );
+        assert!(
+            report.core_warm_mcp_overhead_ns > 0,
+            "mcp warm overhead must be measured"
         );
     }
 

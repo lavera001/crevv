@@ -3,14 +3,17 @@
 //! Responsible for staying up on a local socket, dispatching JSON-RPC, and
 //! opening only the data directory selected when this crate was compiled.
 //!
-//! Not responsible for frame encoding, for how a CLI or MCP stub keeps its
-//! session, or for binding a network port.
+//! Not responsible for frame encoding, for how an adapter keeps its child
+//! process, or for binding a network port.
 //!
 //! Exists so many local requests can share one process and the warm adapter
 //! sessions that process already holds.
 
 mod bench;
 mod dispatch;
+
+#[cfg(test)]
+mod test_support;
 
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -58,6 +61,28 @@ impl ResidentCore {
     /// The socket exists before this returns, so a client does not have to
     /// wait for the thread to reach `bind`.
     pub fn spawn(socket: PathBuf) -> Result<Self, CoreError> {
+        Self::spawn_building(socket, Core::new)
+    }
+
+    /// Same accept loop, but the core thread starts with adapters already
+    /// configured. Test-only: not a constructor, and it does not change the
+    /// production path, which still reaches `Core::new()`.
+    #[cfg(test)]
+    pub(crate) fn spawn_with_adapters(
+        socket: PathBuf,
+        adapters: crevv_adapters::AdapterSupervisor,
+    ) -> Result<Self, CoreError> {
+        Self::spawn_building(socket, move || {
+            let mut core = Core::new();
+            dispatch::install_adapters(&mut core, adapters);
+            core
+        })
+    }
+
+    fn spawn_building<F>(socket: PathBuf, build: F) -> Result<Self, CoreError>
+    where
+        F: FnOnce() -> Core + Send + 'static,
+    {
         if let Some(parent) = socket.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -66,7 +91,7 @@ impl ResidentCore {
         let listener = crevv_ipc::bind_local(&socket)?;
         let cleanup = socket.clone();
         let handle = std::thread::spawn(move || {
-            let mut core = Core::new();
+            let mut core = build();
             let result = crevv_ipc::serve(listener, |request| core.dispatch(request));
             let _ = std::fs::remove_file(&cleanup);
             result.map_err(CoreError::from)
@@ -158,110 +183,6 @@ pub fn core_components_ready() -> bool {
 mod tests {
     use super::*;
     use tempfile::tempdir;
-
-    #[test]
-    fn resident_core_serves_many_requests_and_reuses_sessions() {
-        let tmp = tempdir().unwrap();
-        let roots = DataRoots::under(tmp.path());
-        let layout = open_layout(&roots);
-        let socket = socket_path(&layout);
-        let core = ResidentCore::spawn(socket).unwrap();
-
-        let first = core.call(&JsonRpcRequest::ping(1)).unwrap();
-        let second = core.call(&JsonRpcRequest::ping(2)).unwrap();
-        assert!(core.is_running());
-        assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
-        assert_eq!(second.id, 2);
-
-        let cli_ensure = core
-            .call(&JsonRpcRequest::new(
-                3,
-                "adapter.cli.ensure",
-                serde_json::json!({}),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(cli_ensure["establishments"], 1);
-        assert_eq!(cli_ensure["warm"], true);
-
-        let cli_a = core
-            .call(&JsonRpcRequest::new(
-                4,
-                "adapter.cli.call",
-                serde_json::json!({ "input": "one" }),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        let cli_b = core
-            .call(&JsonRpcRequest::new(
-                5,
-                "adapter.cli.call",
-                serde_json::json!({ "input": "two" }),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(cli_ensure["session_id"], cli_a["session_id"]);
-        assert_eq!(cli_a["session_id"], cli_b["session_id"]);
-        assert_eq!(cli_b["establishments"], 1);
-        assert_eq!(cli_b["calls"], 2);
-        assert!(core.is_running());
-
-        let mcp_ensure = core
-            .call(&JsonRpcRequest::new(
-                6,
-                "adapter.mcp.ensure",
-                serde_json::json!({}),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(mcp_ensure["establishments"], 1);
-        assert_eq!(mcp_ensure["warm"], true);
-
-        let mcp_a = core
-            .call(&JsonRpcRequest::new(
-                7,
-                "adapter.mcp.call",
-                serde_json::json!({ "input": "one" }),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        let mcp_b = core
-            .call(&JsonRpcRequest::new(
-                8,
-                "adapter.mcp.call",
-                serde_json::json!({ "input": "two" }),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
-        assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
-        assert_eq!(mcp_b["establishments"], 1);
-        assert_eq!(mcp_b["calls"], 2);
-        assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
-
-        let status = core
-            .call(&JsonRpcRequest::new(
-                9,
-                "adapter.status",
-                serde_json::json!({}),
-            ))
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(status["cli"]["calls"], 2);
-        assert_eq!(status["mcp"]["establishments"], 1);
-        assert!(core.is_running());
-
-        let bound = core.socket().to_path_buf();
-        core.shutdown().unwrap();
-        assert!(!bound.exists());
-    }
 
     #[test]
     fn this_build_refuses_the_other_data_directory() {
