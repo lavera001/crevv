@@ -34,6 +34,7 @@ impl McpStub {
             calls: self.calls,
             warm: self.establishments > 0,
             output: String::new(),
+            pid: None,
         }
     }
 
@@ -59,6 +60,7 @@ impl McpStub {
             calls: self.calls,
             warm: true,
             output: format!("mcp:{input}"),
+            pid: None,
         })
     }
 }

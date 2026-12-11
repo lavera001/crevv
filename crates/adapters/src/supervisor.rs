@@ -1,23 +1,34 @@
-//! Owns the CLI stub and the MCP stub for one core process.
+//! Owns the CLI session and the MCP session for one core process.
 //!
 //! Responsible for exposing ensure/invoke separately so the core can start a
 //! session outside the timed section and then reuse it.
 //!
-//! Not responsible for JSON-RPC or for deciding when the process should exit.
+//! Not responsible for JSON-RPC routing, for which program to run, or for
+//! deciding when the process should exit. A supervisor built with no
+//! launcher has nothing to spawn: the CLI stays cold and the MCP session
+//! stays unready.
 
-use crate::cli_stub::CliStub;
+use crate::cli_session::CliSession;
 use crate::mcp_stub::McpStub;
+use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
 
 pub struct AdapterSupervisor {
-    cli: CliStub,
+    cli: CliSession,
     mcp: McpStub,
 }
 
 impl AdapterSupervisor {
+    /// Nothing configured: neither session has a program to start.
     pub fn new() -> Self {
+        Self::new_with_launchers(None, None)
+    }
+
+    /// Configure the child programs to start. `None` means "not configured".
+    pub fn new_with_launchers(cli: Option<LaunchSpec>, mcp: Option<LaunchSpec>) -> Self {
+        let _ = mcp;
         Self {
-            cli: CliStub::new(),
+            cli: CliSession::new(cli, SessionLimits::default()),
             mcp: McpStub::new(),
         }
     }
@@ -56,10 +67,11 @@ impl Default for AdapterSupervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cli_spec;
 
     #[test]
     fn cli_stub_starts_once_and_reuses_the_session() {
-        let mut supervisor = AdapterSupervisor::new();
+        let mut supervisor = AdapterSupervisor::new_with_launchers(Some(cli_spec()), None);
         assert!(!supervisor.cli_snapshot().warm);
         let cold = supervisor.invoke_cli("nope").unwrap_err();
         assert_eq!(cold, AdapterError::CliCold);
@@ -106,7 +118,7 @@ mod tests {
 
     #[test]
     fn cli_and_mcp_sessions_are_independent() {
-        let mut supervisor = AdapterSupervisor::new();
+        let mut supervisor = AdapterSupervisor::new_with_launchers(Some(cli_spec()), None);
         supervisor.ensure_cli().unwrap();
         supervisor.ensure_mcp();
         let cli = supervisor.invoke_cli("a").unwrap();

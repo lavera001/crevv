@@ -4,7 +4,8 @@
 //! fixture name; it only knows the environment names and `LaunchSpec` values
 //! it is handed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::session::LaunchSpec;
 
@@ -34,9 +35,40 @@ pub(crate) fn fixture_path(name: &str) -> PathBuf {
 }
 
 pub(crate) fn cli_spec() -> LaunchSpec {
+    cli_spec_with(&[])
+}
+
+/// A CLI peer launch spec plus any extra environment the peer should see.
+pub(crate) fn cli_spec_with(env: &[(&str, &str)]) -> LaunchSpec {
     LaunchSpec {
         program: fixture_path("cli-fixture"),
         args: Vec::new(),
-        env: Vec::new(),
+        env: env
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect(),
+    }
+}
+
+/// A fresh path in the temp dir for a child to report its own pid into.
+pub(crate) fn unique_pid_path(tag: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("crevv-adapter-{}-{tag}.pid", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// Poll for the pid a child wrote at startup. Panics after five seconds.
+pub(crate) fn wait_for_pid_file(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                return pid;
+            }
+        }
+        if Instant::now() > deadline {
+            panic!("no pid in {} after five seconds", path.display());
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
