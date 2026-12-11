@@ -62,8 +62,10 @@ fn collect(core: &ResidentCore, socket: &Path) -> Result<BenchReport, CoreError>
     // A second ping must succeed while the process is still up. Its time is
     // not a separate measurement; it only checks that the listener stayed.
     let _ = core.measure_ping_ns()?;
-    let core_warm_cli_overhead_ns = warm_overhead(socket, "adapter.cli.call")?;
-    let core_warm_mcp_overhead_ns = warm_overhead(socket, "adapter.mcp.call")?;
+    let core_warm_cli_overhead_ns =
+        warm_overhead(socket, "adapter.cli.ensure", "adapter.cli.call")?;
+    let core_warm_mcp_overhead_ns =
+        warm_overhead(socket, "adapter.mcp.ensure", "adapter.mcp.call")?;
     let external_cold_start_ns = measure_external_cold_start_ns()?;
     Ok(BenchReport {
         local_socket_roundtrip_ns,
@@ -73,15 +75,21 @@ fn collect(core: &ResidentCore, socket: &Path) -> Result<BenchReport, CoreError>
     })
 }
 
-/// Time two calls. The reported overhead is the second call, which reuses the
-/// session started by the first. The number comes from the core, and it has
-/// to fit inside the client's wait for that same call.
-fn warm_overhead(socket: &Path, method: &str) -> Result<u128, CoreError> {
-    let first = call_adapter(socket, method, 11, "warm-up")?;
+/// Ensure the session, then send two calls. The reported overhead is the
+/// second call, which reuses the established session. Neither `ensure` nor
+/// the first call enters the reported figure, and the core's number has to
+/// fit inside the client's wait for that same second call.
+fn warm_overhead(socket: &Path, ensure_method: &str, call_method: &str) -> Result<u128, CoreError> {
+    let ensured_session_id = ensure_adapter(socket, ensure_method, 10)?;
+    let first = call_adapter(socket, call_method, 11, "warm-up")?;
     let started = Instant::now();
-    let second = call_adapter(socket, method, 12, "timed")?;
+    let second = call_adapter(socket, call_method, 12, "timed")?;
     let client_ns = started.elapsed().as_nanos();
-    if first.session_id != second.session_id || second.establishments != 1 || second.calls != 2 {
+    if ensured_session_id != first.session_id
+        || first.session_id != second.session_id
+        || second.establishments != 1
+        || second.calls != 2
+    {
         return Err(CoreError::Ipc(crevv_ipc::IpcError::Protocol(
             "warm session was not reused".into(),
         )));
@@ -92,6 +100,31 @@ fn warm_overhead(socket: &Path, method: &str) -> Result<u128, CoreError> {
         )));
     }
     Ok(second.core_overhead_ns)
+}
+
+fn ensure_adapter(socket: &Path, method: &str, id: u64) -> Result<u64, CoreError> {
+    let response = crate::roundtrip(
+        socket,
+        &JsonRpcRequest::new(id, method, serde_json::json!({})),
+    )?;
+    let result = response.result.ok_or_else(|| {
+        CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+            "adapter ensure failed".into(),
+        ))
+    })?;
+    let establishments = result["establishments"].as_u64().ok_or_else(|| {
+        CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+            "missing establishments".into(),
+        ))
+    })?;
+    if establishments != 1 {
+        return Err(CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+            "adapter ensure did not establish one session".into(),
+        )));
+    }
+    result["session_id"]
+        .as_u64()
+        .ok_or_else(|| CoreError::Ipc(crevv_ipc::IpcError::Protocol("missing session_id".into())))
 }
 
 struct WarmSample {

@@ -52,6 +52,26 @@ pub struct JsonRpcResponse {
 pub struct JsonRpcErrorObject {
     pub code: i64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+}
+
+impl JsonRpcErrorObject {
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    pub fn with_data(code: i64, message: impl Into<String>, data: serde_json::Value) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: Some(data),
+        }
+    }
 }
 
 /// What the server should do after a response has been written.
@@ -179,10 +199,7 @@ fn parse_error_response() -> JsonRpcResponse {
         jsonrpc: "2.0".into(),
         id: 0,
         result: None,
-        error: Some(JsonRpcErrorObject {
-            code: -32700,
-            message: "parse error".into(),
-        }),
+        error: Some(JsonRpcErrorObject::new(-32700, "parse error")),
     }
 }
 
@@ -275,10 +292,10 @@ mod tests {
                         jsonrpc: "2.0".into(),
                         id: req.id,
                         result: None,
-                        error: Some(JsonRpcErrorObject {
-                            code: -32601,
-                            message: format!("method not found: {}", req.method),
-                        }),
+                        error: Some(JsonRpcErrorObject::new(
+                            -32601,
+                            format!("method not found: {}", req.method),
+                        )),
                     }
                 };
                 (response, AfterResponse::Continue)
@@ -378,5 +395,31 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn error_object_omits_absent_data_and_serializes_present_data() {
+        let plain = JsonRpcErrorObject::new(-32601, "method not found");
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            plain_json,
+            serde_json::json!({ "code": -32601, "message": "method not found" })
+        );
+        assert!(plain_json.get("data").is_none());
+
+        let with_data = JsonRpcErrorObject::with_data(
+            -32001,
+            "cli session is not started",
+            serde_json::json!({ "reason": "cli_not_ready" }),
+        );
+        let with_data_json = serde_json::to_value(&with_data).unwrap();
+        assert_eq!(
+            with_data_json,
+            serde_json::json!({
+                "code": -32001,
+                "message": "cli session is not started",
+                "data": { "reason": "cli_not_ready" }
+            })
+        );
     }
 }

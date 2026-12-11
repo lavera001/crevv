@@ -173,9 +173,21 @@ mod tests {
         assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
         assert_eq!(second.id, 2);
 
-        let cli_a = core
+        let cli_ensure = core
             .call(&JsonRpcRequest::new(
                 3,
+                "adapter.cli.ensure",
+                serde_json::json!({}),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(cli_ensure["establishments"], 1);
+        assert_eq!(cli_ensure["warm"], true);
+
+        let cli_a = core
+            .call(&JsonRpcRequest::new(
+                4,
                 "adapter.cli.call",
                 serde_json::json!({ "input": "one" }),
             ))
@@ -184,21 +196,34 @@ mod tests {
             .unwrap();
         let cli_b = core
             .call(&JsonRpcRequest::new(
-                4,
+                5,
                 "adapter.cli.call",
                 serde_json::json!({ "input": "two" }),
             ))
             .unwrap()
             .result
             .unwrap();
+        assert_eq!(cli_ensure["session_id"], cli_a["session_id"]);
         assert_eq!(cli_a["session_id"], cli_b["session_id"]);
         assert_eq!(cli_b["establishments"], 1);
         assert_eq!(cli_b["calls"], 2);
         assert!(core.is_running());
 
+        let mcp_ensure = core
+            .call(&JsonRpcRequest::new(
+                6,
+                "adapter.mcp.ensure",
+                serde_json::json!({}),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(mcp_ensure["establishments"], 1);
+        assert_eq!(mcp_ensure["warm"], true);
+
         let mcp_a = core
             .call(&JsonRpcRequest::new(
-                5,
+                7,
                 "adapter.mcp.call",
                 serde_json::json!({ "input": "one" }),
             ))
@@ -207,13 +232,14 @@ mod tests {
             .unwrap();
         let mcp_b = core
             .call(&JsonRpcRequest::new(
-                6,
+                8,
                 "adapter.mcp.call",
                 serde_json::json!({ "input": "two" }),
             ))
             .unwrap()
             .result
             .unwrap();
+        assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
         assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
         assert_eq!(mcp_b["establishments"], 1);
         assert_eq!(mcp_b["calls"], 2);
@@ -221,7 +247,7 @@ mod tests {
 
         let status = core
             .call(&JsonRpcRequest::new(
-                7,
+                9,
                 "adapter.status",
                 serde_json::json!({}),
             ))
