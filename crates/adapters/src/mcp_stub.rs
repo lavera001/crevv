@@ -35,6 +35,8 @@ impl McpStub {
             warm: self.establishments > 0,
             output: String::new(),
             pid: None,
+            era: None,
+            protocol_version: None,
         }
     }
 
@@ -61,6 +63,8 @@ impl McpStub {
             warm: true,
             output: format!("mcp:{input}"),
             pid: None,
+            era: None,
+            protocol_version: None,
         })
     }
 }

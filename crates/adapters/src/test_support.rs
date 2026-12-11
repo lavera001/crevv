@@ -50,6 +50,13 @@ pub(crate) fn cli_spec_with(env: &[(&str, &str)]) -> LaunchSpec {
     }
 }
 
+/// A fresh path in the temp dir for a fixture's own log.
+pub(crate) fn unique_log_path(tag: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("crevv-adapter-{}-{tag}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
 /// A fresh path in the temp dir for a child to report its own pid into.
 pub(crate) fn unique_pid_path(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("crevv-adapter-{}-{tag}.pid", std::process::id()));
@@ -70,5 +77,23 @@ pub(crate) fn wait_for_pid_file(path: &Path) -> u32 {
             panic!("no pid in {} after five seconds", path.display());
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub(crate) fn mcp_spec(mode: &str) -> LaunchSpec {
+    mcp_spec_with(mode, &[])
+}
+
+/// An MCP peer launch spec in `mode`, plus any extra environment it needs.
+pub(crate) fn mcp_spec_with(mode: &str, env: &[(&str, &str)]) -> LaunchSpec {
+    let mut entries = vec![("MCP_FIXTURE_MODE", mode)];
+    entries.extend_from_slice(env);
+    LaunchSpec {
+        program: fixture_path("mcp-fixture"),
+        args: Vec::new(),
+        env: entries
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect(),
     }
 }

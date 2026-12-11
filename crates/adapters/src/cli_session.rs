@@ -53,6 +53,8 @@ impl CliSession {
             warm: self.session.is_some(),
             output: String::new(),
             pid: self.pid,
+            era: None,
+            protocol_version: None,
         }
     }
 
@@ -110,6 +112,8 @@ impl CliSession {
             warm: true,
             output: output_of(&reply),
             pid: self.pid,
+            era: None,
+            protocol_version: None,
         })
     }
 

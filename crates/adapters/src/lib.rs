@@ -13,6 +13,7 @@
 //! paying session startup on every request.
 
 mod cli_session;
+mod mcp_session;
 mod mcp_stub;
 mod session;
 mod supervisor;
@@ -20,6 +21,7 @@ mod supervisor;
 #[cfg(test)]
 mod test_support;
 
+pub use mcp_session::{McpEra, SUPPORTED_MCP_VERSIONS};
 pub use mcp_stub::McpStub;
 pub use session::LaunchSpec;
 pub use supervisor::AdapterSupervisor;
@@ -52,6 +54,11 @@ pub struct SessionStats {
     pub output: String,
     /// Operating-system pid of the child backing this session, when one runs.
     pub pid: Option<u32>,
+    /// Which MCP protocol era the session settled on (`None` for CLI and for
+    /// a session that is not ready).
+    pub era: Option<McpEra>,
+    /// The MCP protocol version this session agreed on, when it is ready.
+    pub protocol_version: Option<String>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
