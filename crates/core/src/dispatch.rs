@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use crevv_adapters::{AdapterError, AdapterKind, AdapterSupervisor, SessionStats};
+use crevv_adapters::{AdapterError, AdapterKind, AdapterSupervisor, McpEra, SessionStats};
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 
 pub struct Core {
@@ -174,6 +174,9 @@ fn stats_body(stats: &SessionStats, overhead_ns: u128) -> serde_json::Value {
         "warm": stats.warm,
         "output": stats.output,
         "core_overhead_ns": ns_u64(overhead_ns),
+        "pid": stats.pid,
+        "era": era_name(stats.era),
+        "protocol_version": stats.protocol_version,
     })
 }
 
@@ -193,7 +196,18 @@ fn snapshot_body(stats: &SessionStats) -> serde_json::Value {
         "establishments": stats.establishments,
         "calls": stats.calls,
         "warm": stats.warm,
+        "pid": stats.pid,
+        "era": era_name(stats.era),
+        "protocol_version": stats.protocol_version,
     })
+}
+
+fn era_name(era: Option<McpEra>) -> Option<&'static str> {
+    match era {
+        Some(McpEra::Modern) => Some("modern"),
+        Some(McpEra::Legacy) => Some("legacy"),
+        None => None,
+    }
 }
 
 fn adapter_name(kind: AdapterKind) -> &'static str {
