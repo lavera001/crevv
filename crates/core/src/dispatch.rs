@@ -6,7 +6,8 @@
 //! `adapter.mcp.call`; cold calls are rejected rather than starting a session,
 //! so timed calls only measure an already-warm session.
 //!
-//! Not responsible for socket framing or for the stub implementations.
+//! Not responsible for socket framing, for how a session keeps its child
+//! process, or for where the adapter programs come from.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
