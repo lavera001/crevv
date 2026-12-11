@@ -1,13 +1,19 @@
-//! Local IPC for Crevv: JSON-RPC frames over a Unix domain socket
-//! (Windows named pipes will share the same frame format later).
+//! Local IPC for Crevv.
 //!
-//! Listeners bind only to a filesystem socket path. They never bind to
-//! `0.0.0.0` or any network interface.
+//! Responsible for newline-delimited JSON-RPC frames on a Unix domain socket,
+//! including a listener that stays up across many requests.
+//!
+//! Not responsible for adapter sessions, data directories, or request
+//! meanings. It does not bind a network port and does not speak any other
+//! transport.
+//!
+//! Exists so the core process can accept local clients without leaving the
+//! machine.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::thread;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -48,59 +54,173 @@ pub struct JsonRpcErrorObject {
     pub message: String,
 }
 
+/// What the server should do after a response has been written.
+///
+/// `Shutdown` stops the process after the response is sent. Any other
+/// request leaves the listener in place for the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterResponse {
+    Continue,
+    Shutdown,
+}
+
 impl JsonRpcRequest {
-    pub fn ping(id: u64) -> Self {
+    pub fn new(id: u64, method: impl Into<String>, params: serde_json::Value) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,
-            method: "ping".into(),
-            params: serde_json::json!({}),
+            method: method.into(),
+            params,
         }
     }
-}
 
-/// Serve one connection: read a newline-delimited JSON-RPC request, respond immediately.
-pub fn handle_connection<F>(stream: UnixStream, mut dispatch: F) -> Result<(), IpcError>
-where
-    F: FnMut(&JsonRpcRequest) -> JsonRpcResponse,
-{
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    if line.trim().is_empty() {
-        return Err(IpcError::Protocol("empty request".into()));
+    pub fn ping(id: u64) -> Self {
+        Self::new(id, "ping", serde_json::json!({}))
     }
-    let req: JsonRpcRequest = serde_json::from_str(line.trim())?;
-    let resp = dispatch(&req);
-    let mut out = serde_json::to_string(&resp)?;
-    out.push('\n');
-    writer.write_all(out.as_bytes())?;
-    writer.flush()?;
-    Ok(())
 }
 
-/// Bind a Unix listener at `socket_path`. Parent directory must exist.
-/// Does not bind any TCP address.
+/// Bind a Unix listener at `socket_path`.
+///
+/// The parent directory must exist. An old socket file at the same path is
+/// removed so a restarted process can bind again. This function does not bind
+/// a TCP address.
 pub fn bind_local(socket_path: &Path) -> Result<UnixListener, IpcError> {
     if socket_path.exists() {
         std::fs::remove_file(socket_path)?;
     }
-    let listener = UnixListener::bind(socket_path)?;
-    Ok(listener)
+    Ok(UnixListener::bind(socket_path)?)
 }
 
-/// Accept one connection and handle it with `dispatch`.
-pub fn accept_one<F>(listener: &UnixListener, dispatch: F) -> Result<(), IpcError>
+/// Accept connections until `on_request` asks the process to stop.
+///
+/// Each connection may carry several newline-delimited requests. After a
+/// response, the listener looks for another frame only when one is already
+/// buffered. A client that sent a single request does not keep the process
+/// from accepting the next client. A failure on one connection does not stop
+/// the listener.
+pub fn serve<F>(listener: UnixListener, mut on_request: F) -> Result<(), IpcError>
 where
-    F: FnMut(&JsonRpcRequest) -> JsonRpcResponse,
+    F: FnMut(&JsonRpcRequest) -> (JsonRpcResponse, AfterResponse),
 {
-    let (stream, _addr) = listener.accept()?;
-    handle_connection(stream, dispatch)
+    loop {
+        let (stream, _) = match listener.accept() {
+            Ok(pair) => pair,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        };
+        match serve_connection(stream, &mut on_request) {
+            Ok(AfterResponse::Continue) => {}
+            Ok(AfterResponse::Shutdown) => return Ok(()),
+            Err(IpcError::Io(err)) if is_connection_closed(&err) || is_no_more_data(&err) => {}
+            Err(err) => return Err(err),
+        }
+    }
 }
 
-/// Client: connect, send one request, read one response.
-pub fn roundtrip(socket_path: &Path, request: &JsonRpcRequest) -> Result<JsonRpcResponse, IpcError> {
+fn serve_connection<F>(stream: UnixStream, on_request: &mut F) -> Result<AfterResponse, IpcError>
+where
+    F: FnMut(&JsonRpcRequest) -> (JsonRpcResponse, AfterResponse),
+{
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    // The first frame is a blocking read. Later frames must already be
+    // buffered, or this connection would sit in `read` and the next client
+    // could not be accepted.
+    let mut more_must_be_ready = false;
+    loop {
+        if more_must_be_ready {
+            writer.set_nonblocking(true)?;
+        }
+        let line = match read_line(&mut reader) {
+            Ok(Some(line)) => {
+                if more_must_be_ready {
+                    writer.set_nonblocking(false)?;
+                }
+                line
+            }
+            Ok(None) => return Ok(AfterResponse::Continue),
+            Err(err) if more_must_be_ready && is_no_more_data(&err) => {
+                return Ok(AfterResponse::Continue);
+            }
+            Err(err) if is_connection_closed(&err) => return Ok(AfterResponse::Continue),
+            Err(err) => return Err(err.into()),
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request = match serde_json::from_str::<JsonRpcRequest>(line.trim()) {
+            Ok(request) => request,
+            Err(_) => {
+                write_frame(&mut writer, &parse_error_response())?;
+                more_must_be_ready = true;
+                continue;
+            }
+        };
+        let (response, after) = on_request(&request);
+        write_frame(&mut writer, &response)?;
+        if after == AfterResponse::Shutdown {
+            return Ok(AfterResponse::Shutdown);
+        }
+        more_must_be_ready = true;
+    }
+}
+
+fn read_line(reader: &mut BufReader<UnixStream>) -> Result<Option<String>, std::io::Error> {
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => Ok(None),
+        Ok(_) => Ok(Some(line)),
+        Err(err) => Err(err),
+    }
+}
+
+fn parse_error_response() -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".into(),
+        id: 0,
+        result: None,
+        error: Some(JsonRpcErrorObject {
+            code: -32700,
+            message: "parse error".into(),
+        }),
+    }
+}
+
+fn write_frame(writer: &mut UnixStream, response: &JsonRpcResponse) -> Result<(), IpcError> {
+    let mut payload = serde_json::to_string(response)?;
+    payload.push('\n');
+    match writer
+        .write_all(payload.as_bytes())
+        .and_then(|_| writer.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(err) if is_connection_closed(&err) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn is_connection_closed(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::UnexpectedEof
+            | ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+    )
+}
+
+fn is_no_more_data(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
+}
+
+/// Connect, send one request, and read one response.
+pub fn roundtrip(
+    socket_path: &Path,
+    request: &JsonRpcRequest,
+) -> Result<JsonRpcResponse, IpcError> {
     let mut stream = UnixStream::connect(socket_path)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -108,65 +228,155 @@ pub fn roundtrip(socket_path: &Path, request: &JsonRpcRequest) -> Result<JsonRpc
     payload.push('\n');
     stream.write_all(payload.as_bytes())?;
     stream.flush()?;
+    // Half-close so the server can see the end of this request without
+    // waiting for the response read to finish and drop the socket.
+    stream.shutdown(Shutdown::Write)?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     if line.trim().is_empty() {
         return Err(IpcError::Protocol("empty response".into()));
     }
-    let resp: JsonRpcResponse = serde_json::from_str(line.trim())?;
-    Ok(resp)
-}
-
-/// Spawn a one-shot ping server on a background thread. Returns the socket path.
-pub fn spawn_ping_server(socket_path: PathBuf) -> Result<thread::JoinHandle<Result<(), IpcError>>, IpcError> {
-    if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let listener = bind_local(&socket_path)?;
-    // Ready signal: path exists as a socket after bind.
-    let handle = thread::spawn(move || {
-        accept_one(&listener, |req| {
-            if req.method == "ping" {
-                JsonRpcResponse {
-                    jsonrpc: "2.0".into(),
-                    id: req.id,
-                    result: Some(serde_json::json!({ "ok": true })),
-                    error: None,
-                }
-            } else {
-                JsonRpcResponse {
-                    jsonrpc: "2.0".into(),
-                    id: req.id,
-                    result: None,
-                    error: Some(JsonRpcErrorObject {
-                        code: -32601,
-                        message: format!("method not found: {}", req.method),
-                    }),
-                }
-            }
-        })
-    });
-    Ok(handle)
+    Ok(serde_json::from_str(line.trim())?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::FileTypeExt;
+    use std::thread;
     use tempfile::tempdir;
 
+    fn spawn_ping(socket: std::path::PathBuf) -> thread::JoinHandle<Result<(), IpcError>> {
+        let listener = bind_local(&socket).unwrap();
+        thread::spawn(move || {
+            serve(listener, |req| {
+                if req.method == "shutdown" {
+                    return (
+                        JsonRpcResponse {
+                            jsonrpc: "2.0".into(),
+                            id: req.id,
+                            result: Some(serde_json::json!({ "ok": true })),
+                            error: None,
+                        },
+                        AfterResponse::Shutdown,
+                    );
+                }
+                let response = if req.method == "ping" {
+                    JsonRpcResponse {
+                        jsonrpc: "2.0".into(),
+                        id: req.id,
+                        result: Some(serde_json::json!({ "ok": true })),
+                        error: None,
+                    }
+                } else {
+                    JsonRpcResponse {
+                        jsonrpc: "2.0".into(),
+                        id: req.id,
+                        result: None,
+                        error: Some(JsonRpcErrorObject {
+                            code: -32601,
+                            message: format!("method not found: {}", req.method),
+                        }),
+                    }
+                };
+                (response, AfterResponse::Continue)
+            })
+        })
+    }
+
     #[test]
-    fn local_socket_jsonrpc_ping_roundtrip() {
+    fn listener_answers_many_requests_then_stops() {
         let tmp = tempdir().unwrap();
-        let sock = tmp.path().join("crevv-test.sock");
-        let server = spawn_ping_server(sock.clone()).unwrap();
+        let sock = tmp.path().join("crevv.sock");
+        let server = spawn_ping(sock.clone());
 
-        // Brief wait for listener thread; bind already completed before spawn returns.
-        let resp = roundtrip(&sock, &JsonRpcRequest::ping(1)).expect("roundtrip");
-        assert_eq!(resp.id, 1);
-        assert_eq!(resp.result, Some(serde_json::json!({ "ok": true })));
-        assert!(resp.error.is_none());
+        let meta = std::fs::metadata(&sock).unwrap();
+        assert!(meta.file_type().is_socket());
 
+        let first = roundtrip(&sock, &JsonRpcRequest::ping(1)).unwrap();
+        let second = roundtrip(&sock, &JsonRpcRequest::ping(2)).unwrap();
+        assert!(!server.is_finished());
+        assert_eq!(first.id, 1);
+        assert_eq!(second.id, 2);
+        assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
+        assert_eq!(second.result, Some(serde_json::json!({ "ok": true })));
+
+        let done = roundtrip(
+            &sock,
+            &JsonRpcRequest::new(3, "shutdown", serde_json::json!({})),
+        )
+        .unwrap();
+        assert_eq!(done.id, 3);
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn one_connection_can_carry_several_frames() {
+        let tmp = tempdir().unwrap();
+        let sock = tmp.path().join("crevv.sock");
+        let server = spawn_ping(sock.clone());
+
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let body = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&JsonRpcRequest::ping(7)).unwrap(),
+            serde_json::to_string(&JsonRpcRequest::ping(8)).unwrap(),
+        );
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first = String::new();
+        let mut second = String::new();
+        reader.read_line(&mut first).unwrap();
+        reader.read_line(&mut second).unwrap();
+        let first: JsonRpcResponse = serde_json::from_str(first.trim()).unwrap();
+        let second: JsonRpcResponse = serde_json::from_str(second.trim()).unwrap();
+        assert_eq!(first.id, 7);
+        assert_eq!(second.id, 8);
+        drop(reader);
+        drop(stream);
+
+        assert!(!server.is_finished());
+        roundtrip(
+            &sock,
+            &JsonRpcRequest::new(9, "shutdown", serde_json::json!({})),
+        )
+        .unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn bad_frame_does_not_stop_the_listener() {
+        let tmp = tempdir().unwrap();
+        let sock = tmp.path().join("crevv.sock");
+        let server = spawn_ping(sock.clone());
+
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(b"not-json\n").unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let parsed: JsonRpcResponse = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(parsed.error.unwrap().code, -32700);
+        drop(reader);
+
+        let ping = roundtrip(&sock, &JsonRpcRequest::ping(4)).unwrap();
+        assert_eq!(ping.result, Some(serde_json::json!({ "ok": true })));
+        assert!(!server.is_finished());
+        roundtrip(
+            &sock,
+            &JsonRpcRequest::new(5, "shutdown", serde_json::json!({})),
+        )
+        .unwrap();
         server.join().unwrap().unwrap();
     }
 }

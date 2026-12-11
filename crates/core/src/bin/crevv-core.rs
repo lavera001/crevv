@@ -1,29 +1,34 @@
-//! First-slice core binary: serve one local JSON-RPC ping then exit.
+//! Resident local core.
 //!
 //! Usage:
-//!   crevv-core --socket /tmp/crevv-demo.sock
+//!   crevv-core [--socket PATH]
 //!
-//! Binds a Unix domain socket only. Never binds a TCP address.
+//! Listens on a Unix domain socket and answers newline-delimited JSON-RPC
+//! until a client sends `shutdown`. Does not bind a network port.
 
 use std::env;
 use std::path::PathBuf;
 use std::process;
 
 fn main() {
-    let mut socket = PathBuf::from("/tmp/crevv-core-demo.sock");
+    let mut socket = std::env::temp_dir().join(format!("crevv-core-{}.sock", process::id()));
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--socket" => {
-                if let Some(p) = args.next() {
-                    socket = PathBuf::from(p);
-                } else {
+            "--socket" => match args.next() {
+                Some(path) => socket = PathBuf::from(path),
+                None => {
                     eprintln!("missing value for --socket");
                     process::exit(2);
                 }
-            }
+            },
             "--help" | "-h" => {
-                eprintln!("Usage: crevv-core [--socket PATH]");
+                eprintln!(
+                    "Usage: crevv-core [--socket PATH]\n\
+                     \n\
+                     Listen on a local Unix socket and serve JSON-RPC requests\n\
+                     until a shutdown request arrives."
+                );
                 process::exit(0);
             }
             other => {
@@ -33,7 +38,19 @@ fn main() {
         }
     }
 
-    if let Err(err) = crevv_core::serve_one(&socket) {
+    let core = match crevv_core::ResidentCore::spawn(socket) {
+        Ok(core) => core,
+        Err(err) => {
+            eprintln!("crevv-core error: {err}");
+            process::exit(1);
+        }
+    };
+    eprintln!(
+        "crevv-core profile={}",
+        crevv_core::build_data_profile().dir_name()
+    );
+    eprintln!("crevv-core listening {}", core.socket().display());
+    if let Err(err) = core.run_until_shutdown() {
         eprintln!("crevv-core error: {err}");
         process::exit(1);
     }
