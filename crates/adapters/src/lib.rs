@@ -11,7 +11,11 @@
 
 mod cli_stub;
 mod mcp_stub;
+mod session;
 mod supervisor;
+
+#[cfg(test)]
+mod test_support;
 
 pub use cli_stub::CliStub;
 pub use mcp_stub::McpStub;
