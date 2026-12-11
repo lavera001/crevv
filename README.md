@@ -2,7 +2,7 @@
 
 Crevv is a local workbench for creators and small teams.
 
-Connect your own CLI tools and your own API keys. Use it to draft, publish, and automate content workflows on your machine. Crevv stays local: your credentials and drafts remain under your control.
+Bring your own API keys. Use it to draft, publish, and automate content workflows on your machine. Crevv stays local: your credentials and drafts remain under your control.
 
 ## What it does
 
@@ -10,7 +10,7 @@ Connect your own CLI tools and your own API keys. Use it to draft, publish, and 
 - Helps you distribute work across the channels you already use
 - Helps you automate repeatable steps with tools you configure yourself
 
-You bring the keys and the CLIs. Crevv orchestrates them locally.
+Crevv starts the tool programs you point it at and keeps those sessions warm on this machine. It speaks its own CLI line protocol and MCP over stdio; it does not speak any third-party CLI's private call format yet, so those still need a shim (later card).
 
 ## Layout
 
@@ -31,7 +31,16 @@ crates/store/     Local data layout
 crevv-core --socket /tmp/crevv.sock
 ```
 
-The core keeps two local sessions: a synthetic CLI stand-in and a synthetic MCP stand-in. Callers establish each session first with `adapter.cli.ensure` or `adapter.mcp.ensure` before sending `adapter.cli.call` or `adapter.mcp.call`; calls on an unready session are rejected rather than auto-started, and once ready the session is reused for later calls. These stand-ins are part of Crevv. They are not user-installed CLIs and they do not connect to an MCP server.
+The core keeps two local sessions, each on a real child process it starts itself:
+
+- The CLI session writes one JSON line per request to the child's stdin and reads one JSON line from its stdout. Stdout carries protocol frames only; the child may log to stderr freely.
+- The MCP session speaks MCP over stdio in both eras: `2026-07-28` (no handshake, protocol version declared per request) and `2025-11-25` (`initialize`, then `notifications/initialized`). It probes the era once per session with `server/discover` and falls back to the handshake only when the peer does not answer as a modern server.
+
+Callers establish each session first with `adapter.cli.ensure` or `adapter.mcp.ensure` before sending `adapter.cli.call` or `adapter.mcp.call`; calls on an unready session are rejected rather than auto-started, and once ready the session is reused for later calls. A child that times out, breaks the protocol or exits is closed, which shows up as an error on that call; the next ensure rebuilds the session.
+
+Both sessions need a program. Point Crevv at one with `CREVV_ADAPTER_CLI_PROGRAM` and `CREVV_ADAPTER_MCP_PROGRAM` (optional `CREVV_ADAPTER_CLI_ARGS` / `CREVV_ADAPTER_MCP_ARGS`); with nothing configured the CLI session stays cold and MCP calls are rejected. Shutdown closes each child's stdin, waits briefly, then terminates whatever is left.
+
+What this does not do yet: third-party CLI call formats (a per-CLI shim comes in a later card), MCP Streamable HTTP, Windows named pipes, concurrent requests or pipelining (one request at a time per session), and the packaged desktop shell.
 
 ## Build
 
@@ -53,6 +62,8 @@ The desktop app shell is not packaged yet. See `apps/desktop/README.md`.
 - `external_cold_start` — time to start an external program, labeled `external`
 
 External cold-start time is not included in the core overhead line.
+
+The warm-session figures need a program to talk to, so set `CREVV_ADAPTER_CLI_PROGRAM` and `CREVV_ADAPTER_MCP_PROGRAM` before running it; without them the run exits non-zero instead of printing a figure it did not measure.
 
 ## Data directories
 

@@ -256,10 +256,32 @@ fn wait_until_exit(child: &mut Child, grace: Duration) -> bool {
     }
 }
 
+/// Is a process still there?
+///
+/// `ps -p` is the primary check. Where `ps` cannot be executed at all (some
+/// sandboxes deny it) its failure would look exactly like "process is gone",
+/// which would make every orphan check pass without checking anything, so
+/// that case falls back to `kill -0`, which only reports existence.
 #[cfg(test)]
 pub(crate) fn process_is_alive(pid: u32) -> bool {
-    Command::new("ps")
+    let ps = Command::new("ps")
         .arg("-p")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match ps.map(|status| status.code()) {
+        Ok(Some(0)) => true,
+        Ok(Some(127)) => kill_zero(pid),
+        Ok(_) => false,
+        Err(_) => kill_zero(pid),
+    }
+}
+
+#[cfg(test)]
+fn kill_zero(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .arg("-0")
         .arg(pid.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
