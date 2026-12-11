@@ -1,17 +1,28 @@
-//! Crevv local core: task scheduling entry point (first-slice skeleton).
+//! Local core process.
 //!
-//! The core listens on a local socket and answers small JSON-RPC frames.
-//! It does not bind network interfaces.
+//! Responsible for staying up on a local socket, dispatching JSON-RPC, and
+//! opening only the data directory selected when this crate was compiled.
+//!
+//! Not responsible for frame encoding, for how a CLI or MCP stub keeps its
+//! session, or for binding a network port.
+//!
+//! Exists so many local requests can share one process and the warm adapter
+//! sessions that process already holds.
+
+mod bench;
+mod dispatch;
 
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
 
-use crevv_ipc::{
-    accept_one, bind_local, roundtrip, spawn_ping_server, IpcError, JsonRpcRequest, JsonRpcResponse,
+pub use bench::{format_bench_report, measure_external_cold_start_ns, run_bench, BenchReport};
+pub use crevv_ipc::{roundtrip, JsonRpcRequest, JsonRpcResponse};
+pub use crevv_store::{
+    build_data_profile, DataLayout, DataProfile, DataRoots, LockedLayout, StoreError,
 };
+use dispatch::Core;
 
-pub use crevv_store::{DataLayout, DataProfile, DataRoots, RuntimeKind, StoreError};
+pub use crevv_ipc::IpcError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -21,36 +32,13 @@ pub enum CoreError {
     Ipc(#[from] IpcError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("core thread panicked")]
+    ThreadPanicked,
 }
 
-/// Default dispatch for the first-slice core: `ping` → `{ ok: true }`.
-pub fn default_dispatch(req: &JsonRpcRequest) -> JsonRpcResponse {
-    match req.method.as_str() {
-        "ping" => JsonRpcResponse {
-            jsonrpc: "2.0".into(),
-            id: req.id,
-            result: Some(serde_json::json!({ "ok": true })),
-            error: None,
-        },
-        other => JsonRpcResponse {
-            jsonrpc: "2.0".into(),
-            id: req.id,
-            result: None,
-            error: Some(crevv_ipc::JsonRpcErrorObject {
-                code: -32601,
-                message: format!("method not found: {other}"),
-            }),
-        },
-    }
-}
-
-/// Open a data layout for this process. Development runtimes refuse user data.
-pub fn open_layout(
-    runtime: RuntimeKind,
-    profile: DataProfile,
-    roots: &DataRoots,
-) -> Result<DataLayout, StoreError> {
-    DataLayout::open(runtime, profile, roots)
+/// Open the data directory locked in at compile time.
+pub fn open_layout(roots: &DataRoots) -> DataLayout {
+    DataLayout::open(roots)
 }
 
 /// Socket path inside a data root.
@@ -58,64 +46,112 @@ pub fn socket_path(layout: &DataLayout) -> PathBuf {
     layout.root().join("run").join("crevv.sock")
 }
 
-/// Serve one JSON-RPC request on `socket` then return.
-pub fn serve_one(socket: &Path) -> Result<(), CoreError> {
-    if let Some(parent) = socket.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let listener = bind_local(socket)?;
-    accept_one(&listener, default_dispatch)?;
-    Ok(())
-}
-
-/// Start a one-shot ping server (for tests and the local bench).
-pub fn start_oneshot_server(
+/// A core thread that accepts requests until a shutdown request arrives.
+pub struct ResidentCore {
     socket: PathBuf,
-) -> Result<thread::JoinHandle<Result<(), IpcError>>, CoreError> {
-    Ok(spawn_ping_server(socket)?)
+    handle: Option<JoinHandle<Result<(), CoreError>>>,
 }
 
-/// Measure one local JSON-RPC roundtrip in nanoseconds.
-pub fn measure_local_roundtrip_ns(socket: &Path) -> Result<u128, CoreError> {
-    let start = Instant::now();
-    let resp = roundtrip(socket, &JsonRpcRequest::ping(42))?;
-    let elapsed = start.elapsed().as_nanos();
-    if resp.result != Some(serde_json::json!({ "ok": true })) {
-        return Err(CoreError::Ipc(IpcError::Protocol(
-            "unexpected ping result".into(),
-        )));
+impl ResidentCore {
+    /// Bind `socket` and start the accept loop.
+    ///
+    /// The socket exists before this returns, so a client does not have to
+    /// wait for the thread to reach `bind`.
+    pub fn spawn(socket: PathBuf) -> Result<Self, CoreError> {
+        if let Some(parent) = socket.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let listener = crevv_ipc::bind_local(&socket)?;
+        let cleanup = socket.clone();
+        let handle = std::thread::spawn(move || {
+            let mut core = Core::new();
+            let result = crevv_ipc::serve(listener, |request| core.dispatch(request));
+            let _ = std::fs::remove_file(&cleanup);
+            result.map_err(CoreError::from)
+        });
+        Ok(Self {
+            socket,
+            handle: Some(handle),
+        })
     }
-    Ok(elapsed)
-}
 
-/// Measure an external process cold start (not counted as core overhead).
-pub fn measure_external_cold_start_ns(program: &str, args: &[&str]) -> Result<u128, CoreError> {
-    let start = Instant::now();
-    let status = std::process::Command::new(program).args(args).status()?;
-    let elapsed = start.elapsed().as_nanos();
-    if !status.success() {
-        return Err(CoreError::Io(std::io::Error::other(format!(
-            "external command failed: {program}"
-        ))));
+    pub fn socket(&self) -> &Path {
+        &self.socket
     }
-    Ok(elapsed)
+
+    pub fn is_running(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    pub fn call(&self, request: &JsonRpcRequest) -> Result<JsonRpcResponse, CoreError> {
+        Ok(roundtrip(&self.socket, request)?)
+    }
+
+    pub fn measure_ping_ns(&self) -> Result<u128, CoreError> {
+        let started = std::time::Instant::now();
+        let response = self.call(&JsonRpcRequest::ping(1))?;
+        let elapsed = started.elapsed().as_nanos();
+        if response.result != Some(serde_json::json!({ "ok": true })) {
+            return Err(CoreError::Ipc(IpcError::Protocol(
+                "unexpected ping result".into(),
+            )));
+        }
+        Ok(elapsed)
+    }
+
+    /// Block until a client sends `shutdown`. Dropping the handle would stop
+    /// the process, so callers that want it to stay up use this instead.
+    pub fn run_until_shutdown(mut self) -> Result<(), CoreError> {
+        self.join_handle()
+    }
+
+    pub fn shutdown(mut self) -> Result<(), CoreError> {
+        let rpc = self.call(&JsonRpcRequest::new(0, "shutdown", serde_json::json!({})));
+        let joined = self.join_handle();
+        rpc?;
+        joined
+    }
+
+    fn join_handle(&mut self) -> Result<(), CoreError> {
+        match self.handle.take() {
+            Some(handle) => match handle.join() {
+                Ok(result) => result,
+                Err(_) => Err(CoreError::ThreadPanicked),
+            },
+            None => Ok(()),
+        }
+    }
 }
 
-/// Tiny helper so adapters/plugins stay linked in the first slice.
-pub fn linked_skeletons() -> bool {
-    crevv_adapters::skeleton_ready() && crevv_plugins::skeleton_ready()
+impl Drop for ResidentCore {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            if !handle.is_finished() {
+                let _ = roundtrip(
+                    &self.socket,
+                    &JsonRpcRequest::new(0, "shutdown", serde_json::json!({})),
+                );
+            }
+            let _ = handle.join();
+        }
+    }
 }
 
-/// Warm up a local server and return (socket path, join handle).
-pub fn warm_local_server(
-    roots: &DataRoots,
-) -> Result<(PathBuf, thread::JoinHandle<Result<(), IpcError>>), CoreError> {
-    let layout = open_layout(RuntimeKind::Dev, DataProfile::Dev, roots)?;
-    std::fs::create_dir_all(layout.root().join("run"))?;
-    let sock = socket_path(&layout);
-    let handle = start_oneshot_server(sock.clone())?;
-    thread::sleep(Duration::from_millis(5));
-    Ok((sock, handle))
+/// Serve until a client sends `shutdown`.
+pub fn serve_resident(socket: &Path) -> Result<(), CoreError> {
+    ResidentCore::spawn(socket.to_path_buf())?.run_until_shutdown()
+}
+
+/// True when the adapter supervisor and the plugin host are linked.
+pub fn core_components_ready() -> bool {
+    let supervisor = crevv_adapters::AdapterSupervisor::new();
+    !supervisor.cli_snapshot().warm
+        && !supervisor.mcp_snapshot().warm
+        && crevv_plugins::skeleton_ready()
 }
 
 #[cfg(test)]
@@ -124,25 +160,112 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn core_local_roundtrip() {
+    fn resident_core_serves_many_requests_and_reuses_sessions() {
         let tmp = tempdir().unwrap();
         let roots = DataRoots::under(tmp.path());
-        let (sock, handle) = warm_local_server(&roots).unwrap();
-        let ns = measure_local_roundtrip_ns(&sock).unwrap();
-        assert!(ns > 0);
-        handle.join().unwrap().unwrap();
+        let layout = open_layout(&roots);
+        let socket = socket_path(&layout);
+        let core = ResidentCore::spawn(socket).unwrap();
+
+        let first = core.call(&JsonRpcRequest::ping(1)).unwrap();
+        let second = core.call(&JsonRpcRequest::ping(2)).unwrap();
+        assert!(core.is_running());
+        assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
+        assert_eq!(second.id, 2);
+
+        let cli_a = core
+            .call(&JsonRpcRequest::new(
+                3,
+                "adapter.cli.call",
+                serde_json::json!({ "input": "one" }),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        let cli_b = core
+            .call(&JsonRpcRequest::new(
+                4,
+                "adapter.cli.call",
+                serde_json::json!({ "input": "two" }),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(cli_a["session_id"], cli_b["session_id"]);
+        assert_eq!(cli_b["establishments"], 1);
+        assert_eq!(cli_b["calls"], 2);
+        assert!(core.is_running());
+
+        let mcp_a = core
+            .call(&JsonRpcRequest::new(
+                5,
+                "adapter.mcp.call",
+                serde_json::json!({ "input": "one" }),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        let mcp_b = core
+            .call(&JsonRpcRequest::new(
+                6,
+                "adapter.mcp.call",
+                serde_json::json!({ "input": "two" }),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
+        assert_eq!(mcp_b["establishments"], 1);
+        assert_eq!(mcp_b["calls"], 2);
+        assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
+
+        let status = core
+            .call(&JsonRpcRequest::new(
+                7,
+                "adapter.status",
+                serde_json::json!({}),
+            ))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(status["cli"]["calls"], 2);
+        assert_eq!(status["mcp"]["establishments"], 1);
+        assert!(core.is_running());
+
+        let bound = core.socket().to_path_buf();
+        core.shutdown().unwrap();
+        assert!(!bound.exists());
     }
 
     #[test]
-    fn dev_core_refuses_user_data() {
+    fn this_build_refuses_the_other_data_directory() {
         let tmp = tempdir().unwrap();
         let roots = DataRoots::under(tmp.path());
-        let err = open_layout(RuntimeKind::Dev, DataProfile::User, &roots).unwrap_err();
+        let profile = build_data_profile();
+        let layout = open_layout(&roots);
+        assert_eq!(layout.profile(), profile);
+        let other = match profile {
+            DataProfile::Dev => DataProfile::User,
+            DataProfile::User => DataProfile::Dev,
+        };
+        let err = DataLayout::open_profile(other, &roots).unwrap_err();
+        match profile {
+            DataProfile::Dev => assert_eq!(err, StoreError::DevBuildRefusesUserData),
+            DataProfile::User => assert_eq!(err, StoreError::UserBuildRefusesDevData),
+        }
+        assert!(!roots.path_for(other).exists());
+    }
+
+    #[test]
+    fn dev_configuration_cannot_open_everyday_data() {
+        let tmp = tempdir().unwrap();
+        let roots = DataRoots::under(tmp.path());
+        let err = LockedLayout::<true>::open_profile(DataProfile::User, &roots).unwrap_err();
         assert_eq!(err, StoreError::DevBuildRefusesUserData);
     }
 
     #[test]
-    fn skeletons_link() {
-        assert!(linked_skeletons());
+    fn components_link() {
+        assert!(core_components_ready());
     }
 }

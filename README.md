@@ -16,14 +16,24 @@ You bring the keys and the CLIs. Crevv orchestrates them locally.
 
 ```
 apps/desktop/     Desktop shell and UI (placeholder)
-crates/core/      Local core process
-crates/ipc/       Local IPC (Unix socket / Windows named pipe)
-crates/adapters/  CLI, API, and MCP adapters (skeleton)
-crates/plugins/   Plugin host (skeleton)
+crates/core/      Resident local core process
+crates/ipc/       Newline-delimited JSON-RPC on a Unix domain socket
+crates/adapters/  Supervisor for local CLI and MCP sessions
+crates/plugins/   Plugin host (placeholder)
 crates/store/     Local data layout
 ```
 
-## Build (core skeleton)
+## Local core
+
+`crevv-core` listens on a Unix domain socket and answers newline-delimited JSON-RPC until a client sends `shutdown`. The process stays up across requests. It does not open a network port.
+
+```bash
+crevv-core --socket /tmp/crevv.sock
+```
+
+The core keeps two local sessions: a synthetic CLI stand-in and a synthetic MCP stand-in. Each session is started or handshaken once and reused for later calls. These stand-ins are part of Crevv. They are not user-installed CLIs and they do not connect to an MCP server.
+
+## Build
 
 Requires a Rust stable toolchain.
 
@@ -34,9 +44,27 @@ cargo run -p crevv-core --bin crevv-bench
 
 The desktop app shell is not packaged yet. See `apps/desktop/README.md`.
 
+## Benchmark
+
+`crevv-bench` prints three measurements on separate lines:
+
+- `local_socket_roundtrip` — one JSON-RPC round trip on the local socket
+- `core_warm_session_overhead` — time the core spends inside an already-warm CLI call and an already-warm MCP call
+- `external_cold_start` — time to start an external program, labeled `external`
+
+External cold-start time is not included in the core overhead line.
+
 ## Data directories
 
-Development builds use a separate data directory from everyday use. Dev builds refuse to open the everyday-use data directory by default.
+The data directory is selected when the crate is compiled.
+
+- Default build: everyday-use directory (`crevv`). This build cannot open the development data directory.
+- Development build (`--features dev-data`): development directory (`crevv-dev`). This build cannot open the everyday-use data directory.
+
+```bash
+cargo build -p crevv-core
+cargo build -p crevv-core --features dev-data
+```
 
 ## License
 

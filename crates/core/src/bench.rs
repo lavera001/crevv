@@ -1,0 +1,220 @@
+//! Records three local measurements without mixing them.
+//!
+//! Responsible for a socket round trip, the core's overhead on an already-warm
+//! CLI or MCP session, and an external process cold start.
+//!
+//! Not responsible for serving the core, and not responsible for folding the
+//! external cold start into either of the other two figures.
+//!
+//! The warm-session figure is the `core_overhead_ns` value produced inside the
+//! core around a call that already has a session. It is not the client's wait
+//! for the socket, and it is not the external process start.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Instant;
+
+use crevv_ipc::JsonRpcRequest;
+use crevv_store::{DataLayout, DataRoots};
+
+use crate::{socket_path, CoreError, ResidentCore};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchReport {
+    pub local_socket_roundtrip_ns: u128,
+    pub core_warm_cli_overhead_ns: u128,
+    pub core_warm_mcp_overhead_ns: u128,
+    pub external_cold_start_ns: u128,
+}
+
+pub fn format_bench_report(report: &BenchReport) -> String {
+    format!(
+        "measurement=local_socket_roundtrip ns={local}\n\
+         measurement=core_warm_session_overhead cli_ns={cli} mcp_ns={mcp}\n\
+         measurement=external_cold_start ns={external} label=external\n",
+        local = report.local_socket_roundtrip_ns,
+        cli = report.core_warm_cli_overhead_ns,
+        mcp = report.core_warm_mcp_overhead_ns,
+        external = report.external_cold_start_ns,
+    )
+}
+
+/// Run the three measurements against a resident core under `base`.
+///
+/// `base` is a parent directory for this run. The socket is placed in the
+/// data directory selected at compile time.
+pub fn run_bench(base: &Path) -> Result<BenchReport, CoreError> {
+    let layout = DataLayout::open(&DataRoots::under(base));
+    let socket = socket_path(&layout);
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let core = ResidentCore::spawn(socket.clone())?;
+    let result = collect(&core, &socket);
+    let shutdown = core.shutdown();
+    let report = result?;
+    shutdown?;
+    Ok(report)
+}
+
+fn collect(core: &ResidentCore, socket: &Path) -> Result<BenchReport, CoreError> {
+    let local_socket_roundtrip_ns = core.measure_ping_ns()?;
+    // A second ping must succeed while the process is still up. Its time is
+    // not a separate measurement; it only checks that the listener stayed.
+    let _ = core.measure_ping_ns()?;
+    let core_warm_cli_overhead_ns = warm_overhead(socket, "adapter.cli.call")?;
+    let core_warm_mcp_overhead_ns = warm_overhead(socket, "adapter.mcp.call")?;
+    let external_cold_start_ns = measure_external_cold_start_ns()?;
+    Ok(BenchReport {
+        local_socket_roundtrip_ns,
+        core_warm_cli_overhead_ns,
+        core_warm_mcp_overhead_ns,
+        external_cold_start_ns,
+    })
+}
+
+/// Time two calls. The reported overhead is the second call, which reuses the
+/// session started by the first. The number comes from the core, and it has
+/// to fit inside the client's wait for that same call.
+fn warm_overhead(socket: &Path, method: &str) -> Result<u128, CoreError> {
+    let first = call_adapter(socket, method, 11, "warm-up")?;
+    let started = Instant::now();
+    let second = call_adapter(socket, method, 12, "timed")?;
+    let client_ns = started.elapsed().as_nanos();
+    if first.session_id != second.session_id || second.establishments != 1 || second.calls != 2 {
+        return Err(CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+            "warm session was not reused".into(),
+        )));
+    }
+    if second.core_overhead_ns > client_ns {
+        return Err(CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+            "core overhead included time outside the warm call".into(),
+        )));
+    }
+    Ok(second.core_overhead_ns)
+}
+
+struct WarmSample {
+    session_id: u64,
+    establishments: u64,
+    calls: u64,
+    core_overhead_ns: u128,
+}
+
+fn call_adapter(
+    socket: &Path,
+    method: &str,
+    id: u64,
+    input: &str,
+) -> Result<WarmSample, CoreError> {
+    let response = crate::roundtrip(
+        socket,
+        &JsonRpcRequest::new(id, method, serde_json::json!({ "input": input })),
+    )?;
+    let result = response.result.ok_or_else(|| {
+        CoreError::Ipc(crevv_ipc::IpcError::Protocol("adapter call failed".into()))
+    })?;
+    Ok(WarmSample {
+        session_id: result["session_id"].as_u64().ok_or_else(|| {
+            CoreError::Ipc(crevv_ipc::IpcError::Protocol("missing session_id".into()))
+        })?,
+        establishments: result["establishments"].as_u64().ok_or_else(|| {
+            CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+                "missing establishments".into(),
+            ))
+        })?,
+        calls: result["calls"]
+            .as_u64()
+            .ok_or_else(|| CoreError::Ipc(crevv_ipc::IpcError::Protocol("missing calls".into())))?,
+        core_overhead_ns: result["core_overhead_ns"].as_u64().ok_or_else(|| {
+            CoreError::Ipc(crevv_ipc::IpcError::Protocol(
+                "missing core_overhead_ns".into(),
+            ))
+        })? as u128,
+    })
+}
+
+/// Time an external program from spawn to exit.
+///
+/// This is not core work. Callers must store it on its own and must not add
+/// it to socket or warm-session figures. `true` is used because it exits
+/// without doing product work.
+pub fn measure_external_cold_start_ns() -> Result<u128, CoreError> {
+    match time_program("/bin/true") {
+        Ok(ns) => Ok(ns),
+        Err(_) => time_program("true"),
+    }
+}
+
+fn time_program(program: &str) -> Result<u128, CoreError> {
+    let started = Instant::now();
+    let status = std::process::Command::new(program)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    let elapsed = started.elapsed().as_nanos();
+    if !status.success() {
+        return Err(CoreError::Io(std::io::Error::other(format!(
+            "external command failed: {program}"
+        ))));
+    }
+    Ok(elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn report_keeps_the_three_measurements_apart() {
+        let tmp = tempdir().unwrap();
+        let report = run_bench(tmp.path()).unwrap();
+        assert!(report.local_socket_roundtrip_ns > 0);
+        assert!(report.external_cold_start_ns > 0);
+        let text = format_bench_report(&report);
+        let measurements: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("measurement="))
+            .collect();
+        assert_eq!(measurements.len(), 3);
+        assert!(measurements[0].contains("local_socket_roundtrip"));
+        assert!(measurements[1].contains("core_warm_session_overhead"));
+        assert!(!measurements[1].contains("label=external"));
+        assert!(measurements[2].contains("external_cold_start"));
+        assert!(measurements[2].contains("label=external"));
+        assert_eq!(
+            text.matches("label=external").count(),
+            1,
+            "external label belongs only on the external measurement"
+        );
+        assert!(!text.contains("total"));
+        let roots = crate::DataRoots::under(tmp.path());
+        let other = match crate::build_data_profile() {
+            crate::DataProfile::Dev => crate::DataProfile::User,
+            crate::DataProfile::User => crate::DataProfile::Dev,
+        };
+        assert!(
+            !roots.path_for(other).exists(),
+            "benchmark opened the data directory this build cannot use"
+        );
+    }
+
+    #[test]
+    fn formatter_does_not_mix_labels() {
+        let report = BenchReport {
+            local_socket_roundtrip_ns: 10,
+            core_warm_cli_overhead_ns: 20,
+            core_warm_mcp_overhead_ns: 30,
+            external_cold_start_ns: 40,
+        };
+        let text = format_bench_report(&report);
+        assert_eq!(
+            text,
+            "measurement=local_socket_roundtrip ns=10\n\
+             measurement=core_warm_session_overhead cli_ns=20 mcp_ns=30\n\
+             measurement=external_cold_start ns=40 label=external\n"
+        );
+    }
+}
