@@ -421,7 +421,7 @@ mod tests {
         let (launch, _pid_file, log) = spec("silent", "silent");
         let mut mcp = McpSession::new(
             Some(launch),
-            limits(Duration::from_millis(200), Duration::from_millis(200)),
+            limits(Duration::from_secs(1), Duration::from_secs(1)),
         );
         let started = std::time::Instant::now();
         mcp.ensure();
@@ -513,7 +513,7 @@ mod tests {
         let (launch, pid_file, _log) = spec("silent", "fail");
         let mut mcp = McpSession::new(
             Some(launch),
-            limits(Duration::from_millis(200), Duration::from_millis(200)),
+            limits(Duration::from_secs(1), Duration::from_secs(1)),
         );
         mcp.ensure();
 

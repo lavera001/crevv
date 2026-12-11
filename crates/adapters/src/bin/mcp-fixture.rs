@@ -6,13 +6,14 @@
 //!
 //! `MCP_FIXTURE_MODE` selects the behaviour:
 //!
-//! - `modern`      answer `server/discover` with a `DiscoverResult`.
-//! - `unsupported` answer `server/discover` with `-32022` and `data.supported`
-//!                 unless the requested version is one this peer supports.
-//! - `legacy`      answer `server/discover` with `-32601` and answer
-//!                 `initialize` like a `2025-11-25` server.
-//! - `silent`      never answer anything (lets a test exercise the probe timeout).
-//! - `ignore-eof`  behave like `modern` but keep running after stdin closes.
+//! - `modern` answers `server/discover` with a `DiscoverResult`.
+//! - `unsupported` answers `server/discover` with `-32022` plus
+//!   `data.supported`, unless the requested version is on that list.
+//! - `legacy` answers `server/discover` with `-32601` and answers
+//!   `initialize` like a `2025-11-25` server.
+//! - `silent` never answers anything, which lets a test exercise the probe
+//!   timeout.
+//! - `ignore-eof` behaves like `modern` but keeps running after stdin closes.
 //!
 //! `MCP_FIXTURE_LOG`, if set, receives one line per received method name.
 //! `MCP_FIXTURE_PID_FILE`, if set, receives this process id at startup.

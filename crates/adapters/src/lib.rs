@@ -14,7 +14,6 @@
 
 mod cli_session;
 mod mcp_session;
-mod mcp_stub;
 mod session;
 mod supervisor;
 
@@ -22,8 +21,7 @@ mod supervisor;
 mod test_support;
 
 pub use mcp_session::{McpEra, SUPPORTED_MCP_VERSIONS};
-pub use mcp_stub::McpStub;
-pub use session::LaunchSpec;
+pub use session::{LaunchSpec, SessionLimits};
 pub use supervisor::AdapterSupervisor;
 
 use std::sync::atomic::{AtomicU64, Ordering};

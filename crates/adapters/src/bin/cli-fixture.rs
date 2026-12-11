@@ -14,8 +14,8 @@
 //!
 //! - `slow`  read the request and never answer (lets a test exercise the call timeout).
 //! - `die`   exit without answering (lets a test exercise recovery after a child exit).
-//! - `noisy` write one mebibyte to stderr, then answer normally (lets a test prove
-//!           the session keeps draining stderr, since a full pipe would block us).
+//! - `noisy` write one mebibyte to stderr, then answer normally, which lets a
+//!   test prove that stderr keeps being drained (a full pipe would block us).
 //!
 //! `CLI_FIXTURE_PID_FILE`, if set, receives this process id at startup.
 
