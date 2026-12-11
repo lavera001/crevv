@@ -109,6 +109,10 @@ impl McpSession {
 
     /// Send one `tools/list` over the already-negotiated session.
     ///
+    /// The request shape follows the era: a modern peer gets the version in
+    /// `_meta` on every request (that era has no handshake), a legacy peer
+    /// relies on the version it agreed during `initialize`.
+    ///
     /// Business calls are a later card; this step needs one judgement that
     /// every server is expected to answer.
     pub(crate) fn invoke(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
@@ -117,11 +121,22 @@ impl McpSession {
         }
         let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
+        let params = match self.era {
+            Some(McpEra::Modern) => serde_json::json!({
+                "_meta": {
+                    "protocolVersion": self
+                        .protocol_version
+                        .clone()
+                        .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string()),
+                },
+            }),
+            _ => serde_json::json!({}),
+        };
         let request = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": "tools/list",
-            "params": {},
+            "params": params,
         });
         let reply = match session
             .write_message(&request)
@@ -436,11 +451,40 @@ mod tests {
         assert_eq!(first.establishments, 1);
         assert_eq!(second.calls, 2);
         assert!(second.output.contains("echo"));
-        let probes = log_lines(&log)
+        let lines = wait_for_log(&log, 3);
+        let probes = lines
             .iter()
             .filter(|line| *line == "server/discover" || *line == "initialize")
             .count();
         assert_eq!(probes, 1, "the era must be probed exactly once");
+        assert_eq!(
+            lines.iter().filter(|line| *line == "tools/list").count(),
+            2,
+            "each call goes out as tools/list"
+        );
+    }
+
+    #[test]
+    fn mcp_invokes_tools_list_in_legacy_era() {
+        let (launch, _pid_file, log) = spec("legacy", "legacy-call");
+        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        mcp.ensure();
+        let stats = mcp.invoke("one").expect("legacy call");
+
+        assert_eq!(stats.era, Some(McpEra::Legacy));
+        assert_eq!(stats.calls, 1);
+        assert_eq!(stats.establishments, 1);
+        assert!(stats.output.contains("echo"));
+        let lines = wait_for_log(&log, 4);
+        assert_eq!(
+            lines,
+            vec![
+                "server/discover",
+                "initialize",
+                "notifications/initialized",
+                "tools/list"
+            ]
+        );
     }
 
     #[test]
