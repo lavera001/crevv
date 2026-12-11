@@ -88,7 +88,7 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     let socket = std::env::temp_dir().join(format!("crevv-it-many-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
 
-    let mut child = core_command()
+    let child = core_command()
         .arg("--socket")
         .arg(&socket)
         .stdin(Stdio::null())
