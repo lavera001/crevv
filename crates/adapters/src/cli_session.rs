@@ -238,6 +238,11 @@ mod tests {
     #[test]
     fn cli_recovers_after_call_timeout() {
         let (launch, _pid_file) = spec("timeout");
+        // The one second budget below exists to force the timeout, and a call
+        // that is expected to fail does not care how quickly the child gets
+        // scheduled. The rebuilt session then runs on the product call budget:
+        // what this case proves is that a timed-out session can be replaced,
+        // not how fast a fresh child reaches its first reply.
         let mut cli = CliSession::new(Some(launch), limits(Duration::from_millis(1000)));
         cli.ensure_started().unwrap();
         let stuck_pid = cli.snapshot().pid.expect("pid after ensure");
@@ -247,6 +252,7 @@ mod tests {
         assert!(crate::session::wait_until_dead(stuck_pid));
         assert_eq!(cli.snapshot().pid, None);
 
+        cli.limits.call = crate::session::CALL_TIMEOUT;
         cli.ensure_started().unwrap();
         let rebuilt = cli.invoke("again").unwrap();
         assert_eq!(cli.snapshot().establishments, 2);

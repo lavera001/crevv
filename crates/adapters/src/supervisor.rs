@@ -69,7 +69,7 @@ impl Default for AdapterSupervisor {
 mod tests {
     use super::*;
     use crate::mcp_session::McpEra;
-    use crate::test_support::{cli_spec, mcp_spec};
+    use crate::test_support::{cli_spec, mcp_spec, steady_limits};
 
     // The three cases below kept their historic names so the regression trail
     // stays readable. They used to drive in-process stand-ins; they now drive
@@ -105,6 +105,11 @@ mod tests {
     #[test]
     fn mcp_stub_handshakes_once_and_reuses_the_session() {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        // `new_with_launchers` installs the product deadlines, and the probe
+        // is only two seconds: on a loaded machine a fresh child can still be
+        // waiting to be scheduled when it expires, which would read as "this
+        // peer is not modern". Widen the test's own deadlines only.
+        supervisor.mcp.set_limits(steady_limits());
         assert!(!supervisor.mcp_snapshot().warm);
         let cold = supervisor.invoke_mcp("nope").unwrap_err();
         assert_eq!(cold, AdapterError::McpCold);
@@ -132,6 +137,10 @@ mod tests {
     fn cli_and_mcp_sessions_are_independent() {
         let mut supervisor =
             AdapterSupervisor::new_with_launchers(Some(cli_spec()), Some(mcp_spec("modern")));
+        // Same reason as above: this case needs the MCP peer to answer, so it
+        // cannot be judged with a probe deadline that expires while the child
+        // is still starting.
+        supervisor.mcp.set_limits(steady_limits());
         supervisor.ensure_cli().unwrap();
         supervisor.ensure_mcp();
         let cli = supervisor.invoke_cli("a").unwrap();

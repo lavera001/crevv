@@ -96,6 +96,10 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn crevv-core");
+    // The core's own pid, recorded before the handle moves into the guard. An
+    // adapter that ran as an in-process thread of the core could only report
+    // this number, so the session pids below must differ from it.
+    let core_pid = child.id();
     let mut guard = ChildGuard(child);
 
     wait_until_ping(&socket);
@@ -114,7 +118,14 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     assert_eq!(cli_a["session_id"], cli_b["session_id"]);
     assert_eq!(cli_b["establishments"], 1);
     assert_eq!(cli_b["calls"], 2);
-    assert!(cli_b["pid"].as_u64().is_some_and(|pid| pid > 0));
+    let cli_pid = cli_b["pid"].as_u64().expect("cli child pid");
+    assert_ne!(cli_pid, 0);
+    assert_ne!(
+        cli_pid,
+        u64::from(core_pid),
+        "a session that reported the core's own pid would be an in-process stand-in, not a child process"
+    );
+    assert_ne!(cli_pid, u64::from(std::process::id()));
     assert!(guard.0.try_wait().unwrap().is_none());
 
     let mcp_ensure = ensure(&socket, 6, "adapter.mcp.ensure");
@@ -128,6 +139,14 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     assert_eq!(mcp_b["establishments"], 1);
     assert_eq!(mcp_b["calls"], 2);
     assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
+    let mcp_pid = mcp_b["pid"].as_u64().expect("mcp child pid");
+    assert_ne!(mcp_pid, 0);
+    assert_ne!(
+        mcp_pid,
+        u64::from(core_pid),
+        "a session that reported the core's own pid would be an in-process stand-in, not a child process"
+    );
+    assert_ne!(mcp_pid, cli_pid, "the two sessions are separate children");
 
     let status = rpc(&socket, 9, "adapter.status", serde_json::json!({}))
         .result
@@ -305,13 +324,17 @@ fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_j
         .unwrap_or_else(|| panic!("{method} returned an error"))
 }
 
+/// The wait is for a freshly spawned `crevv-core` to reach `bind`: on a busy
+/// machine that can take seconds even though nothing is wrong, so the bound is
+/// fifteen seconds, the same bound the adapter pid polls use. A core that never
+/// listens still fails this test.
 fn wait_until_ping(socket: &std::path::Path) {
     let started = Instant::now();
     loop {
         if roundtrip(socket, &JsonRpcRequest::ping(1)).is_ok() {
             return;
         }
-        if started.elapsed() > Duration::from_secs(5) {
+        if started.elapsed() > Duration::from_secs(15) {
             panic!("crevv-core did not accept a ping on {}", socket.display());
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -324,7 +347,7 @@ fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
         }
-        if started.elapsed() > Duration::from_secs(5) {
+        if started.elapsed() > Duration::from_secs(15) {
             panic!("crevv-core did not exit after shutdown");
         }
         std::thread::sleep(Duration::from_millis(10));

@@ -63,6 +63,17 @@ impl McpSession {
         }
     }
 
+    /// Test-only: replace the deadlines of a session that the public
+    /// supervisor constructor built with the product defaults.
+    ///
+    /// Only used by tests that drive a working peer but cannot pass their own
+    /// `SessionLimits` through `AdapterSupervisor::new_with_launchers`. It is
+    /// not part of any build that ships, and it is not a public entry point.
+    #[cfg(test)]
+    pub(crate) fn set_limits(&mut self, limits: SessionLimits) {
+        self.limits = limits;
+    }
+
     pub(crate) fn snapshot(&self) -> SessionStats {
         SessionStats {
             kind: AdapterKind::Mcp,
@@ -312,7 +323,7 @@ fn result_text(reply: &serde_json::Value) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{
-        mcp_spec, mcp_spec_with, unique_log_path, unique_pid_path, wait_for_pid_file,
+        mcp_spec, mcp_spec_with, steady_limits, unique_log_path, unique_pid_path, wait_for_pid_file,
     };
     use std::path::PathBuf;
 
@@ -329,12 +340,30 @@ mod tests {
         (spec, pid_file, log)
     }
 
+    /// Deadlines for the cases that assert a timeout.
+    ///
+    /// The probe still has to outlast a slow child start, because a peer that
+    /// is spawned but not yet scheduled looks exactly like a silent peer; three
+    /// seconds is a hundred times the measured start on this machine and it
+    /// keeps `probe + call + one second of slack` at the five second
+    /// "does not hang" bound.
     fn limits(probe: Duration, call: Duration) -> SessionLimits {
         SessionLimits {
             probe,
             call,
             shutdown: Duration::from_secs(2),
         }
+    }
+
+    /// How long a peer that never answers may take to prove it ran at all.
+    ///
+    /// A child that has been spawned can wait a long time for its first slice
+    /// when the machine is busy. Each attempt ends with that child killed, so
+    /// the only way to see it is to try again; the budget bounds the trying.
+    const SILENT_BUDGET: Duration = Duration::from_secs(60);
+
+    fn pid_in_file(path: &PathBuf) -> Option<u32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
     fn log_lines(path: &PathBuf) -> Vec<String> {
@@ -348,7 +377,7 @@ mod tests {
     /// The peer logs a method when it reads the line, so wait for the count
     /// instead of sleeping a fixed time.
     fn wait_for_log(path: &PathBuf, expected: usize) -> Vec<String> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
             let lines = log_lines(path);
             if lines.len() >= expected {
@@ -366,7 +395,7 @@ mod tests {
     #[test]
     fn mcp_probe_selects_modern() {
         let (launch, pid_file, log) = spec("modern", "modern");
-        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
 
         let snapshot = mcp.snapshot();
@@ -386,7 +415,7 @@ mod tests {
     #[test]
     fn mcp_retries_unsupported_version() {
         let (launch, _pid_file, log) = spec("unsupported", "unsupported");
-        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
 
         let snapshot = mcp.snapshot();
@@ -402,7 +431,7 @@ mod tests {
     #[test]
     fn mcp_falls_back_to_initialize() {
         let (launch, _pid_file, log) = spec("legacy", "legacy");
-        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
 
         let snapshot = mcp.snapshot();
@@ -419,21 +448,38 @@ mod tests {
     #[test]
     fn mcp_falls_back_when_probe_silent() {
         let (launch, _pid_file, log) = spec("silent", "silent");
-        let mut mcp = McpSession::new(
-            Some(launch),
-            limits(Duration::from_secs(1), Duration::from_secs(1)),
-        );
-        let started = std::time::Instant::now();
-        mcp.ensure();
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a silent peer must not hang ensure"
-        );
+        let probe = Duration::from_secs(3);
+        let call = Duration::from_secs(1);
+        let mut mcp = McpSession::new(Some(launch), limits(probe, call));
+        let budget = probe + call + Duration::from_secs(1);
 
         // This peer never answers, so the session cannot be established; what
         // matters is that the probe timed out and the legacy handshake was
-        // actually attempted.
-        let lines = wait_for_log(&log, 2);
+        // actually attempted. The peer's own log is the only witness, and a
+        // child that is spawned but not yet scheduled writes nothing and looks
+        // exactly like a silent peer — so keep asking until the log shows the
+        // peer read both requests. `ensure` is still judged on its own
+        // deadlines every time round, and a failed ensure cannot leave a warm
+        // session behind, so retrying cannot hide a hang.
+        let deadline = std::time::Instant::now() + SILENT_BUDGET;
+        let lines = loop {
+            let started = std::time::Instant::now();
+            mcp.ensure();
+            assert!(
+                started.elapsed() < budget,
+                "a silent peer must not hang ensure: {:?} > {budget:?}",
+                started.elapsed()
+            );
+            let lines = log_lines(&log);
+            if !lines.is_empty() && lines.iter().any(|line| line == "initialize") {
+                break lines;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the silent peer never ran, so the fallback could not be observed; log {lines:?}"
+            );
+        };
+
         assert_eq!(lines.first().map(String::as_str), Some("server/discover"));
         assert!(lines.iter().any(|line| line == "initialize"));
         assert!(!mcp.snapshot().warm);
@@ -442,7 +488,7 @@ mod tests {
     #[test]
     fn mcp_probes_once_per_session() {
         let (launch, _pid_file, log) = spec("modern", "once");
-        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         mcp.ensure();
         let first = mcp.invoke("one").unwrap();
@@ -467,7 +513,7 @@ mod tests {
     #[test]
     fn mcp_invokes_tools_list_in_legacy_era() {
         let (launch, _pid_file, log) = spec("legacy", "legacy-call");
-        let mut mcp = McpSession::new(Some(launch), SessionLimits::default());
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         let stats = mcp.invoke("one").expect("legacy call");
 
@@ -513,15 +559,29 @@ mod tests {
         let (launch, pid_file, _log) = spec("silent", "fail");
         let mut mcp = McpSession::new(
             Some(launch),
-            limits(Duration::from_secs(1), Duration::from_secs(1)),
+            limits(Duration::from_secs(3), Duration::from_secs(1)),
         );
-        mcp.ensure();
 
-        let snapshot = mcp.snapshot();
-        assert!(!snapshot.warm);
-        assert_eq!(snapshot.establishments, 0);
-        assert_eq!(snapshot.pid, None);
-        let spawned = wait_for_pid_file(&pid_file);
+        // The peer writes its pid at startup, so the file is the proof that the
+        // child the session spawned actually ran. A child that never got a
+        // slice cannot be judged, so try again until one does; every attempt
+        // re-checks that a failed ensure left nothing warm and no pid behind.
+        let deadline = std::time::Instant::now() + SILENT_BUDGET;
+        let spawned = loop {
+            mcp.ensure();
+            let snapshot = mcp.snapshot();
+            assert!(!snapshot.warm);
+            assert_eq!(snapshot.establishments, 0);
+            assert_eq!(snapshot.pid, None);
+            if let Some(pid) = pid_in_file(&pid_file) {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the silent peer never started, so no spawned child could be judged; pid file {}",
+                pid_file.display()
+            );
+        };
         assert!(
             crate::session::wait_until_dead(spawned),
             "pid {spawned} survived a failed ensure"

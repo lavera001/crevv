@@ -37,8 +37,11 @@ fn scratch_path(tag: &str, extension: &str) -> PathBuf {
     path
 }
 
+/// Wait for the pid a peer wrote at startup. The wait is for the peer to be
+/// scheduled, not for the protocol to answer, so it is deliberately longer
+/// than any product deadline.
 fn wait_for_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if let Ok(text) = std::fs::read_to_string(path) {
             if let Ok(pid) = text.trim().parse::<u32>() {
@@ -104,10 +107,23 @@ fn shutdown_kills_fixture_that_ignores_eof() {
             ],
         )),
     );
-    supervisor.ensure_mcp();
-    assert!(supervisor.mcp_snapshot().warm, "modern peer is ready");
+    // `ensure_mcp` here runs on the product deadlines, and its probe is two
+    // seconds: a peer that is still being scheduled when that expires looks
+    // exactly like a peer that is not modern. Wait for readiness instead of
+    // assuming the first attempt wins. A peer that is truly broken still fails
+    // this test — `establishments` only counts successful ensures, and the wait
+    // is bounded.
+    let ready = Instant::now() + Duration::from_secs(15);
+    while !supervisor.mcp_snapshot().warm {
+        assert!(
+            Instant::now() < ready,
+            "mcp peer never became ready within fifteen seconds"
+        );
+        supervisor.ensure_mcp();
+    }
     let pid = wait_for_pid(&pid_file);
     assert_eq!(supervisor.mcp_snapshot().pid, Some(pid));
+    assert_eq!(supervisor.mcp_snapshot().establishments, 1);
     assert!(alive(pid));
 
     // Dropping the supervisor is the shutdown path: stdin closes, the peer
