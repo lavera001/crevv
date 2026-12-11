@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          cargo --version
+          rustc --version
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+      # --all-features also builds the dev-data configuration once that
+      # feature is present, so this step covers both data layouts.
+      - name: cargo test --workspace --all-features
+        run: cargo test --workspace --all-features
