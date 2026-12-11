@@ -1,0 +1,10 @@
+{
+  "name": "crevv-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Crevv desktop shell placeholder (Tauri 2 + TypeScript). Not packaged yet.",
+  "scripts": {
+    "dev": "echo \"Desktop shell not wired yet. Use the Rust core skeleton from the repo root.\"",
+    "build": "echo \"Desktop packaging comes after the core IPC path is stable.\""
+  }
+}
