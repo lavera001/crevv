@@ -23,9 +23,11 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
-      # Runs every declared feature. Today that is only `dev-data`, so this
-      # covers the development data layout as well as the default one above.
-      # Written as --all-features rather than --features dev-data so the step
-      # still builds on a branch where that feature is not present yet.
+      # Runs every declared feature. Main declares none today, so on main this
+      # step repeats the build above; once the dev-data feature lands it also
+      # covers the development data layout. Written as --all-features rather
+      # than --features dev-data because the latter fails on a branch where
+      # that feature does not exist yet. When a second feature is added,
+      # replace this with an explicit feature list.
       - name: cargo test --workspace --all-features
         run: cargo test --workspace --all-features
