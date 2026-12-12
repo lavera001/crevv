@@ -7,3 +7,13 @@ publish.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+serde_json = { workspace = true }
+
+# Test-only peers for the adapter sessions. Not product entry points.
+[[bin]]
+name = "cli-fixture"
+path = "src/bin/cli-fixture.rs"
+
+[[bin]]
+name = "mcp-fixture"
+path = "src/bin/mcp-fixture.rs"

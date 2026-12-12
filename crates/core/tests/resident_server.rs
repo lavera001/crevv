@@ -1,6 +1,7 @@
 //! The crevv-core process stays up across requests and reuses warm sessions.
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ fn binary_stays_up_and_reuses_warm_sessions() {
     let socket = std::env::temp_dir().join(format!("crevv-it-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
 
-    let mut child = Command::new(core_binary())
+    let mut child = core_command()
         .arg("--socket")
         .arg(&socket)
         .stdin(Stdio::null())
@@ -79,12 +80,94 @@ fn binary_stays_up_and_reuses_warm_sessions() {
     );
 }
 
+/// Migrated from the core crate's inline tests: the same request sequence,
+/// now against a spawned `crevv-core` process that holds real adapter
+/// sessions.
+#[test]
+fn resident_core_serves_many_requests_and_reuses_sessions() {
+    let socket = std::env::temp_dir().join(format!("crevv-it-many-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    // The core's own pid, recorded before the handle moves into the guard. An
+    // adapter that ran as an in-process thread of the core could only report
+    // this number, so the session pids below must differ from it.
+    let core_pid = child.id();
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+    let first = roundtrip(&socket, &JsonRpcRequest::ping(1)).expect("first ping");
+    let second = roundtrip(&socket, &JsonRpcRequest::ping(2)).expect("second ping");
+    assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
+    assert_eq!(second.id, 2);
+    assert!(guard.0.try_wait().unwrap().is_none());
+
+    let cli_ensure = ensure(&socket, 3, "adapter.cli.ensure");
+    assert_eq!(cli_ensure["establishments"], 1);
+    assert_eq!(cli_ensure["warm"], true);
+    let cli_a = call(&socket, 4, "adapter.cli.call", "one");
+    let cli_b = call(&socket, 5, "adapter.cli.call", "two");
+    assert_eq!(cli_ensure["session_id"], cli_a["session_id"]);
+    assert_eq!(cli_a["session_id"], cli_b["session_id"]);
+    assert_eq!(cli_b["establishments"], 1);
+    assert_eq!(cli_b["calls"], 2);
+    let cli_pid = cli_b["pid"].as_u64().expect("cli child pid");
+    assert_ne!(cli_pid, 0);
+    assert_ne!(
+        cli_pid,
+        u64::from(core_pid),
+        "a session that reported the core's own pid would be an in-process stand-in, not a child process"
+    );
+    assert_ne!(cli_pid, u64::from(std::process::id()));
+    assert!(guard.0.try_wait().unwrap().is_none());
+
+    let mcp_ensure = ensure(&socket, 6, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["establishments"], 1);
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["era"], "modern");
+    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
+    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
+    assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
+    assert_eq!(mcp_b["establishments"], 1);
+    assert_eq!(mcp_b["calls"], 2);
+    assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
+    let mcp_pid = mcp_b["pid"].as_u64().expect("mcp child pid");
+    assert_ne!(mcp_pid, 0);
+    assert_ne!(
+        mcp_pid,
+        u64::from(core_pid),
+        "a session that reported the core's own pid would be an in-process stand-in, not a child process"
+    );
+    assert_ne!(mcp_pid, cli_pid, "the two sessions are separate children");
+
+    let status = rpc(&socket, 9, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("status result");
+    assert_eq!(status["cli"]["calls"], 2);
+    assert_eq!(status["mcp"]["establishments"], 1);
+    assert!(guard.0.try_wait().unwrap().is_none());
+
+    let shutdown = rpc(&socket, 10, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+    assert!(!socket.exists(), "socket file left behind");
+}
+
 #[test]
 fn binary_rejects_cold_calls_before_ensure() {
     let socket = std::env::temp_dir().join(format!("crevv-it-cold-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
 
-    let child = Command::new(core_binary())
+    let child = core_command()
         .arg("--socket")
         .arg(&socket)
         .stdin(Stdio::null())
@@ -162,6 +245,46 @@ fn binary_rejects_cold_calls_before_ensure() {
     assert!(exit_status.success(), "core exit status {exit_status}");
 }
 
+/// A `crevv-core` command already pointed at the adapter test peers.
+///
+/// The core reads `CREVV_ADAPTER_*` once at startup; without these the CLI
+/// session is cold and every ensure would be rejected.
+fn core_command() -> Command {
+    let mut command = Command::new(core_binary());
+    command
+        .env(
+            "CREVV_ADAPTER_CLI_PROGRAM",
+            adapter_fixture_path("cli-fixture"),
+        )
+        .env(
+            "CREVV_ADAPTER_MCP_PROGRAM",
+            adapter_fixture_path("mcp-fixture"),
+        )
+        .env("MCP_FIXTURE_MODE", "modern");
+    command
+}
+
+/// Find an adapter fixture peer next to this test executable's profile dir.
+fn adapter_fixture_path(name: &str) -> PathBuf {
+    let mut tried = Vec::new();
+    let mut dir = std::env::current_exe()
+        .expect("test executable path")
+        .parent()
+        .map(PathBuf::from)
+        .expect("test executable parent");
+    for _ in 0..8 {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+        tried.push(candidate);
+        if !dir.pop() {
+            break;
+        }
+    }
+    panic!("adapter fixture {name} not found; tried {tried:?}");
+}
+
 fn core_binary() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("CARGO_BIN_EXE_crevv_core") {
         let path = std::path::PathBuf::from(path);
@@ -201,6 +324,12 @@ fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_j
         .unwrap_or_else(|| panic!("{method} returned an error"))
 }
 
+/// The wait is for a freshly spawned `crevv-core` to reach `bind`. Measured
+/// spawn-to-first-ping is 8-16 ms for a binary already in the page cache (16 ms
+/// is with sixteen CPU burners running) and 300 ms idle / 660 ms under
+/// thirty-two burners for the very first exec after a build, so five seconds
+/// keeps at least seven times the worst measured case while still failing a
+/// core that never listens.
 fn wait_until_ping(socket: &std::path::Path) {
     let started = Instant::now();
     loop {
@@ -214,6 +343,8 @@ fn wait_until_ping(socket: &std::path::Path) {
     }
 }
 
+/// Measured shutdown-to-exit is 22-36 ms idle and the same under thirty-two CPU
+/// burners, so five seconds keeps well over a hundred times that.
 fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
     let started = Instant::now();
     loop {

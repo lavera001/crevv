@@ -1,0 +1,373 @@
+//! One reusable child-process session shared by the CLI and MCP adapters.
+//!
+//! Responsible for starting a child with piped stdio, writing one JSON line
+//! per message with a trailing newline and a flush, reading replies from a
+//! dedicated stdout thread while a second thread drains stderr, applying a
+//! deadline to each read, and one close path (`finish`) used by shutdown,
+//! failure reclamation and `Drop`.
+//!
+//! Not responsible for what a message means, which version an MCP peer
+//! speaks, or where the child program comes from. It never interprets the
+//! `env` entries it passes through.
+//!
+//! A single session is single-flight: one request in, one reply out. Both
+//! pipes need a reader thread — a full pipe blocks the child, and a child
+//! that blocks would never answer.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// How long a protocol-era probe may take before it counts as "not modern".
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long one ordinary call may take.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a closing child gets to exit on stdin EOF before it is killed.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// How to start a session's child process.
+///
+/// Passed in by the caller; this crate never invents a default program name.
+/// `env` is additive: the child still inherits the parent environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Extra environment entries for the child. Passed through unread.
+    pub env: Vec<(String, String)>,
+}
+
+/// Deadlines for one session. Production uses the defaults; tests narrow them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionLimits {
+    pub probe: Duration,
+    pub call: Duration,
+    pub shutdown: Duration,
+}
+
+impl Default for SessionLimits {
+    fn default() -> Self {
+        Self {
+            probe: PROBE_TIMEOUT,
+            call: CALL_TIMEOUT,
+            shutdown: SHUTDOWN_GRACE,
+        }
+    }
+}
+
+/// Why a session operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionFailure {
+    /// The child could not be started at all.
+    Spawn,
+    /// The child went away: stdout closed, or stdin could not be written.
+    Eof,
+    /// No reply arrived inside the deadline.
+    Timeout,
+    /// A reply line was not a single legal JSON object with the expected id.
+    Protocol,
+}
+
+enum LineEvent {
+    Line(String),
+    Eof,
+}
+
+/// A running child plus its line channels.
+pub(crate) struct Session {
+    child: Option<Child>,
+    pid: u32,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<LineEvent>,
+    stdout_join: Option<JoinHandle<()>>,
+    stderr_join: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    pub(crate) fn spawn(spec: &LaunchSpec) -> Result<Self, SessionFailure> {
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().map_err(|_| SessionFailure::Spawn)?;
+        let pid = child.id();
+        let stdin = child.stdin.take().ok_or(SessionFailure::Spawn)?;
+        let stdout = child.stdout.take().ok_or(SessionFailure::Spawn)?;
+        let stderr = child.stderr.take().ok_or(SessionFailure::Spawn)?;
+
+        let (tx, lines) = mpsc::channel();
+        let stdout_join = thread::Builder::new()
+            .name("crevv-adapter-stdout".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => {
+                            let _ = tx.send(LineEvent::Eof);
+                            return;
+                        }
+                        Ok(_) => {
+                            if tx.send(LineEvent::Line(line.clone())).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.send(LineEvent::Eof);
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|_| SessionFailure::Spawn)?;
+        let stderr_join = thread::Builder::new()
+            .name("crevv-adapter-stderr".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut scratch = Vec::new();
+                loop {
+                    scratch.clear();
+                    match reader.read_until(b'\n', &mut scratch) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .map_err(|_| SessionFailure::Spawn)?;
+
+        Ok(Self {
+            child: Some(child),
+            pid,
+            stdin: Some(stdin),
+            lines,
+            stdout_join: Some(stdout_join),
+            stderr_join: Some(stderr_join),
+        })
+    }
+
+    /// Operating-system process id of the child.
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Write one message as a single line followed by `\n`, then flush.
+    pub(crate) fn write_message(
+        &mut self,
+        message: &serde_json::Value,
+    ) -> Result<(), SessionFailure> {
+        let mut text = serde_json::to_string(message).map_err(|_| SessionFailure::Protocol)?;
+        text.push('\n');
+        let stdin = self.stdin.as_mut().ok_or(SessionFailure::Eof)?;
+        stdin
+            .write_all(text.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|_| SessionFailure::Eof)
+    }
+
+    /// Wait for the reply carrying `expected_id`.
+    ///
+    /// Lines without an `id` are notifications and are skipped. Any other
+    /// line that is not a JSON object, or that carries a different id, is a
+    /// protocol error: stdout is reserved for protocol frames.
+    pub(crate) fn read_reply(
+        &mut self,
+        expected_id: u64,
+        limit: Duration,
+    ) -> Result<serde_json::Value, SessionFailure> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(SessionFailure::Timeout);
+            }
+            match self.lines.recv_timeout(remaining) {
+                Ok(LineEvent::Line(line)) => {
+                    let value = serde_json::from_str::<serde_json::Value>(line.trim())
+                        .map_err(|_| SessionFailure::Protocol)?;
+                    let Some(id) = value.get("id") else {
+                        continue;
+                    };
+                    if id.as_u64() != Some(expected_id) {
+                        return Err(SessionFailure::Protocol);
+                    }
+                    return Ok(value);
+                }
+                Ok(LineEvent::Eof) => return Err(SessionFailure::Eof),
+                Err(RecvTimeoutError::Timeout) => return Err(SessionFailure::Timeout),
+                Err(RecvTimeoutError::Disconnected) => return Err(SessionFailure::Eof),
+            }
+        }
+    }
+
+    /// The one close path.
+    ///
+    /// Closing stdin first lets a well-behaved child exit on EOF. Whatever is
+    /// still running after `grace` is killed, then waited for, then the two
+    /// reader threads are joined so no thread outlives the session. Passing a
+    /// zero grace skips the polite wait, which is what the failure paths do.
+    pub(crate) fn finish(&mut self, grace: Duration) {
+        self.stdin.take();
+        if let Some(mut child) = self.child.take() {
+            if !grace.is_zero() && wait_until_exit(&mut child, grace) {
+                // exited on its own after stdin closed
+            } else if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        if let Some(join) = self.stdout_join.take() {
+            let _ = join.join();
+        }
+        if let Some(join) = self.stderr_join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.finish(SHUTDOWN_GRACE);
+    }
+}
+
+/// Wait up to `grace` for the child to exit. Returns true when it exited.
+fn wait_until_exit(child: &mut Child, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+/// Is a process still there?
+///
+/// `kill -0` is the only probe. This card only ever probes children it spawned
+/// itself, so `EPERM` cannot occur and exit code 1 has exactly one realistic
+/// source: `ESRCH`, the pid no longer exists. A zombie still answers `kill -0`,
+/// so "probe says alive" means "not reaped by `wait` yet", which is precisely
+/// the semantics the orphan checks assert.
+///
+/// A probe that cannot run must be loud: an `Err` from launching `/bin/kill`,
+/// or any exit code other than 0 or 1 (126/127 when execution is denied), is a
+/// panic. Treating "cannot probe" as "gone" is what let every orphan assertion
+/// pass on a host without `ps`.
+#[cfg(test)]
+pub(crate) fn process_is_alive(pid: u32) -> bool {
+    let status = Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(status) => match status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("cannot probe pid {pid}: kill -0 exited with {other:?}"),
+        },
+        Err(err) => panic!("cannot probe pid {pid}: {err}"),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_until_dead(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !process_is_alive(pid) {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::cli_spec;
+
+    fn call(id: u64, input: &str) -> serde_json::Value {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "call",
+            "params": { "input": input },
+        })
+    }
+
+    #[test]
+    fn session_round_trips_one_line() {
+        let mut session = Session::spawn(&cli_spec()).expect("spawn cli-fixture");
+        let pid = session.pid();
+        assert_ne!(pid, std::process::id(), "session must be a child process");
+        session.write_message(&call(1, "hi")).expect("write");
+        let reply = session
+            .read_reply(1, CALL_TIMEOUT)
+            .expect("one reply for id 1");
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["output"], "cli:hi");
+        session.finish(SHUTDOWN_GRACE);
+    }
+
+    #[test]
+    fn session_drains_large_stderr() {
+        let mut session = Session::spawn(&cli_spec()).expect("spawn cli-fixture");
+        // One mebibyte on stderr would block the child on a full pipe if the
+        // session did not drain stderr on its own thread.
+        session.write_message(&call(2, "noisy")).expect("write");
+        let reply = session
+            .read_reply(2, CALL_TIMEOUT)
+            .expect("reply after noisy");
+        assert_eq!(reply["result"]["output"], "cli:noisy");
+        session.finish(SHUTDOWN_GRACE);
+    }
+
+    #[test]
+    fn session_reaps_child_after_call_timeout() {
+        let mut session = Session::spawn(&cli_spec()).expect("spawn cli-fixture");
+        let pid = session.pid();
+        session.write_message(&call(3, "slow")).expect("write");
+        let failure = session
+            .read_reply(3, Duration::from_millis(100))
+            .expect_err("slow must time out");
+        assert_eq!(failure, SessionFailure::Timeout);
+        session.finish(Duration::ZERO);
+        assert!(wait_until_dead(pid), "pid {pid} survived a timed-out call");
+    }
+
+    #[test]
+    fn session_closes_child_without_orphan() {
+        let mut session = Session::spawn(&cli_spec()).expect("spawn cli-fixture");
+        let pid = session.pid();
+        session.finish(SHUTDOWN_GRACE);
+        assert!(wait_until_dead(pid), "pid {pid} survived finish");
+    }
+
+    #[test]
+    fn drop_kills_child() {
+        let pid = {
+            let session = Session::spawn(&cli_spec()).expect("spawn cli-fixture");
+            session.pid()
+        };
+        assert!(wait_until_dead(pid), "pid {pid} survived drop");
+    }
+}

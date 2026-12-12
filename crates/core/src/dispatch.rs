@@ -6,21 +6,41 @@
 //! `adapter.mcp.call`; cold calls are rejected rather than starting a session,
 //! so timed calls only measure an already-warm session.
 //!
-//! Not responsible for socket framing or for the stub implementations.
+//! Not responsible for socket framing, for how a session keeps its child
+//! process, or for where the adapter programs come from.
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::time::Instant;
 
-use crevv_adapters::{AdapterError, AdapterKind, AdapterSupervisor, SessionStats};
+use crevv_adapters::{
+    AdapterError, AdapterKind, AdapterSupervisor, LaunchSpec, McpEra, SessionStats,
+};
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
+
+/// Where the CLI adapter's program is configured.
+const CLI_PROGRAM_VAR: &str = "CREVV_ADAPTER_CLI_PROGRAM";
+const CLI_ARGS_VAR: &str = "CREVV_ADAPTER_CLI_ARGS";
+/// Where the MCP adapter's program is configured.
+const MCP_PROGRAM_VAR: &str = "CREVV_ADAPTER_MCP_PROGRAM";
+const MCP_ARGS_VAR: &str = "CREVV_ADAPTER_MCP_ARGS";
 
 pub struct Core {
     adapters: AdapterSupervisor,
 }
 
 impl Core {
+    /// Build a core with the adapters configured from the environment.
+    ///
+    /// The four `CREVV_ADAPTER_*` variables are read once, here. Anything
+    /// missing, blank, not a file, or not executable counts as "not
+    /// configured": nothing is spawned and no substitute program is picked.
+    /// Later ensures never re-read the environment.
     pub fn new() -> Self {
+        let cli = launch_spec_from_env(CLI_PROGRAM_VAR, CLI_ARGS_VAR);
+        let mcp = launch_spec_from_env(MCP_PROGRAM_VAR, MCP_ARGS_VAR);
         Self {
-            adapters: AdapterSupervisor::new(),
+            adapters: AdapterSupervisor::new_with_launchers(cli, mcp),
         }
     }
 
@@ -106,6 +126,40 @@ impl Default for Core {
     }
 }
 
+/// Turn one program/args variable pair into a launch spec, if usable.
+fn launch_spec_from_env(program_var: &str, args_var: &str) -> Option<LaunchSpec> {
+    let program = std::env::var_os(program_var)?;
+    let program = program.to_string_lossy().trim().to_string();
+    if program.is_empty() {
+        return None;
+    }
+    let program = PathBuf::from(program);
+    let metadata = std::fs::metadata(&program).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    if metadata.permissions().mode() & 0o111 == 0 {
+        return None;
+    }
+    let args = std::env::var(args_var)
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    Some(LaunchSpec {
+        program,
+        args,
+        env: Vec::new(),
+    })
+}
+
+/// Swap in an already-built supervisor. Test-only: not a constructor, and it
+/// returns nothing, so `Core::new()` stays the only way to make a `Core`.
+#[cfg(test)]
+pub(crate) fn install_adapters(core: &mut Core, adapters: AdapterSupervisor) {
+    core.adapters = adapters;
+}
+
 fn input_text(request: &JsonRpcRequest) -> String {
     request
         .params
@@ -174,6 +228,9 @@ fn stats_body(stats: &SessionStats, overhead_ns: u128) -> serde_json::Value {
         "warm": stats.warm,
         "output": stats.output,
         "core_overhead_ns": ns_u64(overhead_ns),
+        "pid": stats.pid,
+        "era": era_name(stats.era),
+        "protocol_version": stats.protocol_version,
     })
 }
 
@@ -193,7 +250,18 @@ fn snapshot_body(stats: &SessionStats) -> serde_json::Value {
         "establishments": stats.establishments,
         "calls": stats.calls,
         "warm": stats.warm,
+        "pid": stats.pid,
+        "era": era_name(stats.era),
+        "protocol_version": stats.protocol_version,
     })
+}
+
+fn era_name(era: Option<McpEra>) -> Option<&'static str> {
+    match era {
+        Some(McpEra::Modern) => Some("modern"),
+        Some(McpEra::Legacy) => Some("legacy"),
+        None => None,
+    }
 }
 
 fn adapter_name(kind: AdapterKind) -> &'static str {
@@ -211,9 +279,22 @@ fn ns_u64(ns: u128) -> u64 {
 mod tests {
     use super::*;
 
+    /// A core whose adapters point at the test peers, injected directly.
+    ///
+    /// `Core::new()` is untouched: its behavior without configuration is what
+    /// the cold-rejection cases below rely on.
+    fn core_with_fixtures() -> Core {
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            Some(crate::test_support::cli_spec()),
+            Some(crate::test_support::mcp_spec("modern")),
+        );
+        core
+    }
+
     #[test]
     fn warm_cli_and_mcp_sessions_survive_later_calls() {
-        let mut core = Core::new();
+        let mut core = core_with_fixtures();
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
             1,
             "adapter.status",
@@ -232,6 +313,9 @@ mod tests {
         let cli_ensure = cli_ensure.result.unwrap();
         assert_eq!(cli_ensure["establishments"], 1);
         assert_eq!(cli_ensure["warm"], true);
+        assert!(cli_ensure["pid"].as_u64().is_some_and(|pid| pid > 0));
+        assert_eq!(cli_ensure["era"], serde_json::Value::Null);
+        assert_eq!(cli_ensure["protocol_version"], serde_json::Value::Null);
 
         let (first, keep) = core.dispatch(&JsonRpcRequest::new(
             3,
@@ -262,6 +346,9 @@ mod tests {
         let mcp_ensure = mcp_ensure.result.unwrap();
         assert_eq!(mcp_ensure["establishments"], 1);
         assert_eq!(mcp_ensure["warm"], true);
+        assert!(mcp_ensure["pid"].as_u64().is_some_and(|pid| pid > 0));
+        assert_eq!(mcp_ensure["era"], "modern");
+        assert_eq!(mcp_ensure["protocol_version"], "2026-07-28");
 
         let (mcp1, _) = core.dispatch(&JsonRpcRequest::new(
             6,
@@ -281,7 +368,11 @@ mod tests {
         assert_eq!(mcp2["establishments"], 1);
         assert_eq!(mcp2["calls"], 2);
         assert_eq!(mcp2["warm"], true);
-        assert_eq!(mcp2["output"], "mcp:two");
+        // A real MCP peer decides the payload: this step calls `tools/list`,
+        // so the output is that result rather than a synthesized string.
+        assert!(mcp2["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("echo")));
 
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
             8,
@@ -293,6 +384,11 @@ mod tests {
         assert_eq!(status["cli"]["calls"], 2);
         assert_eq!(status["mcp"]["establishments"], 1);
         assert_eq!(status["mcp"]["calls"], 2);
+        assert_eq!(status["cli"]["pid"], second["pid"]);
+        assert_eq!(status["mcp"]["pid"], mcp2["pid"]);
+        assert_eq!(status["mcp"]["era"], "modern");
+        assert_eq!(status["mcp"]["protocol_version"], "2026-07-28");
+        assert_eq!(status["cli"]["era"], serde_json::Value::Null);
     }
 
     #[test]
@@ -355,7 +451,7 @@ mod tests {
 
     #[test]
     fn ensuring_one_adapter_does_not_warm_the_other() {
-        let mut cli_only = Core::new();
+        let mut cli_only = core_with_fixtures();
         let (cli_ensure, _) = cli_only.dispatch(&JsonRpcRequest::new(
             1,
             "adapter.cli.ensure",
@@ -380,7 +476,7 @@ mod tests {
         ));
         assert_eq!(status.result.unwrap()["mcp"]["establishments"], 0);
 
-        let mut mcp_only = Core::new();
+        let mut mcp_only = core_with_fixtures();
         let (mcp_ensure, _) = mcp_only.dispatch(&JsonRpcRequest::new(
             1,
             "adapter.mcp.ensure",
@@ -408,7 +504,7 @@ mod tests {
 
     #[test]
     fn ensure_is_idempotent_for_cli_and_mcp() {
-        let mut core = Core::new();
+        let mut core = core_with_fixtures();
 
         let (cli1, _) = core.dispatch(&JsonRpcRequest::new(
             1,
@@ -449,7 +545,7 @@ mod tests {
 
     #[test]
     fn calls_succeed_after_cold_rejection_and_ensure() {
-        let mut core = Core::new();
+        let mut core = core_with_fixtures();
 
         let (cold_cli, _) = core.dispatch(&JsonRpcRequest::new(
             1,
