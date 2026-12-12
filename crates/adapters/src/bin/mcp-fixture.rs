@@ -23,6 +23,16 @@
 //! - `broken-reply` behaves like `modern` but answers `tools/call`,
 //!   `resources/read`, or `prompts/get` with a frame that has neither
 //!   `result` nor `error`, which is a protocol break.
+//! - `input-required` behaves like `modern` but `tools/call` returns an
+//!   `InputRequiredResult` with one `sampling/createMessage` request; on
+//!   retry (request with `inputResponses`) returns a fixed tool result.
+//! - `input-required-nested` behaves like `input-required` but on retry
+//!   returns another `InputRequiredResult` (tests nesting limit).
+//! - `input-required-multi` behaves like `input-required` but the initial
+//!   `InputRequiredResult` contains two `sampling/createMessage` requests.
+//! - `roots` behaves like `modern` but answers `roots/list` with two fixed roots.
+//! - `roots-changed` behaves like `modern` but emits a `notifications/roots/list_changed`
+//!   notification after answering `roots/list`.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -43,13 +53,13 @@
 //! - anything else → `-32601`
 //!
 //! `MCP_FIXTURE_LOG`, if set, receives one JSON line per received request:
-//! `{"seq":N,"method":"…","params":…,"probe_round":N|null}`. `seq` starts at 1
-//! and counts up. `probe_round` is the probe round the request belongs to, or
-//! `null` for anything that is not a probe: a new `server/discover` opens a
-//! round, the `-32022` retry that follows it stays in the same round, and the
-//! legacy `initialize` after a rejected `server/discover` stays in that round
-//! too. A request without `params` (a notification) is logged with
-//! `"params": null`.
+//! `{"seq":N,"method":"…","params":…,"probe_round":N|null,"input_required":bool,"sampling_requests":N,"retry":bool,"input_responses":N}`.
+//! `seq` starts at 1 and counts up. `probe_round` is the probe round the
+//! request belongs to, or `null` for anything that is not a probe: a new
+//! `server/discover` opens a round, the `-32022` retry that follows it stays
+//! in the same round, and the legacy `initialize` after a rejected
+//! `server/discover` stays in that round too. A request without `params` (a
+//! notification) is logged with `"params": null`.
 //!
 //! `MCP_FIXTURE_PID_FILE`, if set, receives this process id at startup.
 
@@ -78,6 +88,11 @@ enum Action {
 struct ProbeRounds {
     round: u64,
     retry_pending: bool,
+}
+
+/// Track if roots/list has been answered for roots-changed mode.
+struct RootsChangedState {
+    answered_roots_list: bool,
 }
 
 impl ProbeRounds {
@@ -128,6 +143,9 @@ fn main() {
     let mode = std::env::var("MCP_FIXTURE_MODE").unwrap_or_else(|_| "modern".to_string());
     let log = std::env::var_os("MCP_FIXTURE_LOG");
     let mut rounds = ProbeRounds::new();
+    let mut roots_changed = RootsChangedState {
+        answered_roots_list: false,
+    };
     let mut seq: u64 = 0;
 
     let stdin = std::io::stdin();
@@ -153,6 +171,18 @@ fn main() {
         let probe_round = rounds.enter(&method);
 
         seq += 1;
+        let is_input_required = params.get("inputRequests").is_some();
+        let sampling_requests = params
+            .get("inputRequests")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.len())
+            .unwrap_or(0);
+        let is_retry = params.get("inputResponses").is_some();
+        let input_responses = params
+            .get("inputResponses")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.len())
+            .unwrap_or(0);
         if let Some(path) = &log {
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
@@ -164,6 +194,10 @@ fn main() {
                     "method": method,
                     "params": params,
                     "probe_round": probe_round,
+                    "input_required": is_input_required,
+                    "sampling_requests": sampling_requests,
+                    "retry": is_retry,
+                    "input_responses": input_responses,
                 });
                 let _ = writeln!(file, "{entry}");
             }
@@ -173,7 +207,7 @@ fn main() {
         let action = if mode == "silent" {
             Action::Nothing
         } else {
-            respond(&mode, &method, id, &params, &mut rounds)
+            respond(&mode, &method, id, &params, &mut rounds, &mut roots_changed)
         };
 
         match action {
@@ -191,6 +225,22 @@ fn main() {
                 }
             }
         }
+
+        // After answering roots/list in roots-changed mode, emit the notification.
+        if mode == "roots-changed" && roots_changed.answered_roots_list {
+            let notification = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/roots/list_changed",
+                "params": {}
+            });
+            if writeln!(stdout, "{notification}")
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                break;
+            }
+            roots_changed.answered_roots_list = false; // Only emit once per session
+        }
     }
 
     if mode == "ignore-eof" {
@@ -207,6 +257,7 @@ fn respond(
     id: Option<serde_json::Value>,
     params: &serde_json::Value,
     rounds: &mut ProbeRounds,
+    roots_changed: &mut RootsChangedState,
 ) -> Action {
     // AC-CALL-11 / AC-RES-11 / AC-PRO-11: a modern request declares its version
     // under a namespaced key. The bare key was the old, non-conforming shape,
@@ -311,6 +362,30 @@ fn respond(
                 "jsonrpc": "2.0",
                 "id": id,
             })),
+            "input-required" => {
+                // Check if this is a retry (has inputResponses)
+                if params.get("inputResponses").is_some() {
+                    Action::Reply(sampling_success_reply(id))
+                } else {
+                    Action::Reply(input_required_reply(id, false))
+                }
+            }
+            "input-required-nested" => {
+                if params.get("inputResponses").is_some() {
+                    // Return another InputRequiredResult to test nesting limit
+                    Action::Reply(input_required_reply(id, false))
+                } else {
+                    Action::Reply(input_required_reply(id, false))
+                }
+            }
+            "input-required-multi" => {
+                if params.get("inputResponses").is_some() {
+                    Action::Reply(sampling_success_reply(id))
+                } else {
+                    // Return InputRequiredResult with two sampling requests
+                    Action::Reply(input_required_reply(id, true))
+                }
+            }
             _ => tool_call(id, params),
         },
         "resources/read" => match mode {
@@ -346,6 +421,25 @@ fn respond(
                 _ => prompt_get(id, params),
             }
         }
+        "roots/list" => match mode {
+            "die-on-call" => Action::Exit,
+            "roots" | "roots-changed" => {
+                if mode == "roots-changed" {
+                    roots_changed.answered_roots_list = true;
+                }
+                Action::Reply(result_reply(
+                    id,
+                    serde_json::json!({
+                        "roots": [
+                            { "uri": "file:///workspace/project-a", "name": "Project A" },
+                            { "uri": "file:///workspace/project-b", "name": "Project B" }
+                        ]
+                    }),
+                ))
+            }
+            _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
+        },
+        "notifications/roots/list_changed" => Action::Nothing,
         _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
     }
 }
@@ -467,6 +561,77 @@ fn prompt_get(id: Option<serde_json::Value>, params: &serde_json::Value) -> Acti
         other => error_reply(id, -32601, &format!("unknown prompt: {other}"), None),
     };
     Action::Reply(reply)
+}
+
+/// Build an InputRequiredResult with one sampling/createMessage request.
+fn input_required_reply(id: Option<serde_json::Value>, multi: bool) -> serde_json::Value {
+    let mut requests = vec![serde_json::json!({
+        "method": "sampling/createMessage",
+        "params": {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": "Say hello from sampling"
+                    }
+                }
+            ],
+            "maxTokens": 100,
+            "modelPreferences": {
+                "hints": [{"name": "test-model"}],
+                "costPriority": 0.5,
+                "intelligencePriority": 0.5,
+                "speedPriority": 0.5
+            },
+            "systemPrompt": "You are a test assistant",
+            "includeContext": "none",
+            "temperature": 0.7
+        }
+    })];
+    if multi {
+        requests.push(serde_json::json!({
+            "method": "sampling/createMessage",
+            "params": {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": "Second sampling request"
+                        }
+                    }
+                ],
+                "maxTokens": 50,
+                "modelPreferences": {
+                    "hints": [{"name": "test-model-2"}],
+                    "costPriority": 0.3,
+                    "intelligencePriority": 0.7,
+                    "speedPriority": 0.5
+                },
+                "systemPrompt": "You are a second test assistant",
+                "includeContext": "none",
+                "temperature": 0.5
+            }
+        }));
+    }
+    result_reply(
+        id,
+        serde_json::json!({
+            "inputRequests": requests
+        }),
+    )
+}
+
+/// Build the final tool result after successful sampling retry.
+fn sampling_success_reply(id: Option<serde_json::Value>) -> serde_json::Value {
+    result_reply(
+        id,
+        serde_json::json!({
+            "content": [ { "type": "text", "text": "tool result after sampling" } ],
+            "isError": false,
+        }),
+    )
 }
 
 fn result_reply(id: Option<serde_json::Value>, result: serde_json::Value) -> serde_json::Value {

@@ -65,6 +65,7 @@ impl Core {
             "adapter.mcp.resources.read" => self.timed_mcp_resources_read(request),
             "adapter.mcp.prompts" => self.timed_mcp_prompts(request),
             "adapter.mcp.prompts.get" => self.timed_mcp_prompts_get(request),
+            "adapter.mcp.roots" => self.timed_mcp_roots(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             other => (
@@ -256,6 +257,38 @@ impl Core {
         // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
         match self.adapters.prompts_get(&name, arguments) {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.roots`: list the peer's roots.
+    ///
+    /// Listing needs no arguments, so a request that carries any is a local
+    /// shape error and is refused before a session is touched.
+    fn timed_mcp_roots(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.roots: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        // Listing runs on an already-warm session, like every timed call.
+        let started = Instant::now();
+        match self.adapters.roots_list("") {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (

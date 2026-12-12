@@ -85,6 +85,17 @@ impl AdapterSupervisor {
         self.mcp.list_prompts()
     }
 
+    /// List the roots the MCP peer offers.
+    ///
+    /// Listing takes no input of its own; the parameter is here because the
+    /// session methods share one call shape, and callers pass the request's
+    /// `input` (empty when it has none).
+    ///
+    /// Listing is not a business call: the counter does not move.
+    pub fn roots_list(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_roots()
+    }
+
     /// Get a single prompt by name with optional arguments.
     ///
     /// Getting is a business call: the counter increments on success or on a

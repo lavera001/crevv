@@ -20,7 +20,10 @@ mod supervisor;
 #[cfg(test)]
 mod test_support;
 
-pub use mcp_session::{parse_mcp_call_input, McpCallRequest, McpEra, SUPPORTED_MCP_VERSIONS};
+pub use mcp_session::{
+    parse_mcp_call_input, McpCallRequest, McpEra, Root, RootNotification, RootsListChangedParams,
+    RootsListParams, RootsListResult, SUPPORTED_MCP_VERSIONS,
+};
 pub use session::{LaunchSpec, SessionLimits};
 pub use supervisor::AdapterSupervisor;
 
