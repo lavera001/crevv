@@ -848,6 +848,65 @@ mod tests {
             2,
             "each listing goes out as tools/list: {methods:?}"
         );
+
+        // AC-CALL-3 / AC-CALL-11: modern tools/list carries the three namespaced
+        // keys in _meta with the negotiated version.
+        let entries = wait_for_log(&log, 3);
+        let list_entries: Vec<_> = entries
+            .iter()
+            .filter(|e| e["method"] == "tools/list")
+            .collect();
+        assert_eq!(list_entries.len(), 2);
+        for entry in list_entries {
+            assert_meta_is_conforming(&entry["params"]["_meta"], "2026-07-28");
+            assert_eq!(entry["probe_round"], serde_json::Value::Null);
+        }
+    }
+
+    /// AC-CALL-3: after a -32022 retry, tools/list and tools/call carry the
+    /// negotiated version (not the preferred one).
+    #[test]
+    fn mcp_tools_carry_negotiated_version_after_retry() {
+        let (launch, _pid_file, log) = spec("unsupported", "meta-retry-tools");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        assert_eq!(
+            mcp.snapshot().protocol_version.as_deref(),
+            Some("2025-11-25")
+        );
+
+        // Send tools/list and tools/call after the retry
+        mcp.list().expect("listing after retry");
+        mcp.invoke(ECHO_CALL).expect("call after retry");
+
+        let entries = wait_for_log(&log, 4);
+        // entries[0] = server/discover (preferred), entries[1] = server/discover (retry, negotiated)
+        // entries[2] = tools/list, entries[3] = tools/call
+        assert_eq!(entries[2]["method"], "tools/list");
+        assert_eq!(entries[3]["method"], "tools/call");
+        assert_meta_is_conforming(&entries[2]["params"]["_meta"], "2025-11-25");
+        assert_meta_is_conforming(&entries[3]["params"]["_meta"], "2025-11-25");
+        assert_eq!(entries[2]["probe_round"], serde_json::Value::Null);
+        assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
+    }
+
+    /// AC-CALL-3 / AC-CALL-11: legacy tools/list carries no _meta.
+    #[test]
+    fn mcp_legacy_lists_tools_without_meta() {
+        let (launch, _pid_file, log) = spec("legacy", "meta-legacy-list");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list().expect("a warm legacy listing");
+
+        let entries = wait_for_log(&log, 4);
+        // server/discover, initialize, notifications/initialized, tools/list
+        assert_eq!(entries[3]["method"], "tools/list");
+        assert!(
+            entries[3]["params"].get("_meta").is_none(),
+            "a legacy tools/list declares no _meta: {entry}",
+            entry = entries[3]
+        );
+        assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
     }
 
     /// AC-CALL-7 (timeout path): a peer that answers the handshake and the

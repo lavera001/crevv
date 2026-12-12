@@ -251,12 +251,25 @@ fn respond(
             }),
         )),
         "notifications/initialized" => Action::Nothing,
-        "tools/list" => Action::Reply(result_reply(
-            id,
-            serde_json::json!({
-                "tools": [ { "name": "echo", "description": "echo input" } ]
-            }),
-        )),
+        "tools/list" => {
+            // AC-CALL-11: same meta validation as tools/call
+            if let Some(meta) = params.get("_meta") {
+                if meta.get("protocolVersion").is_some() {
+                    return Action::Reply(error_reply(
+                        id,
+                        -32602,
+                        "protocolVersion must be namespaced under _meta",
+                        None,
+                    ));
+                }
+            }
+            Action::Reply(result_reply(
+                id,
+                serde_json::json!({
+                    "tools": [ { "name": "echo", "description": "echo input" } ]
+                }),
+            ))
+        }
         "tools/call" => match mode {
             "die-on-call" => Action::Exit,
             "silent-after-init" => Action::Nothing,

@@ -921,10 +921,13 @@ mod tests {
     }
 
     /// AC-CALL-2: everything that is not a well-formed call is refused with
-    /// `-32602` and never becomes a request on the wire.
+    /// `-32602` and never becomes a request on the wire, even on a warm session.
     #[test]
     fn mcp_call_refuses_a_request_that_is_not_a_call() {
         let (mut core, log) = core_with_mcp_log("shape");
+        ensure_mcp(&mut core, 1); // warm the session first
+                                  // Capture log state after warmup (handshake entries are expected here).
+        let log_after_warmup = mcp_log(&log).len();
 
         for params in [
             serde_json::Value::Null,
@@ -956,15 +959,20 @@ mod tests {
                 "params {params} is a local shape error"
             );
         }
-        assert!(
-            mcp_log(&log).is_empty(),
+        // No new log entries should appear for refused requests.
+        let log_after_refused = mcp_log(&log).len();
+        assert_eq!(
+            log_after_refused,
+            log_after_warmup,
             "a refused request never reached a peer: {:?}",
             mcp_log(&log)
         );
     }
 
-    /// AC-CALL-11: a malformed request is `-32602` even on a session that was
-    /// never ensured; only a well-formed call can be told "not ready".
+    /// AC-CALL-2 (plan §5 #11): a malformed request is `-32602` even on a
+    /// session that was never ensured; only a well-formed call can be told
+    /// "not ready" (`-32002`). This proves the -32602 pre-check runs before
+    /// consulting the session state.
     #[test]
     fn a_bad_request_is_refused_before_the_session_is_consulted() {
         let mut core = Core::new();
