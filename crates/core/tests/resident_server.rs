@@ -53,8 +53,8 @@ fn binary_stays_up_and_reuses_warm_sessions() {
     assert_eq!(cli_b["warm"], true);
 
     let mcp_ensure = ensure(&socket, 6, "adapter.mcp.ensure");
-    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 7, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 8, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_eq!(mcp_b["establishments"], 1);
@@ -132,8 +132,8 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     assert_eq!(mcp_ensure["establishments"], 1);
     assert_eq!(mcp_ensure["warm"], true);
     assert_eq!(mcp_ensure["era"], "modern");
-    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 7, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 8, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_eq!(mcp_b["establishments"], 1);
@@ -193,12 +193,7 @@ fn binary_rejects_cold_calls_before_ensure() {
         Some(serde_json::json!({ "reason": "cli_not_ready" }))
     );
 
-    let cold_mcp = rpc(
-        &socket,
-        3,
-        "adapter.mcp.call",
-        serde_json::json!({ "input": "cold" }),
-    );
+    let cold_mcp = call_tool_response(&socket, 3, "adapter.mcp.call", ECHO_CALL);
     assert!(cold_mcp.result.is_none());
     let mcp_err = cold_mcp.error.expect("cold mcp error");
     assert_eq!(mcp_err.code, -32002);
@@ -229,8 +224,8 @@ fn binary_rejects_cold_calls_before_ensure() {
     assert_eq!(cli_b["warm"], true);
 
     let mcp_ensure = ensure(&socket, 8, "adapter.mcp.ensure");
-    let mcp_a = call(&socket, 9, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 10, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 9, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 10, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
@@ -243,6 +238,71 @@ fn binary_rejects_cold_calls_before_ensure() {
 
     let exit_status = wait_exit(&mut guard.0);
     assert!(exit_status.success(), "core exit status {exit_status}");
+}
+
+/// AC-CALL-7: a peer that dies on the call is a transport failure. The call
+/// reports `-32002`, the session is not left warm or holding a pid, the child
+/// is gone, and the next ensure builds a session that can list again.
+#[test]
+fn mcp_call_reclaims_the_session_when_the_peer_dies_mid_call() {
+    let socket = std::env::temp_dir().join(format!("crevv-it-die-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "die-on-call")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let ensured = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(ensured["warm"], true);
+    assert_eq!(ensured["establishments"], 1);
+    let pid = ensured["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("mcp child pid");
+    assert!(alive(pid), "the peer must be running before the call");
+
+    let resp = call_tool_response(&socket, 3, "adapter.mcp.call", ECHO_CALL);
+    assert!(resp.result.is_none(), "a dead peer is not a result");
+    assert_eq!(resp.error.expect("a transport failure").code, -32002);
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["warm"], false);
+    assert_eq!(status["mcp"]["pid"], serde_json::Value::Null);
+    assert!(
+        wait_until_dead(pid),
+        "pid {pid} survived a call that killed the peer"
+    );
+
+    // Rebuild, and list through the new session. A call cannot be part of this
+    // check: this peer dies on every `tools/call` by design.
+    let rebuilt = ensure(&socket, 5, "adapter.mcp.ensure");
+    assert_eq!(
+        rebuilt["establishments"], 2,
+        "a rebuilt session counts once"
+    );
+    assert_eq!(rebuilt["warm"], true);
+    let tools = rpc(&socket, 6, "adapter.mcp.tools", serde_json::json!({}))
+        .result
+        .expect("a listing after the rebuild");
+    assert!(tools["output"]
+        .as_str()
+        .is_some_and(|text| text.contains("echo")));
+
+    let shutdown = rpc(&socket, 7, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
 }
 
 /// A `crevv-core` command already pointed at the adapter test peers.
@@ -322,6 +382,63 @@ fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_j
     rpc(socket, id, method, serde_json::json!({ "input": input }))
         .result
         .unwrap_or_else(|| panic!("{method} returned an error"))
+}
+
+/// The call the MCP peer answers with a fixed success result, as `input` text.
+const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
+/// `adapter.mcp.call`: the caller's `input` is the call, as one JSON object.
+fn call_tool(socket: &std::path::Path, id: u64, method: &str) -> serde_json::Value {
+    rpc(
+        socket,
+        id,
+        method,
+        serde_json::json!({ "input": ECHO_CALL }),
+    )
+    .result
+    .unwrap_or_else(|| panic!("{method} returned an error"))
+}
+
+/// `adapter.mcp.call` that is expected to fail: the whole response, so a test
+/// can look at the error code and at what the response does not carry.
+fn call_tool_response(
+    socket: &std::path::Path,
+    id: u64,
+    method: &str,
+    input: &str,
+) -> JsonRpcResponse {
+    rpc(socket, id, method, serde_json::json!({ "input": input }))
+}
+
+/// Is a process still there? `kill -0` is the only probe, and it may only be
+/// asked about a child this test's own core spawned; a probe that cannot run
+/// panics instead of reporting "gone".
+fn alive(pid: u32) -> bool {
+    let status = Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(status) => match status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("cannot probe pid {pid}: kill -0 exited with {other:?}"),
+        },
+        Err(err) => panic!("cannot probe pid {pid}: {err}"),
+    }
+}
+
+fn wait_until_dead(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !alive(pid)
 }
 
 /// The wait is for a freshly spawned `crevv-core` to reach `bind`. Measured

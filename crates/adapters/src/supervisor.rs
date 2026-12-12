@@ -50,6 +50,15 @@ impl AdapterSupervisor {
         self.mcp.invoke(input)
     }
 
+    /// List the tools the MCP peer offers, without running one.
+    ///
+    /// Listing takes no input of its own; the parameter is here because the
+    /// session methods share one call shape, and callers pass the request's
+    /// `input` (empty when it has none).
+    pub fn list_mcp(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.list()
+    }
+
     pub fn cli_snapshot(&self) -> SessionStats {
         self.cli.snapshot()
     }
@@ -71,10 +80,13 @@ mod tests {
     use crate::mcp_session::McpEra;
     use crate::test_support::{cli_spec, mcp_spec, steady_limits};
 
+    /// The call the fixture answers with a fixed success result.
+    const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
     // The three cases below kept their historic names so the regression trail
     // stays readable. They used to drive in-process stand-ins; they now drive
     // real child processes, with the same assertions except where a real peer
-    // decides the payload (MCP `output` is the `tools/list` result).
+    // decides the payload (MCP `output` is the peer's own tool result).
 
     #[test]
     fn cli_stub_starts_once_and_reuses_the_session() {
@@ -111,14 +123,14 @@ mod tests {
         // peer is not modern". Widen the test's own deadlines only.
         supervisor.mcp.set_limits(steady_limits());
         assert!(!supervisor.mcp_snapshot().warm);
-        let cold = supervisor.invoke_mcp("nope").unwrap_err();
+        let cold = supervisor.invoke_mcp(ECHO_CALL).unwrap_err();
         assert_eq!(cold, AdapterError::McpCold);
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();
         supervisor.ensure_mcp();
-        let first = supervisor.invoke_mcp("one").unwrap();
-        let second = supervisor.invoke_mcp("two").unwrap();
+        let first = supervisor.invoke_mcp(ECHO_CALL).unwrap();
+        let second = supervisor.invoke_mcp(ECHO_CALL).unwrap();
 
         assert_eq!(first.session_id, second.session_id);
         assert_ne!(first.session_id, 0);
@@ -133,6 +145,25 @@ mod tests {
         assert_ne!(pid, std::process::id());
     }
 
+    /// AC-CALL-1: `list_mcp` reuses the session and does not count as a call.
+    #[test]
+    fn mcp_list_mcp_lists_without_counting_a_call() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(supervisor.list_mcp("").unwrap_err(), AdapterError::McpCold);
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+
+        supervisor.ensure_mcp();
+        let first = supervisor.list_mcp("").expect("a warm listing");
+        let second = supervisor.list_mcp("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(second.warm);
+        assert!(second.output.contains("echo"));
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    }
+
     #[test]
     fn cli_and_mcp_sessions_are_independent() {
         let mut supervisor =
@@ -144,7 +175,7 @@ mod tests {
         supervisor.ensure_cli().unwrap();
         supervisor.ensure_mcp();
         let cli = supervisor.invoke_cli("a").unwrap();
-        let mcp = supervisor.invoke_mcp("b").unwrap();
+        let mcp = supervisor.invoke_mcp(ECHO_CALL).unwrap();
         assert_ne!(cli.session_id, mcp.session_id);
         assert_eq!(supervisor.cli_snapshot().calls, 1);
         assert_eq!(supervisor.mcp_snapshot().calls, 1);

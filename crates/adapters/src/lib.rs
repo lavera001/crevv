@@ -20,7 +20,7 @@ mod supervisor;
 #[cfg(test)]
 mod test_support;
 
-pub use mcp_session::{McpEra, SUPPORTED_MCP_VERSIONS};
+pub use mcp_session::{parse_mcp_call_input, McpCallRequest, McpEra, SUPPORTED_MCP_VERSIONS};
 pub use session::{LaunchSpec, SessionLimits};
 pub use supervisor::AdapterSupervisor;
 
@@ -59,7 +59,12 @@ pub struct SessionStats {
     pub protocol_version: Option<String>,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+/// Why a session operation failed.
+///
+/// `PartialEq` only: the fourth variant carries the peer's own error object,
+/// and `serde_json::Value` has no `Eq`. Nothing compares errors by identity,
+/// so dropping `Eq` changes no behaviour.
+#[derive(Debug, Error, PartialEq)]
 pub enum AdapterError {
     #[error("cli session is not started")]
     CliCold,
@@ -67,4 +72,10 @@ pub enum AdapterError {
     McpCold,
     #[error("cli session stopped")]
     CliStopped,
+    /// The peer answered a business call with a JSON-RPC `error` frame.
+    ///
+    /// The payload is the peer's own `{code, message, data}` object, kept
+    /// verbatim so the caller can see what the peer actually said.
+    #[error("mcp peer rejected the call")]
+    McpToolError(serde_json::Value),
 }

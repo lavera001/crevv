@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use crevv_adapters::{AdapterSupervisor, LaunchSpec};
 
+/// What `adapter.mcp.call` takes as `input`: one call, as JSON text.
+const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
 fn peer(name: &str) -> PathBuf {
     match name {
         "cli-fixture" => PathBuf::from(env!("CARGO_BIN_EXE_cli-fixture")),
@@ -168,5 +171,5 @@ fn unconfigured_supervisor_stays_cold() {
     assert_eq!(mcp.pid, None);
     assert!(!mcp.warm);
     assert!(supervisor.invoke_cli("cold").is_err());
-    assert!(supervisor.invoke_mcp("cold").is_err());
+    assert!(supervisor.invoke_mcp(ECHO_CALL).is_err());
 }
