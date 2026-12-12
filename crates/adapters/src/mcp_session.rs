@@ -30,11 +30,51 @@ pub const SUPPORTED_MCP_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25"];
 /// The legacy protocol version used for the `initialize` handshake.
 pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 
+/// A root directory entry.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Root {
+    /// The root directory URI (file:// scheme).
+    pub uri: String,
+    /// Optional name for display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Parameters for roots/list request (empty, reserved for future use).
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RootsListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub _meta: Option<serde_json::Value>,
+}
+
+/// Result of roots/list request.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootsListResult {
+    pub roots: Vec<Root>,
+}
+
+/// Parameters for roots/list_changed notification (empty).
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RootsListChangedParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub _meta: Option<serde_json::Value>,
+}
+
+/// Incoming notification types related to roots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootNotification {
+    ListChanged,
+}
+
 /// A tool call as it arrives from a caller: a tool name and its arguments.
 ///
 /// `arguments` is always a JSON object here; the shape rules live in
 /// [`parse_mcp_call_input`] so they can be tested without a session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct McpCallRequest {
     pub name: String,
     pub arguments: serde_json::Value,
@@ -186,6 +226,31 @@ impl McpSession {
     pub(crate) fn list_prompts(&mut self) -> Result<SessionStats, AdapterError> {
         let reply = self.prompts_list_reply()?;
         Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Send one `roots/list` over the already-negotiated session.
+    ///
+    /// Same era semantics as `list()`: modern peer gets `_meta`, legacy peer
+    /// does not. Listing is not a business call: the counter does not move.
+    pub(crate) fn list_roots(&mut self) -> Result<SessionStats, AdapterError> {
+        let reply = self.roots_list_reply()?;
+        Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Handle an incoming notification related to roots.
+    ///
+    /// Returns `Some(RootNotification::ListChanged)` if the notification is
+    /// `notifications/roots/list_changed`, otherwise `None`.
+    #[expect(dead_code, reason = "reserved for future notification handling")]
+    pub(crate) fn handle_incoming_notification(
+        &mut self,
+        notification: &serde_json::Value,
+    ) -> Option<RootNotification> {
+        let method = notification.get("method").and_then(|v| v.as_str());
+        match method {
+            Some("notifications/roots/list_changed") => Some(RootNotification::ListChanged),
+            _ => None,
+        }
     }
 
     /// Send one `prompts/get` over the already-negotiated session.
@@ -486,6 +551,51 @@ impl McpSession {
                 Err(AdapterError::McpCold)
             }
         }
+    }
+
+    /// The `roots/list` exchange, with no counter movement of its own.
+    fn roots_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let params = match self.era {
+            Some(McpEra::Modern) => serde_json::json!({
+                "_meta": modern_meta(&negotiated_version),
+            }),
+            _ => serde_json::json!({}),
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "roots/list",
+            "params": params,
+        });
+        let reply = match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        // Check for peer error (protocol error) - same pattern as invoke()
+        if let Some(error) = reply.get("error") {
+            let peer_error = serde_json::json!({
+                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+            });
+            return Err(AdapterError::McpToolError(peer_error));
+        }
+        Ok(reply)
     }
 
     /// The stats of one answered request on this warm session.
