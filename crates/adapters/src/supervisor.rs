@@ -50,6 +50,15 @@ impl AdapterSupervisor {
         self.mcp.invoke(input)
     }
 
+    /// List the tools the MCP peer offers, without running one.
+    ///
+    /// Listing takes no input of its own; the parameter is here because the
+    /// session methods share one call shape, and callers pass the request's
+    /// `input` (empty when it has none).
+    pub fn list_mcp(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.list()
+    }
+
     pub fn cli_snapshot(&self) -> SessionStats {
         self.cli.snapshot()
     }
@@ -131,6 +140,25 @@ mod tests {
         assert_eq!(supervisor.mcp_snapshot().establishments, 1);
         let pid = second.pid.expect("mcp child pid");
         assert_ne!(pid, std::process::id());
+    }
+
+    /// AC-CALL-1: `list_mcp` reuses the session and does not count as a call.
+    #[test]
+    fn mcp_list_mcp_lists_without_counting_a_call() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(supervisor.list_mcp("").unwrap_err(), AdapterError::McpCold);
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+
+        supervisor.ensure_mcp();
+        let first = supervisor.list_mcp("").expect("a warm listing");
+        let second = supervisor.list_mcp("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(second.warm);
+        assert!(second.output.contains("echo"));
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
     }
 
     #[test]

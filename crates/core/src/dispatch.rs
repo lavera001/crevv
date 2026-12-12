@@ -60,6 +60,7 @@ impl Core {
             ),
             "adapter.cli.ensure" => self.ensure_cli(request),
             "adapter.mcp.ensure" => self.ensure_mcp(request),
+            "adapter.mcp.tools" => self.timed_mcp_tools(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             other => (
@@ -92,6 +93,38 @@ impl Core {
         // Startup happens in `adapter.cli.ensure`. This interval is only the warm call.
         let started = Instant::now();
         match self.adapters.invoke_cli(&input) {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.tools`: list the peer's tools.
+    ///
+    /// Listing needs no arguments, so a request that carries any is a local
+    /// shape error and is refused before a session is touched.
+    fn timed_mcp_tools(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.tools: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        // Listing runs on an already-warm session, like every timed call.
+        let started = Instant::now();
+        match self.adapters.list_mcp("") {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -167,6 +200,18 @@ fn input_text(request: &JsonRpcRequest) -> String {
         .and_then(|value| value.as_str())
         .unwrap_or("")
         .to_string()
+}
+
+/// A request that takes arguments accepts `{}` and nothing else.
+///
+/// `crates/ipc` turns a missing `params` and an explicit `"params": null` into
+/// the same `Value::Null`, so one check covers both.
+fn accepts_no_params(params: &serde_json::Value) -> bool {
+    match params {
+        serde_json::Value::Null => true,
+        serde_json::Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
 }
 
 fn ok(id: u64, result: serde_json::Value) -> JsonRpcResponse {
@@ -624,6 +669,125 @@ mod tests {
             Some(serde_json::json!({ "peer_error": peer_error }))
         );
         assert!(resp.result.is_none(), "an error response carries no output");
+    }
+
+    /// The `tools/list` answer the fixture sends, which is the listing golden.
+    fn tools_list_golden() -> serde_json::Value {
+        serde_json::json!({
+            "tools": [ { "name": "echo", "description": "echo input" } ]
+        })
+    }
+
+    fn ensure_mcp(core: &mut Core, id: u64) -> serde_json::Value {
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            id,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        resp.result.expect("adapter.mcp.ensure result")
+    }
+
+    /// AC-CALL-1: listing returns the peer's result and does not move `calls`.
+    #[test]
+    fn mcp_tools_lists_the_peers_tools_without_counting_calls() {
+        let mut core = core_with_fixtures();
+        let ensured = ensure_mcp(&mut core, 1);
+
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        let body = resp.result.expect("a listing result");
+        assert_eq!(body["adapter"], "mcp");
+        assert_eq!(body["session_id"], ensured["session_id"]);
+        assert_eq!(body["establishments"], 1);
+        assert_eq!(body["calls"], 0, "listing is not a business call");
+        assert_eq!(body["warm"], true);
+        assert_eq!(body["era"], "modern");
+        assert_eq!(body["protocol_version"], "2026-07-28");
+        assert!(body["core_overhead_ns"].is_number());
+        let output: serde_json::Value =
+            serde_json::from_str(body["output"].as_str().expect("output text"))
+                .expect("output is json");
+        assert_eq!(output, tools_list_golden());
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    /// AC-CALL-1: `adapter.mcp.tools` takes no arguments, so `{}` and "no
+    /// params at all" are the only shapes it accepts.
+    #[test]
+    fn mcp_tools_accepts_no_params_but_nothing_else() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        for accepted in [serde_json::Value::Null, serde_json::json!({})] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.tools",
+                accepted.clone(),
+            ));
+            assert!(
+                resp.result.is_some(),
+                "params {accepted} must be accepted, got {:?}",
+                resp.error
+            );
+        }
+
+        for refused in [
+            serde_json::json!({ "input": "" }),
+            serde_json::json!({ "name": "echo" }),
+            serde_json::json!([]),
+            serde_json::json!([{}]),
+            serde_json::json!("text"),
+            serde_json::json!(5),
+            serde_json::json!(true),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                3,
+                "adapter.mcp.tools",
+                refused.clone(),
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(resp.result.is_none(), "params {refused} must be refused");
+            assert_eq!(resp.error.expect("an error").code, -32602);
+        }
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0, "a refused request ran nothing");
+        assert_eq!(status["mcp"]["establishments"], 1);
+    }
+
+    /// AC-CALL-1: listing on an unready session is the same cold rejection as
+    /// any other MCP request.
+    #[test]
+    fn mcp_tools_on_a_cold_session_is_rejected() {
+        let mut core = Core::new();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("a cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
     }
 
     #[test]

@@ -165,9 +165,25 @@ impl McpSession {
     /// `_meta` on every request (that era has no handshake), a legacy peer
     /// relies on the version it agreed during `initialize`.
     ///
+    /// Listing is not a business call: the caller learns what tools exist, no
+    /// tool ran, so the call counter does not move.
+    pub(crate) fn list(&mut self) -> Result<SessionStats, AdapterError> {
+        let reply = self.tools_list_reply()?;
+        Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Send one `tools/list` over the already-negotiated session.
+    ///
     /// Business calls are a later card; this step needs one judgement that
     /// every server is expected to answer.
     pub(crate) fn invoke(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        let reply = self.tools_list_reply()?;
+        self.calls += 1;
+        Ok(self.stats(result_text(&reply)))
+    }
+
+    /// The `tools/list` exchange, with no counter movement of its own.
+    fn tools_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -189,28 +205,31 @@ impl McpSession {
             "method": "tools/list",
             "params": params,
         });
-        let reply = match session
+        match session
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => reply,
+            Ok(reply) => Ok(reply),
             Err(_) => {
                 self.reap();
-                return Err(AdapterError::McpCold);
+                Err(AdapterError::McpCold)
             }
-        };
-        self.calls += 1;
-        Ok(SessionStats {
+        }
+    }
+
+    /// The stats of one answered request on this warm session.
+    fn stats(&self, output: String) -> SessionStats {
+        SessionStats {
             kind: AdapterKind::Mcp,
             session_id: self.session_id,
             establishments: self.establishments,
             calls: self.calls,
             warm: true,
-            output: result_text(&reply),
+            output,
             pid: self.pid,
             era: self.era,
             protocol_version: self.protocol_version.clone(),
-        })
+        }
     }
 
     /// Close the session the same way every other path does.
@@ -435,6 +454,13 @@ mod tests {
             .iter()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .collect()
+    }
+
+    /// The `tools/list` answer the fixture sends, which is the listing golden.
+    fn tools_list_golden() -> serde_json::Value {
+        serde_json::json!({
+            "tools": [ { "name": "echo", "description": "echo input" } ]
+        })
     }
 
     /// The three-key modern `_meta` shape, checked on one logged request.
@@ -720,6 +746,39 @@ mod tests {
         );
         assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
         assert_eq!(entries[3]["params"], serde_json::json!({}));
+    }
+
+    /// AC-CALL-1: listing answers the peer's own result and is not a business
+    /// call, so the call counter stays where it was.
+    #[test]
+    fn mcp_lists_tools_without_counting_a_call() {
+        let (launch, _pid_file, log) = spec("modern", "list");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(mcp.list().unwrap_err(), AdapterError::McpCold);
+
+        mcp.ensure();
+        let first = mcp.list().expect("a warm listing");
+        let second = mcp.list().expect("a second listing");
+
+        assert_eq!(first.establishments, 1);
+        assert_eq!(first.calls, 0);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(first.warm && second.warm);
+        assert_eq!(mcp.snapshot().calls, 0);
+        assert_eq!(second.session_id, first.session_id);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&second.output).expect("json output"),
+            tools_list_golden()
+        );
+        let methods = log_methods(&wait_for_log(&log, 3));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "tools/list")
+                .count(),
+            2,
+            "each listing goes out as tools/list: {methods:?}"
+        );
     }
 
     #[test]
