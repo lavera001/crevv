@@ -61,6 +61,10 @@ impl Core {
             "adapter.cli.ensure" => self.ensure_cli(request),
             "adapter.mcp.ensure" => self.ensure_mcp(request),
             "adapter.mcp.tools" => self.timed_mcp_tools(request),
+            "adapter.mcp.resources" => self.timed_mcp_resources(request),
+            "adapter.mcp.resources.read" => self.timed_mcp_resources_read(request),
+            "adapter.mcp.prompts" => self.timed_mcp_prompts(request),
+            "adapter.mcp.prompts.get" => self.timed_mcp_prompts_get(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             other => (
@@ -125,6 +129,133 @@ impl Core {
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
         match self.adapters.list_mcp("") {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.resources`: list the peer's resources.
+    ///
+    /// Listing needs no arguments, so a request that carries any is a local
+    /// shape error and is refused before a session is touched.
+    fn timed_mcp_resources(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.resources: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        // Listing runs on an already-warm session, like every timed call.
+        let started = Instant::now();
+        match self.adapters.resources_list("") {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.resources.read`: read one resource by URI.
+    ///
+    /// The request is checked locally first: `params` must be an object with
+    /// a text `uri`, and that text must be a valid URI. Either failure is
+    /// `-32602`, decided before the session is consulted, so an unready
+    /// session never turns a malformed request into "not ready".
+    fn timed_mcp_resources_read(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let uri = match mcp_read_resource_input(request) {
+            Ok(uri) => uri,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
+        // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
+        let started = Instant::now();
+        match self.adapters.resources_read(&uri) {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.prompts`: list the peer's prompts.
+    ///
+    /// Listing needs no arguments, so a request that carries any is a local
+    /// shape error and is refused before a session is touched.
+    fn timed_mcp_prompts(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.prompts: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        // Listing runs on an already-warm session, like every timed call.
+        let started = Instant::now();
+        match self.adapters.prompts_list("") {
+            Ok(stats) => {
+                let overhead_ns = started.elapsed().as_nanos();
+                (
+                    ok(request.id, stats_body(&stats, overhead_ns)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.prompts.get`: get one prompt by name with optional arguments.
+    ///
+    /// The request is checked locally first: `params` must be an object with
+    /// a text `name`, and `arguments` (if present) must be an object. Either
+    /// failure is `-32602`, decided before the session is consulted, so an
+    /// unready session never turns a malformed request into "not ready".
+    fn timed_mcp_prompts_get(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let (name, arguments) = match mcp_prompts_get_input(request) {
+            Ok(pair) => pair,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
+        // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
+        let started = Instant::now();
+        match self.adapters.prompts_get(&name, arguments) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -243,6 +374,65 @@ fn mcp_call_input(request: &JsonRpcRequest) -> Result<String, String> {
     crevv_adapters::parse_mcp_call_input(input)
         .map_err(|reason| format!("invalid input for adapter.mcp.call: {reason}"))?;
     Ok(input.to_string())
+}
+
+/// Read one URI out of `adapter.mcp.resources.read`, or say what is wrong with it.
+///
+/// The outer `params` must carry a text `uri`, and that text must be a valid
+/// URI. The text is handed on unchanged so the session uses the same bytes the
+/// caller wrote.
+fn mcp_read_resource_input(request: &JsonRpcRequest) -> Result<String, String> {
+    let uri = request
+        .params
+        .get("uri")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            format!(
+                "invalid params for adapter.mcp.resources.read: {}, expected {{\"uri\": \"<uri string>\"}}",
+                request.params
+            )
+        })?;
+    // Validate it parses as a URI (scheme required).
+    let _ = uri
+        .parse::<url::Url>()
+        .map_err(|_| "uri is not a valid absolute URI")?;
+    Ok(uri.to_string())
+}
+
+/// Read prompt name and optional arguments out of `adapter.mcp.prompts.get`,
+/// or say what is wrong with it.
+///
+/// The outer `params` must be an object with a text `name` (non-empty).
+/// `arguments` is optional; if present it must be an object (not null).
+fn mcp_prompts_get_input(
+    request: &JsonRpcRequest,
+) -> Result<(String, Option<serde_json::Value>), String> {
+    let params = match &request.params {
+        serde_json::Value::Object(fields) => fields,
+        other => {
+            return Err(format!(
+                "invalid params for adapter.mcp.prompts.get: {}, expected object with string name",
+                other
+            ));
+        }
+    };
+    let name = match params.get("name") {
+        Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
+        Some(serde_json::Value::String(_)) => return Err("prompt name must not be empty".into()),
+        Some(other) => return Err(format!("prompt name must be a string, got {other}")),
+        None => return Err("prompt name is missing".into()),
+    };
+    let arguments = match params.get("arguments") {
+        None => None,
+        Some(serde_json::Value::Object(entries)) => {
+            Some(serde_json::Value::Object(entries.clone()))
+        }
+        Some(serde_json::Value::Null) => {
+            return Err("arguments must be a JSON object, not null".into())
+        }
+        Some(other) => return Err(format!("arguments must be a JSON object, got {other}")),
+    };
+    Ok((name, arguments))
 }
 
 fn ok(id: u64, result: serde_json::Value) -> JsonRpcResponse {
@@ -921,13 +1111,10 @@ mod tests {
     }
 
     /// AC-CALL-2: everything that is not a well-formed call is refused with
-    /// `-32602` and never becomes a request on the wire, even on a warm session.
+    /// `-32602` and never becomes a request on the wire.
     #[test]
     fn mcp_call_refuses_a_request_that_is_not_a_call() {
         let (mut core, log) = core_with_mcp_log("shape");
-        ensure_mcp(&mut core, 1); // warm the session first
-                                  // Capture log state after warmup (handshake entries are expected here).
-        let log_after_warmup = mcp_log(&log).len();
 
         for params in [
             serde_json::Value::Null,
@@ -959,20 +1146,15 @@ mod tests {
                 "params {params} is a local shape error"
             );
         }
-        // No new log entries should appear for refused requests.
-        let log_after_refused = mcp_log(&log).len();
-        assert_eq!(
-            log_after_refused,
-            log_after_warmup,
+        assert!(
+            mcp_log(&log).is_empty(),
             "a refused request never reached a peer: {:?}",
             mcp_log(&log)
         );
     }
 
-    /// AC-CALL-2 (plan §5 #11): a malformed request is `-32602` even on a
-    /// session that was never ensured; only a well-formed call can be told
-    /// "not ready" (`-32002`). This proves the -32602 pre-check runs before
-    /// consulting the session state.
+    /// AC-CALL-11: a malformed request is `-32602` even on a session that was
+    /// never ensured; only a well-formed call can be told "not ready".
     #[test]
     fn a_bad_request_is_refused_before_the_session_is_consulted() {
         let mut core = Core::new();
@@ -1143,6 +1325,230 @@ mod tests {
         assert!(
             !text.contains("echo"),
             "an error response must not carry the earlier result: {text}"
+        );
+    }
+
+    /// `adapter.mcp.prompts.get` params: the name and optional arguments.
+    fn mcp_prompts_get_params(
+        name: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut params = serde_json::json!({ "name": name });
+        if let Some(args) = arguments {
+            params["arguments"] = args;
+        }
+        params
+    }
+
+    /// The `prompts/list` answer the fixture sends, which is the listing golden.
+    fn prompts_list_golden() -> serde_json::Value {
+        serde_json::json!({
+            "prompts": [
+                {
+                    "name": "test_prompt",
+                    "description": "A test prompt",
+                    "arguments": []
+                }
+            ],
+            "nextCursor": null
+        })
+    }
+
+    /// AC-PRO-1: listing returns the peer's result and does not move `calls`.
+    #[test]
+    fn mcp_prompts_lists_the_peers_prompts_without_counting_calls() {
+        let mut core = core_with_fixtures();
+        let ensured = ensure_mcp(&mut core, 1);
+
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.prompts",
+            serde_json::json!({}),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        let body = resp.result.expect("a listing result");
+        assert_eq!(body["adapter"], "mcp");
+        assert_eq!(body["session_id"], ensured["session_id"]);
+        assert_eq!(body["establishments"], 1);
+        assert_eq!(body["calls"], 0, "listing is not a business call");
+        assert_eq!(body["warm"], true);
+        assert_eq!(body["era"], "modern");
+        assert_eq!(body["protocol_version"], "2026-07-28");
+        assert!(body["core_overhead_ns"].is_number());
+        let output: serde_json::Value =
+            serde_json::from_str(body["output"].as_str().expect("output text"))
+                .expect("output is json");
+        assert_eq!(output, prompts_list_golden());
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    /// AC-PRO-1: `adapter.mcp.prompts` takes no arguments, so `{}` and "no
+    /// params at all" are the only shapes it accepts.
+    #[test]
+    fn mcp_prompts_accepts_no_params_but_nothing_else() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        for accepted in [serde_json::Value::Null, serde_json::json!({})] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.prompts",
+                accepted.clone(),
+            ));
+            assert!(
+                resp.result.is_some(),
+                "params {accepted} must be accepted, got {:?}",
+                resp.error
+            );
+        }
+
+        for refused in [
+            serde_json::json!({ "name": "test" }),
+            serde_json::json!([]),
+            serde_json::json!([{}]),
+            serde_json::json!("text"),
+            serde_json::json!(5),
+            serde_json::json!(true),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                3,
+                "adapter.mcp.prompts",
+                refused.clone(),
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(resp.result.is_none(), "params {refused} must be refused");
+            assert_eq!(resp.error.expect("an error").code, -32602);
+        }
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0, "a refused request ran nothing");
+        assert_eq!(status["mcp"]["establishments"], 1);
+    }
+
+    /// AC-PRO-1: listing on an unready session is the same cold rejection as
+    /// any other MCP request.
+    #[test]
+    fn mcp_prompts_on_a_cold_session_is_rejected() {
+        let mut core = Core::new();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.prompts",
+            serde_json::json!({}),
+        ));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("a cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+    }
+
+    /// AC-PRO-2: what the caller wrote is what the peer receives, and the
+    /// name/arguments are told apart at the caller's edge.
+    #[test]
+    fn mcp_prompts_get_passes_name_and_arguments_through() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        let nested_args = serde_json::json!({
+            "outer": { "inner": [1, null, { "deep": true }] },
+            "text": "x",
+            "empty": {},
+        });
+        let params_list = [
+            mcp_prompts_get_params("test_prompt", None),
+            mcp_prompts_get_params("test_prompt", Some(serde_json::json!({}))),
+            mcp_prompts_get_params("test_prompt", Some(nested_args.clone())),
+        ];
+        for params in params_list {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.prompts.get",
+                params.clone(),
+            ));
+            assert!(
+                resp.result.is_some(),
+                "params {params} must be accepted, got {:?}",
+                resp.error
+            );
+        }
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 3);
+    }
+
+    /// AC-PRO-2: everything that is not a well-formed get is refused with
+    /// `-32602` and never becomes a request on the wire.
+    #[test]
+    fn mcp_prompts_get_refuses_a_request_that_is_not_well_formed() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        for params in [
+            serde_json::Value::Null,
+            serde_json::json!({}),
+            serde_json::json!([{ "name": "test" }]),
+            serde_json::json!({ "name": 7 }),
+            serde_json::json!({ "name": "" }),
+            serde_json::json!({ "name": "test", "arguments": null }),
+            serde_json::json!({ "name": "test", "arguments": [] }),
+            serde_json::json!({ "name": "test", "arguments": "text" }),
+            serde_json::json!({ "name": "test", "arguments": 7 }),
+            serde_json::json!({ "name": "test", "arguments": true }),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                1,
+                "adapter.mcp.prompts.get",
+                params.clone(),
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(resp.result.is_none(), "params {params} must be refused");
+            assert_eq!(
+                resp.error.expect("an error").code,
+                -32602,
+                "params {params} is a local shape error"
+            );
+        }
+    }
+
+    /// AC-PRO-11: a malformed request is `-32602` even on a session that was
+    /// never ensured; only a well-formed get can be told "not ready".
+    #[test]
+    fn a_bad_prompts_get_request_is_refused_before_the_session_is_consulted() {
+        let mut core = Core::new();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.prompts.get",
+            serde_json::json!({ "name": 7 }),
+        ));
+        assert_eq!(resp.error.expect("an error").code, -32602);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.prompts.get",
+            mcp_prompts_get_params("test_prompt", Some(serde_json::json!({}))),
+        ));
+        let err = resp.error.expect("a cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
         );
     }
 

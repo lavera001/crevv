@@ -305,6 +305,326 @@ fn mcp_call_reclaims_the_session_when_the_peer_dies_mid_call() {
     assert!(exit.success(), "core exit status {exit}");
 }
 
+/// AC-RES-1: resources/list returns the peer's result and does not move `calls`.
+#[test]
+fn mcp_resources_lists_without_counting_calls() {
+    let socket = std::env::temp_dir().join(format!(
+        "crevv-it-resources-list-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let mcp_ensure = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["establishments"], 1);
+
+    let list1 = list_resources(&socket, 3);
+    assert_eq!(list1["establishments"], 1);
+    assert_eq!(list1["calls"], 0, "listing is not a business call");
+    assert!(list1["warm"].as_bool().unwrap());
+    let output: serde_json::Value =
+        serde_json::from_str(list1["output"].as_str().unwrap()).expect("output is json");
+    assert_eq!(output["resources"][0]["uri"], "file:///test/resource");
+    assert_eq!(output["nextCursor"], serde_json::Value::Null);
+
+    let list2 = list_resources(&socket, 4);
+    assert_eq!(
+        list2["calls"], 0,
+        "second listing also does not count as a call"
+    );
+    assert_eq!(list2["establishments"], 1);
+
+    let status = rpc(&socket, 5, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["calls"], 0);
+    assert_eq!(status["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 6, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
+/// AC-RES-2: resources/read passes the URI through and returns contents.
+#[test]
+fn mcp_resources_read_passes_uri_through_e2e() {
+    let socket = std::env::temp_dir().join(format!(
+        "crevv-it-resources-read-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let mcp_ensure = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["establishments"], 1);
+
+    let read = read_resource(&socket, 3, "file:///test/resource");
+    assert_eq!(read["establishments"], 1);
+    assert_eq!(read["calls"], 1, "reading is a business call");
+    assert!(read["warm"].as_bool().unwrap());
+    let output: serde_json::Value =
+        serde_json::from_str(read["output"].as_str().unwrap()).expect("output is json");
+    assert_eq!(output["contents"][0]["uri"], "file:///test/resource");
+    assert_eq!(output["contents"][0]["mimeType"], "text/plain");
+    assert_eq!(output["contents"][0]["text"], "test resource content");
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["calls"], 1);
+    assert_eq!(status["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 5, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
+/// AC-RES-7: peer dies on resources/read → reclaim session, pid gone, next ensure rebuilds.
+#[test]
+fn mcp_resources_read_reclaims_session_when_peer_dies_e2e() {
+    let socket = std::env::temp_dir().join(format!(
+        "crevv-it-resources-die-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "die-on-call")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let ensured = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(ensured["warm"], true);
+    assert_eq!(ensured["establishments"], 1);
+    let pid = ensured["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("mcp child pid");
+    assert!(alive(pid), "the peer must be running before the call");
+
+    let resp = read_resource_response(&socket, 3, "file:///test/resource");
+    assert!(resp.result.is_none(), "a dead peer is not a result");
+    assert_eq!(resp.error.expect("a transport failure").code, -32002);
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["warm"], false);
+    assert_eq!(status["mcp"]["pid"], serde_json::Value::Null);
+    assert!(
+        wait_until_dead(pid),
+        "pid {pid} survived a resources/read that killed the peer"
+    );
+
+    // Rebuild, and list through the new session
+    let rebuilt = ensure(&socket, 5, "adapter.mcp.ensure");
+    assert_eq!(
+        rebuilt["establishments"], 2,
+        "a rebuilt session counts once"
+    );
+    assert_eq!(rebuilt["warm"], true);
+    let list = list_resources(&socket, 6);
+    assert!(list["output"]
+        .as_str()
+        .is_some_and(|text| text.contains("test/resource")));
+
+    let shutdown = rpc(&socket, 7, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
+/// AC-PRO-1: prompts/list returns the peer's result and does not move `calls`.
+#[test]
+fn mcp_prompts_lists_without_counting_calls_e2e() {
+    let socket =
+        std::env::temp_dir().join(format!("crevv-it-prompts-list-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let mcp_ensure = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["establishments"], 1);
+
+    let list1 = list_prompts(&socket, 3);
+    assert_eq!(list1["establishments"], 1);
+    assert_eq!(list1["calls"], 0, "listing is not a business call");
+    assert!(list1["warm"].as_bool().unwrap());
+    let output: serde_json::Value =
+        serde_json::from_str(list1["output"].as_str().unwrap()).expect("output is json");
+    assert_eq!(output["prompts"][0]["name"], "test_prompt");
+    assert_eq!(output["nextCursor"], serde_json::Value::Null);
+
+    let list2 = list_prompts(&socket, 4);
+    assert_eq!(
+        list2["calls"], 0,
+        "second listing also does not count as a call"
+    );
+    assert_eq!(list2["establishments"], 1);
+
+    let status = rpc(&socket, 5, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["calls"], 0);
+    assert_eq!(status["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 6, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
+/// AC-PRO-2: prompts/get passes the name through and returns messages.
+#[test]
+fn mcp_prompts_get_passes_name_through_e2e() {
+    let socket =
+        std::env::temp_dir().join(format!("crevv-it-prompts-get-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let mcp_ensure = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["establishments"], 1);
+
+    let get = get_prompt(&socket, 3, "test_prompt", None);
+    assert_eq!(get["establishments"], 1);
+    assert_eq!(get["calls"], 1, "getting a prompt is a business call");
+    assert!(get["warm"].as_bool().unwrap());
+    let output: serde_json::Value =
+        serde_json::from_str(get["output"].as_str().unwrap()).expect("output is json");
+    assert_eq!(output["description"], "A test prompt");
+    assert!(output["messages"].is_array());
+    assert_eq!(output["messages"][0]["role"], "user");
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["calls"], 1);
+    assert_eq!(status["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 5, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
+/// AC-PRO-7: peer dies on prompts/get → reclaim session, pid gone, next ensure rebuilds.
+#[test]
+fn mcp_prompts_get_reclaims_session_when_peer_dies_e2e() {
+    let socket =
+        std::env::temp_dir().join(format!("crevv-it-prompts-die-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "die-on-call")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let ensured = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(ensured["warm"], true);
+    assert_eq!(ensured["establishments"], 1);
+    let pid = ensured["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("mcp child pid");
+    assert!(alive(pid), "the peer must be running before the call");
+
+    let resp = get_prompt_response(&socket, 3, "test_prompt", None);
+    assert!(resp.result.is_none(), "a dead peer is not a result");
+    assert_eq!(resp.error.expect("a transport failure").code, -32002);
+
+    let status = rpc(&socket, 4, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("adapter.status result");
+    assert_eq!(status["mcp"]["warm"], false);
+    assert_eq!(status["mcp"]["pid"], serde_json::Value::Null);
+    assert!(
+        wait_until_dead(pid),
+        "pid {pid} survived a prompts/get that killed the peer"
+    );
+
+    // Rebuild, and list through the new session
+    let rebuilt = ensure(&socket, 5, "adapter.mcp.ensure");
+    assert_eq!(
+        rebuilt["establishments"], 2,
+        "a rebuilt session counts once"
+    );
+    assert_eq!(rebuilt["warm"], true);
+    let list = list_prompts(&socket, 6);
+    assert!(list["output"]
+        .as_str()
+        .is_some_and(|text| text.contains("test_prompt")));
+
+    let shutdown = rpc(&socket, 7, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}
+
 /// A `crevv-core` command already pointed at the adapter test peers.
 ///
 /// The core reads `CREVV_ADAPTER_*` once at startup; without these the CLI
@@ -408,6 +728,72 @@ fn call_tool_response(
     input: &str,
 ) -> JsonRpcResponse {
     rpc(socket, id, method, serde_json::json!({ "input": input }))
+}
+
+/// `adapter.mcp.resources`: list resources (takes no params).
+fn list_resources(socket: &std::path::Path, id: u64) -> serde_json::Value {
+    rpc(socket, id, "adapter.mcp.resources", serde_json::json!({}))
+        .result
+        .unwrap_or_else(|| panic!("adapter.mcp.resources returned an error"))
+}
+
+/// `adapter.mcp.resources.read`: read one resource by URI.
+fn read_resource(socket: &std::path::Path, id: u64, uri: &str) -> serde_json::Value {
+    rpc(
+        socket,
+        id,
+        "adapter.mcp.resources.read",
+        serde_json::json!({ "uri": uri }),
+    )
+    .result
+    .unwrap_or_else(|| panic!("adapter.mcp.resources.read returned an error"))
+}
+
+/// `adapter.mcp.resources.read` that is expected to fail: the whole response.
+fn read_resource_response(socket: &std::path::Path, id: u64, uri: &str) -> JsonRpcResponse {
+    rpc(
+        socket,
+        id,
+        "adapter.mcp.resources.read",
+        serde_json::json!({ "uri": uri }),
+    )
+}
+
+/// `adapter.mcp.prompts`: list prompts (takes no params).
+fn list_prompts(socket: &std::path::Path, id: u64) -> serde_json::Value {
+    rpc(socket, id, "adapter.mcp.prompts", serde_json::json!({}))
+        .result
+        .unwrap_or_else(|| panic!("adapter.mcp.prompts returned an error"))
+}
+
+/// `adapter.mcp.prompts.get`: get one prompt by name with optional arguments.
+fn get_prompt(
+    socket: &std::path::Path,
+    id: u64,
+    name: &str,
+    arguments: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({ "name": name });
+    if let Some(args) = arguments {
+        params["arguments"] = args;
+    }
+    rpc(socket, id, "adapter.mcp.prompts.get", params)
+        .result
+        .unwrap_or_else(|| panic!("adapter.mcp.prompts.get returned an error"))
+}
+
+/// `adapter.mcp.prompts.get` that is expected to fail: the whole response.
+fn get_prompt_response(
+    socket: &std::path::Path,
+    id: u64,
+    name: &str,
+    arguments: Option<serde_json::Value>,
+) -> JsonRpcResponse {
+    let mut params = serde_json::json!({ "name": name });
+    if let Some(args) = arguments {
+        params["arguments"] = args;
+    }
+    rpc(socket, id, "adapter.mcp.prompts.get", params)
 }
 
 /// Is a process still there? `kill -0` is the only probe, and it may only be

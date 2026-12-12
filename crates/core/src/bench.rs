@@ -307,6 +307,136 @@ mod tests {
     }
 
     #[test]
+    fn bench_mcp_resources_list_does_not_count_calls() {
+        let tmp = tempdir().unwrap();
+        let layout = crate::DataLayout::open(&crate::DataRoots::under(tmp.path()));
+        let socket = crate::socket_path(&layout);
+        if let Some(parent) = socket.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let _core = crate::ResidentCore::spawn_with_adapters(
+            socket.clone(),
+            crevv_adapters::AdapterSupervisor::new_with_launchers(
+                Some(crate::test_support::cli_spec()),
+                Some(crate::test_support::mcp_spec("modern")),
+            ),
+        )
+        .unwrap();
+
+        // Ensure MCP session
+        let ensure_resp = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(1, "adapter.mcp.ensure", serde_json::json!({})),
+        )
+        .unwrap();
+        assert!(ensure_resp.result.is_some());
+
+        // First resources/list
+        let list1 = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(2, "adapter.mcp.resources", serde_json::json!({})),
+        )
+        .unwrap();
+        let list1 = list1.result.expect("first list");
+        assert_eq!(list1["calls"].as_u64().unwrap(), 0);
+        assert_eq!(list1["establishments"].as_u64().unwrap(), 1);
+
+        // Second resources/list
+        let list2 = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(3, "adapter.mcp.resources", serde_json::json!({})),
+        )
+        .unwrap();
+        let list2 = list2.result.expect("second list");
+        assert_eq!(
+            list2["calls"].as_u64().unwrap(),
+            0,
+            "resources/list must not increment calls"
+        );
+        assert_eq!(list2["establishments"].as_u64().unwrap(), 1);
+
+        let status = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(4, "adapter.status", serde_json::json!({})),
+        )
+        .unwrap();
+        let status = status.result.expect("status");
+        assert_eq!(status["mcp"]["calls"].as_u64().unwrap(), 0);
+
+        let shutdown = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(5, "shutdown", serde_json::json!({})),
+        )
+        .unwrap();
+        assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    }
+
+    #[test]
+    fn bench_mcp_prompts_list_does_not_count_calls() {
+        let tmp = tempdir().unwrap();
+        let layout = crate::DataLayout::open(&crate::DataRoots::under(tmp.path()));
+        let socket = crate::socket_path(&layout);
+        if let Some(parent) = socket.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let _core = crate::ResidentCore::spawn_with_adapters(
+            socket.clone(),
+            crevv_adapters::AdapterSupervisor::new_with_launchers(
+                Some(crate::test_support::cli_spec()),
+                Some(crate::test_support::mcp_spec("modern")),
+            ),
+        )
+        .unwrap();
+
+        // Ensure MCP session
+        let ensure_resp = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(1, "adapter.mcp.ensure", serde_json::json!({})),
+        )
+        .unwrap();
+        assert!(ensure_resp.result.is_some());
+
+        // First prompts/list
+        let list1 = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(2, "adapter.mcp.prompts", serde_json::json!({})),
+        )
+        .unwrap();
+        let list1 = list1.result.expect("first list");
+        assert_eq!(list1["calls"].as_u64().unwrap(), 0);
+        assert_eq!(list1["establishments"].as_u64().unwrap(), 1);
+
+        // Second prompts/list
+        let list2 = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(3, "adapter.mcp.prompts", serde_json::json!({})),
+        )
+        .unwrap();
+        let list2 = list2.result.expect("second list");
+        assert_eq!(
+            list2["calls"].as_u64().unwrap(),
+            0,
+            "prompts/list must not increment calls"
+        );
+        assert_eq!(list2["establishments"].as_u64().unwrap(), 1);
+
+        let status = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(4, "adapter.status", serde_json::json!({})),
+        )
+        .unwrap();
+        let status = status.result.expect("status");
+        assert_eq!(status["mcp"]["calls"].as_u64().unwrap(), 0);
+
+        let shutdown = crate::roundtrip(
+            &socket,
+            &crevv_ipc::JsonRpcRequest::new(5, "shutdown", serde_json::json!({})),
+        )
+        .unwrap();
+        assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    }
+
+    #[test]
     fn formatter_does_not_mix_labels() {
         let report = BenchReport {
             local_socket_roundtrip_ns: 10,
