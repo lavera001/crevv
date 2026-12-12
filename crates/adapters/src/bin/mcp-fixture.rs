@@ -15,12 +15,14 @@
 //!   timeout.
 //! - `ignore-eof` behaves like `modern` but keeps running after stdin closes.
 //! - `die-on-call` behaves like `modern` but exits as soon as it reads a
-//!   `tools/call`, which lets a test exercise "the peer went away mid-call".
+//!   `tools/call`, `resources/read`, or `prompts/get`, which lets a test
+//!   exercise "the peer went away mid-call".
 //! - `silent-after-init` behaves like `modern` but never answers a
-//!   `tools/call`, which lets a test narrow the call deadline and watch the
-//!   read time out.
-//! - `broken-reply` behaves like `modern` but answers `tools/call` with a
-//!   frame that has neither `result` nor `error`, which is a protocol break.
+//!   `tools/call`, `resources/read`, or `prompts/get`, which lets a test
+//!   narrow the call deadline and watch the read time out.
+//! - `broken-reply` behaves like `modern` but answers `tools/call`,
+//!   `resources/read`, or `prompts/get` with a frame that has neither
+//!   `result` nor `error`, which is a protocol break.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -28,6 +30,17 @@
 //! and anything else with `-32602`. `echo` answers a fixed result rather than
 //! repeating its arguments: the arguments it received are in the log, and a
 //! fixed payload is what lets a test compare the result field by field.
+//!
+//! `resources/read` is dispatched on `params.uri`:
+//! - `file:///test/resource` → fixed content (`text`, `mimeType`)
+//! - `error://resource` → `isError: true` payload (for AC-RES-6)
+//! - anything else → `-32601`
+//!
+//! `prompts/list` returns a fixed list of prompts with `nextCursor`.
+//! `prompts/get` is dispatched on `params.name`:
+//! - `test_prompt` → fixed prompt with `messages`
+//! - `error://prompt` → `isError: true` payload (for AC-PRO-6)
+//! - anything else → `-32601`
 //!
 //! `MCP_FIXTURE_LOG`, if set, receives one JSON line per received request:
 //! `{"seq":N,"method":"…","params":…,"probe_round":N|null}`. `seq` starts at 1
@@ -195,9 +208,9 @@ fn respond(
     params: &serde_json::Value,
     rounds: &mut ProbeRounds,
 ) -> Action {
-    // AC-CALL-11: a modern request declares its version under a namespaced
-    // key. The bare key was the old, non-conforming shape, so refusing it
-    // makes a regression here impossible to miss.
+    // AC-CALL-11 / AC-RES-11 / AC-PRO-11: a modern request declares its version
+    // under a namespaced key. The bare key was the old, non-conforming shape,
+    // so refusing it makes a regression here impossible to miss.
     if let Some(meta) = params.get("_meta") {
         if meta.get("protocolVersion").is_some() {
             return Action::Reply(error_reply(
@@ -213,6 +226,9 @@ fn respond(
         .and_then(|meta| meta.get(META_VERSION))
         .and_then(|value| value.as_str())
         .unwrap_or("");
+
+    // Check if this is a prompts/* method for meta validation
+    let is_prompts_method = method == "prompts/list" || method == "prompts/get";
 
     match method {
         "server/discover" if mode == "legacy" => {
@@ -246,27 +262,45 @@ fn respond(
             id,
             serde_json::json!({
                 "protocolVersion": "2025-11-25",
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
                 "serverInfo": { "name": "mcp-fixture", "version": "0.0.0" },
             }),
         )),
         "notifications/initialized" => Action::Nothing,
-        "tools/list" => {
-            // AC-CALL-11: same meta validation as tools/call
-            if let Some(meta) = params.get("_meta") {
-                if meta.get("protocolVersion").is_some() {
-                    return Action::Reply(error_reply(
-                        id,
-                        -32602,
-                        "protocolVersion must be namespaced under _meta",
-                        None,
-                    ));
-                }
-            }
+        "tools/list" => Action::Reply(result_reply(
+            id,
+            serde_json::json!({
+                "tools": [ { "name": "echo", "description": "echo input" } ]
+            }),
+        )),
+        "resources/list" => Action::Reply(result_reply(
+            id,
+            serde_json::json!({
+                "resources": [
+                    {
+                        "uri": "file:///test/resource",
+                        "name": "Test Resource",
+                        "mimeType": "text/plain",
+                        "description": "A test resource"
+                    }
+                ],
+                "nextCursor": null
+            }),
+        )),
+        "prompts/list" => {
+            // die-on-call answers prompts/list normally, only dies on prompts/get
+            // All modes answer prompts/list normally
             Action::Reply(result_reply(
                 id,
                 serde_json::json!({
-                    "tools": [ { "name": "echo", "description": "echo input" } ]
+                    "prompts": [
+                        {
+                            "name": "test_prompt",
+                            "description": "A test prompt",
+                            "arguments": []
+                        }
+                    ],
+                    "nextCursor": null
                 }),
             ))
         }
@@ -279,6 +313,39 @@ fn respond(
             })),
             _ => tool_call(id, params),
         },
+        "resources/read" => match mode {
+            "die-on-call" => Action::Exit,
+            "silent-after-init" => Action::Nothing,
+            "broken-reply" => Action::Reply(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+            })),
+            _ => resource_read(id, params),
+        },
+        "prompts/get" => {
+            // Modern meta validation for prompts/get
+            if is_prompts_method {
+                if let Some(meta) = params.get("_meta") {
+                    if meta.get("protocolVersion").is_some() {
+                        return Action::Reply(error_reply(
+                            id,
+                            -32602,
+                            "protocolVersion must be namespaced under _meta",
+                            None,
+                        ));
+                    }
+                }
+            }
+            match mode {
+                "die-on-call" => Action::Exit,
+                "silent-after-init" => Action::Nothing,
+                "broken-reply" => Action::Reply(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                })),
+                _ => prompt_get(id, params),
+            }
+        }
         _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
     }
 }
@@ -320,6 +387,84 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
             }),
         ),
         other => error_reply(id, -32602, &format!("unknown tool: {other}"), None),
+    };
+    Action::Reply(reply)
+}
+
+/// Dispatch one `resources/read` on its URI.
+fn resource_read(id: Option<serde_json::Value>, params: &serde_json::Value) -> Action {
+    let uri = params
+        .get("uri")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reply = match uri {
+        "file:///test/resource" => result_reply(
+            id,
+            serde_json::json!({
+                "contents": [
+                    {
+                        "uri": "file:///test/resource",
+                        "mimeType": "text/plain",
+                        "text": "test resource content"
+                    }
+                ]
+            }),
+        ),
+        "error://resource" => result_reply(
+            id,
+            serde_json::json!({
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": "resource read error"
+                    }
+                ],
+                "isError": true
+            }),
+        ),
+        other => error_reply(id, -32601, &format!("unknown resource: {other}"), None),
+    };
+    Action::Reply(reply)
+}
+
+/// Dispatch one `prompts/get` on its name and arguments.
+fn prompt_get(id: Option<serde_json::Value>, params: &serde_json::Value) -> Action {
+    let name = params
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reply = match name {
+        "test_prompt" => result_reply(
+            id,
+            serde_json::json!({
+                "description": "A test prompt",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": "Test prompt content"
+                        }
+                    }
+                ]
+            }),
+        ),
+        "error://prompt" => result_reply(
+            id,
+            serde_json::json!({
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": "prompt get error"
+                        }
+                    }
+                ],
+                "isError": true
+            }),
+        ),
+        other => error_reply(id, -32601, &format!("unknown prompt: {other}"), None),
     };
     Action::Reply(reply)
 }

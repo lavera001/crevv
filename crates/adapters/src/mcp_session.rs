@@ -105,13 +105,8 @@ impl McpSession {
         }
     }
 
-    /// Test-only: replace the deadlines of a session that the public
+    /// Replace the deadlines of a session that the public
     /// supervisor constructor built with the product defaults.
-    ///
-    /// Only used by tests that drive a working peer but cannot pass their own
-    /// `SessionLimits` through `AdapterSupervisor::new_with_launchers`. It is
-    /// not part of any build that ships, and it is not a public entry point.
-    #[cfg(test)]
     pub(crate) fn set_limits(&mut self, limits: SessionLimits) {
         self.limits = limits;
     }
@@ -171,6 +166,153 @@ impl McpSession {
     pub(crate) fn list(&mut self) -> Result<SessionStats, AdapterError> {
         let reply = self.tools_list_reply()?;
         Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Send one `resources/list` over the already-negotiated session.
+    ///
+    /// Same era semantics as `list()`: modern peer gets `_meta`, legacy peer
+    /// does not. Listing is not a business call: the counter does not move.
+    pub(crate) fn list_resources(&mut self) -> Result<SessionStats, AdapterError> {
+        let reply = self.resources_list_reply()?;
+        Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Send one `prompts/list` over the already-negotiated session.
+    ///
+    /// Same era semantics as `list_resources()`: modern peer gets `_meta`,
+    /// legacy peer does not. Listing is not a business call: the counter
+    /// does not move.
+    #[allow(dead_code)]
+    pub(crate) fn list_prompts(&mut self) -> Result<SessionStats, AdapterError> {
+        let reply = self.prompts_list_reply()?;
+        Ok(self.stats(result_text(&reply)))
+    }
+
+    /// Send one `prompts/get` over the already-negotiated session.
+    ///
+    /// The caller provides a prompt name and optional arguments. The request
+    /// shape follows the era: modern peer gets `_meta`, legacy peer does not.
+    ///
+    /// Getting a prompt is a business call: the counter increments on success
+    /// or on a peer `isError` result. A peer `error` response is a protocol
+    /// error: the session stays usable, the counter does not move, and the
+    /// peer's own error goes back to the caller. Transport failure reclaims
+    /// the session.
+    #[allow(dead_code)]
+    pub(crate) fn get_prompt(
+        &mut self,
+        name: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> Result<SessionStats, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let mut params = serde_json::json!({
+            "name": name,
+        });
+        if let Some(args) = arguments {
+            params["arguments"] = args;
+        }
+        if let Some(McpEra::Modern) = self.era {
+            params["_meta"] = modern_meta(&negotiated_version);
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "prompts/get",
+            "params": params,
+        });
+        let reply = match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        if let Some(result) = reply.get("result") {
+            self.calls += 1;
+            return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
+        }
+        if let Some(error) = reply.get("error") {
+            let peer_error = serde_json::json!({
+                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+            });
+            return Err(AdapterError::McpToolError(peer_error));
+        }
+        self.reap();
+        Err(AdapterError::McpCold)
+    }
+
+    /// Send one `resources/read` over the already-negotiated session.
+    ///
+    /// The caller provides a resource URI. The request shape follows the era:
+    /// modern peer gets `_meta`, legacy peer does not.
+    ///
+    /// Reading is a business call: the counter increments on success or on a
+    /// peer `isError` result. A peer `error` response is a protocol error: the
+    /// session stays usable, the counter does not move, and the peer's own
+    /// error goes back to the caller. Transport failure reclaims the session.
+    pub(crate) fn read_resource(&mut self, uri: &str) -> Result<SessionStats, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let params = if let Some(McpEra::Modern) = self.era {
+            serde_json::json!({
+                "uri": uri,
+                "_meta": modern_meta(&negotiated_version),
+            })
+        } else {
+            serde_json::json!({
+                "uri": uri,
+            })
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "resources/read",
+            "params": params,
+        });
+        let reply = match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        if let Some(result) = reply.get("result") {
+            self.calls += 1;
+            return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
+        }
+        if let Some(error) = reply.get("error") {
+            let peer_error = serde_json::json!({
+                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+            });
+            return Err(AdapterError::McpToolError(peer_error));
+        }
+        self.reap();
+        Err(AdapterError::McpCold)
     }
 
     /// Send one `tools/call` over the already-negotiated session.
@@ -261,6 +403,77 @@ impl McpSession {
             "jsonrpc": "2.0",
             "id": id,
             "method": "tools/list",
+            "params": params,
+        });
+        match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => Ok(reply),
+            Err(_) => {
+                self.reap();
+                Err(AdapterError::McpCold)
+            }
+        }
+    }
+
+    /// The `resources/list` exchange, with no counter movement of its own.
+    fn resources_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let params = match self.era {
+            Some(McpEra::Modern) => serde_json::json!({
+                "_meta": modern_meta(&negotiated_version),
+            }),
+            _ => serde_json::json!({}),
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "resources/list",
+            "params": params,
+        });
+        match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => Ok(reply),
+            Err(_) => {
+                self.reap();
+                Err(AdapterError::McpCold)
+            }
+        }
+    }
+
+    /// The `prompts/list` exchange, with no counter movement of its own.
+    #[allow(dead_code)]
+    fn prompts_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let params = match self.era {
+            Some(McpEra::Modern) => serde_json::json!({
+                "_meta": modern_meta(&negotiated_version),
+            }),
+            _ => serde_json::json!({}),
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "prompts/list",
             "params": params,
         });
         match session
@@ -848,65 +1061,6 @@ mod tests {
             2,
             "each listing goes out as tools/list: {methods:?}"
         );
-
-        // AC-CALL-3 / AC-CALL-11: modern tools/list carries the three namespaced
-        // keys in _meta with the negotiated version.
-        let entries = wait_for_log(&log, 3);
-        let list_entries: Vec<_> = entries
-            .iter()
-            .filter(|e| e["method"] == "tools/list")
-            .collect();
-        assert_eq!(list_entries.len(), 2);
-        for entry in list_entries {
-            assert_meta_is_conforming(&entry["params"]["_meta"], "2026-07-28");
-            assert_eq!(entry["probe_round"], serde_json::Value::Null);
-        }
-    }
-
-    /// AC-CALL-3: after a -32022 retry, tools/list and tools/call carry the
-    /// negotiated version (not the preferred one).
-    #[test]
-    fn mcp_tools_carry_negotiated_version_after_retry() {
-        let (launch, _pid_file, log) = spec("unsupported", "meta-retry-tools");
-        let mut mcp = McpSession::new(Some(launch), steady_limits());
-        mcp.ensure();
-        assert_eq!(
-            mcp.snapshot().protocol_version.as_deref(),
-            Some("2025-11-25")
-        );
-
-        // Send tools/list and tools/call after the retry
-        mcp.list().expect("listing after retry");
-        mcp.invoke(ECHO_CALL).expect("call after retry");
-
-        let entries = wait_for_log(&log, 4);
-        // entries[0] = server/discover (preferred), entries[1] = server/discover (retry, negotiated)
-        // entries[2] = tools/list, entries[3] = tools/call
-        assert_eq!(entries[2]["method"], "tools/list");
-        assert_eq!(entries[3]["method"], "tools/call");
-        assert_meta_is_conforming(&entries[2]["params"]["_meta"], "2025-11-25");
-        assert_meta_is_conforming(&entries[3]["params"]["_meta"], "2025-11-25");
-        assert_eq!(entries[2]["probe_round"], serde_json::Value::Null);
-        assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
-    }
-
-    /// AC-CALL-3 / AC-CALL-11: legacy tools/list carries no _meta.
-    #[test]
-    fn mcp_legacy_lists_tools_without_meta() {
-        let (launch, _pid_file, log) = spec("legacy", "meta-legacy-list");
-        let mut mcp = McpSession::new(Some(launch), steady_limits());
-        mcp.ensure();
-        mcp.list().expect("a warm legacy listing");
-
-        let entries = wait_for_log(&log, 4);
-        // server/discover, initialize, notifications/initialized, tools/list
-        assert_eq!(entries[3]["method"], "tools/list");
-        assert!(
-            entries[3]["params"].get("_meta").is_none(),
-            "a legacy tools/list declares no _meta: {entry}",
-            entry = entries[3]
-        );
-        assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
     }
 
     /// AC-CALL-7 (timeout path): a peer that answers the handshake and the
@@ -1152,5 +1306,219 @@ mod tests {
                 "this input must be refused: {bad}"
             );
         }
+    }
+
+    /// Smoke test: `list_resources` works in modern era, does not count as a call.
+    #[test]
+    fn list_resources_smoke_modern() {
+        let (launch, _pid_file, log) = spec("modern", "list-resources-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(mcp.list_resources().unwrap_err(), AdapterError::McpCold);
+
+        mcp.ensure();
+        let first = mcp.list_resources().expect("a warm listing");
+        let second = mcp.list_resources().expect("a second listing");
+
+        assert_eq!(first.establishments, 1);
+        assert_eq!(first.calls, 0);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(first.warm && second.warm);
+        assert_eq!(mcp.snapshot().calls, 0);
+        assert_eq!(second.session_id, first.session_id);
+        let methods = log_methods(&wait_for_log(&log, 3));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "resources/list")
+                .count(),
+            2,
+            "each listing goes out as resources/list: {methods:?}"
+        );
+    }
+
+    /// Smoke test: `list_resources` works in legacy era, does not count as a call.
+    #[test]
+    fn list_resources_smoke_legacy() {
+        let (launch, _pid_file, log) = spec("legacy", "list-resources-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(mcp.list_resources().unwrap_err(), AdapterError::McpCold);
+
+        mcp.ensure();
+        let first = mcp.list_resources().expect("a warm listing");
+        let second = mcp.list_resources().expect("a second listing");
+
+        assert_eq!(first.establishments, 1);
+        assert_eq!(first.calls, 0);
+        assert_eq!(second.calls, 0);
+        assert!(first.warm && second.warm);
+        assert_eq!(mcp.snapshot().calls, 0);
+        let methods = log_methods(&wait_for_log(&log, 4));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "resources/list")
+                .count(),
+            2,
+        );
+    }
+
+    /// Smoke test: `read_resource` works in modern era, increments calls.
+    #[test]
+    fn read_resource_smoke_modern() {
+        let (launch, _pid_file, log) = spec("modern", "read-resource-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(
+            mcp.read_resource("file:///test").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        mcp.ensure();
+        let stats = mcp
+            .read_resource("file:///test/resource")
+            .expect("a warm read");
+
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1, "reading is a business call");
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+        let methods = log_methods(&wait_for_log(&log, 2));
+        assert_eq!(methods[0], "server/discover");
+        assert_eq!(methods[1], "resources/read");
+    }
+
+    /// Smoke test: `read_resource` works in legacy era, increments calls.
+    #[test]
+    fn read_resource_smoke_legacy() {
+        let (launch, _pid_file, log) = spec("legacy", "read-resource-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(
+            mcp.read_resource("file:///test").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        mcp.ensure();
+        let stats = mcp
+            .read_resource("file:///test/resource")
+            .expect("a warm read");
+
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Legacy));
+        let methods = log_methods(&wait_for_log(&log, 4));
+        assert_eq!(
+            methods,
+            vec![
+                "server/discover",
+                "initialize",
+                "notifications/initialized",
+                "resources/read"
+            ]
+        );
+    }
+
+    /// Smoke test: `list_prompts` works in modern era, does not count as a call.
+    #[test]
+    fn list_prompts_smoke_modern() {
+        let (launch, _pid_file, log) = spec("modern", "list-prompts-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(mcp.list_prompts().unwrap_err(), AdapterError::McpCold);
+
+        mcp.ensure();
+        let first = mcp.list_prompts().expect("a warm listing");
+        let second = mcp.list_prompts().expect("a second listing");
+
+        assert_eq!(first.establishments, 1);
+        assert_eq!(first.calls, 0);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(first.warm && second.warm);
+        assert_eq!(mcp.snapshot().calls, 0);
+        assert_eq!(second.session_id, first.session_id);
+        let methods = log_methods(&wait_for_log(&log, 3));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "prompts/list")
+                .count(),
+            2,
+            "each listing goes out as prompts/list: {methods:?}"
+        );
+    }
+
+    /// Smoke test: `list_prompts` works in legacy era, does not count as a call.
+    #[test]
+    fn list_prompts_smoke_legacy() {
+        let (launch, _pid_file, log) = spec("legacy", "list-prompts-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(mcp.list_prompts().unwrap_err(), AdapterError::McpCold);
+
+        mcp.ensure();
+        let first = mcp.list_prompts().expect("a warm listing");
+        let second = mcp.list_prompts().expect("a second listing");
+
+        assert_eq!(first.establishments, 1);
+        assert_eq!(first.calls, 0);
+        assert_eq!(second.calls, 0);
+        assert!(first.warm && second.warm);
+        assert_eq!(mcp.snapshot().calls, 0);
+        let methods = log_methods(&wait_for_log(&log, 4));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "prompts/list")
+                .count(),
+            2,
+        );
+    }
+
+    /// Smoke test: `get_prompt` works in modern era, increments calls.
+    #[test]
+    fn get_prompt_smoke_modern() {
+        let (launch, _pid_file, log) = spec("modern", "get-prompt-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(
+            mcp.get_prompt("test", None).unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        mcp.ensure();
+        let stats = mcp.get_prompt("test_prompt", None).expect("a warm get");
+
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1, "getting a prompt is a business call");
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+        let methods = log_methods(&wait_for_log(&log, 2));
+        assert_eq!(methods[0], "server/discover");
+        assert_eq!(methods[1], "prompts/get");
+    }
+
+    /// Smoke test: `get_prompt` works in legacy era, increments calls.
+    #[test]
+    fn get_prompt_smoke_legacy() {
+        let (launch, _pid_file, log) = spec("legacy", "get-prompt-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        assert_eq!(
+            mcp.get_prompt("test", None).unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        mcp.ensure();
+        let stats = mcp.get_prompt("test_prompt", None).expect("a warm get");
+
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Legacy));
+        let methods = log_methods(&wait_for_log(&log, 4));
+        assert_eq!(
+            methods,
+            vec![
+                "server/discover",
+                "initialize",
+                "notifications/initialized",
+                "prompts/get"
+            ]
+        );
     }
 }

@@ -59,12 +59,55 @@ impl AdapterSupervisor {
         self.mcp.list()
     }
 
+    /// List the resources the MCP peer offers, without reading one.
+    ///
+    /// Listing is not a business call: the counter does not move.
+    pub fn resources_list(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_resources()
+    }
+
+    /// Read a single resource by URI.
+    ///
+    /// Reading is a business call: the counter increments on success or on a
+    /// peer `isError` result. A peer `error` response is a protocol error.
+    pub fn resources_read(&mut self, uri: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.read_resource(uri)
+    }
+
+    /// List the prompts the MCP peer offers, without getting one.
+    ///
+    /// Listing takes no input of its own; the parameter is here because the
+    /// session methods share one call shape, and callers pass the request's
+    /// `input` (empty when it has none).
+    ///
+    /// Listing is not a business call: the counter does not move.
+    pub fn prompts_list(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_prompts()
+    }
+
+    /// Get a single prompt by name with optional arguments.
+    ///
+    /// Getting is a business call: the counter increments on success or on a
+    /// peer `isError` result. A peer `error` response is a protocol error.
+    pub fn prompts_get(
+        &mut self,
+        name: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> Result<SessionStats, AdapterError> {
+        self.mcp.get_prompt(name, arguments)
+    }
+
     pub fn cli_snapshot(&self) -> SessionStats {
         self.cli.snapshot()
     }
 
     pub fn mcp_snapshot(&self) -> SessionStats {
         self.mcp.snapshot()
+    }
+
+    /// Set wider deadlines for the MCP session.
+    pub fn set_mcp_limits(&mut self, limits: crate::session::SessionLimits) {
+        self.mcp.set_limits(limits);
     }
 }
 
@@ -179,5 +222,167 @@ mod tests {
         assert_ne!(cli.session_id, mcp.session_id);
         assert_eq!(supervisor.cli_snapshot().calls, 1);
         assert_eq!(supervisor.mcp_snapshot().calls, 1);
+    }
+
+    /// Smoke test: `resources_list` reuses the session and does not count as a call.
+    #[test]
+    fn mcp_resources_list_smoke_modern() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.resources_list("").unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+
+        supervisor.ensure_mcp();
+        let first = supervisor.resources_list("").expect("a warm listing");
+        let second = supervisor.resources_list("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(second.warm);
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    }
+
+    /// Smoke test: `resources_list` reuses the session and does not count as a call (legacy).
+    #[test]
+    fn mcp_resources_list_smoke_legacy() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.resources_list("").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let first = supervisor.resources_list("").expect("a warm listing");
+        let second = supervisor.resources_list("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0);
+        assert!(second.warm);
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    }
+
+    /// Smoke test: `resources_read` increments calls (modern).
+    #[test]
+    fn mcp_resources_read_smoke_modern() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.resources_read("file:///test").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let stats = supervisor
+            .resources_read("file:///test/resource")
+            .expect("a warm read");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1, "reading is a business call");
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+    }
+
+    /// Smoke test: `resources_read` increments calls (legacy).
+    #[test]
+    fn mcp_resources_read_smoke_legacy() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.resources_read("file:///test").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let stats = supervisor
+            .resources_read("file:///test/resource")
+            .expect("a warm read");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Legacy));
+    }
+
+    /// Smoke test: `prompts_list` reuses the session and does not count as a call.
+    #[test]
+    fn mcp_prompts_list_smoke_modern() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.prompts_list("").unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+
+        supervisor.ensure_mcp();
+        let first = supervisor.prompts_list("").expect("a warm listing");
+        let second = supervisor.prompts_list("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0, "listing is not a business call");
+        assert!(second.warm);
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    }
+
+    /// Smoke test: `prompts_list` reuses the session and does not count as a call (legacy).
+    #[test]
+    fn mcp_prompts_list_smoke_legacy() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.prompts_list("").unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let first = supervisor.prompts_list("").expect("a warm listing");
+        let second = supervisor.prompts_list("").expect("a second listing");
+        assert_eq!(first.session_id, second.session_id);
+        assert_eq!(second.establishments, 1);
+        assert_eq!(second.calls, 0);
+        assert!(second.warm);
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    }
+
+    /// Smoke test: `prompts_get` increments calls (modern).
+    #[test]
+    fn mcp_prompts_get_smoke_modern() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.prompts_get("test_prompt", None).unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let stats = supervisor
+            .prompts_get("test_prompt", None)
+            .expect("a warm get");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1, "getting a prompt is a business call");
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+    }
+
+    /// Smoke test: `prompts_get` increments calls (legacy).
+    #[test]
+    fn mcp_prompts_get_smoke_legacy() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(
+            supervisor.prompts_get("test_prompt", None).unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        supervisor.ensure_mcp();
+        let stats = supervisor
+            .prompts_get("test_prompt", None)
+            .expect("a warm get");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Legacy));
     }
 }
