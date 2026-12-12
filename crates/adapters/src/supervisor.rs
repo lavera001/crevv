@@ -80,10 +80,13 @@ mod tests {
     use crate::mcp_session::McpEra;
     use crate::test_support::{cli_spec, mcp_spec, steady_limits};
 
+    /// The call the fixture answers with a fixed success result.
+    const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
     // The three cases below kept their historic names so the regression trail
     // stays readable. They used to drive in-process stand-ins; they now drive
     // real child processes, with the same assertions except where a real peer
-    // decides the payload (MCP `output` is the `tools/list` result).
+    // decides the payload (MCP `output` is the peer's own tool result).
 
     #[test]
     fn cli_stub_starts_once_and_reuses_the_session() {
@@ -120,14 +123,14 @@ mod tests {
         // peer is not modern". Widen the test's own deadlines only.
         supervisor.mcp.set_limits(steady_limits());
         assert!(!supervisor.mcp_snapshot().warm);
-        let cold = supervisor.invoke_mcp("nope").unwrap_err();
+        let cold = supervisor.invoke_mcp(ECHO_CALL).unwrap_err();
         assert_eq!(cold, AdapterError::McpCold);
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();
         supervisor.ensure_mcp();
-        let first = supervisor.invoke_mcp("one").unwrap();
-        let second = supervisor.invoke_mcp("two").unwrap();
+        let first = supervisor.invoke_mcp(ECHO_CALL).unwrap();
+        let second = supervisor.invoke_mcp(ECHO_CALL).unwrap();
 
         assert_eq!(first.session_id, second.session_id);
         assert_ne!(first.session_id, 0);
@@ -172,7 +175,7 @@ mod tests {
         supervisor.ensure_cli().unwrap();
         supervisor.ensure_mcp();
         let cli = supervisor.invoke_cli("a").unwrap();
-        let mcp = supervisor.invoke_mcp("b").unwrap();
+        let mcp = supervisor.invoke_mcp(ECHO_CALL).unwrap();
         assert_ne!(cli.session_id, mcp.session_id);
         assert_eq!(supervisor.cli_snapshot().calls, 1);
         assert_eq!(supervisor.mcp_snapshot().calls, 1);

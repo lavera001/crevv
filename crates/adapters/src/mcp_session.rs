@@ -2,10 +2,11 @@
 //!
 //! Responsible for one protocol-era probe per session, for choosing the
 //! newest version both sides support, for falling back to the `2025-11-25`
-//! `initialize` handshake, and for sending one `tools/list` per call.
+//! `initialize` handshake, for sending one `tools/list` when asked what tools
+//! exist, and for sending one `tools/call` per business call.
 //!
-//! Not responsible for MCP transports other than stdio, for OAuth, for
-//! `tools/call` semantics, or for which child program to start.
+//! Not responsible for MCP transports other than stdio, for OAuth, for what a
+//! tool's result means, or for which child program to start.
 //!
 //! Probe rules (both directions must work, so both are implemented):
 //!
@@ -172,14 +173,71 @@ impl McpSession {
         Ok(self.stats(result_text(&reply)))
     }
 
-    /// Send one `tools/list` over the already-negotiated session.
+    /// Send one `tools/call` over the already-negotiated session.
     ///
-    /// Business calls are a later card; this step needs one judgement that
-    /// every server is expected to answer.
-    pub(crate) fn invoke(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
-        let reply = self.tools_list_reply()?;
-        self.calls += 1;
-        Ok(self.stats(result_text(&reply)))
+    /// The caller's `input` is one JSON object as text: a tool name and its
+    /// arguments. A call that the peer answers is a successful call even when
+    /// the tool itself failed, because `isError` lives in the result. A call
+    /// the peer *rejects* is a protocol error: the session stays usable, the
+    /// call counter does not move, and the peer's own words go back to the
+    /// caller. Anything else — no reply, a broken line, a frame with neither
+    /// `result` nor `error` — means the channel is gone, so the session is
+    /// reclaimed like any other transport failure.
+    pub(crate) fn invoke(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
+        // Input that is not a call at all cannot be sent, and there is no
+        // variant for "bad input" in the library: callers validate first, so
+        // the only way to get here is a caller that skipped that step.
+        let call = parse_mcp_call_input(input).map_err(|_| AdapterError::McpCold)?;
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let mut params = serde_json::json!({
+            "name": call.name,
+            "arguments": call.arguments,
+        });
+        if let Some(McpEra::Modern) = self.era {
+            params["_meta"] = modern_meta(&negotiated_version);
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": params,
+        });
+        let reply = match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        if let Some(result) = reply.get("result") {
+            self.calls += 1;
+            return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
+        }
+        if let Some(error) = reply.get("error") {
+            // The peer said no in protocol terms. Keep its `{code, message,
+            // data}` exactly, filling in `data: null` when it sent none, and
+            // leave the session alone: this is an answer, not a fault.
+            let peer_error = serde_json::json!({
+                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+            });
+            return Err(AdapterError::McpToolError(peer_error));
+        }
+        // Neither `result` nor `error`: not a legal answer to a call.
+        self.reap();
+        Err(AdapterError::McpCold)
     }
 
     /// The `tools/list` exchange, with no counter movement of its own.
@@ -401,6 +459,9 @@ mod tests {
     };
     use std::path::PathBuf;
 
+    /// The call the fixture answers with a fixed success result.
+    const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
     fn spec(mode: &str, tag: &str) -> (LaunchSpec, PathBuf, PathBuf) {
         let pid_file = unique_pid_path(&format!("mcp-{tag}"));
         let log = unique_log_path(&format!("mcp-{tag}"));
@@ -614,8 +675,8 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         mcp.ensure();
-        let first = mcp.invoke("one").unwrap();
-        let second = mcp.invoke("two").unwrap();
+        let first = mcp.invoke(ECHO_CALL).unwrap();
+        let second = mcp.invoke(ECHO_CALL).unwrap();
 
         assert_eq!(first.establishments, 1);
         assert_eq!(second.calls, 2);
@@ -627,18 +688,21 @@ mod tests {
             .count();
         assert_eq!(probes, 1, "the era must be probed exactly once");
         assert_eq!(
-            lines.iter().filter(|line| *line == "tools/list").count(),
+            lines.iter().filter(|line| *line == "tools/call").count(),
             2,
-            "each call goes out as tools/list"
+            "each call goes out as tools/call"
         );
     }
 
+    /// Historic name: this case predates business calls and used to assert
+    /// `tools/list` here. It keeps the name so the regression trail stays
+    /// readable, and now asserts the request one call actually sends.
     #[test]
     fn mcp_invokes_tools_list_in_legacy_era() {
         let (launch, _pid_file, log) = spec("legacy", "legacy-call");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
-        let stats = mcp.invoke("one").expect("legacy call");
+        let stats = mcp.invoke(ECHO_CALL).expect("legacy call");
 
         assert_eq!(stats.era, Some(McpEra::Legacy));
         assert_eq!(stats.calls, 1);
@@ -651,7 +715,7 @@ mod tests {
                 "server/discover",
                 "initialize",
                 "notifications/initialized",
-                "tools/list"
+                "tools/call"
             ]
         );
     }
@@ -668,14 +732,15 @@ mod tests {
             mcp.snapshot().protocol_version.as_deref(),
             Some("2026-07-28")
         );
-        mcp.invoke("one").expect("a warm call");
+        mcp.invoke(ECHO_CALL).expect("a warm call");
 
         let entries = wait_for_log(&log, 2);
         assert_eq!(entries[0]["method"], "server/discover");
         assert_eq!(entries[0]["probe_round"], 1);
         assert_meta_is_conforming(&entries[0]["params"]["_meta"], "2026-07-28");
 
-        assert_eq!(entries[1]["method"], "tools/list");
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(entries[1]["params"]["name"], "echo");
         assert_eq!(entries[1]["probe_round"], serde_json::Value::Null);
         assert_meta_is_conforming(&entries[1]["params"]["_meta"], "2026-07-28");
     }
@@ -711,7 +776,7 @@ mod tests {
         let (launch, _pid_file, log) = spec("legacy", "meta-legacy");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
-        mcp.invoke("one").expect("a warm legacy call");
+        mcp.invoke(ECHO_CALL).expect("a warm legacy call");
 
         let entries = wait_for_log(&log, 4);
         assert_eq!(
@@ -720,7 +785,7 @@ mod tests {
                 "server/discover",
                 "initialize",
                 "notifications/initialized",
-                "tools/list"
+                "tools/call"
             ]
         );
         // The probe is the one modern-shaped request even for a legacy peer:
@@ -745,7 +810,11 @@ mod tests {
             "a notification has no params"
         );
         assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
-        assert_eq!(entries[3]["params"], serde_json::json!({}));
+        assert_eq!(
+            entries[3]["params"],
+            serde_json::json!({ "name": "echo", "arguments": {} }),
+            "a legacy tools/call declares no _meta, only the call itself"
+        );
     }
 
     /// AC-CALL-1: listing answers the peer's own result and is not a business
@@ -784,7 +853,7 @@ mod tests {
     #[test]
     fn mcp_rejects_cold_call() {
         let mut mcp = McpSession::new(Some(mcp_spec("modern")), SessionLimits::default());
-        assert_eq!(mcp.invoke("nope").unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.invoke(ECHO_CALL).unwrap_err(), AdapterError::McpCold);
         let snapshot = mcp.snapshot();
         assert_eq!(snapshot.establishments, 0);
         assert_eq!(snapshot.calls, 0);
@@ -797,7 +866,7 @@ mod tests {
     fn mcp_reports_unready_without_a_launcher() {
         let mut mcp = McpSession::new(None, SessionLimits::default());
         mcp.ensure();
-        assert_eq!(mcp.invoke("nope").unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.invoke(ECHO_CALL).unwrap_err(), AdapterError::McpCold);
         assert_eq!(mcp.snapshot().establishments, 0);
         assert!(!mcp.snapshot().warm);
     }

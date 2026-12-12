@@ -53,8 +53,8 @@ fn binary_stays_up_and_reuses_warm_sessions() {
     assert_eq!(cli_b["warm"], true);
 
     let mcp_ensure = ensure(&socket, 6, "adapter.mcp.ensure");
-    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 7, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 8, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_eq!(mcp_b["establishments"], 1);
@@ -132,8 +132,8 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     assert_eq!(mcp_ensure["establishments"], 1);
     assert_eq!(mcp_ensure["warm"], true);
     assert_eq!(mcp_ensure["era"], "modern");
-    let mcp_a = call(&socket, 7, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 8, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 7, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 8, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_eq!(mcp_b["establishments"], 1);
@@ -193,12 +193,7 @@ fn binary_rejects_cold_calls_before_ensure() {
         Some(serde_json::json!({ "reason": "cli_not_ready" }))
     );
 
-    let cold_mcp = rpc(
-        &socket,
-        3,
-        "adapter.mcp.call",
-        serde_json::json!({ "input": "cold" }),
-    );
+    let cold_mcp = call_tool_response(&socket, 3, "adapter.mcp.call", ECHO_CALL);
     assert!(cold_mcp.result.is_none());
     let mcp_err = cold_mcp.error.expect("cold mcp error");
     assert_eq!(mcp_err.code, -32002);
@@ -229,8 +224,8 @@ fn binary_rejects_cold_calls_before_ensure() {
     assert_eq!(cli_b["warm"], true);
 
     let mcp_ensure = ensure(&socket, 8, "adapter.mcp.ensure");
-    let mcp_a = call(&socket, 9, "adapter.mcp.call", "one");
-    let mcp_b = call(&socket, 10, "adapter.mcp.call", "two");
+    let mcp_a = call_tool(&socket, 9, "adapter.mcp.call");
+    let mcp_b = call_tool(&socket, 10, "adapter.mcp.call");
     assert_eq!(mcp_ensure["session_id"], mcp_a["session_id"]);
     assert_eq!(mcp_a["session_id"], mcp_b["session_id"]);
     assert_ne!(mcp_b["session_id"], cli_b["session_id"]);
@@ -322,6 +317,32 @@ fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_j
     rpc(socket, id, method, serde_json::json!({ "input": input }))
         .result
         .unwrap_or_else(|| panic!("{method} returned an error"))
+}
+
+/// The call the MCP peer answers with a fixed success result, as `input` text.
+const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
+
+/// `adapter.mcp.call`: the caller's `input` is the call, as one JSON object.
+fn call_tool(socket: &std::path::Path, id: u64, method: &str) -> serde_json::Value {
+    rpc(
+        socket,
+        id,
+        method,
+        serde_json::json!({ "input": ECHO_CALL }),
+    )
+    .result
+    .unwrap_or_else(|| panic!("{method} returned an error"))
+}
+
+/// `adapter.mcp.call` that is expected to fail: the whole response, so a test
+/// can look at the error code and at what the response does not carry.
+fn call_tool_response(
+    socket: &std::path::Path,
+    id: u64,
+    method: &str,
+    input: &str,
+) -> JsonRpcResponse {
+    rpc(socket, id, method, serde_json::json!({ "input": input }))
 }
 
 /// The wait is for a freshly spawned `crevv-core` to reach `bind`. Measured

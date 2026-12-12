@@ -409,12 +409,12 @@ mod tests {
         let (mcp1, _) = core.dispatch(&JsonRpcRequest::new(
             6,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "one" }),
+            mcp_call_params("echo", serde_json::json!({})),
         ));
         let (mcp2, _) = core.dispatch(&JsonRpcRequest::new(
             7,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "two" }),
+            mcp_call_params("echo", serde_json::json!({"n": 2})),
         ));
         let mcp1 = mcp1.result.unwrap();
         let mcp2 = mcp2.result.unwrap();
@@ -424,11 +424,13 @@ mod tests {
         assert_eq!(mcp2["establishments"], 1);
         assert_eq!(mcp2["calls"], 2);
         assert_eq!(mcp2["warm"], true);
-        // A real MCP peer decides the payload: this step calls `tools/list`,
-        // so the output is that result rather than a synthesized string.
-        assert!(mcp2["output"]
-            .as_str()
-            .is_some_and(|text| text.contains("echo")));
+        // A real MCP peer decides the payload: this step calls a tool, so the
+        // output is that tool's own result rather than a synthesized string.
+        let output: serde_json::Value =
+            serde_json::from_str(mcp2["output"].as_str().expect("output text"))
+                .expect("output is json");
+        assert_eq!(output["isError"], false);
+        assert_eq!(output["content"][0]["text"], "echo");
 
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
             8,
@@ -482,7 +484,7 @@ mod tests {
         let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
             1,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "cold" }),
+            mcp_call_params("echo", serde_json::json!({})),
         ));
         assert_eq!(keep, AfterResponse::Continue);
         assert!(resp.result.is_none());
@@ -517,7 +519,7 @@ mod tests {
         let (cold_mcp, _) = cli_only.dispatch(&JsonRpcRequest::new(
             2,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "nope" }),
+            mcp_call_params("echo", serde_json::json!({})),
         ));
         let mcp_err = cold_mcp.error.unwrap();
         assert_eq!(mcp_err.code, -32002);
@@ -613,7 +615,7 @@ mod tests {
         let (cold_mcp, _) = core.dispatch(&JsonRpcRequest::new(
             2,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "early" }),
+            mcp_call_params("echo", serde_json::json!({})),
         ));
         assert_eq!(cold_mcp.error.unwrap().code, -32002);
 
@@ -643,7 +645,7 @@ mod tests {
         let (mcp_call, _) = core.dispatch(&JsonRpcRequest::new(
             6,
             "adapter.mcp.call",
-            serde_json::json!({ "input": "ready" }),
+            mcp_call_params("echo", serde_json::json!({})),
         ));
         let mcp_call = mcp_call.result.unwrap();
         assert_eq!(mcp_call["session_id"], mcp_ensure["session_id"]);
@@ -676,6 +678,12 @@ mod tests {
         serde_json::json!({
             "tools": [ { "name": "echo", "description": "echo input" } ]
         })
+    }
+
+    /// `adapter.mcp.call` params: the call itself, as one JSON object of text.
+    fn mcp_call_params(tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let input = serde_json::json!({ "name": tool, "arguments": arguments }).to_string();
+        serde_json::json!({ "input": input })
     }
 
     fn ensure_mcp(core: &mut Core, id: u64) -> serde_json::Value {
