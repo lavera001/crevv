@@ -850,6 +850,105 @@ mod tests {
         );
     }
 
+    /// AC-CALL-7 (timeout path): a peer that answers the handshake and the
+    /// listing but never answers a call makes the call time out, and the
+    /// session is reclaimed with its child. The narrow call deadline is a test
+    /// construction, not a product setting, so this case stays short.
+    #[test]
+    fn mcp_call_timeout_reclaims_the_session() {
+        let (launch, _pid_file, log) = spec("silent-after-init", "timeout");
+        let mut mcp = McpSession::new(
+            Some(launch),
+            limits(Duration::from_secs(20), Duration::from_millis(300)),
+        );
+        mcp.ensure();
+        let warmed = mcp.snapshot();
+        assert!(warmed.warm, "the peer must be warm before the call");
+        let pid = warmed.pid.expect("a pid once warm");
+        assert_eq!(warmed.calls, 0);
+
+        let started = std::time::Instant::now();
+        let failure = mcp
+            .invoke(ECHO_CALL)
+            .expect_err("a peer that never answers must time out");
+        assert_eq!(failure, AdapterError::McpCold);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the narrow call deadline must bound this case: {:?}",
+            started.elapsed()
+        );
+
+        let after = mcp.snapshot();
+        assert!(!after.warm);
+        assert_eq!(after.pid, None);
+        assert_eq!(after.calls, 0, "a timed-out call is not a call");
+        assert_eq!(after.era, None);
+        assert!(
+            crate::session::wait_until_dead(pid),
+            "pid {pid} survived a timed-out call"
+        );
+        let methods = log_methods(&log_entries(&log));
+        assert!(
+            methods.iter().any(|method| method == "tools/call"),
+            "the peer must have received the call: {methods:?}"
+        );
+    }
+
+    /// AC-CALL-4 / AC-CALL-7 (protocol break): a reply with neither `result`
+    /// nor `error` is not an answer, so the session is reclaimed rather than
+    /// handed back as a result.
+    #[test]
+    fn mcp_call_reclaims_the_session_when_the_reply_is_not_an_answer() {
+        let (launch, _pid_file, _log) = spec("broken-reply", "broken");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let pid = mcp.snapshot().pid.expect("a pid once warm");
+
+        let failure = mcp
+            .invoke(ECHO_CALL)
+            .expect_err("a frame with neither result nor error is a broken channel");
+        assert_eq!(failure, AdapterError::McpCold);
+        let after = mcp.snapshot();
+        assert!(!after.warm);
+        assert_eq!(after.pid, None);
+        assert_eq!(after.calls, 0);
+        assert!(
+            crate::session::wait_until_dead(pid),
+            "pid {pid} survived a broken reply"
+        );
+    }
+
+    /// AC-CALL-8: calls do not open a new probe round, in either era.
+    #[test]
+    fn mcp_calls_do_not_open_a_new_probe_round() {
+        for mode in ["modern", "legacy"] {
+            let (launch, _pid_file, log) = spec(mode, &format!("round-{mode}"));
+            let mut mcp = McpSession::new(Some(launch), steady_limits());
+            mcp.ensure();
+            mcp.invoke(ECHO_CALL).expect("a first call");
+            mcp.invoke(ECHO_CALL).expect("a second call");
+
+            let expected = if mode == "modern" { 3 } else { 5 };
+            let entries = wait_for_log(&log, expected);
+            let rounds: Vec<i64> = entries
+                .iter()
+                .filter_map(|entry| entry["probe_round"].as_i64())
+                .collect();
+            assert!(
+                !rounds.is_empty() && rounds.iter().all(|round| *round == 1),
+                "{mode}: two calls stay in the probe round the session opened: {rounds:?}"
+            );
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry["method"] == "tools/call")
+                    .count(),
+                2,
+                "{mode}: both calls went out"
+            );
+        }
+    }
+
     #[test]
     fn mcp_rejects_cold_call() {
         let mut mcp = McpSession::new(Some(mcp_spec("modern")), SessionLimits::default());

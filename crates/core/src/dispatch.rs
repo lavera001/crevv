@@ -136,8 +136,18 @@ impl Core {
         }
     }
 
+    /// `adapter.mcp.call`: run one tool.
+    ///
+    /// The request is checked locally first, in the same order a caller reads
+    /// it: `params` must be an object with a text `input`, and that text must
+    /// be a call. Either failure is `-32602`, decided before the session is
+    /// consulted, so an unready session never turns a malformed request into
+    /// "not ready".
     fn timed_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        let input = input_text(request);
+        let input = match mcp_call_input(request) {
+            Ok(input) => input,
+            Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
+        };
         // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
         match self.adapters.invoke_mcp(&input) {
@@ -212,6 +222,27 @@ fn accepts_no_params(params: &serde_json::Value) -> bool {
         serde_json::Value::Object(fields) => fields.is_empty(),
         _ => false,
     }
+}
+
+/// Read one call out of `adapter.mcp.call`, or say what is wrong with it.
+///
+/// Two checks, both local: the outer `params` must carry a text `input`, and
+/// that text must be a call. The text is handed on unchanged so the session
+/// parses the same bytes the caller wrote.
+fn mcp_call_input(request: &JsonRpcRequest) -> Result<String, String> {
+    let input = request
+        .params
+        .get("input")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            format!(
+                "invalid params for adapter.mcp.call: {}, expected {{\"input\": \"<call as json>\"}}",
+                request.params
+            )
+        })?;
+    crevv_adapters::parse_mcp_call_input(input)
+        .map_err(|reason| format!("invalid input for adapter.mcp.call: {reason}"))?;
+    Ok(input.to_string())
 }
 
 fn ok(id: u64, result: serde_json::Value) -> JsonRpcResponse {
@@ -686,6 +717,49 @@ mod tests {
         serde_json::json!({ "input": input })
     }
 
+    /// `adapter.mcp.call` params whose call has no `arguments` key at all.
+    fn mcp_call_without_arguments(tool: &str) -> serde_json::Value {
+        let input = serde_json::json!({ "name": tool }).to_string();
+        serde_json::json!({ "input": input })
+    }
+
+    /// A core whose MCP peer logs every request it read, plus that log's path.
+    fn core_with_mcp_log(tag: &str) -> (Core, std::path::PathBuf) {
+        let log =
+            std::env::temp_dir().join(format!("crevv-core-mcp-{}-{tag}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let spec = LaunchSpec {
+            program: crate::test_support::fixture_path("mcp-fixture"),
+            args: Vec::new(),
+            env: vec![
+                ("MCP_FIXTURE_MODE".to_string(), "modern".to_string()),
+                ("MCP_FIXTURE_LOG".to_string(), log.display().to_string()),
+            ],
+        };
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            Some(crate::test_support::cli_spec()),
+            Some(spec),
+        );
+        (core, log)
+    }
+
+    fn mcp_log(path: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect()
+    }
+
+    fn tool_calls_in(entries: &[serde_json::Value]) -> Vec<serde_json::Value> {
+        entries
+            .iter()
+            .filter(|entry| entry["method"] == "tools/call")
+            .map(|entry| entry["params"].clone())
+            .collect()
+    }
+
     fn ensure_mcp(core: &mut Core, id: u64) -> serde_json::Value {
         let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
             id,
@@ -795,6 +869,272 @@ mod tests {
         assert_eq!(
             err.data,
             Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+    }
+
+    /// AC-CALL-2: what the caller wrote is what the peer receives, and the
+    /// three shapes of `arguments` are told apart at the caller's edge.
+    #[test]
+    fn mcp_call_passes_the_arguments_through() {
+        let (mut core, log) = core_with_mcp_log("args");
+        ensure_mcp(&mut core, 1);
+
+        let nested = serde_json::json!({
+            "outer": { "inner": [1, null, { "deep": true }] },
+            "text": "x",
+            "empty": {},
+        });
+        for params in [
+            mcp_call_without_arguments("echo"),
+            mcp_call_params("echo", serde_json::json!({})),
+            mcp_call_params("echo", nested.clone()),
+        ] {
+            let (resp, _) =
+                core.dispatch(&JsonRpcRequest::new(2, "adapter.mcp.call", params.clone()));
+            assert!(
+                resp.result.is_some(),
+                "params {params} must be accepted, got {:?}",
+                resp.error
+            );
+        }
+
+        let calls = tool_calls_in(&mcp_log(&log));
+        assert_eq!(calls.len(), 3, "one request per call");
+        assert_eq!(calls[0]["name"], "echo");
+        assert_eq!(
+            calls[0]["arguments"],
+            serde_json::json!({}),
+            "an omitted arguments is {{}}"
+        );
+        assert_eq!(calls[1]["arguments"], serde_json::json!({}));
+        assert_eq!(
+            calls[2]["arguments"], nested,
+            "every field of a nested argument arrives unchanged"
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 3);
+    }
+
+    /// AC-CALL-2: everything that is not a well-formed call is refused with
+    /// `-32602` and never becomes a request on the wire.
+    #[test]
+    fn mcp_call_refuses_a_request_that_is_not_a_call() {
+        let (mut core, log) = core_with_mcp_log("shape");
+
+        for params in [
+            serde_json::Value::Null,
+            serde_json::json!({}),
+            serde_json::json!([{ "input": "{}" }]),
+            serde_json::json!({ "input": 7 }),
+            serde_json::json!({ "input": "" }),
+            serde_json::json!({ "input": "not json" }),
+            serde_json::json!({ "input": "[]" }),
+            serde_json::json!({ "input": "\"echo\"" }),
+            serde_json::json!({ "input": "null" }),
+            serde_json::json!({ "input": "7" }),
+            serde_json::json!({ "input": "{\"arguments\":{}}" }),
+            serde_json::json!({ "input": "{\"name\":\"\",\"arguments\":{}}" }),
+            serde_json::json!({ "input": "{\"name\":7}" }),
+            mcp_call_params("echo", serde_json::Value::Null),
+            mcp_call_params("echo", serde_json::json!([1, 2])),
+            mcp_call_params("echo", serde_json::json!("text")),
+            mcp_call_params("echo", serde_json::json!(3)),
+            mcp_call_params("echo", serde_json::json!(true)),
+        ] {
+            let (resp, keep) =
+                core.dispatch(&JsonRpcRequest::new(1, "adapter.mcp.call", params.clone()));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(resp.result.is_none(), "params {params} must be refused");
+            assert_eq!(
+                resp.error.expect("an error").code,
+                -32602,
+                "params {params} is a local shape error"
+            );
+        }
+        assert!(
+            mcp_log(&log).is_empty(),
+            "a refused request never reached a peer: {:?}",
+            mcp_log(&log)
+        );
+    }
+
+    /// AC-CALL-11: a malformed request is `-32602` even on a session that was
+    /// never ensured; only a well-formed call can be told "not ready".
+    #[test]
+    fn a_bad_request_is_refused_before_the_session_is_consulted() {
+        let mut core = Core::new();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "not json" }),
+        ));
+        assert_eq!(resp.error.expect("an error").code, -32602);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        let err = resp.error.expect("a cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+    }
+
+    /// AC-CALL-4: no field of the peer's result is dropped.
+    #[test]
+    fn mcp_call_keeps_every_field_of_the_peers_result() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        let cases = [
+            (
+                "echo",
+                serde_json::json!({
+                    "content": [ { "type": "text", "text": "echo" } ],
+                    "isError": false,
+                }),
+            ),
+            (
+                "fail",
+                serde_json::json!({
+                    "content": [ { "type": "text", "text": "boom" } ],
+                    "isError": true,
+                }),
+            ),
+            (
+                "structured",
+                serde_json::json!({
+                    "content": [ { "type": "text", "text": "structured" } ],
+                    "structuredContent": { "answer": 42, "items": [1, 2, 3] },
+                    "isError": false,
+                }),
+            ),
+            (
+                "input_required",
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "content": [ { "type": "text", "text": "need more input" } ],
+                }),
+            ),
+        ];
+        for (index, (tool, expected)) in cases.iter().enumerate() {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2 + index as u64,
+                "adapter.mcp.call",
+                mcp_call_params(tool, serde_json::json!({})),
+            ));
+            let body = resp.result.unwrap_or_else(|| panic!("{tool} failed"));
+            let output: serde_json::Value =
+                serde_json::from_str(body["output"].as_str().expect("output text"))
+                    .unwrap_or_else(|err| panic!("{tool} output is not json: {err}"));
+            assert_eq!(&output, expected, "{tool} result lost a field");
+        }
+    }
+
+    /// AC-CALL-5: a tool that fails is a successful call. Two of them in a row
+    /// move `calls` by two and leave the session, its pid and `establishments`
+    /// alone.
+    #[test]
+    fn a_tool_failure_is_a_call_not_a_fault() {
+        let mut core = core_with_fixtures();
+        let ensured = ensure_mcp(&mut core, 1);
+
+        let (first, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("fail", serde_json::json!({})),
+        ));
+        let first = first.result.expect("a tool failure is still a result");
+        assert_eq!(first["calls"], 1);
+        assert_eq!(first["warm"], true);
+        let output: serde_json::Value =
+            serde_json::from_str(first["output"].as_str().expect("output text"))
+                .expect("output is json");
+        assert_eq!(output["isError"], true);
+
+        let (second, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.call",
+            mcp_call_params("fail", serde_json::json!({})),
+        ));
+        let second = second.result.expect("a second tool failure is a result");
+        assert_eq!(second["calls"], 2);
+        assert_eq!(second["establishments"], ensured["establishments"]);
+        assert_eq!(second["pid"], ensured["pid"]);
+        assert_eq!(second["warm"], true);
+    }
+
+    /// AC-CALL-6: the peer's rejection is `-32003` with its own words, the
+    /// session survives, and the rejected call is not counted.
+    #[test]
+    fn mcp_call_reports_a_peer_error_without_touching_the_session() {
+        let mut core = core_with_fixtures();
+        let ensured = ensure_mcp(&mut core, 1);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("nope", serde_json::json!({})),
+        ));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("the peer's rejection");
+        assert_eq!(err.code, -32003);
+        let data = err.data.expect("peer_error data");
+        let peer = &data["peer_error"];
+        assert_eq!(peer["code"], -32602);
+        assert_eq!(peer["message"], "unknown tool: nope");
+        assert_eq!(peer["data"], serde_json::Value::Null);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        let body = resp.result.expect("a normal call right after a rejection");
+        assert_eq!(body["establishments"], ensured["establishments"]);
+        assert_eq!(body["pid"], ensured["pid"]);
+        assert_eq!(body["calls"], 1, "the rejected call was not counted");
+        assert_eq!(body["warm"], true);
+    }
+
+    /// AC-CALL-12: an error response carries no result, and none of the words
+    /// from the last successful one.
+    #[test]
+    fn an_error_response_carries_no_earlier_result() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        let good = resp.result.expect("a successful call first");
+        let result_a = good["output"].as_str().expect("output text").to_string();
+        assert!(result_a.contains("echo"), "the tool name is in the result");
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.call",
+            mcp_call_params("nope", serde_json::json!({})),
+        ));
+        assert!(resp.result.is_none(), "an error response has no output");
+        let text = serde_json::to_string(&resp).expect("a response is json");
+        assert!(
+            !text.contains("output"),
+            "an error response must not carry an output field: {text}"
+        );
+        assert!(
+            !text.contains("echo"),
+            "an error response must not carry the earlier result: {text}"
         );
     }
 
