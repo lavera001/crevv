@@ -173,14 +173,13 @@ impl McpSession {
         }
         let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
         let params = match self.era {
             Some(McpEra::Modern) => serde_json::json!({
-                "_meta": {
-                    "protocolVersion": self
-                        .protocol_version
-                        .clone()
-                        .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string()),
-                },
+                "_meta": modern_meta(&negotiated_version),
             }),
             _ => serde_json::json!({}),
         };
@@ -237,7 +236,7 @@ impl McpSession {
             "jsonrpc": "2.0",
             "id": id,
             "method": "server/discover",
-            "params": { "_meta": { "protocolVersion": SUPPORTED_MCP_VERSIONS[0] } },
+            "params": { "_meta": modern_meta(SUPPORTED_MCP_VERSIONS[0]) },
         });
         session.write_message(&request)?;
         match session.read_reply(id, self.limits.probe) {
@@ -293,7 +292,7 @@ impl McpSession {
             "jsonrpc": "2.0",
             "id": id,
             "method": "server/discover",
-            "params": { "_meta": { "protocolVersion": chosen } },
+            "params": { "_meta": modern_meta(&chosen) },
         });
         session.write_message(&request)?;
         let reply = session.read_reply(id, self.limits.call)?;
@@ -344,8 +343,6 @@ impl Drop for McpSession {
 ///
 /// Three namespaced keys, no bare `protocolVersion`: the version is declared
 /// on every request in that era, and the client identifies itself next to it.
-/// Landing in requests is the next checkpoint's change.
-#[allow(dead_code)]
 fn modern_meta(version: &str) -> serde_json::Value {
     serde_json::json!({
         "io.modelcontextprotocol/protocolVersion": version,
@@ -432,19 +429,61 @@ mod tests {
             .collect()
     }
 
-    /// The peer logs a method when it reads the line, so wait for the count
+    /// One parsed entry per request the peer logged.
+    fn log_entries(path: &PathBuf) -> Vec<serde_json::Value> {
+        log_lines(path)
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect()
+    }
+
+    /// The three-key modern `_meta` shape, checked on one logged request.
+    fn assert_meta_is_conforming(meta: &serde_json::Value, version: &str) {
+        let fields = meta.as_object().expect("_meta must be an object");
+        assert_eq!(fields.len(), 3, "three namespaced keys only: {meta}");
+        assert_eq!(
+            fields["io.modelcontextprotocol/protocolVersion"], version,
+            "wrong protocol version in {meta}"
+        );
+        assert_eq!(
+            fields["io.modelcontextprotocol/clientInfo"]["name"],
+            "crevv"
+        );
+        assert_eq!(
+            fields["io.modelcontextprotocol/clientInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            fields["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+        assert!(
+            !fields.contains_key("protocolVersion"),
+            "a bare protocolVersion is not the modern shape: {meta}"
+        );
+    }
+
+    /// The method names in the order the peer read them.
+    fn log_methods(entries: &[serde_json::Value]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| entry["method"].as_str().unwrap_or("<missing>").to_string())
+            .collect()
+    }
+
+    /// The peer logs a request when it reads the line, so wait for the count
     /// instead of sleeping a fixed time.
-    fn wait_for_log(path: &PathBuf, expected: usize) -> Vec<String> {
+    fn wait_for_log(path: &PathBuf, expected: usize) -> Vec<serde_json::Value> {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
-            let lines = log_lines(path);
-            if lines.len() >= expected {
-                return lines;
+            let entries = log_entries(path);
+            if entries.len() >= expected {
+                return entries;
             }
             assert!(
                 std::time::Instant::now() < deadline,
                 "peer log stayed at {:?}",
-                lines
+                entries
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -465,7 +504,7 @@ mod tests {
         assert_eq!(Some(pid), Some(wait_for_pid_file(&pid_file)));
         assert_ne!(pid, std::process::id());
 
-        let lines = wait_for_log(&log, 1);
+        let lines = log_methods(&wait_for_log(&log, 1));
         assert_eq!(lines.first().map(String::as_str), Some("server/discover"));
         assert!(!lines.iter().any(|line| line == "initialize"));
     }
@@ -481,7 +520,7 @@ mod tests {
         // The peer answers only when the retried version is on its list, so a
         // successful retry is itself the check that the version was legal.
         assert_eq!(snapshot.protocol_version.as_deref(), Some("2025-11-25"));
-        let lines = wait_for_log(&log, 2);
+        let lines = log_methods(&wait_for_log(&log, 2));
         assert_eq!(lines, vec!["server/discover", "server/discover"]);
         assert!(!lines.iter().any(|line| line == "initialize"));
     }
@@ -496,7 +535,7 @@ mod tests {
         assert_eq!(snapshot.era, Some(McpEra::Legacy));
         assert_eq!(snapshot.protocol_version.as_deref(), Some("2025-11-25"));
         assert!(snapshot.warm);
-        let lines = wait_for_log(&log, 3);
+        let lines = log_methods(&wait_for_log(&log, 3));
         assert_eq!(
             lines,
             vec!["server/discover", "initialize", "notifications/initialized"]
@@ -528,7 +567,7 @@ mod tests {
                 "a silent peer must not hang ensure: {:?} > {budget:?}",
                 started.elapsed()
             );
-            let lines = log_lines(&log);
+            let lines = log_methods(&log_entries(&log));
             if !lines.is_empty() && lines.iter().any(|line| line == "initialize") {
                 break lines;
             }
@@ -555,7 +594,7 @@ mod tests {
         assert_eq!(first.establishments, 1);
         assert_eq!(second.calls, 2);
         assert!(second.output.contains("echo"));
-        let lines = wait_for_log(&log, 3);
+        let lines = log_methods(&wait_for_log(&log, 3));
         let probes = lines
             .iter()
             .filter(|line| *line == "server/discover" || *line == "initialize")
@@ -579,7 +618,7 @@ mod tests {
         assert_eq!(stats.calls, 1);
         assert_eq!(stats.establishments, 1);
         assert!(stats.output.contains("echo"));
-        let lines = wait_for_log(&log, 4);
+        let lines = log_methods(&wait_for_log(&log, 4));
         assert_eq!(
             lines,
             vec![
@@ -589,6 +628,98 @@ mod tests {
                 "tools/list"
             ]
         );
+    }
+
+    /// AC-CALL-3 / AC-CALL-11: a modern request carries the three namespaced
+    /// keys, and the version it declares depends on the kind of request: the
+    /// probe sends the preferred version, `tools/*` send the negotiated one.
+    #[test]
+    fn mcp_modern_requests_carry_the_namespaced_meta() {
+        let (launch, _pid_file, log) = spec("modern", "meta-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        assert_eq!(
+            mcp.snapshot().protocol_version.as_deref(),
+            Some("2026-07-28")
+        );
+        mcp.invoke("one").expect("a warm call");
+
+        let entries = wait_for_log(&log, 2);
+        assert_eq!(entries[0]["method"], "server/discover");
+        assert_eq!(entries[0]["probe_round"], 1);
+        assert_meta_is_conforming(&entries[0]["params"]["_meta"], "2026-07-28");
+
+        assert_eq!(entries[1]["method"], "tools/list");
+        assert_eq!(entries[1]["probe_round"], serde_json::Value::Null);
+        assert_meta_is_conforming(&entries[1]["params"]["_meta"], "2026-07-28");
+    }
+
+    /// AC-CALL-3: the `-32022` retry declares the version the peer picked, and
+    /// it is still the same probe round.
+    #[test]
+    fn mcp_retry_declares_the_peer_chosen_version() {
+        let (launch, _pid_file, log) = spec("unsupported", "meta-retry");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        assert_eq!(
+            mcp.snapshot().protocol_version.as_deref(),
+            Some("2025-11-25")
+        );
+
+        let entries = wait_for_log(&log, 2);
+        assert_eq!(entries[0]["method"], "server/discover");
+        assert_eq!(entries[0]["probe_round"], 1);
+        assert_meta_is_conforming(&entries[0]["params"]["_meta"], "2026-07-28");
+        assert_eq!(entries[1]["method"], "server/discover");
+        assert_eq!(
+            entries[1]["probe_round"], 1,
+            "a -32022 retry belongs to the round it follows"
+        );
+        assert_meta_is_conforming(&entries[1]["params"]["_meta"], "2025-11-25");
+    }
+
+    /// AC-CALL-3 / AC-CALL-11: legacy `tools/*` requests carry no `_meta`, and
+    /// the legacy `initialize` keeps its top-level `protocolVersion`.
+    #[test]
+    fn mcp_legacy_requests_declare_the_version_only_in_initialize() {
+        let (launch, _pid_file, log) = spec("legacy", "meta-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.invoke("one").expect("a warm legacy call");
+
+        let entries = wait_for_log(&log, 4);
+        assert_eq!(
+            log_methods(&entries),
+            vec![
+                "server/discover",
+                "initialize",
+                "notifications/initialized",
+                "tools/list"
+            ]
+        );
+        // The probe is the one modern-shaped request even for a legacy peer:
+        // it declares the version it is trying. Everything the session sends
+        // afterwards, once the era is legacy, relies on `initialize`.
+        assert_meta_is_conforming(&entries[0]["params"]["_meta"], "2026-07-28");
+        for entry in &entries[1..] {
+            assert!(
+                entry["params"].get("_meta").is_none(),
+                "a legacy request declares no per-request _meta: {entry}"
+            );
+        }
+        assert_eq!(entries[0]["probe_round"], 1);
+        assert_eq!(
+            entries[1]["probe_round"], 1,
+            "the legacy fallback is part of the same round"
+        );
+        assert_eq!(entries[1]["params"]["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            entries[2]["params"],
+            serde_json::Value::Null,
+            "a notification has no params"
+        );
+        assert_eq!(entries[3]["probe_round"], serde_json::Value::Null);
+        assert_eq!(entries[3]["params"], serde_json::json!({}));
     }
 
     #[test]
