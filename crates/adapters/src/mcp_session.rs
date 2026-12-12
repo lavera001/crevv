@@ -29,6 +29,47 @@ pub const SUPPORTED_MCP_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25"];
 /// The legacy protocol version used for the `initialize` handshake.
 pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 
+/// A tool call as it arrives from a caller: a tool name and its arguments.
+///
+/// `arguments` is always a JSON object here; the shape rules live in
+/// [`parse_mcp_call_input`] so they can be tested without a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpCallRequest {
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+/// Read a `{"name": …, "arguments": …}` object out of the caller's `input`.
+///
+/// The caller's `input` is one JSON object as text. A missing `arguments` means
+/// `{}`; an explicit `null` is a mistake and is refused rather than silently
+/// read as `{}`; anything that is not an object is refused for the same reason.
+/// Refusing here is what lets the core answer `-32602` without touching a
+/// session.
+pub fn parse_mcp_call_input(input: &str) -> Result<McpCallRequest, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(input).map_err(|err| format!("input is not JSON: {err}"))?;
+    let fields = match value {
+        serde_json::Value::Object(fields) => fields,
+        other => return Err(format!("input must be a JSON object, got {other}")),
+    };
+    let name = match fields.get("name") {
+        Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
+        Some(serde_json::Value::String(_)) => return Err("tool name must not be empty".into()),
+        Some(other) => return Err(format!("tool name must be a string, got {other}")),
+        None => return Err("tool name is missing".into()),
+    };
+    let arguments = match fields.get("arguments") {
+        None => serde_json::json!({}),
+        Some(serde_json::Value::Object(entries)) => serde_json::Value::Object(entries.clone()),
+        Some(serde_json::Value::Null) => {
+            return Err("arguments must be a JSON object, not null".into())
+        }
+        Some(other) => return Err(format!("arguments must be a JSON object, got {other}")),
+    };
+    Ok(McpCallRequest { name, arguments })
+}
+
 /// Which protocol era a session settled on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpEra {
@@ -297,6 +338,23 @@ impl Drop for McpSession {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// The `_meta` block a modern (`2026-07-28`) request must carry.
+///
+/// Three namespaced keys, no bare `protocolVersion`: the version is declared
+/// on every request in that era, and the client identifies itself next to it.
+/// Landing in requests is the next checkpoint's change.
+#[allow(dead_code)]
+fn modern_meta(version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "crevv",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    })
 }
 
 /// The newest version both sides support, or `fallback` when the peer listed
@@ -605,5 +663,77 @@ mod tests {
         );
         assert_eq!(pick_from(SUPPORTED_MCP_VERSIONS, &["1900-01-01"]), None);
         assert_eq!(pick_supported(&[], "2026-07-28"), "2026-07-28");
+    }
+
+    /// AC-CALL-3 / AC-CALL-11: the modern `_meta` carries three namespaced
+    /// keys and no bare `protocolVersion`.
+    #[test]
+    fn modern_meta_carries_the_three_namespaced_keys() {
+        let meta = modern_meta("2026-07-28");
+        let fields = meta.as_object().expect("_meta is an object");
+        assert_eq!(
+            fields.len(),
+            3,
+            "exactly three keys, no bare protocolVersion: {meta}"
+        );
+        assert_eq!(
+            fields["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        let client = &fields["io.modelcontextprotocol/clientInfo"];
+        assert_eq!(client["name"], "crevv");
+        assert_eq!(client["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            fields["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+        assert!(
+            !fields.contains_key("protocolVersion"),
+            "the bare key is not the modern shape"
+        );
+    }
+
+    /// AC-CALL-2: the caller's `input` object, read without a session.
+    #[test]
+    fn parse_mcp_call_input_applies_the_shape_rules() {
+        let omitted = parse_mcp_call_input(r#"{"name":"echo"}"#).expect("arguments omitted");
+        assert_eq!(omitted.name, "echo");
+        assert_eq!(omitted.arguments, serde_json::json!({}));
+
+        let empty =
+            parse_mcp_call_input(r#"{"name":"echo","arguments":{}}"#).expect("empty object");
+        assert_eq!(empty.arguments, serde_json::json!({}));
+
+        let nested = parse_mcp_call_input(
+            r#"{"name":"echo","arguments":{"a":{"b":[1,null,{"c":true}]},"d":"e"}}"#,
+        )
+        .expect("nested arguments");
+        assert_eq!(
+            nested.arguments,
+            serde_json::json!({"a": {"b": [1, null, {"c": true}]}, "d": "e"})
+        );
+
+        for bad in [
+            r#"{"name":"echo","arguments":null}"#,
+            r#"{"name":"echo","arguments":[]}"#,
+            r#"{"name":"echo","arguments":["a"]}"#,
+            r#"{"name":"echo","arguments":"text"}"#,
+            r#"{"name":"echo","arguments":7}"#,
+            r#"{"name":"echo","arguments":false}"#,
+            r#"{"arguments":{}}"#,
+            r#"{"name":"","arguments":{}}"#,
+            r#"{"name":7,"arguments":{}}"#,
+            r#"{"name":null,"arguments":{}}"#,
+            r#"["name","echo"]"#,
+            r#""echo""#,
+            r#"7"#,
+            r#"null"#,
+            r#"not json"#,
+        ] {
+            assert!(
+                parse_mcp_call_input(bad).is_err(),
+                "this input must be refused: {bad}"
+            );
+        }
     }
 }

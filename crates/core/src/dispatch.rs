@@ -202,20 +202,31 @@ fn error_with_data(
 }
 
 fn adapter_error(id: u64, err: AdapterError) -> JsonRpcResponse {
+    // Formatted before the match: the peer payload is moved out of the
+    // variant, and every arm still needs the message.
+    let message = err.to_string();
     match err {
         AdapterError::CliCold => error_with_data(
             id,
             -32001,
-            err.to_string(),
+            message,
             serde_json::json!({ "reason": "cli_not_ready" }),
         ),
         AdapterError::McpCold => error_with_data(
             id,
             -32002,
-            err.to_string(),
+            message,
             serde_json::json!({ "reason": "mcp_not_ready" }),
         ),
-        AdapterError::CliStopped => error(id, -32000, err.to_string()),
+        AdapterError::CliStopped => error(id, -32000, message),
+        // The peer said no in protocol terms: report it as this product's
+        // "peer protocol error" and keep the peer's own words.
+        AdapterError::McpToolError(peer_error) => error_with_data(
+            id,
+            -32003,
+            message,
+            serde_json::json!({ "peer_error": peer_error }),
+        ),
     }
 }
 
@@ -594,6 +605,25 @@ mod tests {
         assert_eq!(mcp_call["establishments"], 1);
         assert_eq!(mcp_call["calls"], 1);
         assert_eq!(mcp_call["warm"], true);
+    }
+
+    /// AC-CALL-6: the peer's own error object travels in `data.peer_error`,
+    /// and the code is this product's `-32003`, never the peer's `-32602`.
+    #[test]
+    fn mcp_tool_error_maps_to_peer_protocol_error() {
+        let peer_error = serde_json::json!({
+            "code": -32602,
+            "message": "unknown tool: nope",
+            "data": null,
+        });
+        let resp = adapter_error(1, AdapterError::McpToolError(peer_error.clone()));
+        let err = resp.error.expect("an error response");
+        assert_eq!(err.code, -32003);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "peer_error": peer_error }))
+        );
+        assert!(resp.result.is_none(), "an error response carries no output");
     }
 
     #[test]
