@@ -324,30 +324,34 @@ fn call(socket: &std::path::Path, id: u64, method: &str, input: &str) -> serde_j
         .unwrap_or_else(|| panic!("{method} returned an error"))
 }
 
-/// The wait is for a freshly spawned `crevv-core` to reach `bind`: on a busy
-/// machine that can take seconds even though nothing is wrong, so the bound is
-/// fifteen seconds, the same bound the adapter pid polls use. A core that never
-/// listens still fails this test.
+/// The wait is for a freshly spawned `crevv-core` to reach `bind`. Measured
+/// spawn-to-first-ping is 8-16 ms for a binary already in the page cache (16 ms
+/// is with sixteen CPU burners running) and 300 ms idle / 660 ms under
+/// thirty-two burners for the very first exec after a build, so five seconds
+/// keeps at least seven times the worst measured case while still failing a
+/// core that never listens.
 fn wait_until_ping(socket: &std::path::Path) {
     let started = Instant::now();
     loop {
         if roundtrip(socket, &JsonRpcRequest::ping(1)).is_ok() {
             return;
         }
-        if started.elapsed() > Duration::from_secs(15) {
+        if started.elapsed() > Duration::from_secs(5) {
             panic!("crevv-core did not accept a ping on {}", socket.display());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
+/// Measured shutdown-to-exit is 22-36 ms idle and the same under thirty-two CPU
+/// burners, so five seconds keeps well over a hundred times that.
 fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
         }
-        if started.elapsed() > Duration::from_secs(15) {
+        if started.elapsed() > Duration::from_secs(5) {
             panic!("crevv-core did not exit after shutdown");
         }
         std::thread::sleep(Duration::from_millis(10));

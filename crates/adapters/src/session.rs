@@ -258,36 +258,32 @@ fn wait_until_exit(child: &mut Child, grace: Duration) -> bool {
 
 /// Is a process still there?
 ///
-/// `ps -p` is the primary check. Where `ps` cannot be executed at all (some
-/// sandboxes deny it) its failure would look exactly like "process is gone",
-/// which would make every orphan check pass without checking anything, so
-/// that case falls back to `kill -0`, which only reports existence.
+/// `kill -0` is the only probe. This card only ever probes children it spawned
+/// itself, so `EPERM` cannot occur and exit code 1 has exactly one realistic
+/// source: `ESRCH`, the pid no longer exists. A zombie still answers `kill -0`,
+/// so "probe says alive" means "not reaped by `wait` yet", which is precisely
+/// the semantics the orphan checks assert.
+///
+/// A probe that cannot run must be loud: an `Err` from launching `/bin/kill`,
+/// or any exit code other than 0 or 1 (126/127 when execution is denied), is a
+/// panic. Treating "cannot probe" as "gone" is what let every orphan assertion
+/// pass on a host without `ps`.
 #[cfg(test)]
 pub(crate) fn process_is_alive(pid: u32) -> bool {
-    let ps = Command::new("ps")
-        .arg("-p")
-        .arg(pid.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match ps.map(|status| status.code()) {
-        Ok(Some(0)) => true,
-        Ok(Some(127)) => kill_zero(pid),
-        Ok(_) => false,
-        Err(_) => kill_zero(pid),
-    }
-}
-
-#[cfg(test)]
-fn kill_zero(pid: u32) -> bool {
-    Command::new("/bin/kill")
+    let status = Command::new("/bin/kill")
         .arg("-0")
         .arg(pid.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .status();
+    match status {
+        Ok(status) => match status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("cannot probe pid {pid}: kill -0 exited with {other:?}"),
+        },
+        Err(err) => panic!("cannot probe pid {pid}: {err}"),
+    }
 }
 
 #[cfg(test)]

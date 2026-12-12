@@ -53,32 +53,29 @@ fn wait_for_pid(path: &Path) -> u32 {
     }
 }
 
-/// `ps -p` first; where `ps` cannot run at all, fall back to `kill -0`, so a
-/// denied `ps` cannot masquerade as "the process is gone".
+/// `kill -0` is the only probe. Every pid checked here belongs to a child this
+/// test spawned, so `EPERM` cannot occur and exit code 1 has exactly one
+/// realistic source: `ESRCH`. A zombie still answers `kill -0`, so "alive"
+/// means "not reaped yet", which is what the orphan checks claim.
+///
+/// A probe that cannot run panics instead of reporting "gone": an `Err` from
+/// launching `/bin/kill`, or any exit code other than 0 or 1 (126/127 when
+/// execution is denied), must never be read as "the process died".
 fn alive(pid: u32) -> bool {
-    let ps = Command::new("ps")
-        .arg("-p")
-        .arg(pid.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match ps.map(|status| status.code()) {
-        Ok(Some(0)) => true,
-        Ok(Some(127)) => kill_zero(pid),
-        Ok(_) => false,
-        Err(_) => kill_zero(pid),
-    }
-}
-
-fn kill_zero(pid: u32) -> bool {
-    Command::new("/bin/kill")
+    let status = Command::new("/bin/kill")
         .arg("-0")
         .arg(pid.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .status();
+    match status {
+        Ok(status) => match status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("cannot probe pid {pid}: kill -0 exited with {other:?}"),
+        },
+        Err(err) => panic!("cannot probe pid {pid}: {err}"),
+    }
 }
 
 fn wait_until_dead(pid: u32) -> bool {
