@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crevv_adapters::{AdapterError, AdapterSupervisor, LaunchSpec, SessionLimits};
+use crevv_adapters::{
+    AdapterError, AdapterSupervisor, DecliningSamplingHandler, FailingSamplingHandler,
+    FixedSamplingHandler, LaunchSpec, SamplingContent, SamplingCreateMessageRequest,
+    SamplingCreateMessageResponse, SamplingHandler, SamplingHandlerError, SamplingMessageContent,
+    SamplingMode, SessionLimits,
+};
 
 /// What `adapter.mcp.call` takes as `input`: one call, as JSON text.
 const ECHO_CALL: &str = r#"{"name":"echo","arguments":{}}"#;
@@ -1373,4 +1378,490 @@ fn an_error_response_carries_no_earlier_result_for_prompts() {
         !text.contains("Test prompt content"),
         "an error response must not carry the earlier result: {text}"
     );
+}
+
+// --- T5 MCP sampling integration suite (AC-SMP-1..7) ---
+
+fn wait_for_mcp_log(path: &Path, min_entries: usize) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect();
+        if entries.len() >= min_entries {
+            return entries;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture log stayed below {min_entries}: {entries:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// AC-SMP-1: Auto + executable handler handles one MRTR round, advertises
+/// `sampling: {}`, increments `calls` once, and keeps the session warm.
+#[test]
+fn mcp_sampling_auto_handles_input_required() {
+    let log = unique_log_path("int-sampling-auto");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "input-required"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let first = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect("single-round MRTR completes");
+    assert_eq!(first.establishments, 1);
+    assert_eq!(first.calls, 1);
+    let parsed_first: serde_json::Value = serde_json::from_str(&first.output).unwrap();
+    assert_eq!(
+        parsed_first,
+        serde_json::json!({ "resultType": "complete", "ok": true })
+    );
+
+    let second = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect("follow-up call on completed session succeeds directly");
+    assert_eq!(second.establishments, 1);
+    assert_eq!(second.calls, 2);
+
+    let entries = wait_for_mcp_log(&log, 4);
+    assert_eq!(entries[1]["method"], "tools/call");
+    assert_eq!(
+        entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+        serde_json::json!({ "sampling": {} })
+    );
+    assert_eq!(entries[1]["input_required"], true);
+    assert_eq!(entries[2]["method"], "tools/call");
+    assert_eq!(entries[2]["retry"], true);
+    assert_eq!(entries[2]["input_responses"], 1);
+}
+
+/// AC-SMP-2: Decline / Auto+None / Declined abort locally without malformed
+/// retry, keep `calls == 0`, keep session warm, and omit `"sampling"` when
+/// no executable handler is supplied.
+#[test]
+fn mcp_sampling_declined_aborts_cleanly() {
+    let fixed = FixedSamplingHandler::fixed_test();
+    let declining = DecliningSamplingHandler;
+
+    let cases: [(
+        &str,
+        SamplingMode,
+        Option<&dyn SamplingHandler>,
+        serde_json::Value,
+    ); 3] = [
+        (
+            "decline-mode",
+            SamplingMode::Decline,
+            Some(&fixed),
+            serde_json::json!({}),
+        ),
+        ("auto-none", SamplingMode::Auto, None, serde_json::json!({})),
+        (
+            "declining-handler",
+            SamplingMode::Auto,
+            Some(&declining),
+            serde_json::json!({ "sampling": {} }),
+        ),
+    ];
+
+    for (tag, mode, handler, expected_caps) in cases {
+        let log = unique_log_path(&format!("int-sampling-decline-{tag}"));
+        let mut supervisor = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(spec(
+                "mcp-fixture",
+                &[
+                    ("MCP_FIXTURE_MODE", "input-required"),
+                    ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+                ],
+            )),
+        );
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let err = supervisor
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), mode, handler)
+            .expect_err("declined path must fail locally");
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: sampling declined",
+                "data": serde_json::Value::Null
+            })),
+            "{tag}"
+        );
+
+        let snap = supervisor.mcp_snapshot();
+        assert_eq!(snap.calls, 0, "{tag}");
+        assert!(snap.warm, "{tag}");
+        supervisor
+            .list_mcp("")
+            .expect("session stays warm after policy decline");
+
+        let entries = wait_for_mcp_log(&log, 3);
+        let tool_calls: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .collect();
+        assert_eq!(tool_calls.len(), 1, "{tag}: no retry must be sent");
+        assert_eq!(
+            tool_calls[0]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            expected_caps,
+            "{tag}"
+        );
+    }
+}
+
+/// AC-SMP-3: retry uses a fresh JSON-RPC id, echoes `requestState` verbatim,
+/// carries 3-key namespaced `_meta`, passes keyed `inputResponses` Map, and never
+/// leaks `logical_call_id` into wire `params`.
+#[test]
+fn mcp_sampling_retry_carries_namespaced_meta_and_request_state() {
+    let log = unique_log_path("int-sampling-meta-state");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "input-required"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedSamplingHandler::fixed_test();
+    supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect("sampling roundtrip completes");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let init = &entries[1];
+    let retry = &entries[2];
+    assert_eq!(init["method"], "tools/call");
+    assert_eq!(retry["method"], "tools/call");
+    assert_ne!(
+        retry["id"], init["id"],
+        "retry must use a fresh JSON-RPC id"
+    );
+
+    assert_eq!(retry["params"]["requestState"], "state-1");
+    assert!(retry["params"]["inputResponses"].is_object());
+    assert!(retry["params"]["inputResponses"]["s1"].is_object());
+    assert_eq!(
+        retry["params"]["inputResponses"]["s1"]["model"],
+        "test-model"
+    );
+
+    let meta = retry["params"]["_meta"]
+        .as_object()
+        .expect("retry _meta must be an object");
+    assert_eq!(meta.len(), 3);
+    assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+    assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+    assert_eq!(
+        meta.get("io.modelcontextprotocol/clientCapabilities"),
+        Some(&serde_json::json!({ "sampling": {} }))
+    );
+
+    assert!(init["params"].get("logical_call_id").is_none());
+    assert!(retry["params"].get("logical_call_id").is_none());
+    assert_eq!(init["logical_call_id"], init["id"]);
+    assert_eq!(retry["logical_call_id"], init["id"]);
+}
+
+/// AC-SMP-4 (nesting): second `InputRequiredResult` is refused after one retry,
+/// leaving `calls == 0` and session warm.
+#[test]
+fn mcp_sampling_nested_input_required_rejected() {
+    let log = unique_log_path("int-sampling-nested");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "input-required-nested"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let err = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("nested input_required must be rejected");
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: nested sampling not supported",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor.list_mcp("").expect("session stays warm");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let tool_calls = entries
+        .iter()
+        .filter(|e| e["method"] == "tools/call")
+        .count();
+    assert_eq!(tool_calls, 2, "at most one retry before rejecting nested");
+}
+
+/// AC-SMP-4 (peer protocol error passthrough): peer `-32602` passes through in
+/// `McpToolError` without `client_policy:` prefix; client-side validation rejections
+/// (non-Map, `{}` empty map, unknown method, `tools`, `includeContext`) are
+/// covered by T1 unit tests and T4 `fixture_smoke`.
+#[test]
+fn mcp_sampling_unsupported_requests_rejected() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec("mcp-fixture", &[("MCP_FIXTURE_MODE", "modern")])),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let err = supervisor
+        .invoke_mcp_with_sampling(
+            "nope",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("peer error surfaces verbatim");
+    match err {
+        AdapterError::McpToolError(peer) => {
+            assert_eq!(peer["code"], -32602);
+            assert_eq!(peer["data"], serde_json::Value::Null);
+            let msg = peer["message"].as_str().unwrap_or("");
+            assert!(
+                !msg.starts_with("client_policy:"),
+                "peer error must not be prefixed with client_policy: {msg}"
+            );
+        }
+        other => panic!("expected McpToolError, got {other:?}"),
+    }
+    assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    assert!(supervisor.mcp_snapshot().warm);
+}
+
+/// AC-SMP-5: multiple sampling entries `"s1"` / `"s2"` in one `InputRequiredResult`
+/// invoke the handler twice and populate keyed responses in a single retry.
+#[test]
+fn mcp_sampling_multiple_requests_in_one_round() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingHandler {
+        count: AtomicUsize,
+    }
+    impl SamplingHandler for CountingHandler {
+        fn handle(
+            &self,
+            request_key: &str,
+            _request: &SamplingCreateMessageRequest,
+        ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            Ok(SamplingCreateMessageResponse {
+                role: "assistant".to_string(),
+                content: SamplingMessageContent::Single(SamplingContent::Text {
+                    text: format!("ans-{request_key}"),
+                }),
+                model: "test-model".to_string(),
+                stop_reason: Some("endTurn".to_string()),
+            })
+        }
+    }
+
+    let log = unique_log_path("int-sampling-multi");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "input-required-multi"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = CountingHandler {
+        count: AtomicUsize::new(0),
+    };
+    let stats = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect("multi-request roundtrip succeeds");
+
+    assert_eq!(handler.count.load(Ordering::Relaxed), 2);
+    assert_eq!(stats.calls, 1);
+    let body: serde_json::Value = serde_json::from_str(&stats.output).unwrap();
+    assert_eq!(body["resultType"], "complete");
+    assert_eq!(body["responses"], 2);
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let retry_params = &entries[2]["params"];
+    assert_eq!(retry_params["requestState"], "state-multi");
+    assert_eq!(
+        retry_params["inputResponses"]["s1"]["content"]["text"],
+        "ans-s1"
+    );
+    assert_eq!(
+        retry_params["inputResponses"]["s2"]["content"]["text"],
+        "ans-s2"
+    );
+}
+
+/// AC-SMP-6: handler `Failed(detail)` aborts locally with `client_policy:
+/// sampling handler failed: ...`, no malformed retry, `calls == 0`, warm session.
+#[test]
+fn mcp_sampling_handler_error_aborts_cleanly() {
+    let log = unique_log_path("int-sampling-handler-err");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "input-required"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FailingSamplingHandler;
+    let err = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("handler failure aborts cleanly");
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: sampling handler failed: test handler failure",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor.list_mcp("").expect("session remains usable");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .count(),
+        1
+    );
+}
+
+/// AC-SMP-7: EOF / transport failure on retry reaps child (`McpCold`, `warm == false`,
+/// `pid == None`, child dead), and a subsequent `ensure_mcp` increments `establishments`.
+#[test]
+fn mcp_sampling_reclaims_session_on_transport_failure() {
+    let pid_file = unique_pid_path("int-sampling-eof");
+    let log = unique_log_path("int-sampling-eof");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "fail-on-retry"),
+                ("MCP_FIXTURE_PID_FILE", pid_file.to_str().unwrap()),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let before = supervisor.mcp_snapshot();
+    assert_eq!(before.establishments, 1);
+    assert!(before.warm);
+    let pid = wait_for_pid(&pid_file);
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let err = supervisor
+        .invoke_mcp_with_sampling(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("retry EOF maps to McpCold");
+    assert_eq!(err, AdapterError::McpCold);
+
+    let after = supervisor.mcp_snapshot();
+    assert!(!after.warm);
+    assert_eq!(after.pid, None);
+    assert_eq!(after.calls, 0);
+    assert_eq!(after.era, None);
+    assert!(wait_until_dead(pid), "child pid {pid} must be reaped");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    assert_eq!(entries[1]["logical_call_id"], entries[1]["id"]);
+    assert_eq!(entries[2]["logical_call_id"], entries[1]["id"]);
+    assert_eq!(entries[2]["retry"], true);
+
+    supervisor.ensure_mcp();
+    let recovered = supervisor.mcp_snapshot();
+    assert!(recovered.warm);
+    assert_eq!(recovered.establishments, 2);
+    supervisor.list_mcp("").expect("re-ensured session works");
 }
