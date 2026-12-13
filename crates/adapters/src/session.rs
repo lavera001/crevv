@@ -183,6 +183,21 @@ impl Session {
         expected_id: u64,
         limit: Duration,
     ) -> Result<serde_json::Value, SessionFailure> {
+        let mut ignored = Vec::new();
+        self.read_reply_with_notifications(expected_id, limit, &mut ignored)
+    }
+
+    /// Wait for the reply carrying `expected_id`, collecting incoming
+    /// notification frames (JSON lines without an `id`) into `notifications`.
+    ///
+    /// Any line that is not valid JSON, or that carries a different `id`, is a
+    /// protocol error: stdout is reserved for protocol frames.
+    pub(crate) fn read_reply_with_notifications(
+        &mut self,
+        expected_id: u64,
+        limit: Duration,
+        notifications: &mut Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value, SessionFailure> {
         let deadline = Instant::now() + limit;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -194,6 +209,7 @@ impl Session {
                     let value = serde_json::from_str::<serde_json::Value>(line.trim())
                         .map_err(|_| SessionFailure::Protocol)?;
                     let Some(id) = value.get("id") else {
+                        notifications.push(value);
                         continue;
                     };
                     if id.as_u64() != Some(expected_id) {
