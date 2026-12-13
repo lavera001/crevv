@@ -4338,4 +4338,109 @@ mod tests {
             ]
         );
     }
+
+    // --- CV-16 log notification capacity ---
+
+    fn log_message_frame(level: &str, data: &str) -> serde_json::Value {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": { "level": level, "logger": "server", "data": data }
+        })
+    }
+
+    #[test]
+    fn log_notification_capacity_is_256() {
+        // The decision lock: the only hard-coded 256 in this file. Changing
+        // the bound means changing this line; every other case derives from
+        // the constant.
+        assert_eq!(LOG_NOTIFICATION_CAPACITY, 256);
+    }
+
+    #[test]
+    fn log_notifications_cap_drops_oldest_at_capacity_plus_extra() {
+        const EXTRA: usize = 7;
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        for i in 0..LOG_NOTIFICATION_CAPACITY + EXTRA {
+            let frame = log_message_frame("info", &format!("m{i}"));
+            assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        }
+
+        assert_eq!(mcp.log_notifications.len(), LOG_NOTIFICATION_CAPACITY);
+        assert_eq!(
+            mcp.log_notifications[0].1,
+            format!("m{EXTRA}"),
+            "the oldest {EXTRA} entries must be gone"
+        );
+        let last = mcp
+            .log_notifications
+            .last()
+            .expect("a capped buffer is never empty");
+        assert_eq!(
+            last.1,
+            format!("m{}", LOG_NOTIFICATION_CAPACITY + EXTRA - 1),
+            "the newest entry must survive"
+        );
+        for (i, (_level, message)) in mcp.log_notifications.iter().enumerate() {
+            assert_eq!(
+                message,
+                &format!("m{}", EXTRA + i),
+                "survivor {i} must keep arrival order"
+            );
+        }
+    }
+
+    #[test]
+    fn log_notifications_cap_accepts_exactly_capacity_without_dropping() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        for i in 0..LOG_NOTIFICATION_CAPACITY {
+            let frame = log_message_frame("info", &format!("m{i}"));
+            assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        }
+
+        assert_eq!(mcp.log_notifications.len(), LOG_NOTIFICATION_CAPACITY);
+        assert_eq!(
+            mcp.log_notifications[0].1, "m0",
+            "exactly-at-capacity must drop nothing"
+        );
+        let last = mcp
+            .log_notifications
+            .last()
+            .expect("a full buffer is never empty");
+        assert_eq!(last.1, format!("m{}", LOG_NOTIFICATION_CAPACITY - 1));
+    }
+
+    #[test]
+    fn log_notifications_cap_counts_only_kept_notifications_under_threshold() {
+        const EXTRA: usize = 5;
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        for i in 0..LOG_NOTIFICATION_CAPACITY + EXTRA {
+            let dropped = log_message_frame("debug", &format!("drop{i}"));
+            assert_eq!(mcp.handle_incoming_notification(&dropped), None);
+            let kept = log_message_frame("warning", &format!("keep{i}"));
+            assert_eq!(mcp.handle_incoming_notification(&kept), None);
+        }
+
+        assert_eq!(mcp.log_notifications.len(), LOG_NOTIFICATION_CAPACITY);
+        assert_eq!(
+            mcp.log_notifications[0].1,
+            format!("keep{EXTRA}"),
+            "dropped notifications must not consume capacity"
+        );
+        let last = mcp
+            .log_notifications
+            .last()
+            .expect("a capped buffer is never empty");
+        assert_eq!(
+            last.1,
+            format!("keep{}", LOG_NOTIFICATION_CAPACITY + EXTRA - 1)
+        );
+        assert!(
+            mcp.log_notifications
+                .iter()
+                .all(|(level, _)| *level == LogLevel::Warning),
+            "only notifications that passed the threshold may be stored"
+        );
+    }
 }
