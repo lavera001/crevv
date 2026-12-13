@@ -1115,7 +1115,42 @@ fn mcp_list_pagination_over_the_socket_walks_every_page() {
         "the last page carries no nextCursor key"
     );
 
-    let shutdown = rpc(&socket, 6, "shutdown", serde_json::json!({}));
+    // A null cursor asks for the first page, and it is not the same request as
+    // an empty cursor: the peer's own pages tell the two apart, so a build that
+    // folded null into "" would come back on page two here.
+    let null_page = rpc(
+        &socket,
+        7,
+        "adapter.mcp.tools",
+        serde_json::json!({ "cursor": null }),
+    )
+    .result
+    .expect("a null cursor is the first page");
+    let output_null: serde_json::Value =
+        serde_json::from_str(null_page["output"].as_str().expect("output is text"))
+            .expect("output is json");
+    assert_eq!(
+        output_null["tools"][0]["name"], "echo-p1-1",
+        "a null cursor must restart at the first page"
+    );
+
+    let empty_page = rpc(
+        &socket,
+        8,
+        "adapter.mcp.tools",
+        serde_json::json!({ "cursor": "" }),
+    )
+    .result
+    .expect("an empty cursor is a page of its own");
+    let output_empty: serde_json::Value =
+        serde_json::from_str(empty_page["output"].as_str().expect("output is text"))
+            .expect("output is json");
+    assert_eq!(
+        output_empty["tools"][0]["name"], "echo-p2-1",
+        "an empty cursor must reach the peer, not be folded into the first page"
+    );
+
+    let shutdown = rpc(&socket, 9, "shutdown", serde_json::json!({}));
     assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
     let exit = wait_exit(&mut guard.0);
     assert!(exit.success(), "core exit status {exit}");
