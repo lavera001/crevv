@@ -392,6 +392,12 @@ impl McpSession {
     /// `LOG_NOTIFICATION_CAPACITY`, drops the oldest entries from the head so
     /// the newest `LOG_NOTIFICATION_CAPACITY` entries survive in arrival
     /// order. Capacity is not shrunk: the buffer plateaus at the bound.
+    ///
+    /// The `>` test and the `excess` computation are a pair, not two
+    /// independent choices: with `excess = len - CAPACITY`, `>=` behaves
+    /// identically because the excess is zero at exactly the capacity.
+    /// Changing only one of the two silently drops an entry at exactly the
+    /// capacity, which the boundary test would then catch as a regression.
     fn record_log_notification(&mut self, severity: LogLevel, message: String) {
         self.log_notifications.push((severity, message));
         if self.log_notifications.len() > LOG_NOTIFICATION_CAPACITY {
