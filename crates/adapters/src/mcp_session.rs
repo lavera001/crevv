@@ -31,6 +31,15 @@ pub const SUPPORTED_MCP_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25"];
 /// The legacy protocol version used for the `initialize` handshake.
 pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 
+/// How many `notifications/message` entries one session keeps at most.
+///
+/// Nothing reads this buffer in a production build, and the default
+/// `log_level = None` accepts every level by spec, so an unbounded `Vec`
+/// would grow with the peer's send rate for as long as the session lives.
+/// Past this bound the oldest entries are dropped first (FIFO), which keeps
+/// memory flat without changing what any caller can observe.
+const LOG_NOTIFICATION_CAPACITY: usize = 256;
+
 /// A root directory entry.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -369,11 +378,25 @@ impl McpSession {
                             None => serde_json::to_string(d).unwrap_or_default(),
                         })
                         .unwrap_or_default();
-                    self.log_notifications.push((severity, message));
+                    self.record_log_notification(severity, message);
                 }
                 None
             }
             _ => None,
+        }
+    }
+
+    /// Record one notification that already passed the level threshold.
+    ///
+    /// Appends at the tail and, once the buffer is over
+    /// `LOG_NOTIFICATION_CAPACITY`, drops the oldest entries from the head so
+    /// the newest `LOG_NOTIFICATION_CAPACITY` entries survive in arrival
+    /// order. Capacity is not shrunk: the buffer plateaus at the bound.
+    fn record_log_notification(&mut self, severity: LogLevel, message: String) {
+        self.log_notifications.push((severity, message));
+        if self.log_notifications.len() > LOG_NOTIFICATION_CAPACITY {
+            let excess = self.log_notifications.len() - LOG_NOTIFICATION_CAPACITY;
+            self.log_notifications.drain(..excess).for_each(drop);
         }
     }
 
