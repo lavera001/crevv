@@ -52,6 +52,8 @@
 //! - `roots` behaves like `modern` but answers `roots/list` with two fixed roots.
 //! - `roots-changed` behaves like `modern` but emits a `notifications/roots/list_changed`
 //!   notification after answering `roots/list`.
+//! - `logging-set-level-success` behaves like `modern` and answers `logging/setLevel`
+//!   with `{}` for valid RFC-5424 levels (`-32602` otherwise).
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -613,6 +615,38 @@ fn respond(
             _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
         },
         "notifications/roots/list_changed" => Action::Nothing,
+        "logging/setLevel" => match mode {
+            "die-on-call" => Action::Exit,
+            "silent-after-init" => Action::Nothing,
+            "broken-reply" => Action::Reply(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+            })),
+            "logging-set-level-success" => {
+                let valid = params
+                    .get("level")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| {
+                        matches!(
+                            s,
+                            "debug"
+                                | "info"
+                                | "notice"
+                                | "warning"
+                                | "error"
+                                | "critical"
+                                | "alert"
+                                | "emergency"
+                        )
+                    });
+                if valid {
+                    Action::Reply(result_reply(id, serde_json::json!({})))
+                } else {
+                    Action::Reply(error_reply(id, -32602, "invalid logging level", None))
+                }
+            }
+            _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
+        },
         _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
     }
 }

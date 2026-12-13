@@ -12,8 +12,8 @@
 
 use crate::cli_session::CliSession;
 use crate::mcp_session::{
-    DecliningElicitationHandler, DecliningSamplingHandler, ElicitationHandler, McpSession,
-    SamplingHandler,
+    DecliningElicitationHandler, DecliningSamplingHandler, ElicitationHandler, LogLevel,
+    McpSession, SamplingHandler,
 };
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
@@ -204,6 +204,11 @@ impl AdapterSupervisor {
         arguments: Option<serde_json::Value>,
     ) -> Result<SessionStats, AdapterError> {
         self.mcp.get_prompt(name, arguments)
+    }
+
+    /// Set the MCP peer's minimum logging threshold (`logging/setLevel`, MCP `2025-11-25` legacy).
+    pub fn set_log_level(&mut self, level: LogLevel) -> Result<(), AdapterError> {
+        self.mcp.send_set_level(level)
     }
 
     pub fn cli_snapshot(&self) -> SessionStats {

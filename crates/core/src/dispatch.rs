@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crevv_adapters::{
-    AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode, LaunchSpec, McpCallRequest,
-    McpEra, SamplingMode, SessionStats,
+    AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode, LaunchSpec, LogLevel,
+    McpCallRequest, McpEra, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 
@@ -67,6 +67,7 @@ impl Core {
             "adapter.mcp.prompts" => self.timed_mcp_prompts(request),
             "adapter.mcp.prompts.get" => self.timed_mcp_prompts_get(request),
             "adapter.mcp.roots" => self.timed_mcp_roots(request),
+            "adapter.mcp.logging_set_level" => self.timed_mcp_logging_set_level(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             other => (
@@ -301,6 +302,29 @@ impl Core {
         }
     }
 
+    /// `adapter.mcp.logging_set_level`: set minimum peer log level (`logging/setLevel`, MCP `2025-11-25` legacy).
+    ///
+    /// Local pre-validation of `params.level` runs before the cold-session check
+    /// so an invalid level always fails with `-32602` without touching the peer.
+    fn timed_mcp_logging_set_level(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let level = match mcp_logging_set_level_input(request) {
+            Ok(level) => level,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
+        match self.adapters.set_log_level(level) {
+            Ok(()) => (
+                ok(request.id, serde_json::json!({})),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
     /// `adapter.mcp.call`: run one tool.
     ///
     /// The request is checked locally first, in the same order a caller reads
@@ -513,6 +537,25 @@ fn mcp_prompts_get_input(
         Some(other) => return Err(format!("arguments must be a JSON object, got {other}")),
     };
     Ok((name, arguments))
+}
+
+/// Read and validate `params.level` for `adapter.mcp.logging_set_level`.
+fn mcp_logging_set_level_input(request: &JsonRpcRequest) -> Result<LogLevel, String> {
+    let raw = request
+        .params
+        .get("level")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| {
+            format!(
+                "invalid params for adapter.mcp.logging_set_level: {}, expected {{\"level\": \"<rfc5424 level>\"}}",
+                request.params
+            )
+        })?;
+    LogLevel::from_str(raw).ok_or_else(|| {
+        format!(
+            "invalid log level {raw:?}: expected one of debug, info, notice, warning, error, critical, alert, emergency"
+        )
+    })
 }
 
 fn ok(id: u64, result: serde_json::Value) -> JsonRpcResponse {
@@ -1914,5 +1957,226 @@ mod tests {
                 serde_json::json!({})
             );
         }
+    }
+
+    // --- T2 MCP logging dispatch unit tests (CV-15) ---
+
+    #[test]
+    fn mcp_logging_set_level_accepts_all_eight_levels_and_forwards_to_peer() {
+        let (mut core, log) = core_with_mcp_mode_log("logging-set-level-success", "log-t2-ok");
+        ensure_mcp(&mut core, 1);
+
+        let (first, keep) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.logging_set_level",
+            serde_json::json!({ "level": "warning" }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        assert_eq!(first.id, 2);
+        assert_eq!(first.result, Some(serde_json::json!({})));
+        assert!(first.error.is_none());
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 1);
+        assert_eq!(status["mcp"]["establishments"], 1);
+        assert_eq!(status["mcp"]["warm"], true);
+
+        let all_levels = [
+            "debug",
+            "info",
+            "notice",
+            "warning",
+            "error",
+            "critical",
+            "alert",
+            "emergency",
+        ];
+        for (idx, level) in all_levels.iter().enumerate() {
+            let req_id = 10 + idx as u64;
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                req_id,
+                "adapter.mcp.logging_set_level",
+                serde_json::json!({ "level": level }),
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert_eq!(resp.id, req_id);
+            assert_eq!(resp.result, Some(serde_json::json!({})));
+            assert!(resp.error.is_none());
+        }
+
+        let (status_after, _) = core.dispatch(&JsonRpcRequest::new(
+            20,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status_after = status_after.result.unwrap();
+        assert_eq!(status_after["mcp"]["calls"], 9);
+        assert_eq!(status_after["mcp"]["establishments"], 1);
+
+        let entries = mcp_log(&log);
+        let set_levels: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|entry| entry["method"] == "logging/setLevel")
+            .collect();
+        assert_eq!(set_levels.len(), 9);
+        assert_eq!(set_levels[0]["params"]["level"], "warning");
+        for (idx, level) in all_levels.iter().enumerate() {
+            assert_eq!(set_levels[idx + 1]["params"]["level"], *level);
+        }
+    }
+
+    #[test]
+    fn mcp_logging_set_level_rejects_invalid_level_locally_without_touching_peer() {
+        let (mut core, log) = core_with_mcp_mode_log("logging-set-level-success", "log-t2-invalid");
+        ensure_mcp(&mut core, 1);
+
+        let invalid_params = [
+            serde_json::json!({ "level": "bogus" }),
+            serde_json::json!({ "level": "trace" }),
+            serde_json::json!({ "level": "" }),
+            serde_json::json!({ "level": "WARNING" }),
+            serde_json::json!({ "level": 42 }),
+            serde_json::json!({}),
+            serde_json::Value::Null,
+        ];
+        for (idx, params) in invalid_params.iter().enumerate() {
+            let req_id = 10 + idx as u64;
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                req_id,
+                "adapter.mcp.logging_set_level",
+                params.clone(),
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert_eq!(resp.id, req_id);
+            assert!(resp.result.is_none());
+            assert_eq!(
+                resp.error.expect("invalid params error").code,
+                -32602,
+                "params {params} must return -32602"
+            );
+        }
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            30,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 1);
+        assert_eq!(status["mcp"]["warm"], true);
+
+        let entries = mcp_log(&log);
+        assert!(
+            !entries.iter().any(|e| e["method"] == "logging/setLevel"),
+            "invalid levels must never be forwarded to peer: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn mcp_logging_set_level_on_cold_session_is_rejected() {
+        let mut core = Core::new();
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            7,
+            "adapter.mcp.logging_set_level",
+            serde_json::json!({ "level": "warning" }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        assert_eq!(resp.id, 7);
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            8,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 0);
+        assert_eq!(status["mcp"]["warm"], false);
+    }
+
+    #[test]
+    fn mcp_logging_set_level_second_call_overwrites_first() {
+        let (mut core, log) =
+            core_with_mcp_mode_log("logging-set-level-success", "log-t2-overwrite");
+        ensure_mcp(&mut core, 1);
+
+        let (first, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.logging_set_level",
+            serde_json::json!({ "level": "debug" }),
+        ));
+        assert_eq!(first.id, 2);
+        assert_eq!(first.result, Some(serde_json::json!({})));
+
+        let (call_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        assert!(call_resp.result.is_some());
+
+        let (second, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.logging_set_level",
+            serde_json::json!({ "level": "error" }),
+        ));
+        assert_eq!(second.id, 4);
+        assert_eq!(second.result, Some(serde_json::json!({})));
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 3);
+        assert_eq!(status["mcp"]["establishments"], 1);
+
+        let entries = mcp_log(&log);
+        let set_levels: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "logging/setLevel")
+            .collect();
+        assert_eq!(set_levels.len(), 2);
+        assert_eq!(set_levels[0]["params"]["level"], "debug");
+        assert_eq!(set_levels[1]["params"]["level"], "error");
+        assert_ne!(set_levels[0]["id"], set_levels[1]["id"]);
+    }
+
+    #[test]
+    fn mcp_logging_set_level_invalid_level_on_cold_session_returns_32602() {
+        let mut core = Core::new();
+        let (bad, keep) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.logging_set_level",
+            serde_json::json!({ "level": "bogus" }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        assert_eq!(bad.id, 1);
+        assert!(bad.result.is_none());
+        assert_eq!(bad.error.expect("invalid params").code, -32602);
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 0);
+        assert_eq!(status["mcp"]["warm"], false);
     }
 }

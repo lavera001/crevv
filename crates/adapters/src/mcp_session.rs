@@ -309,7 +309,6 @@ impl McpSession {
 
     /// Send `logging/setLevel` to the peer, verify a non-null JSON object `result`,
     /// drain any interleaved notifications, and update `calls` + `log_level`.
-    #[allow(dead_code)]
     pub(crate) fn send_set_level(&mut self, level: LogLevel) -> Result<(), AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
