@@ -11,7 +11,10 @@
 //! rejected as cold.
 
 use crate::cli_session::CliSession;
-use crate::mcp_session::{DecliningSamplingHandler, McpSession, SamplingHandler};
+use crate::mcp_session::{
+    DecliningElicitationHandler, DecliningSamplingHandler, ElicitationHandler, McpSession,
+    SamplingHandler,
+};
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
 
@@ -19,6 +22,14 @@ use crate::{AdapterError, SessionStats};
 /// requests under MCP `2026-07-28` MRTR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SamplingMode {
+    Auto,
+    Decline,
+}
+
+/// Policy controlling whether `tools/call` accepts peer `elicitation/create`
+/// requests under MCP `2026-07-28` MRTR (form mode only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElicitationMode {
     Auto,
     Decline,
 }
@@ -82,6 +93,35 @@ impl AdapterSupervisor {
             arguments,
             effective_handler,
             advertise_sampling,
+        )?;
+        Ok(self.mcp.stats(output))
+    }
+
+    /// Run one MCP `tools/call` with explicit MRTR elicitation policy.
+    ///
+    /// `ElicitationMode::Auto` paired with `Some(handler)` advertises
+    /// `clientCapabilities.elicitation = { "form": {} }` on modern sessions
+    /// and allows a single MRTR round. `Auto` with `None`, or
+    /// `ElicitationMode::Decline`, does not advertise elicitation and rejects
+    /// any `elicitation/create` locally.
+    pub fn invoke_mcp_with_elicitation(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        mode: ElicitationMode,
+        handler: Option<&dyn ElicitationHandler>,
+    ) -> Result<SessionStats, AdapterError> {
+        let decline = DecliningElicitationHandler;
+        let (effective_handler, advertise_elicitation): (&dyn ElicitationHandler, bool) =
+            match (mode, handler) {
+                (ElicitationMode::Auto, Some(h)) => (h, true),
+                _ => (&decline, false),
+            };
+        let output = self.mcp.invoke_mcp_with_elicitation(
+            tool_name,
+            arguments,
+            effective_handler,
+            advertise_elicitation,
         )?;
         Ok(self.mcp.stats(output))
     }
@@ -561,6 +601,139 @@ mod tests {
                 "echo",
                 serde_json::json!({}),
                 SamplingMode::Decline,
+                Some(&handler),
+            )
+            .expect("decline call succeeds on normal tool and returns SessionStats");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+        assert!(stats.output.contains("echo"));
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+    }
+
+    // --- T2 MCP elicitation supervisor unit tests (+4) ---
+
+    #[test]
+    fn elicitation_cold_session_returns_mcp_cold() {
+        use crate::FixedElicitationHandler;
+        let handler = FixedElicitationHandler::fixed_test();
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_elicitation(
+                    "echo",
+                    serde_json::json!({}),
+                    ElicitationMode::Auto,
+                    Some(&handler),
+                )
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_elicitation(
+                    "echo",
+                    serde_json::json!({}),
+                    ElicitationMode::Auto,
+                    None,
+                )
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_elicitation(
+                    "echo",
+                    serde_json::json!({}),
+                    ElicitationMode::Decline,
+                    Some(&handler),
+                )
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+        assert!(!supervisor.mcp_snapshot().warm);
+    }
+
+    #[test]
+    fn elicitation_auto_with_handler_advertises_capability_in_meta() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+        use crate::FixedElicitationHandler;
+
+        let log = unique_log_path("sup-elicit-auto-cap");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let handler = FixedElicitationHandler::fixed_test();
+        let stats = supervisor
+            .invoke_mcp_with_elicitation(
+                "echo",
+                serde_json::json!({}),
+                ElicitationMode::Auto,
+                Some(&handler),
+            )
+            .expect("warm auto call with handler succeeds");
+        assert_eq!(stats.calls, 1);
+        assert!(stats.output.contains("echo"));
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({ "elicitation": { "form": {} } })
+        );
+    }
+
+    #[test]
+    fn elicitation_auto_none_does_not_advertise_capability() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+
+        let log = unique_log_path("sup-elicit-auto-none");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let stats = supervisor
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), ElicitationMode::Auto, None)
+            .expect("warm auto call with None succeeds");
+        assert_eq!(stats.calls, 1);
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn elicitation_decline_ignores_handler_and_returns_session_stats() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+        use crate::FixedElicitationHandler;
+
+        let log = unique_log_path("sup-elicit-decline");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let handler = FixedElicitationHandler::fixed_test();
+        let stats = supervisor
+            .invoke_mcp_with_elicitation(
+                "echo",
+                serde_json::json!({}),
+                ElicitationMode::Decline,
                 Some(&handler),
             )
             .expect("decline call succeeds on normal tool and returns SessionStats");

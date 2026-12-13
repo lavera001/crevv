@@ -1636,7 +1636,6 @@ impl McpSession {
         outcome
     }
 
-    #[allow(dead_code)]
     pub(crate) fn invoke_mcp_with_elicitation(
         &mut self,
         tool_name: &str,

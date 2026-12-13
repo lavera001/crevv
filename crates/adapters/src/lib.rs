@@ -31,7 +31,7 @@ pub use mcp_session::{
     SamplingMessageContent, SUPPORTED_MCP_VERSIONS,
 };
 pub use session::{LaunchSpec, SessionLimits};
-pub use supervisor::{AdapterSupervisor, SamplingMode};
+pub use supervisor::{AdapterSupervisor, ElicitationMode, SamplingMode};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
