@@ -214,7 +214,7 @@ fn mcp_resources_lists_without_counting_a_call() {
     supervisor.ensure_mcp();
 
     let before = supervisor.mcp_snapshot();
-    let stats = supervisor.resources_list("").expect("a listing");
+    let stats = supervisor.resources_list(None).expect("a listing");
     let after = supervisor.mcp_snapshot();
 
     assert_eq!(stats.establishments, before.establishments);
@@ -242,7 +242,7 @@ fn mcp_resources_list_accepts_empty_input() {
     supervisor.ensure_mcp();
 
     let stats = supervisor
-        .resources_list("")
+        .resources_list(None)
         .expect("empty input must be accepted");
     assert!(stats.warm);
     assert_eq!(stats.calls, 0);
@@ -257,7 +257,7 @@ fn mcp_resources_on_a_cold_session_is_rejected() {
     );
     supervisor.set_mcp_limits(steady_limits());
     // No ensure_mcp()
-    let err = supervisor.resources_list("").unwrap_err();
+    let err = supervisor.resources_list(None).unwrap_err();
     assert_eq!(err, crevv_adapters::AdapterError::McpCold);
 }
 
@@ -302,7 +302,7 @@ fn mcp_modern_resources_carry_namespaced_meta() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list");
+    supervisor.resources_list(None).expect("list");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read");
@@ -351,7 +351,7 @@ fn mcp_legacy_resources_declare_version_only_in_initialize() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list");
+    supervisor.resources_list(None).expect("list");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read");
@@ -480,7 +480,7 @@ fn mcp_resources_read_reclaims_session_when_peer_dies() {
     let rebuilt = supervisor.mcp_snapshot();
     assert_eq!(rebuilt.establishments, 2);
     assert!(rebuilt.warm);
-    let list_stats = supervisor.resources_list("").expect("list after rebuild");
+    let list_stats = supervisor.resources_list(None).expect("list after rebuild");
     let output: serde_json::Value =
         serde_json::from_str(&list_stats.output).expect("output is json");
     assert!(output["resources"][0]["uri"]
@@ -508,7 +508,7 @@ fn mcp_resources_calls_do_not_open_new_probe_round() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list 1");
+    supervisor.resources_list(None).expect("list 1");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read 1");
@@ -550,7 +550,7 @@ fn mcp_fixture_answers_resources() {
     supervisor.ensure_mcp();
 
     let list = supervisor
-        .resources_list("")
+        .resources_list(None)
         .expect("fixture lists resources");
     let read = supervisor
         .resources_read("file:///test/resource")
@@ -987,7 +987,7 @@ fn mcp_prompts_lists_without_counting_a_call() {
     supervisor.ensure_mcp();
 
     let before = supervisor.mcp_snapshot();
-    let stats = supervisor.prompts_list("").expect("a listing");
+    let stats = supervisor.prompts_list(None).expect("a listing");
     let after = supervisor.mcp_snapshot();
 
     assert_eq!(stats.establishments, before.establishments);
@@ -1015,7 +1015,7 @@ fn mcp_prompts_list_accepts_empty_input() {
     supervisor.ensure_mcp();
 
     let stats = supervisor
-        .prompts_list("")
+        .prompts_list(None)
         .expect("empty input must be accepted");
     assert!(stats.warm);
     assert_eq!(stats.calls, 0);
@@ -1030,7 +1030,7 @@ fn mcp_prompts_on_a_cold_session_is_rejected() {
     );
     supervisor.set_mcp_limits(steady_limits());
     // No ensure_mcp()
-    let err = supervisor.prompts_list("").unwrap_err();
+    let err = supervisor.prompts_list(None).unwrap_err();
     assert_eq!(err, crevv_adapters::AdapterError::McpCold);
 }
 
@@ -1079,7 +1079,7 @@ fn mcp_modern_prompts_carry_namespaced_meta() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.prompts_list("").expect("list");
+    supervisor.prompts_list(None).expect("list");
     supervisor.prompts_get("test_prompt", None).expect("get");
 
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -1126,7 +1126,7 @@ fn mcp_legacy_prompts_declare_version_only_in_initialize() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.prompts_list("").expect("list");
+    supervisor.prompts_list(None).expect("list");
     supervisor.prompts_get("test_prompt", None).expect("get");
 
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -1251,7 +1251,7 @@ fn mcp_prompts_get_reclaims_session_when_peer_dies() {
     let rebuilt = supervisor.mcp_snapshot();
     assert_eq!(rebuilt.establishments, 2);
     assert!(rebuilt.warm);
-    let list_stats = supervisor.prompts_list("").expect("list after rebuild");
+    let list_stats = supervisor.prompts_list(None).expect("list after rebuild");
     let output: serde_json::Value =
         serde_json::from_str(&list_stats.output).expect("output is json");
     assert!(output["prompts"][0]["name"]
@@ -1278,7 +1278,7 @@ fn mcp_prompts_calls_do_not_open_new_probe_round() {
         supervisor.set_mcp_limits(steady_limits());
         supervisor.ensure_mcp();
 
-        supervisor.prompts_list("").expect("list 1");
+        supervisor.prompts_list(None).expect("list 1");
         supervisor.prompts_get("test_prompt", None).expect("get 1");
         supervisor.prompts_get("test_prompt", None).expect("get 2");
 
@@ -1315,7 +1315,9 @@ fn mcp_fixture_answers_prompts() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    let list = supervisor.prompts_list("").expect("fixture lists prompts");
+    let list = supervisor
+        .prompts_list(None)
+        .expect("fixture lists prompts");
     let get = supervisor
         .prompts_get("test_prompt", None)
         .expect("fixture gets prompt");
@@ -1336,7 +1338,7 @@ fn mcp_prompts_list_respects_next_cursor() {
     supervisor.ensure_mcp();
 
     // First page
-    let list1 = supervisor.prompts_list("").expect("first page");
+    let list1 = supervisor.prompts_list(None).expect("first page");
     let output1: serde_json::Value = serde_json::from_str(&list1.output).expect("output is json");
     assert_eq!(output1["nextCursor"], serde_json::Value::Null);
     assert_eq!(output1["prompts"][0]["name"], "test_prompt");
@@ -1522,7 +1524,7 @@ fn mcp_sampling_declined_aborts_cleanly() {
         assert_eq!(snap.calls, 0, "{tag}");
         assert!(snap.warm, "{tag}");
         supervisor
-            .list_mcp("")
+            .list_mcp(None)
             .expect("session stays warm after policy decline");
 
         let entries = wait_for_mcp_log(&log, 3);
@@ -1642,7 +1644,7 @@ fn mcp_sampling_nested_input_required_rejected() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session stays warm");
+    supervisor.list_mcp(None).expect("session stays warm");
 
     let entries = wait_for_mcp_log(&log, 3);
     let tool_calls = entries
@@ -1801,7 +1803,7 @@ fn mcp_sampling_handler_error_aborts_cleanly() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session remains usable");
+    supervisor.list_mcp(None).expect("session remains usable");
 
     let entries = wait_for_mcp_log(&log, 3);
     assert_eq!(
@@ -1865,7 +1867,7 @@ fn mcp_sampling_reclaims_session_on_transport_failure() {
     let recovered = supervisor.mcp_snapshot();
     assert!(recovered.warm);
     assert_eq!(recovered.establishments, 2);
-    supervisor.list_mcp("").expect("re-ensured session works");
+    supervisor.list_mcp(None).expect("re-ensured session works");
 }
 
 // --- T4 MCP elicitation integration suite (AC-ELI-1..10, +10 tests) ---
@@ -1981,7 +1983,7 @@ fn mcp_elicitation_decline_action_aborts_cleanly() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after decline");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2035,7 +2037,7 @@ fn mcp_elicitation_cancel_action_aborts_cleanly() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after cancel");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2134,7 +2136,7 @@ fn mcp_elicitation_url_mode_rejected_locally() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after url mode rejection");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2231,7 +2233,7 @@ fn mcp_elicitation_mixed_map_rejected_before_handler() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after mixed map rejection");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2288,7 +2290,7 @@ fn mcp_elicitation_handler_error_aborts_cleanly() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session remains usable");
+    supervisor.list_mcp(None).expect("session remains usable");
 
     let entries = wait_for_mcp_log(&log, 3);
     assert_eq!(
@@ -2453,7 +2455,7 @@ fn mcp_elicitation_reclaims_session_on_retry_timeout() {
     let recovered = supervisor.mcp_snapshot();
     assert!(recovered.warm);
     assert_eq!(recovered.establishments, 2);
-    supervisor.list_mcp("").expect("re-ensured session works");
+    supervisor.list_mcp(None).expect("re-ensured session works");
 }
 
 /// T4#11 (AC-ELI-2): Decline / Auto+None / DecliningHandler abort locally
@@ -2522,7 +2524,7 @@ fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
         assert_eq!(snap.calls, 0, "{tag}");
         assert!(snap.warm, "{tag}");
         supervisor
-            .list_mcp("")
+            .list_mcp(None)
             .expect("session stays warm after policy decline");
 
         let entries = wait_for_mcp_log(&log, 3);
@@ -2626,4 +2628,224 @@ fn mcp_logging_set_level_on_cold_session_is_rejected() {
     assert_eq!(snap.calls, 0);
     assert_eq!(snap.establishments, 0);
     assert!(!snap.warm);
+}
+
+// --- CV-19: pagination through the public supervisor API (AC-PAGE-1, 3, 4, 6, 7, 8, 13) ---
+
+/// A supervisor on the `paged` fixture, already established, with the peer's
+/// request log captured.
+fn paged_supervisor(tag: &str) -> (AdapterSupervisor, PathBuf) {
+    let log = unique_log_path(tag);
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "paged"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    (supervisor, log)
+}
+
+/// The peer's result object, parsed out of one listing's `output`.
+fn parsed_output(stats: &crevv_adapters::SessionStats) -> serde_json::Value {
+    serde_json::from_str(&stats.output).expect("output is json")
+}
+
+/// How many times the peer read a request with this method.
+fn logged_count(entries: &[serde_json::Value], method: &str) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry["method"].as_str() == Some(method))
+        .count()
+}
+
+/// AC-PAGE-1 / AC-PAGE-4 / AC-PAGE-8: the three tools pages, in order, ending
+/// on a page that carries no `nextCursor` key at all.
+#[test]
+fn mcp_tools_list_walks_every_page_of_a_paginated_peer() {
+    let (mut supervisor, log) = paged_supervisor("paged-tools");
+
+    let first = supervisor.list_mcp(None).expect("the first page");
+    assert_eq!(parsed_output(&first)["tools"][0]["name"], "echo-p1-1");
+    assert_eq!(parsed_output(&first)["nextCursor"], "c-p1");
+
+    let second = supervisor.list_mcp(Some("c-p1")).expect("the second page");
+    assert_eq!(parsed_output(&second)["tools"][0]["name"], "echo-p2-1");
+    assert_eq!(parsed_output(&second)["nextCursor"], "c-p2");
+
+    let third = supervisor.list_mcp(Some("c-p2")).expect("the third page");
+    let third_out = parsed_output(&third);
+    assert_eq!(third_out["tools"][0]["name"], "echo-p3-1");
+    assert!(
+        third_out.get("nextCursor").is_none(),
+        "the last page omits the key: {third_out}"
+    );
+
+    for stats in [&first, &second, &third] {
+        assert_eq!(stats.calls, 0, "a listing is not a business call");
+        assert_eq!(stats.establishments, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(crevv_adapters::McpEra::Modern));
+    }
+    let entries = wait_for_mcp_log(&log, 4);
+    assert_eq!(
+        logged_count(&entries, "tools/list"),
+        3,
+        "one peer request per page, no paging inside: {entries:?}"
+    );
+}
+
+/// AC-PAGE-3 / AC-PAGE-8: the three resources pages, the last one spelling the
+/// end as a `null`.
+#[test]
+fn mcp_resources_list_walks_every_page_of_a_paginated_peer() {
+    let (mut supervisor, log) = paged_supervisor("paged-resources");
+
+    let first = supervisor.resources_list(None).expect("the first page");
+    assert_eq!(
+        parsed_output(&first)["resources"][0]["uri"],
+        "file:///test/paged/p1/1"
+    );
+    assert_eq!(parsed_output(&first)["nextCursor"], "c-p1");
+
+    let second = supervisor
+        .resources_list(Some("c-p1"))
+        .expect("the second page");
+    assert_eq!(
+        parsed_output(&second)["resources"][0]["uri"],
+        "file:///test/paged/p2/1"
+    );
+    assert_eq!(parsed_output(&second)["nextCursor"], "c-p2");
+
+    let third = supervisor
+        .resources_list(Some("c-p2"))
+        .expect("the third page");
+    let third_out = parsed_output(&third);
+    assert_eq!(third_out["resources"][0]["uri"], "file:///test/paged/p3/1");
+    assert!(
+        third_out["nextCursor"].is_null(),
+        "this peer spells the end as a null: {third_out}"
+    );
+
+    for stats in [&first, &second, &third] {
+        assert_eq!(stats.calls, 0);
+        assert_eq!(stats.establishments, 1);
+    }
+    let entries = wait_for_mcp_log(&log, 4);
+    assert_eq!(logged_count(&entries, "resources/list"), 3, "{entries:?}");
+}
+
+/// AC-PAGE-13: four prompts pages, because the third hands out an *empty*
+/// cursor. Handing it back must continue the listing, not restart it.
+#[test]
+fn mcp_prompts_list_walks_every_page_including_an_empty_cursor() {
+    let (mut supervisor, log) = paged_supervisor("paged-prompts");
+
+    let first = supervisor.prompts_list(None).expect("the first page");
+    assert_eq!(
+        parsed_output(&first)["prompts"][0]["name"],
+        "paged_prompt_p1_1"
+    );
+    assert_eq!(parsed_output(&first)["nextCursor"], "c-p1");
+
+    let second = supervisor
+        .prompts_list(Some("c-p1"))
+        .expect("the second page");
+    assert_eq!(
+        parsed_output(&second)["prompts"][0]["name"],
+        "paged_prompt_p2_1"
+    );
+    assert_eq!(parsed_output(&second)["nextCursor"], "c-p2");
+
+    let third = supervisor
+        .prompts_list(Some("c-p2"))
+        .expect("the third page");
+    let third_out = parsed_output(&third);
+    assert_eq!(third_out["prompts"][0]["name"], "paged_prompt_p3_1");
+    assert_eq!(
+        third_out["nextCursor"].as_str(),
+        Some(""),
+        "an empty cursor is not the end: {third_out}"
+    );
+
+    let fourth = supervisor.prompts_list(Some("")).expect("the fourth page");
+    let fourth_out = parsed_output(&fourth);
+    assert_eq!(
+        fourth_out["prompts"][0]["name"], "paged_prompt_p4_1",
+        "an empty cursor continues the listing instead of restarting it: {fourth_out}"
+    );
+    assert!(
+        fourth_out.get("nextCursor").is_none(),
+        "the last page omits the key: {fourth_out}"
+    );
+
+    let entries = wait_for_mcp_log(&log, 5);
+    assert_eq!(
+        logged_count(&entries, "prompts/list"),
+        4,
+        "four calls, four peer requests: {entries:?}"
+    );
+}
+
+/// AC-PAGE-6: a cursor the peer refuses comes back as this product's `-32003`
+/// carrying the peer's own `-32602`, and the session survives it.
+#[test]
+fn mcp_list_unknown_cursor_maps_to_a_peer_error() {
+    let (mut supervisor, _log) = paged_supervisor("paged-unknown");
+
+    match supervisor.list_mcp(Some("nope")).unwrap_err() {
+        AdapterError::McpToolError(payload) => {
+            assert_eq!(
+                payload["code"], -32602,
+                "the peer's own code is kept as it arrived: {payload}"
+            );
+            assert!(
+                payload["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("unknown cursor"),
+                "the peer's own words are kept: {payload}"
+            );
+        }
+        other => panic!("expected McpToolError, got {other:?}"),
+    }
+
+    let page = supervisor
+        .list_mcp(Some("c-p1"))
+        .expect("a refused cursor must not close the session");
+    assert_eq!(parsed_output(&page)["nextCursor"], "c-p2");
+    assert_eq!(page.calls, 0);
+    assert_eq!(page.establishments, 1);
+}
+
+/// AC-PAGE-7: pages are requests, not business calls — the counter stays put
+/// however many pages a caller walks.
+#[test]
+fn mcp_list_pages_do_not_move_the_call_counter() {
+    let (mut supervisor, log) = paged_supervisor("paged-metering");
+
+    supervisor.resources_list(None).expect("the first page");
+    supervisor
+        .resources_list(Some("c-p1"))
+        .expect("the second page");
+    supervisor
+        .resources_list(Some("c-p2"))
+        .expect("the third page");
+
+    let snapshot = supervisor.mcp_snapshot();
+    assert_eq!(snapshot.calls, 0, "listing is not a business call");
+    assert_eq!(snapshot.establishments, 1);
+    assert!(snapshot.warm);
+
+    let entries = wait_for_mcp_log(&log, 4);
+    assert_eq!(
+        logged_count(&entries, "resources/list"),
+        3,
+        "three calls, three peer requests, and no paging inside one call: {entries:?}"
+    );
 }

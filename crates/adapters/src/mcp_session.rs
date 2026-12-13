@@ -268,8 +268,8 @@ impl McpSession {
     ///
     /// Listing is not a business call: the caller learns what tools exist, no
     /// tool ran, so the call counter does not move.
-    pub(crate) fn list(&mut self) -> Result<SessionStats, AdapterError> {
-        let reply = self.tools_list_reply()?;
+    pub(crate) fn list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        let reply = self.tools_list_reply(cursor)?;
         Ok(self.stats(result_text(&reply)))
     }
 
@@ -277,8 +277,11 @@ impl McpSession {
     ///
     /// Same era semantics as `list()`: modern peer gets `_meta`, legacy peer
     /// does not. Listing is not a business call: the counter does not move.
-    pub(crate) fn list_resources(&mut self) -> Result<SessionStats, AdapterError> {
-        let reply = self.resources_list_reply()?;
+    pub(crate) fn list_resources(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<SessionStats, AdapterError> {
+        let reply = self.resources_list_reply(cursor)?;
         Ok(self.stats(result_text(&reply)))
     }
 
@@ -288,8 +291,11 @@ impl McpSession {
     /// legacy peer does not. Listing is not a business call: the counter
     /// does not move.
     #[allow(dead_code)]
-    pub(crate) fn list_prompts(&mut self) -> Result<SessionStats, AdapterError> {
-        let reply = self.prompts_list_reply()?;
+    pub(crate) fn list_prompts(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<SessionStats, AdapterError> {
+        let reply = self.prompts_list_reply(cursor)?;
         Ok(self.stats(result_text(&reply)))
     }
 
@@ -611,7 +617,10 @@ impl McpSession {
     }
 
     /// The `tools/list` exchange, with no counter movement of its own.
-    fn tools_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+    fn tools_list_reply(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<serde_json::Value, AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -621,12 +630,7 @@ impl McpSession {
             .protocol_version
             .clone()
             .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
-        let params = match self.era {
-            Some(McpEra::Modern) => serde_json::json!({
-                "_meta": modern_meta(&negotiated_version),
-            }),
-            _ => serde_json::json!({}),
-        };
+        let params = list_params(self.era, &negotiated_version, cursor);
         let request = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -637,7 +641,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -646,7 +653,10 @@ impl McpSession {
     }
 
     /// The `resources/list` exchange, with no counter movement of its own.
-    fn resources_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+    fn resources_list_reply(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<serde_json::Value, AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -656,12 +666,7 @@ impl McpSession {
             .protocol_version
             .clone()
             .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
-        let params = match self.era {
-            Some(McpEra::Modern) => serde_json::json!({
-                "_meta": modern_meta(&negotiated_version),
-            }),
-            _ => serde_json::json!({}),
-        };
+        let params = list_params(self.era, &negotiated_version, cursor);
         let request = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -672,7 +677,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -682,7 +690,10 @@ impl McpSession {
 
     /// The `prompts/list` exchange, with no counter movement of its own.
     #[allow(dead_code)]
-    fn prompts_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
+    fn prompts_list_reply(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<serde_json::Value, AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -692,12 +703,7 @@ impl McpSession {
             .protocol_version
             .clone()
             .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
-        let params = match self.era {
-            Some(McpEra::Modern) => serde_json::json!({
-                "_meta": modern_meta(&negotiated_version),
-            }),
-            _ => serde_json::json!({}),
-        };
+        let params = list_params(self.era, &negotiated_version, cursor);
         let request = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -708,7 +714,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -925,6 +934,28 @@ fn modern_meta_with_capabilities(
         },
         "io.modelcontextprotocol/clientCapabilities": capabilities,
     })
+}
+
+/// The `params` of one listing: the era's `_meta`, plus a cursor when there is
+/// one.
+///
+/// A cursor goes out exactly as it came in — an empty string included. MCP
+/// `2026-07-28` says a cursor must not be interpreted by its value, and an empty
+/// string is a legal cursor, so folding it into "no cursor" would send a caller
+/// that follows the spec's loop back to the first page for ever. With no cursor
+/// the key is left out entirely: an optional string that is `null` is a shape
+/// some peers reject, and leaving it out says "first page" without argument.
+fn list_params(era: Option<McpEra>, version: &str, cursor: Option<&str>) -> serde_json::Value {
+    let mut params = match era {
+        Some(McpEra::Modern) => serde_json::json!({
+            "_meta": modern_meta(version),
+        }),
+        _ => serde_json::json!({}),
+    };
+    if let Some(cursor) = cursor {
+        params["cursor"] = serde_json::Value::String(cursor.to_string());
+    }
+    params
 }
 
 /// The newest version both sides support, or `fallback` when the peer listed
@@ -2303,11 +2334,11 @@ mod tests {
     fn mcp_lists_tools_without_counting_a_call() {
         let (launch, _pid_file, log) = spec("modern", "list");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
-        assert_eq!(mcp.list().unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.list(None).unwrap_err(), AdapterError::McpCold);
 
         mcp.ensure();
-        let first = mcp.list().expect("a warm listing");
-        let second = mcp.list().expect("a second listing");
+        let first = mcp.list(None).expect("a warm listing");
+        let second = mcp.list(None).expect("a second listing");
 
         assert_eq!(first.establishments, 1);
         assert_eq!(first.calls, 0);
@@ -2580,11 +2611,11 @@ mod tests {
     fn list_resources_smoke_modern() {
         let (launch, _pid_file, log) = spec("modern", "list-resources-modern");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
-        assert_eq!(mcp.list_resources().unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.list_resources(None).unwrap_err(), AdapterError::McpCold);
 
         mcp.ensure();
-        let first = mcp.list_resources().expect("a warm listing");
-        let second = mcp.list_resources().expect("a second listing");
+        let first = mcp.list_resources(None).expect("a warm listing");
+        let second = mcp.list_resources(None).expect("a second listing");
 
         assert_eq!(first.establishments, 1);
         assert_eq!(first.calls, 0);
@@ -2608,11 +2639,11 @@ mod tests {
     fn list_resources_smoke_legacy() {
         let (launch, _pid_file, log) = spec("legacy", "list-resources-legacy");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
-        assert_eq!(mcp.list_resources().unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.list_resources(None).unwrap_err(), AdapterError::McpCold);
 
         mcp.ensure();
-        let first = mcp.list_resources().expect("a warm listing");
-        let second = mcp.list_resources().expect("a second listing");
+        let first = mcp.list_resources(None).expect("a warm listing");
+        let second = mcp.list_resources(None).expect("a second listing");
 
         assert_eq!(first.establishments, 1);
         assert_eq!(first.calls, 0);
@@ -2689,11 +2720,11 @@ mod tests {
     fn list_prompts_smoke_modern() {
         let (launch, _pid_file, log) = spec("modern", "list-prompts-modern");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
-        assert_eq!(mcp.list_prompts().unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.list_prompts(None).unwrap_err(), AdapterError::McpCold);
 
         mcp.ensure();
-        let first = mcp.list_prompts().expect("a warm listing");
-        let second = mcp.list_prompts().expect("a second listing");
+        let first = mcp.list_prompts(None).expect("a warm listing");
+        let second = mcp.list_prompts(None).expect("a second listing");
 
         assert_eq!(first.establishments, 1);
         assert_eq!(first.calls, 0);
@@ -2717,11 +2748,11 @@ mod tests {
     fn list_prompts_smoke_legacy() {
         let (launch, _pid_file, log) = spec("legacy", "list-prompts-legacy");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
-        assert_eq!(mcp.list_prompts().unwrap_err(), AdapterError::McpCold);
+        assert_eq!(mcp.list_prompts(None).unwrap_err(), AdapterError::McpCold);
 
         mcp.ensure();
-        let first = mcp.list_prompts().expect("a warm listing");
-        let second = mcp.list_prompts().expect("a second listing");
+        let first = mcp.list_prompts(None).expect("a warm listing");
+        let second = mcp.list_prompts(None).expect("a second listing");
 
         assert_eq!(first.establishments, 1);
         assert_eq!(first.calls, 0);
@@ -3406,7 +3437,7 @@ mod tests {
         let recovered = mcp.snapshot();
         assert!(recovered.warm);
         assert_eq!(recovered.establishments, 2);
-        assert!(mcp.list().is_ok());
+        assert!(mcp.list(None).is_ok());
     }
 
     // --- T1 MCP elicitation unit tests (+14) ---
@@ -4448,5 +4479,133 @@ mod tests {
                 .all(|(level, _)| *level == LogLevel::Warning),
             "only notifications that passed the threshold may be stored"
         );
+    }
+
+    // --- CV-19: the cursor on the wire (AC-PAGE-1, AC-PAGE-2, AC-PAGE-3, AC-PAGE-13) ---
+
+    /// The params the peer logged for the one request with this method.
+    fn wait_for_method_params(path: &PathBuf, method: &str) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let entries = log_entries(path);
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry["method"].as_str() == Some(method))
+            {
+                return entry["params"].clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{method} never reached the peer: {entries:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// AC-PAGE-2: a first page carries no `cursor` key at all, in either era,
+    /// and the modern one still carries its three-key `_meta`.
+    #[test]
+    fn first_page_params_carry_no_cursor_key() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-first-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(None).expect("a first page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert!(
+            params.get("cursor").is_none(),
+            "a first page must not send a cursor key: {params}"
+        );
+        assert_meta_is_conforming(&params["_meta"], "2026-07-28");
+
+        let (launch, _pid_file, log) = spec("legacy", "cursor-first-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(None).expect("a first page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert_eq!(
+            params,
+            serde_json::json!({}),
+            "the legacy first page is an empty params object"
+        );
+    }
+
+    /// AC-PAGE-1: a legacy peer gets the cursor alone, byte for byte.
+    #[test]
+    fn resources_list_forwards_the_cursor_byte_for_byte() {
+        let (launch, _pid_file, log) = spec("legacy", "cursor-legacy-resources");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(Some("c-p1")).expect("a second page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert_eq!(
+            params,
+            serde_json::json!({ "cursor": "c-p1" }),
+            "the legacy era sends the cursor and nothing else"
+        );
+    }
+
+    /// AC-PAGE-1: a modern peer gets the cursor next to its `_meta`.
+    #[test]
+    fn prompts_list_forwards_the_cursor_alongside_modern_meta() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-modern-prompts");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_prompts(Some("c-p1")).expect("a second page");
+        let params = wait_for_method_params(&log, "prompts/list");
+        assert_eq!(params["cursor"], "c-p1");
+        assert_eq!(
+            params.as_object().map(|fields| fields.len()),
+            Some(2),
+            "exactly cursor plus _meta: {params}"
+        );
+        assert_meta_is_conforming(&params["_meta"], "2026-07-28");
+    }
+
+    /// AC-PAGE-13: an empty cursor goes out as an empty cursor. Reading it as
+    /// "no cursor" would restart the listing instead of continuing it.
+    #[test]
+    fn tools_list_forwards_an_empty_string_cursor() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-empty-tools");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list(Some("")).expect("the page an empty cursor names");
+        let params = wait_for_method_params(&log, "tools/list");
+        let cursor = params.get("cursor").expect("the empty cursor is sent");
+        assert_eq!(cursor.as_str(), Some(""), "an empty cursor stays empty");
+        assert!(!cursor.is_null(), "an empty cursor is not null");
+    }
+
+    /// AC-PAGE-3: the peer's `nextCursor` comes back untouched.
+    #[test]
+    fn list_output_passes_the_peers_next_cursor_through() {
+        let (launch, _pid_file, _log) = spec("paged", "cursor-passthrough");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let page = mcp.list_resources(None).expect("a first page");
+        let output: serde_json::Value = serde_json::from_str(&page.output).expect("output is json");
+        assert_eq!(output["nextCursor"], "c-p1");
+        assert_eq!(
+            output["resources"].as_array().map(|items| items.len()),
+            Some(2),
+            "one page of the fixture's two-item pages: {output}"
+        );
+        assert_eq!(output["resources"][0]["uri"], "file:///test/paged/p1/1");
+    }
+
+    /// AC-PAGE-13: an empty `nextCursor` stays an empty string; normalising it
+    /// into `null` would tell the caller the listing ended.
+    #[test]
+    fn list_output_keeps_an_empty_string_next_cursor() {
+        let (launch, _pid_file, _log) = spec("paged", "cursor-empty-next");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let page = mcp.list_prompts(Some("c-p2")).expect("the third page");
+        let output: serde_json::Value = serde_json::from_str(&page.output).expect("output is json");
+        assert_eq!(
+            output["nextCursor"].as_str(),
+            Some(""),
+            "an empty nextCursor must stay an empty string: {output}"
+        );
+        assert!(!output["nextCursor"].is_null(), "it must not become null");
     }
 }

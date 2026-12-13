@@ -54,6 +54,10 @@
 //!   notification after answering `roots/list`.
 //! - `logging-set-level-success` behaves like `modern` and answers `logging/setLevel`
 //!   with `{}` for valid RFC-5424 levels (`-32602` otherwise).
+//! - `paged` behaves like `modern` but the three listings are paginated:
+//!   `tools/list` and `resources/list` have three pages each, `prompts/list`
+//!   four (its third page hands out an empty cursor), and an unknown cursor is
+//!   refused with `-32602`.
 //! - `logging-notification-on-call` extends `logging-set-level-success`: when
 //!   `tools/call` invokes `"emit"` with `arguments.levels` (array of strings), it writes
 //!   one `notifications/message` frame per level to stdout before writing the `tools/call` reply.
@@ -422,12 +426,14 @@ fn respond(
             }),
         )),
         "notifications/initialized" => Action::Nothing,
+        "tools/list" if mode == "paged" => paged_list_reply("tools", id, params),
         "tools/list" => Action::Reply(result_reply(
             id,
             serde_json::json!({
                 "tools": [ { "name": "echo", "description": "echo input" } ]
             }),
         )),
+        "resources/list" if mode == "paged" => paged_list_reply("resources", id, params),
         "resources/list" => Action::Reply(result_reply(
             id,
             serde_json::json!({
@@ -442,6 +448,7 @@ fn respond(
                 "nextCursor": null
             }),
         )),
+        "prompts/list" if mode == "paged" => paged_list_reply("prompts", id, params),
         "prompts/list" => {
             // die-on-call answers prompts/list normally, only dies on prompts/get
             // All modes answer prompts/list normally
@@ -1057,6 +1064,86 @@ fn sampling_complete_reply(
 fn write_json_line(stdout: &mut impl Write, frame: &serde_json::Value) -> std::io::Result<()> {
     writeln!(stdout, "{frame}")?;
     stdout.flush()
+}
+
+/// The cursors `paged` mode hands out, in page order: `c-p1` resumes on the
+/// second page and `c-p2` on the third.
+const PAGED_CURSORS: [&str; 2] = ["c-p1", "c-p2"];
+
+/// Answer one listing in `paged` mode.
+///
+/// `tools/list` and `resources/list` declare three pages, `prompts/list` four.
+/// The extra page is deliberate: the third `prompts/list` page hands out an
+/// empty cursor, and MCP `2026-07-28` says an empty string is a legal cursor
+/// rather than the end of the results, so a client that reads it the other way
+/// stops one page short. The end-of-list spellings are spread on purpose too —
+/// no `nextCursor` key for `tools/list`, a `null` for `resources/list`, and
+/// neither for `prompts/list` — so all three shapes go through a real peer.
+fn paged_list_reply(
+    kind: &str,
+    id: Option<serde_json::Value>,
+    params: &serde_json::Value,
+) -> Action {
+    let cursor = match params.get("cursor") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(text.as_str()),
+        Some(other) => {
+            return Action::Reply(error_reply(
+                id,
+                -32602,
+                &format!("cursor must be a string, got {other}"),
+                None,
+            ))
+        }
+    };
+    let page = match cursor {
+        None => 1,
+        // An empty cursor is a cursor like any other, never "no cursor".
+        Some("") if kind == "prompts" => 4,
+        Some("") => 2,
+        Some(text) => match PAGED_CURSORS.iter().position(|known| *known == text) {
+            Some(index) => index + 2,
+            None => {
+                return Action::Reply(error_reply(id, -32602, "unknown cursor", None));
+            }
+        },
+    };
+    let last_page = if kind == "prompts" { 4 } else { 3 };
+    let items: Vec<serde_json::Value> = (1..=2)
+        .map(|slot| match kind {
+            "tools" => serde_json::json!({
+                "name": format!("echo-p{page}-{slot}"),
+                "description": "paged echo",
+            }),
+            "resources" => serde_json::json!({
+                "uri": format!("file:///test/paged/p{page}/{slot}"),
+                "name": format!("Paged Resource p{page}-{slot}"),
+                "mimeType": "text/plain",
+            }),
+            _ => serde_json::json!({
+                "name": format!("paged_prompt_p{page}_{slot}"),
+                "description": "A paged prompt",
+                "arguments": [],
+            }),
+        })
+        .collect();
+    let mut result = match kind {
+        "tools" => serde_json::json!({ "tools": items }),
+        "resources" => serde_json::json!({ "resources": items }),
+        _ => serde_json::json!({ "prompts": items }),
+    };
+    if page < last_page {
+        // The third prompts page points on with an empty cursor, which is legal.
+        let next = if kind == "prompts" && page == 3 {
+            String::new()
+        } else {
+            PAGED_CURSORS[page - 1].to_string()
+        };
+        result["nextCursor"] = serde_json::Value::String(next);
+    } else if kind == "resources" {
+        result["nextCursor"] = serde_json::Value::Null;
+    }
+    Action::Reply(result_reply(id, result))
 }
 
 fn result_reply(id: Option<serde_json::Value>, result: serde_json::Value) -> serde_json::Value {

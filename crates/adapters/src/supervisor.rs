@@ -150,18 +150,15 @@ impl AdapterSupervisor {
 
     /// List the tools the MCP peer offers, without running one.
     ///
-    /// Listing takes no input of its own; the parameter is here because the
-    /// session methods share one call shape, and callers pass the request's
-    /// `input` (empty when it has none).
-    pub fn list_mcp(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
-        self.mcp.list()
+    pub fn list_mcp(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list(cursor)
     }
 
     /// List the resources the MCP peer offers, without reading one.
     ///
     /// Listing is not a business call: the counter does not move.
-    pub fn resources_list(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
-        self.mcp.list_resources()
+    pub fn resources_list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_resources(cursor)
     }
 
     /// Read a single resource by URI.
@@ -174,13 +171,9 @@ impl AdapterSupervisor {
 
     /// List the prompts the MCP peer offers, without getting one.
     ///
-    /// Listing takes no input of its own; the parameter is here because the
-    /// session methods share one call shape, and callers pass the request's
-    /// `input` (empty when it has none).
-    ///
     /// Listing is not a business call: the counter does not move.
-    pub fn prompts_list(&mut self, _input: &str) -> Result<SessionStats, AdapterError> {
-        self.mcp.list_prompts()
+    pub fn prompts_list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_prompts(cursor)
     }
 
     /// List the roots the MCP peer offers.
@@ -329,12 +322,15 @@ mod tests {
     fn mcp_list_mcp_lists_without_counting_a_call() {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
         supervisor.mcp.set_limits(steady_limits());
-        assert_eq!(supervisor.list_mcp("").unwrap_err(), AdapterError::McpCold);
+        assert_eq!(
+            supervisor.list_mcp(None).unwrap_err(),
+            AdapterError::McpCold
+        );
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();
-        let first = supervisor.list_mcp("").expect("a warm listing");
-        let second = supervisor.list_mcp("").expect("a second listing");
+        let first = supervisor.list_mcp(None).expect("a warm listing");
+        let second = supervisor.list_mcp(None).expect("a second listing");
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(second.establishments, 1);
         assert_eq!(second.calls, 0, "listing is not a business call");
@@ -366,14 +362,14 @@ mod tests {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
         supervisor.mcp.set_limits(steady_limits());
         assert_eq!(
-            supervisor.resources_list("").unwrap_err(),
+            supervisor.resources_list(None).unwrap_err(),
             AdapterError::McpCold
         );
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();
-        let first = supervisor.resources_list("").expect("a warm listing");
-        let second = supervisor.resources_list("").expect("a second listing");
+        let first = supervisor.resources_list(None).expect("a warm listing");
+        let second = supervisor.resources_list(None).expect("a second listing");
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(second.establishments, 1);
         assert_eq!(second.calls, 0, "listing is not a business call");
@@ -387,13 +383,13 @@ mod tests {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
         supervisor.mcp.set_limits(steady_limits());
         assert_eq!(
-            supervisor.resources_list("").unwrap_err(),
+            supervisor.resources_list(None).unwrap_err(),
             AdapterError::McpCold
         );
 
         supervisor.ensure_mcp();
-        let first = supervisor.resources_list("").expect("a warm listing");
-        let second = supervisor.resources_list("").expect("a second listing");
+        let first = supervisor.resources_list(None).expect("a warm listing");
+        let second = supervisor.resources_list(None).expect("a second listing");
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(second.establishments, 1);
         assert_eq!(second.calls, 0);
@@ -447,14 +443,14 @@ mod tests {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
         supervisor.mcp.set_limits(steady_limits());
         assert_eq!(
-            supervisor.prompts_list("").unwrap_err(),
+            supervisor.prompts_list(None).unwrap_err(),
             AdapterError::McpCold
         );
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();
-        let first = supervisor.prompts_list("").expect("a warm listing");
-        let second = supervisor.prompts_list("").expect("a second listing");
+        let first = supervisor.prompts_list(None).expect("a warm listing");
+        let second = supervisor.prompts_list(None).expect("a second listing");
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(second.establishments, 1);
         assert_eq!(second.calls, 0, "listing is not a business call");
@@ -468,13 +464,13 @@ mod tests {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("legacy")));
         supervisor.mcp.set_limits(steady_limits());
         assert_eq!(
-            supervisor.prompts_list("").unwrap_err(),
+            supervisor.prompts_list(None).unwrap_err(),
             AdapterError::McpCold
         );
 
         supervisor.ensure_mcp();
-        let first = supervisor.prompts_list("").expect("a warm listing");
-        let second = supervisor.prompts_list("").expect("a second listing");
+        let first = supervisor.prompts_list(None).expect("a warm listing");
+        let second = supervisor.prompts_list(None).expect("a second listing");
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(second.establishments, 1);
         assert_eq!(second.calls, 0);
