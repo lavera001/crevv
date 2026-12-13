@@ -367,8 +367,9 @@ fn mcp_fixture_refuses_bare_protocol_version_on_roots() {
     assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
 }
 
-/// The peer answers a `tools/call` that triggers sampling (InputRequiredResult),
-/// then on retry with inputResponses returns the final tool result.
+/// The peer answers a `tools/call` that triggers sampling (2026-07-28 MRTR
+/// InputRequiredResult), then on retry returns complete and remembers completion
+/// for subsequent calls in the same session.
 #[test]
 fn mcp_fixture_answers_sampling_input_required() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
@@ -380,9 +381,8 @@ fn mcp_fixture_answers_sampling_input_required() {
         .expect("spawn mcp-fixture");
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"sampling":{}}}"#;
 
-    // Initial tools/call
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
@@ -395,20 +395,22 @@ fn mcp_fixture_answers_sampling_input_required() {
     let input_required: serde_json::Value =
         serde_json::from_str(line.trim()).expect("response is json");
     assert_eq!(input_required["id"], 1);
-    assert!(input_required["result"]["inputRequests"].is_array());
+    assert_eq!(input_required["result"]["resultType"], "input_required");
+    assert_eq!(input_required["result"]["requestState"], "state-1");
+    assert!(input_required["result"]["inputRequests"].is_object());
     assert_eq!(
-        input_required["result"]["inputRequests"][0]["method"],
+        input_required["result"]["inputRequests"]["s1"]["method"],
         "sampling/createMessage"
     );
     assert_eq!(
-        input_required["result"]["inputRequests"][0]["params"]["maxTokens"],
+        input_required["result"]["inputRequests"]["s1"]["params"]["maxTokens"],
         100
     );
 
-    // Retry with inputResponses
+    // Retry with new id, keyed inputResponses Map, and echoed requestState
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":[{{"role":"assistant","content":{{"type":"text","text":"sampled"}}}}],"_meta":{meta}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled"}},"model":"test-model","stopReason":"endTurn"}}}},"requestState":"state-1","_meta":{meta}}}}}"#
     )
     .expect("write retry");
     stdin.flush().expect("flush retry");
@@ -417,11 +419,24 @@ fn mcp_fixture_answers_sampling_input_required() {
     stdout.read_line(&mut line).expect("read final result");
     let final_result: serde_json::Value =
         serde_json::from_str(line.trim()).expect("response is json");
-    assert_eq!(final_result["id"], 1);
-    assert_eq!(
-        final_result["result"]["content"][0]["text"],
-        "tool result after sampling"
-    );
+    assert_eq!(final_result["id"], 2);
+    assert_eq!(final_result["result"]["resultType"], "complete");
+    assert_eq!(final_result["result"]["ok"], true);
+
+    // Subsequent normal call in the same session completes immediately
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+    )
+    .expect("write post-sampling call");
+    stdin.flush().expect("flush post-sampling call");
+    line.clear();
+    stdout.read_line(&mut line).expect("read second call");
+    let after_result: serde_json::Value =
+        serde_json::from_str(line.trim()).expect("response is json");
+    assert_eq!(after_result["id"], 3);
+    assert_eq!(after_result["result"]["resultType"], "complete");
+    assert_eq!(after_result["result"]["ok"], true);
 
     drop(stdin);
     let status = child.wait().expect("wait mcp-fixture");
@@ -440,9 +455,8 @@ fn mcp_fixture_answers_sampling_nested() {
         .expect("spawn mcp-fixture");
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"sampling":{}}}"#;
 
-    // Initial tools/call
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
@@ -456,12 +470,13 @@ fn mcp_fixture_answers_sampling_nested() {
         .expect("read first input required");
     let first: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
     assert_eq!(first["id"], 1);
-    assert!(first["result"]["inputRequests"].is_array());
+    assert_eq!(first["result"]["resultType"], "input_required");
+    assert_eq!(first["result"]["requestState"], "state-1");
+    assert!(first["result"]["inputRequests"]["s1"].is_object());
 
-    // Retry with inputResponses
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":[{{"role":"assistant","content":{{"type":"text","text":"sampled"}}}}],"_meta":{meta}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled"}},"model":"test-model"}}}},"requestState":"state-1","_meta":{meta}}}}}"#
     )
     .expect("write retry");
     stdin.flush().expect("flush retry");
@@ -471,15 +486,17 @@ fn mcp_fixture_answers_sampling_nested() {
         .read_line(&mut line)
         .expect("read second input required");
     let second: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
-    assert_eq!(second["id"], 1);
-    assert!(second["result"]["inputRequests"].is_array());
+    assert_eq!(second["id"], 2);
+    assert_eq!(second["result"]["resultType"], "input_required");
+    assert_eq!(second["result"]["requestState"], "state-2");
+    assert!(second["result"]["inputRequests"]["s1"].is_object());
 
     drop(stdin);
     let status = child.wait().expect("wait mcp-fixture");
     assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
 }
 
-/// The peer returns InputRequiredResult with multiple sampling requests.
+/// The peer returns InputRequiredResult with keyed `"s1"` / `"s2"` entries.
 #[test]
 fn mcp_fixture_answers_sampling_multi() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
@@ -491,9 +508,8 @@ fn mcp_fixture_answers_sampling_multi() {
         .expect("spawn mcp-fixture");
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"sampling":{}}}"#;
 
-    // Initial tools/call
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
@@ -506,19 +522,19 @@ fn mcp_fixture_answers_sampling_multi() {
     let input_required: serde_json::Value =
         serde_json::from_str(line.trim()).expect("response is json");
     assert_eq!(input_required["id"], 1);
+    assert_eq!(input_required["result"]["requestState"], "state-multi");
     let requests = input_required["result"]["inputRequests"]
-        .as_array()
-        .expect("array");
-    assert_eq!(requests.len(), 2, "two sampling requests");
-    assert_eq!(requests[0]["method"], "sampling/createMessage");
-    assert_eq!(requests[1]["method"], "sampling/createMessage");
-    assert_eq!(requests[0]["params"]["maxTokens"], 100);
-    assert_eq!(requests[1]["params"]["maxTokens"], 50);
+        .as_object()
+        .expect("object map");
+    assert_eq!(requests.len(), 2, "two keyed sampling requests");
+    assert_eq!(requests["s1"]["method"], "sampling/createMessage");
+    assert_eq!(requests["s2"]["method"], "sampling/createMessage");
+    assert_eq!(requests["s1"]["params"]["maxTokens"], 100);
+    assert_eq!(requests["s2"]["params"]["maxTokens"], 50);
 
-    // Retry with two inputResponses
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":[{{"role":"assistant","content":{{"type":"text","text":"sampled1"}}}},{{"role":"assistant","content":{{"type":"text","text":"sampled2"}}}}],"_meta":{meta}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled1"}},"model":"test-model"}},"s2":{{"role":"assistant","content":{{"type":"text","text":"sampled2"}},"model":"test-model"}}}},"requestState":"state-multi","_meta":{meta}}}}}"#
     )
     .expect("write retry");
     stdin.flush().expect("flush retry");
@@ -527,19 +543,18 @@ fn mcp_fixture_answers_sampling_multi() {
     stdout.read_line(&mut line).expect("read final result");
     let final_result: serde_json::Value =
         serde_json::from_str(line.trim()).expect("response is json");
-    assert_eq!(final_result["id"], 1);
-    assert_eq!(
-        final_result["result"]["content"][0]["text"],
-        "tool result after sampling"
-    );
+    assert_eq!(final_result["id"], 2);
+    assert_eq!(final_result["result"]["resultType"], "complete");
+    assert_eq!(final_result["result"]["ok"], true);
+    assert_eq!(final_result["result"]["responses"], 2);
 
     drop(stdin);
     let status = child.wait().expect("wait mcp-fixture");
     assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
 }
 
-/// AC-SMP-10: modern sampling requests (tools/call with inputResponses) must
-/// carry the namespaced _meta, bare protocolVersion is refused.
+/// AC-SMP-9: modern sampling retry requests must carry namespaced `_meta`; bare
+/// `protocolVersion` is refused.
 #[test]
 fn mcp_fixture_refuses_bare_protocol_version_on_sampling_retry() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
@@ -552,7 +567,6 @@ fn mcp_fixture_refuses_bare_protocol_version_on_sampling_retry() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
 
-    // Initial tools/call (no _meta check on first call for this test)
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}}}}}}"#
@@ -564,10 +578,9 @@ fn mcp_fixture_refuses_bare_protocol_version_on_sampling_retry() {
     stdout.read_line(&mut line).expect("read input required");
     let _: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
 
-    // Retry with bare protocolVersion in _meta (should be refused)
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":[{{"role":"assistant","content":{{"type":"text","text":"sampled"}}}}],"_meta":{{"protocolVersion":"2026-07-28"}}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled"}},"model":"test-model"}}}},"requestState":"state-1","_meta":{{"protocolVersion":"2026-07-28"}}}}}}"#
     )
     .expect("write retry with bare key");
     stdin.flush().expect("flush retry");
@@ -575,7 +588,7 @@ fn mcp_fixture_refuses_bare_protocol_version_on_sampling_retry() {
     line.clear();
     stdout.read_line(&mut line).expect("read error");
     let error: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
-    assert_eq!(error["id"], 1);
+    assert_eq!(error["id"], 2);
     assert_eq!(error["error"]["code"], -32602);
     assert!(error["error"]["message"]
         .as_str()
@@ -585,4 +598,115 @@ fn mcp_fixture_refuses_bare_protocol_version_on_sampling_retry() {
     drop(stdin);
     let status = child.wait().expect("wait mcp-fixture");
     assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}
+
+/// AC-SMP-4 / AC-SMP-8: tampered `requestState` on retry yields `-32602`.
+#[test]
+fn mcp_fixture_rejects_invalid_request_state_on_sampling_retry() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "input-required")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"sampling":{}}}"#;
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+    )
+    .expect("write initial call");
+    stdin.flush().expect("flush request");
+
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read input required");
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled"}},"model":"test-model"}}}},"requestState":"tampered-state","_meta":{meta}}}}}"#
+    )
+    .expect("write retry with wrong requestState");
+    stdin.flush().expect("flush retry");
+
+    line.clear();
+    stdout.read_line(&mut line).expect("read error");
+    let error: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
+    assert_eq!(error["id"], 2);
+    assert_eq!(error["error"]["code"], -32602);
+    assert!(error["error"]["data"].is_null());
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}
+
+/// AC-SMP-7 / AC-SMP-8: `fail-on-retry` logs `logical_call_id` consistently and
+/// closes stdout with EOF on the retry request.
+#[test]
+fn mcp_fixture_fail_on_retry_closes_stdout_eof() {
+    let log = std::env::temp_dir().join(format!(
+        "crevv-fixture-fail-on-retry-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "fail-on-retry")
+        .env("MCP_FIXTURE_LOG", &log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"sampling":{}}}"#;
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+    )
+    .expect("write initial call");
+    stdin.flush().expect("flush initial call");
+
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read input required");
+    let first: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
+    assert_eq!(first["result"]["resultType"], "input_required");
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"s1":{{"role":"assistant","content":{{"type":"text","text":"sampled"}},"model":"test-model"}}}},"requestState":"state-1","_meta":{meta}}}}}"#
+    )
+    .expect("write retry");
+    stdin.flush().expect("flush retry");
+
+    line.clear();
+    let n = stdout.read_line(&mut line).expect("read EOF on retry");
+    assert_eq!(n, 0, "fail-on-retry must close stdout without replying");
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.success(), "fixture exited cleanly on retry");
+
+    let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .expect("fixture log readable")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json line"))
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["id"], 10);
+    assert_eq!(entries[0]["input_required"], true);
+    assert_eq!(entries[0]["sampling_requests"], 1);
+    assert_eq!(entries[0]["retry"], false);
+    assert_eq!(entries[0]["logical_call_id"], 10);
+
+    assert_eq!(entries[1]["id"], 11);
+    assert_eq!(entries[1]["input_required"], false);
+    assert_eq!(entries[1]["retry"], true);
+    assert_eq!(entries[1]["input_responses"], 1);
+    assert_eq!(entries[1]["logical_call_id"], 10);
 }
