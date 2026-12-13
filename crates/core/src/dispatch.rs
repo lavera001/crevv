@@ -113,22 +113,15 @@ impl Core {
 
     /// `adapter.mcp.tools`: list the peer's tools.
     ///
-    /// Listing needs no arguments, so a request that carries any is a local
-    /// shape error and is refused before a session is touched.
+    /// The request may carry an opaque `cursor` to continue a listing; any
+    /// other shape is refused before a session is touched.
     fn timed_mcp_tools(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        if !accepts_no_params(&request.params) {
-            return (
-                error(
-                    request.id,
-                    -32602,
-                    format!(
-                        "invalid params for adapter.mcp.tools: {}, expected {{}} or none",
-                        request.params
-                    ),
-                ),
-                AfterResponse::Continue,
-            );
-        }
+        let _cursor = match mcp_list_cursor(request, "adapter.mcp.tools") {
+            Ok(cursor) => cursor,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
         match self.adapters.list_mcp("") {
@@ -145,25 +138,18 @@ impl Core {
 
     /// `adapter.mcp.resources`: list the peer's resources.
     ///
-    /// Listing needs no arguments, so a request that carries any is a local
-    /// shape error and is refused before a session is touched.
+    /// The request may carry an opaque `cursor` to continue a listing; any
+    /// other shape is refused before a session is touched.
     fn timed_mcp_resources(
         &mut self,
         request: &JsonRpcRequest,
     ) -> (JsonRpcResponse, AfterResponse) {
-        if !accepts_no_params(&request.params) {
-            return (
-                error(
-                    request.id,
-                    -32602,
-                    format!(
-                        "invalid params for adapter.mcp.resources: {}, expected {{}} or none",
-                        request.params
-                    ),
-                ),
-                AfterResponse::Continue,
-            );
-        }
+        let _cursor = match mcp_list_cursor(request, "adapter.mcp.resources") {
+            Ok(cursor) => cursor,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
         match self.adapters.resources_list("") {
@@ -210,22 +196,15 @@ impl Core {
 
     /// `adapter.mcp.prompts`: list the peer's prompts.
     ///
-    /// Listing needs no arguments, so a request that carries any is a local
-    /// shape error and is refused before a session is touched.
+    /// The request may carry an opaque `cursor` to continue a listing; any
+    /// other shape is refused before a session is touched.
     fn timed_mcp_prompts(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        if !accepts_no_params(&request.params) {
-            return (
-                error(
-                    request.id,
-                    -32602,
-                    format!(
-                        "invalid params for adapter.mcp.prompts: {}, expected {{}} or none",
-                        request.params
-                    ),
-                ),
-                AfterResponse::Continue,
-            );
-        }
+        let _cursor = match mcp_list_cursor(request, "adapter.mcp.prompts") {
+            Ok(cursor) => cursor,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
         match self.adapters.prompts_list("") {
@@ -458,6 +437,45 @@ fn accepts_no_params(params: &serde_json::Value) -> bool {
         serde_json::Value::Null => true,
         serde_json::Value::Object(fields) => fields.is_empty(),
         _ => false,
+    }
+}
+
+/// Read one optional `cursor` out of a list request, or say what is wrong with it.
+///
+/// The order of the checks is the contract, not an accident: `null` is the one
+/// non-string value that is accepted, so "is it a string?" must never be asked
+/// before "is it null?". `{"cursor": null}` means the first page, exactly as an
+/// absent `cursor` does.
+///
+/// An empty string is *not* the first page. MCP `2026-07-28` says a cursor must
+/// not be interpreted by its value, and an empty string is a legal cursor, so it
+/// is handed on verbatim. Folding it into "no cursor" would leave a caller that
+/// follows the spec's pagination loop reading the first page forever.
+fn mcp_list_cursor(request: &JsonRpcRequest, method: &str) -> Result<Option<String>, String> {
+    let params = match &request.params {
+        serde_json::Value::Null => return Ok(None),
+        serde_json::Value::Object(fields) => fields,
+        other => {
+            return Err(format!(
+                "invalid params for {method}: {other}, expected {{}}, \
+                 {{\"cursor\": \"<opaque cursor>\"}} or none"
+            ))
+        }
+    };
+    // `{}` and `{"cursor": ...}` are the only shapes; `cursor` is the only key.
+    if !params.is_empty() && !(params.len() == 1 && params.contains_key("cursor")) {
+        return Err(format!(
+            "invalid params for {method}: {}, expected {{}}, \
+             {{\"cursor\": \"<opaque cursor>\"}} or none",
+            request.params
+        ));
+    }
+    match params.get("cursor") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(cursor)) => Ok(Some(cursor.clone())),
+        Some(other) => Err(format!(
+            "invalid params for {method}: cursor must be a string, got {other}"
+        )),
     }
 }
 
