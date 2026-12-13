@@ -150,15 +150,15 @@ impl AdapterSupervisor {
 
     /// List the tools the MCP peer offers, without running one.
     ///
-    pub fn list_mcp(&mut self, _cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
-        self.mcp.list()
+    pub fn list_mcp(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list(cursor)
     }
 
     /// List the resources the MCP peer offers, without reading one.
     ///
     /// Listing is not a business call: the counter does not move.
-    pub fn resources_list(&mut self, _cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
-        self.mcp.list_resources()
+    pub fn resources_list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_resources(cursor)
     }
 
     /// Read a single resource by URI.
@@ -173,8 +173,8 @@ impl AdapterSupervisor {
     ///
     ///
     /// Listing is not a business call: the counter does not move.
-    pub fn prompts_list(&mut self, _cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
-        self.mcp.list_prompts()
+    pub fn prompts_list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+        self.mcp.list_prompts(cursor)
     }
 
     /// List the roots the MCP peer offers.
