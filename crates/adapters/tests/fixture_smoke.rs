@@ -989,3 +989,116 @@ fn mcp_fixture_answers_elicitation_modes() {
         assert!(child.wait().unwrap().success());
     }
 }
+
+/// The `paged` mode hands out the pages it declares, in order, and the last
+/// page carries no `nextCursor` key at all.
+#[test]
+fn mcp_fixture_paged_mode_answers_the_pages_it_declares() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "paged")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let mut line = String::new();
+
+    // Page 1: no cursor at all.
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"_meta":{meta}}}}}"#
+    )
+    .expect("write page 1");
+    stdin.flush().expect("flush page 1");
+    stdout.read_line(&mut line).expect("read page 1");
+    let page1: serde_json::Value = serde_json::from_str(line.trim()).expect("page 1 is json");
+    assert_eq!(page1["result"]["tools"][0]["name"], "echo-p1-1");
+    assert_eq!(page1["result"]["nextCursor"], "c-p1");
+
+    // Page 2: the cursor the peer just handed out.
+    line.clear();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"cursor":"c-p1","_meta":{meta}}}}}"#
+    )
+    .expect("write page 2");
+    stdin.flush().expect("flush page 2");
+    stdout.read_line(&mut line).expect("read page 2");
+    let page2: serde_json::Value = serde_json::from_str(line.trim()).expect("page 2 is json");
+    assert_eq!(page2["result"]["tools"][0]["name"], "echo-p2-1");
+    assert_eq!(page2["result"]["nextCursor"], "c-p2");
+
+    // Page 3: the last page drops the key instead of sending null.
+    line.clear();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"cursor":"c-p2","_meta":{meta}}}}}"#
+    )
+    .expect("write page 3");
+    stdin.flush().expect("flush page 3");
+    stdout.read_line(&mut line).expect("read page 3");
+    let page3: serde_json::Value = serde_json::from_str(line.trim()).expect("page 3 is json");
+    assert_eq!(page3["result"]["tools"][0]["name"], "echo-p3-1");
+    assert!(
+        page3["result"].get("nextCursor").is_none(),
+        "the last page must not carry a nextCursor key"
+    );
+
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// An empty cursor is a cursor: it reaches the fourth prompts page rather than
+/// the first, while an unknown one is a protocol error.
+#[test]
+fn mcp_fixture_paged_mode_tells_an_empty_cursor_from_an_unknown_one() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "paged")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let mut line = String::new();
+
+    // An empty cursor is page 4 of prompts, not "no cursor" (which is page 1).
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"prompts/list","params":{{"cursor":"","_meta":{meta}}}}}"#
+    )
+    .expect("write empty cursor");
+    stdin.flush().expect("flush empty cursor");
+    stdout.read_line(&mut line).expect("read empty cursor page");
+    let page: serde_json::Value = serde_json::from_str(line.trim()).expect("page is json");
+    assert_eq!(page["result"]["prompts"][0]["name"], "paged_prompt_p4_1");
+    assert!(
+        page["result"].get("nextCursor").is_none(),
+        "the fourth prompts page is the last one"
+    );
+
+    // A cursor the peer does not know is a protocol error, not a page.
+    line.clear();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{{"cursor":"nope","_meta":{meta}}}}}"#
+    )
+    .expect("write unknown cursor");
+    stdin.flush().expect("flush unknown cursor");
+    stdout
+        .read_line(&mut line)
+        .expect("read unknown cursor error");
+    let error: serde_json::Value = serde_json::from_str(line.trim()).expect("error is json");
+    assert_eq!(error["error"]["code"], -32602);
+    assert_eq!(error["error"]["message"], "unknown cursor");
+
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+}

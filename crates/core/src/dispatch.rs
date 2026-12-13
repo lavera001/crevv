@@ -116,7 +116,7 @@ impl Core {
     /// The request may carry an opaque `cursor` to continue a listing; any
     /// other shape is refused before a session is touched.
     fn timed_mcp_tools(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        let _cursor = match mcp_list_cursor(request, "adapter.mcp.tools") {
+        let cursor = match mcp_list_cursor(request, "adapter.mcp.tools") {
             Ok(cursor) => cursor,
             Err(message) => {
                 return (error(request.id, -32602, message), AfterResponse::Continue);
@@ -124,7 +124,7 @@ impl Core {
         };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
-        match self.adapters.list_mcp("") {
+        match self.adapters.list_mcp(cursor.as_deref()) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -144,7 +144,7 @@ impl Core {
         &mut self,
         request: &JsonRpcRequest,
     ) -> (JsonRpcResponse, AfterResponse) {
-        let _cursor = match mcp_list_cursor(request, "adapter.mcp.resources") {
+        let cursor = match mcp_list_cursor(request, "adapter.mcp.resources") {
             Ok(cursor) => cursor,
             Err(message) => {
                 return (error(request.id, -32602, message), AfterResponse::Continue);
@@ -152,7 +152,7 @@ impl Core {
         };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
-        match self.adapters.resources_list("") {
+        match self.adapters.resources_list(cursor.as_deref()) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -199,7 +199,7 @@ impl Core {
     /// The request may carry an opaque `cursor` to continue a listing; any
     /// other shape is refused before a session is touched.
     fn timed_mcp_prompts(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        let _cursor = match mcp_list_cursor(request, "adapter.mcp.prompts") {
+        let cursor = match mcp_list_cursor(request, "adapter.mcp.prompts") {
             Ok(cursor) => cursor,
             Err(message) => {
                 return (error(request.id, -32602, message), AfterResponse::Continue);
@@ -207,7 +207,7 @@ impl Core {
         };
         // Listing runs on an already-warm session, like every timed call.
         let started = Instant::now();
-        match self.adapters.prompts_list("") {
+        match self.adapters.prompts_list(cursor.as_deref()) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -1139,10 +1139,10 @@ mod tests {
         assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
     }
 
-    /// AC-CALL-1: `adapter.mcp.tools` takes no arguments, so `{}` and "no
-    /// params at all" are the only shapes it accepts.
+    /// AC-CALL-1: `adapter.mcp.tools` takes `{}`, no params at all, or one
+    /// opaque `cursor`; nothing else.
     #[test]
-    fn mcp_tools_accepts_no_params_but_nothing_else() {
+    fn mcp_tools_accepts_a_cursor_and_nothing_else() {
         let mut core = core_with_fixtures();
         ensure_mcp(&mut core, 1);
 
@@ -1533,10 +1533,10 @@ mod tests {
         assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
     }
 
-    /// AC-PRO-1: `adapter.mcp.prompts` takes no arguments, so `{}` and "no
-    /// params at all" are the only shapes it accepts.
+    /// AC-PRO-1: `adapter.mcp.prompts` takes `{}`, no params at all, or one
+    /// opaque `cursor`; nothing else.
     #[test]
-    fn mcp_prompts_accepts_no_params_but_nothing_else() {
+    fn mcp_prompts_accepts_a_cursor_and_nothing_else() {
         let mut core = core_with_fixtures();
         ensure_mcp(&mut core, 1);
 
@@ -2196,5 +2196,196 @@ mod tests {
         assert_eq!(status["mcp"]["calls"], 0);
         assert_eq!(status["mcp"]["establishments"], 0);
         assert_eq!(status["mcp"]["warm"], false);
+    }
+
+    // --- CV-19: the cursor at the RPC edge (AC-PAGE-1, AC-PAGE-4, AC-PAGE-5) ---
+
+    /// The shapes one listing accepts and refuses, run against one method.
+    ///
+    /// `{"cursor": null}` sits on the accepted side on purpose: it means the
+    /// first page, and it is the one non-string value the edge lets through.
+    /// Keeping it next to `{"cursor": 1}` in the same list is what stops the
+    /// type check from being asked before the null check.
+    fn assert_list_shapes(core: &mut Core, method: &str) {
+        for accepted in [
+            serde_json::Value::Null,
+            serde_json::json!({}),
+            serde_json::json!({ "cursor": "c-p1" }),
+            serde_json::json!({ "cursor": "" }),
+            serde_json::json!({ "cursor": null }),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(2, method, accepted.clone()));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(
+                resp.result.is_some(),
+                "{method} must accept {accepted}, got {:?}",
+                resp.error
+            );
+        }
+        for refused in [
+            serde_json::json!({ "input": "" }),
+            serde_json::json!({ "name": "echo" }),
+            serde_json::json!({ "cursor": 1 }),
+            serde_json::json!({ "cursor": {} }),
+            serde_json::json!({ "cursor": [] }),
+            serde_json::json!({ "cursor": true }),
+            serde_json::json!({ "cursor": "x", "input": "" }),
+            serde_json::json!([]),
+            serde_json::json!([{}]),
+            serde_json::json!("text"),
+            serde_json::json!(5),
+            serde_json::json!(true),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(3, method, refused.clone()));
+            assert_eq!(keep, AfterResponse::Continue);
+            assert!(
+                resp.result.is_none(),
+                "{method} must refuse {refused}, got {:?}",
+                resp.result
+            );
+            assert_eq!(resp.error.expect("an error").code, -32602);
+        }
+    }
+
+    /// AC-PAGE-1 / AC-PAGE-4: `adapter.mcp.tools` takes a cursor and refuses
+    /// every other shape. Also pins `roots`, which takes none: emptying the
+    /// cursor path into roots would leave this the only failing assertion.
+    #[test]
+    fn mcp_tools_accepts_a_cursor_and_refuses_other_shapes() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+        assert_list_shapes(&mut core, "adapter.mcp.tools");
+
+        for refused in [
+            serde_json::json!({ "cursor": "c-p1" }),
+            serde_json::json!({ "cursor": null }),
+        ] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                4,
+                "adapter.mcp.roots",
+                refused.clone(),
+            ));
+            assert!(
+                resp.result.is_none(),
+                "roots takes no cursor, but {refused} was accepted"
+            );
+            assert_eq!(resp.error.expect("an error").code, -32602);
+        }
+        // The control: a peer that does answer `roots/list` still lists without
+        // params. The fixture only answers it in `roots` mode, hence a second
+        // core. Nothing here would pass if roots were routed through the cursor
+        // path, because the two refusals above would then reach the peer.
+        let mut roots_core = Core::new();
+        roots_core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(crate::test_support::mcp_spec("roots")),
+        );
+        ensure_mcp(&mut roots_core, 5);
+        for accepted in [serde_json::Value::Null, serde_json::json!({})] {
+            let (resp, _) = roots_core.dispatch(&JsonRpcRequest::new(
+                6,
+                "adapter.mcp.roots",
+                accepted.clone(),
+            ));
+            assert!(
+                resp.result.is_some(),
+                "roots still lists with {accepted}, got {:?}",
+                resp.error
+            );
+        }
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            7,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    /// AC-PAGE-4: `adapter.mcp.resources` takes a cursor and refuses every
+    /// other shape. It had no shape test of its own before this card.
+    #[test]
+    fn mcp_resources_accepts_a_cursor_and_refuses_other_shapes() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+        assert_list_shapes(&mut core, "adapter.mcp.resources");
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    /// AC-PAGE-4: `adapter.mcp.prompts` takes a cursor and refuses every other
+    /// shape.
+    #[test]
+    fn mcp_prompts_accepts_a_cursor_and_refuses_other_shapes() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+        assert_list_shapes(&mut core, "adapter.mcp.prompts");
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    /// AC-PAGE-5: a malformed cursor is refused before any session is
+    /// consulted, while `{"cursor": null}` is a well-formed first page and so
+    /// reports the cold session instead. The pair fixes the order of the two
+    /// checks: shape first, then readiness.
+    #[test]
+    fn mcp_list_cursor_shape_error_is_decided_before_the_session() {
+        let mut core = Core::new();
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.resources",
+            serde_json::json!({ "cursor": 5 }),
+        ));
+        assert_eq!(resp.error.expect("a shape error").code, -32602);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.resources",
+            serde_json::json!({ "cursor": null }),
+        ));
+        assert_eq!(
+            resp.error.expect("a cold error").code,
+            -32002,
+            "a null cursor is a shape the edge accepts, so the cold session answers"
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 0);
+    }
+
+    /// AC-PAGE-9: a well-formed cursor on a cold session is the same cold
+    /// rejection as any other MCP request.
+    #[test]
+    fn mcp_list_with_a_valid_cursor_on_a_cold_session_is_cold() {
+        let mut core = Core::new();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.prompts",
+            serde_json::json!({ "cursor": "c-p1" }),
+        ));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("a cold error");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
     }
 }

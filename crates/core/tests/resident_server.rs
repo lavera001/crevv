@@ -1040,3 +1040,83 @@ fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// AC-PAGE-7 over the real socket: on a paged peer the caller walks the pages
+/// one request at a time, and no page moves the call counter.
+#[test]
+fn mcp_list_pagination_over_the_socket_walks_every_page() {
+    let socket = std::env::temp_dir().join(format!("crevv-it-paged-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "paged")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+
+    let mcp_ensure = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(mcp_ensure["warm"], true);
+    assert_eq!(mcp_ensure["establishments"], 1);
+
+    let page1 = rpc(&socket, 3, "adapter.mcp.tools", serde_json::json!({}))
+        .result
+        .expect("page 1");
+    assert_eq!(page1["calls"], 0, "a listing is not a business call");
+    assert_eq!(page1["establishments"], 1);
+    assert!(
+        page1["core_overhead_ns"].is_number(),
+        "the page still reports a measured overhead"
+    );
+    let output1: serde_json::Value =
+        serde_json::from_str(page1["output"].as_str().expect("output is text"))
+            .expect("output is json");
+    assert_eq!(output1["tools"][0]["name"], "echo-p1-1");
+    assert_eq!(output1["nextCursor"], "c-p1");
+
+    let page2 = rpc(
+        &socket,
+        4,
+        "adapter.mcp.tools",
+        serde_json::json!({ "cursor": "c-p1" }),
+    )
+    .result
+    .expect("page 2");
+    assert_eq!(page2["calls"], 0);
+    assert_eq!(page2["establishments"], 1);
+    let output2: serde_json::Value =
+        serde_json::from_str(page2["output"].as_str().expect("output is text"))
+            .expect("output is json");
+    assert_eq!(output2["tools"][0]["name"], "echo-p2-1");
+    assert_eq!(output2["nextCursor"], "c-p2");
+
+    let page3 = rpc(
+        &socket,
+        5,
+        "adapter.mcp.tools",
+        serde_json::json!({ "cursor": "c-p2" }),
+    )
+    .result
+    .expect("page 3");
+    assert_eq!(page3["calls"], 0);
+    assert_eq!(page3["establishments"], 1);
+    let output3: serde_json::Value =
+        serde_json::from_str(page3["output"].as_str().expect("output is text"))
+            .expect("output is json");
+    assert_eq!(output3["tools"][0]["name"], "echo-p3-1");
+    assert!(
+        output3.get("nextCursor").is_none(),
+        "the last page carries no nextCursor key"
+    );
+
+    let shutdown = rpc(&socket, 6, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}

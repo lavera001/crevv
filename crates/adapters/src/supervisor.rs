@@ -171,7 +171,6 @@ impl AdapterSupervisor {
 
     /// List the prompts the MCP peer offers, without getting one.
     ///
-    ///
     /// Listing is not a business call: the counter does not move.
     pub fn prompts_list(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
         self.mcp.list_prompts(cursor)
@@ -323,7 +322,10 @@ mod tests {
     fn mcp_list_mcp_lists_without_counting_a_call() {
         let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
         supervisor.mcp.set_limits(steady_limits());
-        assert_eq!(supervisor.list_mcp(None).unwrap_err(), AdapterError::McpCold);
+        assert_eq!(
+            supervisor.list_mcp(None).unwrap_err(),
+            AdapterError::McpCold
+        );
         assert_eq!(supervisor.mcp_snapshot().establishments, 0);
 
         supervisor.ensure_mcp();

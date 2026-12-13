@@ -277,7 +277,10 @@ impl McpSession {
     ///
     /// Same era semantics as `list()`: modern peer gets `_meta`, legacy peer
     /// does not. Listing is not a business call: the counter does not move.
-    pub(crate) fn list_resources(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+    pub(crate) fn list_resources(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<SessionStats, AdapterError> {
         let reply = self.resources_list_reply(cursor)?;
         Ok(self.stats(result_text(&reply)))
     }
@@ -288,7 +291,10 @@ impl McpSession {
     /// legacy peer does not. Listing is not a business call: the counter
     /// does not move.
     #[allow(dead_code)]
-    pub(crate) fn list_prompts(&mut self, cursor: Option<&str>) -> Result<SessionStats, AdapterError> {
+    pub(crate) fn list_prompts(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<SessionStats, AdapterError> {
         let reply = self.prompts_list_reply(cursor)?;
         Ok(self.stats(result_text(&reply)))
     }
@@ -635,7 +641,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -668,7 +677,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -702,7 +714,10 @@ impl McpSession {
             .write_message(&request)
             .and_then(|()| session.read_reply(id, self.limits.call))
         {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => match reply.get("error") {
+                Some(error) => Err(peer_error_from(error)),
+                None => Ok(reply),
+            },
             Err(_) => {
                 self.reap();
                 Err(AdapterError::McpCold)
@@ -4464,5 +4479,133 @@ mod tests {
                 .all(|(level, _)| *level == LogLevel::Warning),
             "only notifications that passed the threshold may be stored"
         );
+    }
+
+    // --- CV-19: the cursor on the wire (AC-PAGE-1, AC-PAGE-2, AC-PAGE-3, AC-PAGE-13) ---
+
+    /// The params the peer logged for the one request with this method.
+    fn wait_for_method_params(path: &PathBuf, method: &str) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let entries = log_entries(path);
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry["method"].as_str() == Some(method))
+            {
+                return entry["params"].clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{method} never reached the peer: {entries:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// AC-PAGE-2: a first page carries no `cursor` key at all, in either era,
+    /// and the modern one still carries its three-key `_meta`.
+    #[test]
+    fn first_page_params_carry_no_cursor_key() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-first-modern");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(None).expect("a first page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert!(
+            params.get("cursor").is_none(),
+            "a first page must not send a cursor key: {params}"
+        );
+        assert_meta_is_conforming(&params["_meta"], "2026-07-28");
+
+        let (launch, _pid_file, log) = spec("legacy", "cursor-first-legacy");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(None).expect("a first page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert_eq!(
+            params,
+            serde_json::json!({}),
+            "the legacy first page is an empty params object"
+        );
+    }
+
+    /// AC-PAGE-1: a legacy peer gets the cursor alone, byte for byte.
+    #[test]
+    fn resources_list_forwards_the_cursor_byte_for_byte() {
+        let (launch, _pid_file, log) = spec("legacy", "cursor-legacy-resources");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_resources(Some("c-p1")).expect("a second page");
+        let params = wait_for_method_params(&log, "resources/list");
+        assert_eq!(
+            params,
+            serde_json::json!({ "cursor": "c-p1" }),
+            "the legacy era sends the cursor and nothing else"
+        );
+    }
+
+    /// AC-PAGE-1: a modern peer gets the cursor next to its `_meta`.
+    #[test]
+    fn prompts_list_forwards_the_cursor_alongside_modern_meta() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-modern-prompts");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list_prompts(Some("c-p1")).expect("a second page");
+        let params = wait_for_method_params(&log, "prompts/list");
+        assert_eq!(params["cursor"], "c-p1");
+        assert_eq!(
+            params.as_object().map(|fields| fields.len()),
+            Some(2),
+            "exactly cursor plus _meta: {params}"
+        );
+        assert_meta_is_conforming(&params["_meta"], "2026-07-28");
+    }
+
+    /// AC-PAGE-13: an empty cursor goes out as an empty cursor. Reading it as
+    /// "no cursor" would restart the listing instead of continuing it.
+    #[test]
+    fn tools_list_forwards_an_empty_string_cursor() {
+        let (launch, _pid_file, log) = spec("modern", "cursor-empty-tools");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.list(Some("")).expect("the page an empty cursor names");
+        let params = wait_for_method_params(&log, "tools/list");
+        let cursor = params.get("cursor").expect("the empty cursor is sent");
+        assert_eq!(cursor.as_str(), Some(""), "an empty cursor stays empty");
+        assert!(!cursor.is_null(), "an empty cursor is not null");
+    }
+
+    /// AC-PAGE-3: the peer's `nextCursor` comes back untouched.
+    #[test]
+    fn list_output_passes_the_peers_next_cursor_through() {
+        let (launch, _pid_file, _log) = spec("paged", "cursor-passthrough");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let page = mcp.list_resources(None).expect("a first page");
+        let output: serde_json::Value = serde_json::from_str(&page.output).expect("output is json");
+        assert_eq!(output["nextCursor"], "c-p1");
+        assert_eq!(
+            output["resources"].as_array().map(|items| items.len()),
+            Some(2),
+            "one page of the fixture's two-item pages: {output}"
+        );
+        assert_eq!(output["resources"][0]["uri"], "file:///test/paged/p1/1");
+    }
+
+    /// AC-PAGE-13: an empty `nextCursor` stays an empty string; normalising it
+    /// into `null` would tell the caller the listing ended.
+    #[test]
+    fn list_output_keeps_an_empty_string_next_cursor() {
+        let (launch, _pid_file, _log) = spec("paged", "cursor-empty-next");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let page = mcp.list_prompts(Some("c-p2")).expect("the third page");
+        let output: serde_json::Value = serde_json::from_str(&page.output).expect("output is json");
+        assert_eq!(
+            output["nextCursor"].as_str(),
+            Some(""),
+            "an empty nextCursor must stay an empty string: {output}"
+        );
+        assert!(!output["nextCursor"].is_null(), "it must not become null");
     }
 }
