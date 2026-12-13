@@ -52,6 +52,11 @@
 //! - `roots` behaves like `modern` but answers `roots/list` with two fixed roots.
 //! - `roots-changed` behaves like `modern` but emits a `notifications/roots/list_changed`
 //!   notification after answering `roots/list`.
+//! - `logging-set-level-success` behaves like `modern` and answers `logging/setLevel`
+//!   with `{}` for valid RFC-5424 levels (`-32602` otherwise).
+//! - `logging-notification-on-call` extends `logging-set-level-success`: when
+//!   `tools/call` invokes `"emit"` with `arguments.levels` (array of strings), it writes
+//!   one `notifications/message` frame per level to stdout before writing the `tools/call` reply.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -93,6 +98,11 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 /// What to do with one request line.
 enum Action {
     Reply(serde_json::Value),
+    /// Write zero or more notification frames before writing the JSON-RPC reply.
+    NotifyThenReply {
+        notifications: Vec<serde_json::Value>,
+        reply: serde_json::Value,
+    },
     /// Nothing goes out: the peer stays up but says nothing.
     Nothing,
     /// The peer exits right away.
@@ -301,10 +311,19 @@ fn main() {
                 return;
             }
             Action::Reply(reply) => {
-                if writeln!(stdout, "{reply}")
-                    .and_then(|()| stdout.flush())
-                    .is_err()
-                {
+                if write_json_line(&mut stdout, &reply).is_err() {
+                    break;
+                }
+            }
+            Action::NotifyThenReply {
+                notifications,
+                reply,
+            } => {
+                let write_ok = notifications
+                    .iter()
+                    .try_for_each(|notif| write_json_line(&mut stdout, notif))
+                    .and_then(|()| write_json_line(&mut stdout, &reply));
+                if write_ok.is_err() {
                     break;
                 }
             }
@@ -559,6 +578,43 @@ fn respond(
                     Action::Reply(elicitation_mixed_reply(id, "elicit-mixed-1"))
                 }
             }
+            "logging-notification-on-call"
+                if params.get("name").and_then(|v| v.as_str()) == Some("emit") =>
+            {
+                let notifications = params
+                    .get("arguments")
+                    .and_then(|a| a.get("levels"))
+                    .and_then(|l| l.as_array())
+                    .map(|levels| {
+                        levels
+                            .iter()
+                            .filter_map(|lvl| lvl.as_str())
+                            .map(|lvl| {
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/message",
+                                    "params": {
+                                        "level": lvl,
+                                        "logger": "mcp-fixture",
+                                        "data": format!("emitted:{lvl}"),
+                                    }
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let reply = result_reply(
+                    id,
+                    serde_json::json!({
+                        "content": [ { "type": "text", "text": "emitted" } ],
+                        "isError": false,
+                    }),
+                );
+                Action::NotifyThenReply {
+                    notifications,
+                    reply,
+                }
+            }
             _ => tool_call(id, params),
         },
         "resources/read" => match mode {
@@ -613,6 +669,38 @@ fn respond(
             _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
         },
         "notifications/roots/list_changed" => Action::Nothing,
+        "logging/setLevel" => match mode {
+            "die-on-call" => Action::Exit,
+            "silent-after-init" => Action::Nothing,
+            "broken-reply" => Action::Reply(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+            })),
+            "logging-set-level-success" | "logging-notification-on-call" => {
+                let valid = params
+                    .get("level")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| {
+                        matches!(
+                            s,
+                            "debug"
+                                | "info"
+                                | "notice"
+                                | "warning"
+                                | "error"
+                                | "critical"
+                                | "alert"
+                                | "emergency"
+                        )
+                    });
+                if valid {
+                    Action::Reply(result_reply(id, serde_json::json!({})))
+                } else {
+                    Action::Reply(error_reply(id, -32602, "invalid logging level", None))
+                }
+            }
+            _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
+        },
         _ => Action::Reply(error_reply(id, -32601, "method not found", None)),
     }
 }
@@ -964,6 +1052,11 @@ fn sampling_complete_reply(
         body["responses"] = serde_json::json!(n);
     }
     result_reply(id, body)
+}
+
+fn write_json_line(stdout: &mut impl Write, frame: &serde_json::Value) -> std::io::Result<()> {
+    writeln!(stdout, "{frame}")?;
+    stdout.flush()
 }
 
 fn result_reply(id: Option<serde_json::Value>, result: serde_json::Value) -> serde_json::Value {

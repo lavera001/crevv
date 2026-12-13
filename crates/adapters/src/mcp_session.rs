@@ -71,6 +71,54 @@ pub enum RootNotification {
     ListChanged,
 }
 
+/// RFC-5424 8-level logging scale; declaration order encodes severity.
+///
+/// Anchored to MCP `2025-11-25` (`logging/setLevel`, legacy compatibility;
+/// removed in MCP `2026-07-28` SEP-2575 and deprecated by SEP-2577).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Critical,
+    Alert,
+    Emergency,
+}
+
+impl LogLevel {
+    /// Parse a lowercase RFC-5424 level name from MCP `logging/setLevel` or `notifications/message`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "debug" => Some(Self::Debug),
+            "info" => Some(Self::Info),
+            "notice" => Some(Self::Notice),
+            "warning" => Some(Self::Warning),
+            "error" => Some(Self::Error),
+            "critical" => Some(Self::Critical),
+            "alert" => Some(Self::Alert),
+            "emergency" => Some(Self::Emergency),
+            _ => None,
+        }
+    }
+
+    /// Lowercase wire string for this RFC-5424 level.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Notice => "notice",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Critical => "critical",
+            Self::Alert => "alert",
+            Self::Emergency => "emergency",
+        }
+    }
+}
+
 /// A tool call as it arrives from a caller: a tool name and its arguments.
 ///
 /// `arguments` is always a JSON object here; the shape rules live in
@@ -129,6 +177,9 @@ pub(crate) struct McpSession {
     era: Option<McpEra>,
     protocol_version: Option<String>,
     session: Option<Session>,
+    pub(crate) log_level: Option<LogLevel>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) log_notifications: Vec<(LogLevel, String)>,
 }
 
 impl McpSession {
@@ -143,6 +194,8 @@ impl McpSession {
             era: None,
             protocol_version: None,
             session: None,
+            log_level: None,
+            log_notifications: Vec::new(),
         }
     }
 
@@ -191,6 +244,8 @@ impl McpSession {
                 self.era = Some(era);
                 self.protocol_version = Some(version);
                 self.session = Some(session);
+                self.log_level = None;
+                self.log_notifications.clear();
             }
             Err(_) => session.finish(Duration::ZERO),
         }
@@ -238,11 +293,61 @@ impl McpSession {
         Ok(self.stats(result_text(&reply)))
     }
 
-    /// Handle an incoming notification related to roots.
+    /// Update the local minimum log level threshold.
+    pub(crate) fn set_level(&mut self, level: LogLevel) {
+        self.log_level = Some(level);
+    }
+
+    /// RFC-5424: severity >= current level -> receive; < current -> drop.
+    /// When `log_level` is `None`, all notifications are received.
+    pub(crate) fn should_drop_notification(&self, severity: LogLevel) -> bool {
+        match self.log_level {
+            None => false,
+            Some(threshold) => severity < threshold,
+        }
+    }
+
+    /// Send `logging/setLevel` to the peer, verify a non-null JSON object `result`,
+    /// drain any interleaved notifications, and update `calls` + `log_level`.
+    pub(crate) fn send_set_level(&mut self, level: LogLevel) -> Result<(), AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let mut params = serde_json::json!({
+            "level": level.as_str(),
+        });
+        if let Some(McpEra::Modern) = self.era {
+            params["_meta"] = modern_meta(&negotiated_version);
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "logging/setLevel",
+            "params": params,
+        });
+        let reply = self.exchange_with_notifications(&request, id)?;
+        if reply.get("result").is_some_and(|r| r.is_object()) {
+            self.calls += 1;
+            self.set_level(level);
+            return Ok(());
+        }
+        if let Some(error) = reply.get("error") {
+            return Err(peer_error_from(error));
+        }
+        self.reap();
+        Err(AdapterError::McpCold)
+    }
+
+    /// Handle an incoming notification (`notifications/roots/list_changed` or
+    /// `notifications/message`).
     ///
-    /// Returns `Some(RootNotification::ListChanged)` if the notification is
+    /// Returns `Some(RootNotification::ListChanged)` for
     /// `notifications/roots/list_changed`, otherwise `None`.
-    #[expect(dead_code, reason = "reserved for future notification handling")]
     pub(crate) fn handle_incoming_notification(
         &mut self,
         notification: &serde_json::Value,
@@ -250,6 +355,24 @@ impl McpSession {
         let method = notification.get("method").and_then(|v| v.as_str());
         match method {
             Some("notifications/roots/list_changed") => Some(RootNotification::ListChanged),
+            Some("notifications/message") => {
+                let params = notification.get("params");
+                let severity = params
+                    .and_then(|p| p.get("level"))
+                    .and_then(|v| v.as_str())
+                    .and_then(LogLevel::from_str)?;
+                if !self.should_drop_notification(severity) {
+                    let message = params
+                        .and_then(|p| p.get("data"))
+                        .map(|d| match d.as_str() {
+                            Some(s) => s.to_string(),
+                            None => serde_json::to_string(d).unwrap_or_default(),
+                        })
+                        .unwrap_or_default();
+                    self.log_notifications.push((severity, message));
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -399,7 +522,6 @@ impl McpSession {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -418,16 +540,7 @@ impl McpSession {
             "method": "tools/call",
             "params": params,
         });
-        let reply = match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
-            }
-        };
+        let reply = self.exchange_with_notifications(&request, id)?;
         if let Some(result) = reply.get("result") {
             self.calls += 1;
             return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
@@ -436,16 +549,36 @@ impl McpSession {
             // The peer said no in protocol terms. Keep its `{code, message,
             // data}` exactly, filling in `data: null` when it sent none, and
             // leave the session alone: this is an answer, not a fault.
-            let peer_error = serde_json::json!({
-                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
-                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
-                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
-            });
-            return Err(AdapterError::McpToolError(peer_error));
+            return Err(peer_error_from(error));
         }
         // Neither `result` nor `error`: not a legal answer to a call.
         self.reap();
         Err(AdapterError::McpCold)
+    }
+
+    fn exchange_with_notifications(
+        &mut self,
+        request: &serde_json::Value,
+        id: u64,
+    ) -> Result<serde_json::Value, AdapterError> {
+        let mut frames = Vec::new();
+        let outcome = {
+            let session = self.session.as_mut().expect("session checked above");
+            session.write_message(request).and_then(|()| {
+                session.read_reply_with_notifications(id, self.limits.call, &mut frames)
+            })
+        };
+        let reply = match outcome {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        for frame in &frames {
+            let _ = self.handle_incoming_notification(frame);
+        }
+        Ok(reply)
     }
 
     /// The `tools/list` exchange, with no counter movement of its own.
@@ -621,6 +754,7 @@ impl McpSession {
         }
         self.pid = None;
         self.era = None;
+        self.log_level = None;
     }
 
     fn reap(&mut self) {
@@ -629,6 +763,7 @@ impl McpSession {
         }
         self.pid = None;
         self.era = None;
+        self.log_level = None;
     }
 
     fn probe(&self, session: &mut Session) -> Result<(McpEra, String), SessionFailure> {
@@ -781,6 +916,14 @@ fn result_text(reply: &serde_json::Value) -> String {
         Some(result) => serde_json::to_string(result).unwrap_or_default(),
         None => serde_json::to_string(reply).unwrap_or_default(),
     }
+}
+
+fn peer_error_from(error: &serde_json::Value) -> AdapterError {
+    AdapterError::McpToolError(serde_json::json!({
+        "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+        "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+        "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1568,7 +1711,6 @@ impl McpSession {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -1602,26 +1744,12 @@ impl McpSession {
             "method": "tools/call",
             "params": params,
         });
-        let reply = match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
-            }
-        };
+        let reply = self.exchange_with_notifications(&request, id)?;
         if let Some(result) = reply.get("result") {
             return Ok((id, result.clone()));
         }
         if let Some(error) = reply.get("error") {
-            let peer_error = serde_json::json!({
-                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
-                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
-                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
-            });
-            return Err(AdapterError::McpToolError(peer_error));
+            return Err(peer_error_from(error));
         }
         self.reap();
         Err(AdapterError::McpCold)
@@ -3948,5 +4076,243 @@ mod tests {
                 }))
             );
         }
+    }
+
+    // --- T1 MCP logging unit tests (CV-15) ---
+
+    #[test]
+    fn log_level_from_str_accepts_all_eight_rfc5424_levels() {
+        let expected = [
+            ("debug", LogLevel::Debug),
+            ("info", LogLevel::Info),
+            ("notice", LogLevel::Notice),
+            ("warning", LogLevel::Warning),
+            ("error", LogLevel::Error),
+            ("critical", LogLevel::Critical),
+            ("alert", LogLevel::Alert),
+            ("emergency", LogLevel::Emergency),
+        ];
+        for (raw, level) in expected {
+            assert_eq!(LogLevel::from_str(raw), Some(level), "level {raw}");
+            assert_eq!(level.as_str(), raw);
+        }
+        for pair in expected.windows(2) {
+            assert!(pair[0].1 < pair[1].1);
+        }
+    }
+
+    #[test]
+    fn log_level_from_str_rejects_bogus_values() {
+        for invalid in ["bogus", "", "trace", "DEBUG", "Warning", "warn"] {
+            assert_eq!(LogLevel::from_str(invalid), None, "input {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn mcp_set_level_updates_log_level() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        assert_eq!(mcp.log_level, None);
+        mcp.set_level(LogLevel::Warning);
+        assert_eq!(mcp.log_level, Some(LogLevel::Warning));
+    }
+
+    #[test]
+    fn should_drop_notification_none_never_drops() {
+        let mcp = McpSession::new(None, SessionLimits::default());
+        for level in [
+            LogLevel::Debug,
+            LogLevel::Info,
+            LogLevel::Notice,
+            LogLevel::Warning,
+            LogLevel::Error,
+            LogLevel::Critical,
+            LogLevel::Alert,
+            LogLevel::Emergency,
+        ] {
+            assert!(
+                !mcp.should_drop_notification(level),
+                "None threshold must receive {level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_drop_notification_higher_severity_is_received() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        assert!(!mcp.should_drop_notification(LogLevel::Error));
+        assert!(!mcp.should_drop_notification(LogLevel::Emergency));
+    }
+
+    #[test]
+    fn should_drop_notification_equal_severity_is_received() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        assert!(!mcp.should_drop_notification(LogLevel::Warning));
+    }
+
+    #[test]
+    fn should_drop_notification_lower_severity_is_dropped() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        assert!(mcp.should_drop_notification(LogLevel::Debug));
+        assert!(mcp.should_drop_notification(LogLevel::Info));
+        assert!(mcp.should_drop_notification(LogLevel::Notice));
+    }
+
+    #[test]
+    fn mcp_set_level_second_call_overwrites_first() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Debug);
+        assert_eq!(mcp.log_level, Some(LogLevel::Debug));
+        mcp.set_level(LogLevel::Error);
+        assert_eq!(mcp.log_level, Some(LogLevel::Error));
+        assert!(mcp.should_drop_notification(LogLevel::Warning));
+        assert!(!mcp.should_drop_notification(LogLevel::Error));
+    }
+
+    #[test]
+    fn handle_incoming_notification_accepts_matching_message_level() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {
+                "level": "error",
+                "logger": "server",
+                "data": "disk full"
+            }
+        });
+        assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Error, "disk full".to_string())]
+        );
+    }
+
+    #[test]
+    fn handle_incoming_notification_drops_lower_message_level() {
+        let mut mcp = McpSession::new(None, SessionLimits::default());
+        mcp.set_level(LogLevel::Warning);
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {
+                "level": "info",
+                "logger": "server",
+                "data": "ignored"
+            }
+        });
+        assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        assert!(mcp.log_notifications.is_empty());
+    }
+
+    #[test]
+    fn handle_incoming_notification_silently_drops_missing_or_invalid_level() {
+        let malformed = [
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": { "data": "missing level" }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": { "level": 42, "data": "numeric level" }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": { "level": "trace", "data": "unknown level" }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message"
+            }),
+        ];
+        for threshold in [None, Some(LogLevel::Debug)] {
+            let mut mcp = McpSession::new(None, SessionLimits::default());
+            if let Some(level) = threshold {
+                mcp.set_level(level);
+            }
+            for frame in &malformed {
+                assert_eq!(mcp.handle_incoming_notification(frame), None);
+            }
+            assert!(
+                mcp.log_notifications.is_empty(),
+                "malformed notifications must drop silently under threshold {threshold:?}"
+            );
+        }
+    }
+
+    // --- T3 MCP logging real-child e2e notification filtering tests (AC-LOG-3..5) ---
+
+    #[test]
+    fn mcp_logging_notification_below_threshold_is_dropped_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-drop");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        assert_eq!(mcp.log_level, Some(LogLevel::Warning));
+
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["info"]}}"#)
+            .expect("emit info succeeds");
+        assert!(
+            mcp.log_notifications.is_empty(),
+            "info notification below Warning threshold must be dropped"
+        );
+        assert_eq!(mcp.snapshot().calls, 2);
+    }
+
+    #[test]
+    fn mcp_logging_notification_at_threshold_is_received_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-equal");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["warning"]}}"#)
+            .expect("emit warning succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Warning, "emitted:warning".to_string())]
+        );
+    }
+
+    #[test]
+    fn mcp_logging_notification_above_threshold_is_received_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-above");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["error"]}}"#)
+            .expect("emit error succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Error, "emitted:error".to_string())]
+        );
+    }
+
+    #[test]
+    fn mcp_logging_notification_with_unset_level_receives_all_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-unset");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        assert_eq!(mcp.log_level, None);
+
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["debug","info","warning","error"]}}"#)
+            .expect("emit all levels succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![
+                (LogLevel::Debug, "emitted:debug".to_string()),
+                (LogLevel::Info, "emitted:info".to_string()),
+                (LogLevel::Warning, "emitted:warning".to_string()),
+                (LogLevel::Error, "emitted:error".to_string()),
+            ]
+        );
     }
 }
