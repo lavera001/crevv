@@ -11,7 +11,7 @@ use crevv_adapters::{
     AdapterError, AdapterSupervisor, DecliningElicitationHandler, DecliningSamplingHandler,
     ElicitAction, ElicitRequestParams, ElicitResult, ElicitationHandler, ElicitationHandlerError,
     ElicitationMode, FailingElicitationHandler, FailingSamplingHandler, FixedElicitationHandler,
-    FixedSamplingHandler, LaunchSpec, SamplingContent, SamplingCreateMessageRequest,
+    FixedSamplingHandler, LaunchSpec, LogLevel, SamplingContent, SamplingCreateMessageRequest,
     SamplingCreateMessageResponse, SamplingHandler, SamplingHandlerError, SamplingMessageContent,
     SamplingMode, SessionLimits,
 };
@@ -2537,4 +2537,93 @@ fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
             "{tag}"
         );
     }
+}
+
+// --- T3 MCP logging integration tests (AC-LOG-1, AC-LOG-6, AC-LOG-8) ---
+
+/// AC-LOG-1 + AC-LOG-8: warm `set_log_level` succeeds, increments `calls`,
+/// keeps `establishments` stable, sends `logging/setLevel` with fresh ids,
+/// and a second `set_log_level` overwrites cleanly.
+#[test]
+fn mcp_logging_set_level_updates_and_overwrites_on_warm_session() {
+    let log = unique_log_path("int-logging-set-level");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "logging-set-level-success"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    let ensured = supervisor.mcp_snapshot();
+    assert_eq!(ensured.establishments, 1);
+    assert_eq!(ensured.calls, 0);
+
+    supervisor
+        .set_log_level(LogLevel::Warning)
+        .expect("first set_log_level succeeds");
+    let after_first = supervisor.mcp_snapshot();
+    assert_eq!(after_first.calls, 1);
+    assert_eq!(after_first.establishments, 1);
+    assert!(after_first.warm);
+
+    supervisor
+        .set_log_level(LogLevel::Error)
+        .expect("second set_log_level overwrites first");
+    let after_second = supervisor.mcp_snapshot();
+    assert_eq!(after_second.calls, 2);
+    assert_eq!(after_second.establishments, 1);
+    assert!(after_second.warm);
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let set_levels: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|e| e["method"] == "logging/setLevel")
+        .collect();
+    assert_eq!(set_levels.len(), 2);
+    assert_eq!(set_levels[0]["params"]["level"], "warning");
+    assert_eq!(set_levels[0]["probe_round"], serde_json::Value::Null);
+    assert_eq!(set_levels[1]["params"]["level"], "error");
+    assert_eq!(set_levels[1]["probe_round"], serde_json::Value::Null);
+
+    let first_id = set_levels[0]["id"].as_u64().expect("numeric id 1");
+    let second_id = set_levels[1]["id"].as_u64().expect("numeric id 2");
+    assert!(
+        second_id > first_id,
+        "second request id {second_id} must exceed first {first_id}"
+    );
+    for entry in set_levels {
+        let meta = entry["params"]["_meta"]
+            .as_object()
+            .expect("_meta must be present in modern era");
+        assert_eq!(meta.len(), 3);
+        assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+        assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+        assert!(meta.contains_key("io.modelcontextprotocol/clientCapabilities"));
+    }
+}
+
+/// AC-LOG-6: cold `set_log_level` is rejected with `AdapterError::McpCold`.
+#[test]
+fn mcp_logging_set_level_on_cold_session_is_rejected() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[("MCP_FIXTURE_MODE", "logging-set-level-success")],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+
+    let err = supervisor.set_log_level(LogLevel::Warning).unwrap_err();
+    assert_eq!(err, AdapterError::McpCold);
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert_eq!(snap.establishments, 0);
+    assert!(!snap.warm);
 }

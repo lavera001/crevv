@@ -4245,4 +4245,74 @@ mod tests {
             );
         }
     }
+
+    // --- T3 MCP logging real-child e2e notification filtering tests (AC-LOG-3..5) ---
+
+    #[test]
+    fn mcp_logging_notification_below_threshold_is_dropped_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-drop");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        assert_eq!(mcp.log_level, Some(LogLevel::Warning));
+
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["info"]}}"#)
+            .expect("emit info succeeds");
+        assert!(
+            mcp.log_notifications.is_empty(),
+            "info notification below Warning threshold must be dropped"
+        );
+        assert_eq!(mcp.snapshot().calls, 2);
+    }
+
+    #[test]
+    fn mcp_logging_notification_at_threshold_is_received_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-equal");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["warning"]}}"#)
+            .expect("emit warning succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Warning, "emitted:warning".to_string())]
+        );
+    }
+
+    #[test]
+    fn mcp_logging_notification_above_threshold_is_received_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-above");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["error"]}}"#)
+            .expect("emit error succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Error, "emitted:error".to_string())]
+        );
+    }
+
+    #[test]
+    fn mcp_logging_notification_with_unset_level_receives_all_e2e() {
+        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-e2e-unset");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        assert_eq!(mcp.log_level, None);
+
+        mcp.invoke(r#"{"name":"emit","arguments":{"levels":["debug","info","warning","error"]}}"#)
+            .expect("emit all levels succeeds");
+        assert_eq!(
+            mcp.log_notifications,
+            vec![
+                (LogLevel::Debug, "emitted:debug".to_string()),
+                (LogLevel::Info, "emitted:info".to_string()),
+                (LogLevel::Warning, "emitted:warning".to_string()),
+                (LogLevel::Error, "emitted:error".to_string()),
+            ]
+        );
+    }
 }
