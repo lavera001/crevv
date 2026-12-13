@@ -21,8 +21,12 @@ mod supervisor;
 mod test_support;
 
 pub use mcp_session::{
-    parse_mcp_call_input, McpCallRequest, McpEra, Root, RootNotification, RootsListChangedParams,
-    RootsListParams, RootsListResult, SUPPORTED_MCP_VERSIONS,
+    parse_mcp_call_input, DecliningSamplingHandler, FailingSamplingHandler, FixedSamplingHandler,
+    InputRequiredResult, McpCallRequest, McpEra, ModelHint, ModelPreferences, Root,
+    RootNotification, RootsListChangedParams, RootsListParams, RootsListResult, SamplingContent,
+    SamplingCreateMessageParams, SamplingCreateMessageRequest, SamplingCreateMessageResponse,
+    SamplingHandler, SamplingHandlerError, SamplingMessage, SamplingMessageContent,
+    SUPPORTED_MCP_VERSIONS,
 };
 pub use session::{LaunchSpec, SessionLimits};
 pub use supervisor::AdapterSupervisor;
