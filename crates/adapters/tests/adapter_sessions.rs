@@ -214,7 +214,7 @@ fn mcp_resources_lists_without_counting_a_call() {
     supervisor.ensure_mcp();
 
     let before = supervisor.mcp_snapshot();
-    let stats = supervisor.resources_list("").expect("a listing");
+    let stats = supervisor.resources_list(None).expect("a listing");
     let after = supervisor.mcp_snapshot();
 
     assert_eq!(stats.establishments, before.establishments);
@@ -242,7 +242,7 @@ fn mcp_resources_list_accepts_empty_input() {
     supervisor.ensure_mcp();
 
     let stats = supervisor
-        .resources_list("")
+        .resources_list(None)
         .expect("empty input must be accepted");
     assert!(stats.warm);
     assert_eq!(stats.calls, 0);
@@ -257,7 +257,7 @@ fn mcp_resources_on_a_cold_session_is_rejected() {
     );
     supervisor.set_mcp_limits(steady_limits());
     // No ensure_mcp()
-    let err = supervisor.resources_list("").unwrap_err();
+    let err = supervisor.resources_list(None).unwrap_err();
     assert_eq!(err, crevv_adapters::AdapterError::McpCold);
 }
 
@@ -302,7 +302,7 @@ fn mcp_modern_resources_carry_namespaced_meta() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list");
+    supervisor.resources_list(None).expect("list");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read");
@@ -351,7 +351,7 @@ fn mcp_legacy_resources_declare_version_only_in_initialize() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list");
+    supervisor.resources_list(None).expect("list");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read");
@@ -480,7 +480,7 @@ fn mcp_resources_read_reclaims_session_when_peer_dies() {
     let rebuilt = supervisor.mcp_snapshot();
     assert_eq!(rebuilt.establishments, 2);
     assert!(rebuilt.warm);
-    let list_stats = supervisor.resources_list("").expect("list after rebuild");
+    let list_stats = supervisor.resources_list(None).expect("list after rebuild");
     let output: serde_json::Value =
         serde_json::from_str(&list_stats.output).expect("output is json");
     assert!(output["resources"][0]["uri"]
@@ -508,7 +508,7 @@ fn mcp_resources_calls_do_not_open_new_probe_round() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.resources_list("").expect("list 1");
+    supervisor.resources_list(None).expect("list 1");
     supervisor
         .resources_read("file:///test/resource")
         .expect("read 1");
@@ -550,7 +550,7 @@ fn mcp_fixture_answers_resources() {
     supervisor.ensure_mcp();
 
     let list = supervisor
-        .resources_list("")
+        .resources_list(None)
         .expect("fixture lists resources");
     let read = supervisor
         .resources_read("file:///test/resource")
@@ -987,7 +987,7 @@ fn mcp_prompts_lists_without_counting_a_call() {
     supervisor.ensure_mcp();
 
     let before = supervisor.mcp_snapshot();
-    let stats = supervisor.prompts_list("").expect("a listing");
+    let stats = supervisor.prompts_list(None).expect("a listing");
     let after = supervisor.mcp_snapshot();
 
     assert_eq!(stats.establishments, before.establishments);
@@ -1015,7 +1015,7 @@ fn mcp_prompts_list_accepts_empty_input() {
     supervisor.ensure_mcp();
 
     let stats = supervisor
-        .prompts_list("")
+        .prompts_list(None)
         .expect("empty input must be accepted");
     assert!(stats.warm);
     assert_eq!(stats.calls, 0);
@@ -1030,7 +1030,7 @@ fn mcp_prompts_on_a_cold_session_is_rejected() {
     );
     supervisor.set_mcp_limits(steady_limits());
     // No ensure_mcp()
-    let err = supervisor.prompts_list("").unwrap_err();
+    let err = supervisor.prompts_list(None).unwrap_err();
     assert_eq!(err, crevv_adapters::AdapterError::McpCold);
 }
 
@@ -1079,7 +1079,7 @@ fn mcp_modern_prompts_carry_namespaced_meta() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.prompts_list("").expect("list");
+    supervisor.prompts_list(None).expect("list");
     supervisor.prompts_get("test_prompt", None).expect("get");
 
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -1126,7 +1126,7 @@ fn mcp_legacy_prompts_declare_version_only_in_initialize() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    supervisor.prompts_list("").expect("list");
+    supervisor.prompts_list(None).expect("list");
     supervisor.prompts_get("test_prompt", None).expect("get");
 
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -1251,7 +1251,7 @@ fn mcp_prompts_get_reclaims_session_when_peer_dies() {
     let rebuilt = supervisor.mcp_snapshot();
     assert_eq!(rebuilt.establishments, 2);
     assert!(rebuilt.warm);
-    let list_stats = supervisor.prompts_list("").expect("list after rebuild");
+    let list_stats = supervisor.prompts_list(None).expect("list after rebuild");
     let output: serde_json::Value =
         serde_json::from_str(&list_stats.output).expect("output is json");
     assert!(output["prompts"][0]["name"]
@@ -1278,7 +1278,7 @@ fn mcp_prompts_calls_do_not_open_new_probe_round() {
         supervisor.set_mcp_limits(steady_limits());
         supervisor.ensure_mcp();
 
-        supervisor.prompts_list("").expect("list 1");
+        supervisor.prompts_list(None).expect("list 1");
         supervisor.prompts_get("test_prompt", None).expect("get 1");
         supervisor.prompts_get("test_prompt", None).expect("get 2");
 
@@ -1315,7 +1315,7 @@ fn mcp_fixture_answers_prompts() {
     supervisor.set_mcp_limits(steady_limits());
     supervisor.ensure_mcp();
 
-    let list = supervisor.prompts_list("").expect("fixture lists prompts");
+    let list = supervisor.prompts_list(None).expect("fixture lists prompts");
     let get = supervisor
         .prompts_get("test_prompt", None)
         .expect("fixture gets prompt");
@@ -1336,7 +1336,7 @@ fn mcp_prompts_list_respects_next_cursor() {
     supervisor.ensure_mcp();
 
     // First page
-    let list1 = supervisor.prompts_list("").expect("first page");
+    let list1 = supervisor.prompts_list(None).expect("first page");
     let output1: serde_json::Value = serde_json::from_str(&list1.output).expect("output is json");
     assert_eq!(output1["nextCursor"], serde_json::Value::Null);
     assert_eq!(output1["prompts"][0]["name"], "test_prompt");
@@ -1522,7 +1522,7 @@ fn mcp_sampling_declined_aborts_cleanly() {
         assert_eq!(snap.calls, 0, "{tag}");
         assert!(snap.warm, "{tag}");
         supervisor
-            .list_mcp("")
+            .list_mcp(None)
             .expect("session stays warm after policy decline");
 
         let entries = wait_for_mcp_log(&log, 3);
@@ -1642,7 +1642,7 @@ fn mcp_sampling_nested_input_required_rejected() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session stays warm");
+    supervisor.list_mcp(None).expect("session stays warm");
 
     let entries = wait_for_mcp_log(&log, 3);
     let tool_calls = entries
@@ -1801,7 +1801,7 @@ fn mcp_sampling_handler_error_aborts_cleanly() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session remains usable");
+    supervisor.list_mcp(None).expect("session remains usable");
 
     let entries = wait_for_mcp_log(&log, 3);
     assert_eq!(
@@ -1865,7 +1865,7 @@ fn mcp_sampling_reclaims_session_on_transport_failure() {
     let recovered = supervisor.mcp_snapshot();
     assert!(recovered.warm);
     assert_eq!(recovered.establishments, 2);
-    supervisor.list_mcp("").expect("re-ensured session works");
+    supervisor.list_mcp(None).expect("re-ensured session works");
 }
 
 // --- T4 MCP elicitation integration suite (AC-ELI-1..10, +10 tests) ---
@@ -1981,7 +1981,7 @@ fn mcp_elicitation_decline_action_aborts_cleanly() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after decline");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2035,7 +2035,7 @@ fn mcp_elicitation_cancel_action_aborts_cleanly() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after cancel");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2134,7 +2134,7 @@ fn mcp_elicitation_url_mode_rejected_locally() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after url mode rejection");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2231,7 +2231,7 @@ fn mcp_elicitation_mixed_map_rejected_before_handler() {
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
     supervisor
-        .list_mcp("")
+        .list_mcp(None)
         .expect("session stays warm after mixed map rejection");
 
     let entries = wait_for_mcp_log(&log, 3);
@@ -2288,7 +2288,7 @@ fn mcp_elicitation_handler_error_aborts_cleanly() {
     let snap = supervisor.mcp_snapshot();
     assert_eq!(snap.calls, 0);
     assert!(snap.warm);
-    supervisor.list_mcp("").expect("session remains usable");
+    supervisor.list_mcp(None).expect("session remains usable");
 
     let entries = wait_for_mcp_log(&log, 3);
     assert_eq!(
@@ -2453,7 +2453,7 @@ fn mcp_elicitation_reclaims_session_on_retry_timeout() {
     let recovered = supervisor.mcp_snapshot();
     assert!(recovered.warm);
     assert_eq!(recovered.establishments, 2);
-    supervisor.list_mcp("").expect("re-ensured session works");
+    supervisor.list_mcp(None).expect("re-ensured session works");
 }
 
 /// T4#11 (AC-ELI-2): Decline / Auto+None / DecliningHandler abort locally
@@ -2522,7 +2522,7 @@ fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
         assert_eq!(snap.calls, 0, "{tag}");
         assert!(snap.warm, "{tag}");
         supervisor
-            .list_mcp("")
+            .list_mcp(None)
             .expect("session stays warm after policy decline");
 
         let entries = wait_for_mcp_log(&log, 3);
