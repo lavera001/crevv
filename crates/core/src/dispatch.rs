@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crevv_adapters::{
-    AdapterError, AdapterKind, AdapterSupervisor, LaunchSpec, McpCallRequest, McpEra,
-    SamplingHandler, SamplingMode, SessionStats,
+    AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode, LaunchSpec, McpCallRequest,
+    McpEra, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 
@@ -309,25 +309,61 @@ impl Core {
     /// consulted, so an unready session never turns a malformed request into
     /// "not ready".
     fn timed_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        self.timed_mcp_inner(request, SamplingMode::Auto, None)
+        self.run_timed_mcp(request, |adapters, name, arguments| {
+            adapters.invoke_mcp_with_mrtr(
+                name,
+                arguments,
+                SamplingMode::Auto,
+                None,
+                ElicitationMode::Auto,
+                None,
+            )
+        })
     }
 
+    #[cfg(test)]
     fn timed_mcp_inner(
         &mut self,
         request: &JsonRpcRequest,
         mode: SamplingMode,
-        handler: Option<&dyn SamplingHandler>,
+        handler: Option<&dyn crevv_adapters::SamplingHandler>,
     ) -> (JsonRpcResponse, AfterResponse) {
+        self.run_timed_mcp(request, |adapters, name, arguments| {
+            adapters.invoke_mcp_with_sampling(name, arguments, mode, handler)
+        })
+    }
+
+    #[cfg(test)]
+    fn timed_mcp_with_elicitation(
+        &mut self,
+        request: &JsonRpcRequest,
+        mode: ElicitationMode,
+        handler: Option<&dyn crevv_adapters::ElicitationHandler>,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        self.run_timed_mcp(request, |adapters, name, arguments| {
+            adapters.invoke_mcp_with_elicitation(name, arguments, mode, handler)
+        })
+    }
+
+    fn run_timed_mcp<F>(
+        &mut self,
+        request: &JsonRpcRequest,
+        invoke: F,
+    ) -> (JsonRpcResponse, AfterResponse)
+    where
+        F: FnOnce(
+            &mut AdapterSupervisor,
+            &str,
+            serde_json::Value,
+        ) -> Result<SessionStats, AdapterError>,
+    {
         let call = match mcp_call_input(request) {
             Ok(call) => call,
             Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
         };
         // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
-        match self
-            .adapters
-            .invoke_mcp_with_sampling(&call.name, call.arguments, mode, handler)
-        {
+        match invoke(&mut self.adapters, &call.name, call.arguments) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -959,6 +995,10 @@ mod tests {
 
     /// A core whose MCP peer logs every request it read, plus that log's path.
     fn core_with_mcp_log(tag: &str) -> (Core, std::path::PathBuf) {
+        core_with_mcp_mode_log("modern", tag)
+    }
+
+    fn core_with_mcp_mode_log(mode: &str, tag: &str) -> (Core, std::path::PathBuf) {
         let log =
             std::env::temp_dir().join(format!("crevv-core-mcp-{}-{tag}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
@@ -966,7 +1006,7 @@ mod tests {
             program: crate::test_support::fixture_path("mcp-fixture"),
             args: Vec::new(),
             env: vec![
-                ("MCP_FIXTURE_MODE".to_string(), "modern".to_string()),
+                ("MCP_FIXTURE_MODE".to_string(), mode.to_string()),
                 ("MCP_FIXTURE_LOG".to_string(), log.display().to_string()),
             ],
         };
@@ -1726,5 +1766,153 @@ mod tests {
             calls[0]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
             serde_json::json!({ "sampling": {} })
         );
+    }
+
+    // --- T3 MCP elicitation dispatch unit tests (+4) ---
+
+    #[test]
+    fn mcp_call_elicitation_test_handler_helper_advertises_elicitation_and_succeeds() {
+        let (mut core, log) = core_with_mcp_log("t3-elicit-handler");
+        ensure_mcp(&mut core, 1);
+
+        let handler = crevv_adapters::FixedElicitationHandler::fixed_test();
+        let req = JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        );
+        let (resp, keep) =
+            core.timed_mcp_with_elicitation(&req, ElicitationMode::Auto, Some(&handler));
+        assert_eq!(keep, AfterResponse::Continue);
+        let body = resp.result.expect("test elicitation call succeeds");
+        assert_eq!(body["calls"], 1);
+
+        let calls = tool_calls_in(&mcp_log(&log));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({ "elicitation": { "form": {} } })
+        );
+    }
+
+    #[test]
+    fn mcp_call_elicitation_cold_session_returns_32002() {
+        let mut core = Core::new();
+        let handler = crevv_adapters::FixedElicitationHandler::fixed_test();
+        let req = JsonRpcRequest::new(
+            1,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        );
+
+        let (resp_default, _) = core.dispatch(&req);
+        let err_default = resp_default.error.expect("cold call returns -32002");
+        assert_eq!(err_default.code, -32002);
+        assert_eq!(
+            err_default.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (resp_elicit, _) =
+            core.timed_mcp_with_elicitation(&req, ElicitationMode::Auto, Some(&handler));
+        let err_elicit = resp_elicit.error.expect("cold elicitation returns -32002");
+        assert_eq!(err_elicit.code, -32002);
+        assert_eq!(
+            err_elicit.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+    }
+
+    #[test]
+    fn mcp_call_elicitation_client_policy_error_maps_to_32003_verbatim() {
+        for detail in [
+            "client_policy: elicitation declined",
+            "client_policy: elicitation declined/cancelled",
+            "client_policy: unsupported elicitation mode",
+            "client_policy: elicitation handler failed: test handler failure",
+        ] {
+            let policy = serde_json::json!({
+                "code": -32603,
+                "message": detail,
+                "data": serde_json::Value::Null,
+            });
+            let resp = adapter_error(1, AdapterError::McpToolError(policy.clone()));
+            let err = resp.error.expect("client_policy maps to -32003");
+            assert_eq!(err.code, -32003);
+            assert_eq!(err.data, Some(serde_json::json!({ "peer_error": policy })));
+            assert!(resp.result.is_none());
+        }
+    }
+
+    #[test]
+    fn mcp_call_elicitation_auto_none_and_decline_reject_mrtr_with_32003_and_zero_calls() {
+        let (mut core, log) = core_with_mcp_mode_log("input-required", "t3-elicit-decline");
+        ensure_mcp(&mut core, 1);
+
+        let handler = crevv_adapters::FixedElicitationHandler::fixed_test();
+        let req = JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        );
+
+        // 1) Default `adapter.mcp.call` routes through MRTR (Auto+None for both).
+        let (resp_mrtr, keep) = core.dispatch(&req);
+        assert_eq!(keep, AfterResponse::Continue);
+        let err_mrtr = resp_mrtr
+            .error
+            .expect("MRTR Auto+None rejects input_required");
+        assert_eq!(err_mrtr.code, -32003);
+        let peer_mrtr = &err_mrtr.data.expect("data")["peer_error"];
+        assert_eq!(peer_mrtr["code"], -32603);
+        assert!(peer_mrtr["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("client_policy:"));
+        assert_eq!(peer_mrtr["data"], serde_json::Value::Null);
+
+        // 2) `timed_mcp_with_elicitation` Auto + None rejects with -32003.
+        let (resp_auto_none, _) =
+            core.timed_mcp_with_elicitation(&req, ElicitationMode::Auto, None);
+        let err_auto_none = resp_auto_none.error.expect("Auto+None rejects MRTR");
+        assert_eq!(err_auto_none.code, -32003);
+        let peer_auto_none = &err_auto_none.data.expect("data")["peer_error"];
+        assert_eq!(peer_auto_none["code"], -32603);
+        assert!(peer_auto_none["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("client_policy:"));
+        assert_eq!(peer_auto_none["data"], serde_json::Value::Null);
+
+        // 3) `timed_mcp_with_elicitation` Decline + Some(handler) ignores handler and rejects.
+        let (resp_decline, _) =
+            core.timed_mcp_with_elicitation(&req, ElicitationMode::Decline, Some(&handler));
+        let err_decline = resp_decline.error.expect("Decline rejects MRTR");
+        assert_eq!(err_decline.code, -32003);
+        let peer_decline = &err_decline.data.expect("data")["peer_error"];
+        assert_eq!(peer_decline["code"], -32603);
+        assert!(peer_decline["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("client_policy:"));
+        assert_eq!(peer_decline["data"], serde_json::Value::Null);
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let mcp_status = &status.result.unwrap()["mcp"];
+        assert_eq!(mcp_status["calls"], 0);
+        assert_eq!(mcp_status["warm"], true);
+
+        let calls = tool_calls_in(&mcp_log(&log));
+        assert_eq!(calls.len(), 3, "no retries should be sent on local reject");
+        for call in calls {
+            assert_eq!(
+                call["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+                serde_json::json!({})
+            );
+        }
     }
 }

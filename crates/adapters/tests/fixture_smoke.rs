@@ -701,12 +701,291 @@ fn mcp_fixture_fail_on_retry_closes_stdout_eof() {
     assert_eq!(entries[0]["id"], 10);
     assert_eq!(entries[0]["input_required"], true);
     assert_eq!(entries[0]["sampling_requests"], 1);
+    assert_eq!(entries[0]["elicitation_requests"], 0);
     assert_eq!(entries[0]["retry"], false);
     assert_eq!(entries[0]["logical_call_id"], 10);
 
     assert_eq!(entries[1]["id"], 11);
     assert_eq!(entries[1]["input_required"], false);
+    assert_eq!(entries[1]["elicitation_requests"], 0);
     assert_eq!(entries[1]["retry"], true);
     assert_eq!(entries[1]["input_responses"], 1);
     assert_eq!(entries[1]["logical_call_id"], 10);
+}
+
+/// AC-ELI-1 / AC-ELI-3 / AC-ELI-8 / AC-ELI-9: smoke checks all 6 new elicitation
+/// fixture modes, `absent-requeststate` variant, `elicitation_requests` log
+/// field, and bare `protocolVersion` refusal on elicitation retry.
+#[test]
+fn mcp_fixture_answers_elicitation_modes() {
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}"#;
+
+    // 1. Default elicitation-success-accept (present requestState + log fields)
+    {
+        let log = std::env::temp_dir().join(format!(
+            "crevv-fixture-elicit-accept-{}.log",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&log);
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", "elicitation-success-accept")
+            .env("MCP_FIXTURE_LOG", &log)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write initial call");
+        stdin.flush().expect("flush initial call");
+
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read input_required");
+        let first: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
+        assert_eq!(first["result"]["resultType"], "input_required");
+        assert_eq!(first["result"]["requestState"], "elicit-state-1");
+        assert_eq!(
+            first["result"]["inputRequests"]["e1"]["method"],
+            "elicitation/create"
+        );
+        assert_eq!(
+            first["result"]["inputRequests"]["e1"]["params"]["mode"],
+            "form"
+        );
+
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"e1":{{"action":"accept","content":{{"confirmed":true}}}}}},"requestState":"elicit-state-1","_meta":{meta}}}}}"#
+        )
+        .expect("write retry");
+        stdin.flush().expect("flush retry");
+
+        line.clear();
+        stdout.read_line(&mut line).expect("read final result");
+        let complete: serde_json::Value =
+            serde_json::from_str(line.trim()).expect("complete is json");
+        assert_eq!(complete["id"], 2);
+        assert_eq!(complete["result"]["resultType"], "complete");
+        assert_eq!(complete["result"]["ok"], true);
+        assert_eq!(complete["result"]["responses"], 1);
+
+        drop(stdin);
+        let status = child.wait().expect("wait mcp-fixture");
+        assert!(status.success());
+
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .expect("fixture log readable")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["sampling_requests"], 0);
+        assert_eq!(entries[0]["elicitation_requests"], 1);
+        assert_eq!(entries[0]["logical_call_id"], 1);
+        assert_eq!(entries[1]["retry"], true);
+        assert_eq!(entries[1]["input_responses"], 1);
+        assert_eq!(entries[1]["logical_call_id"], 1);
+    }
+
+    // 2. absent-requeststate variant omits requestState and rejects retry with one
+    {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", "elicitation-success-accept")
+            .env("MCP_FIXTURE_ELICIT_VARIANT", "absent-requeststate")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write initial call");
+        stdin.flush().expect("flush initial call");
+
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read input_required");
+        let first: serde_json::Value = serde_json::from_str(line.trim()).expect("response is json");
+        assert!(first["result"].get("requestState").is_none());
+
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"e1":{{"action":"accept","content":{{"confirmed":true}}}}}},"_meta":{meta}}}}}"#
+        )
+        .expect("write absent-state retry");
+        stdin.flush().expect("flush retry");
+
+        line.clear();
+        stdout.read_line(&mut line).expect("read complete");
+        let complete: serde_json::Value =
+            serde_json::from_str(line.trim()).expect("complete is json");
+        assert_eq!(complete["result"]["resultType"], "complete");
+        assert_eq!(complete["result"]["ok"], true);
+
+        drop(stdin);
+        let status = child.wait().expect("wait mcp-fixture");
+        assert!(status.success());
+    }
+
+    // 3. elicitation-success-decline, elicitation-success-cancel, elicitation-url, elicitation-mixed, elicitation-timeout
+    for mode in ["elicitation-success-decline", "elicitation-success-cancel"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write call");
+        stdin.flush().expect("flush call");
+
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read reply");
+        let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+        assert_eq!(
+            reply["result"]["inputRequests"]["e1"]["method"],
+            "elicitation/create"
+        );
+
+        // Bare protocolVersion on retry is refused (-32602).
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"e1":{{"action":"accept"}}}},"requestState":"elicit-state-1","_meta":{{"protocolVersion":"2026-07-28"}}}}}}"#
+        )
+        .expect("write bare version retry");
+        stdin.flush().expect("flush bare retry");
+        line.clear();
+        stdout.read_line(&mut line).expect("read bare error");
+        let err: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+        assert_eq!(err["error"]["code"], -32602);
+
+        drop(stdin);
+        let status = child.wait().expect("wait mcp-fixture");
+        assert!(status.success());
+    }
+
+    {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", "elicitation-url")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write url call");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read url");
+        let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+        assert_eq!(
+            reply["result"]["inputRequests"]["e1"]["params"]["mode"],
+            "url"
+        );
+        assert!(reply["result"]["inputRequests"]["e1"]["params"]["url"].is_string());
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+
+    {
+        let log = std::env::temp_dir().join(format!(
+            "crevv-fixture-elicit-mixed-{}.log",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&log);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", "elicitation-mixed")
+            .env("MCP_FIXTURE_LOG", &log)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write mixed call");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read mixed");
+        let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+        assert_eq!(
+            reply["result"]["inputRequests"]["s1"]["method"],
+            "sampling/createMessage"
+        );
+        assert_eq!(
+            reply["result"]["inputRequests"]["e1"]["method"],
+            "elicitation/create"
+        );
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .expect("mixed log readable")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(entries[0]["sampling_requests"], 1);
+        assert_eq!(entries[0]["elicitation_requests"], 1);
+    }
+
+    {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+            .env("MCP_FIXTURE_MODE", "elicitation-timeout")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mcp-fixture");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"_meta":{meta}}}}}"#
+        )
+        .expect("write initial timeout call");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read initial");
+        let first: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+        assert_eq!(first["result"]["resultType"], "input_required");
+
+        // Retry yields no response (silent) until stdin closes -> EOF.
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"echo","arguments":{{}},"inputResponses":{{"e1":{{"action":"accept"}}}},"requestState":"elicit-state-1","_meta":{meta}}}}}"#
+        )
+        .expect("write timeout retry");
+        stdin.flush().expect("flush retry");
+        drop(stdin);
+        line.clear();
+        let n = stdout.read_line(&mut line).expect("read EOF");
+        assert_eq!(n, 0, "elicitation-timeout must not reply to retry");
+        assert!(child.wait().unwrap().success());
+    }
 }

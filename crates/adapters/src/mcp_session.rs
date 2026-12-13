@@ -985,10 +985,142 @@ impl SamplingHandler for FailingSamplingHandler {
     }
 }
 
+// ---------------------------------------------------------------------------
+// MCP elicitation (`elicitation/create`, 2026-07-28 MRTR) — form mode only.
+// ---------------------------------------------------------------------------
+
+/// Client `ElicitAction` in `ElicitResult`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ElicitAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
+/// Peer `elicitation/create` request params (MCP 2026-07-28).
+///
+/// Form mode: `mode` omitted or `"form"`, `requested_schema` is a JSON object.
+/// URL mode: `mode == Some("url")`, `url` present (rejected locally before form schema check).
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitRequestParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Client `ElicitResult` serialized as a value in `params.inputResponses`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ElicitResult {
+    pub action: ElicitAction,
+    /// Keys mirror `requestedSchema.properties`; values: string | number | boolean | string[].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElicitationHandlerError {
+    Declined,
+    Failed(String),
+}
+
+/// Handler signature for elicitation (mirrors `SamplingHandler`).
+pub trait ElicitationHandler: Send + Sync {
+    fn handle(
+        &self,
+        request_key: &str,
+        request: &ElicitRequestParams,
+    ) -> Result<ElicitResult, ElicitationHandlerError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedElicitationHandler {
+    pub result: ElicitResult,
+}
+
+impl FixedElicitationHandler {
+    pub fn fixed_test() -> Self {
+        let mut content = serde_json::Map::new();
+        content.insert("confirmed".to_string(), serde_json::Value::Bool(true));
+        Self {
+            result: ElicitResult {
+                action: ElicitAction::Accept,
+                content: Some(content),
+            },
+        }
+    }
+
+    pub fn with_result(result: ElicitResult) -> Self {
+        Self { result }
+    }
+}
+
+impl Default for FixedElicitationHandler {
+    fn default() -> Self {
+        Self::fixed_test()
+    }
+}
+
+impl ElicitationHandler for FixedElicitationHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &ElicitRequestParams,
+    ) -> Result<ElicitResult, ElicitationHandlerError> {
+        Ok(self.result.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecliningElicitationHandler;
+
+impl ElicitationHandler for DecliningElicitationHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &ElicitRequestParams,
+    ) -> Result<ElicitResult, ElicitationHandlerError> {
+        Ok(ElicitResult {
+            action: ElicitAction::Decline,
+            content: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FailingElicitationHandler;
+
+impl ElicitationHandler for FailingElicitationHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &ElicitRequestParams,
+    ) -> Result<ElicitResult, ElicitationHandlerError> {
+        Err(ElicitationHandlerError::Failed(
+            "test handler failure".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ElicitInputRequestEntry {
+    method: String,
+    params: ElicitRequestParams,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputClass {
     Normal,
     InputRequired,
+    ElicitationForm,
+    ElicitationUrl,
+    ElicitationInvalidMode,
+    Mixed,
     Unsupported(&'static str),
 }
 
@@ -998,6 +1130,16 @@ enum SamplingExchange<'a> {
     Retry {
         original_request_id: u64,
         input_responses: Option<&'a BTreeMap<String, SamplingCreateMessageResponse>>,
+        request_state: Option<&'a str>,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ElicitationExchange<'a> {
+    Initial,
+    Retry {
+        original_request_id: u64,
+        input_responses: Option<&'a BTreeMap<String, ElicitResult>>,
         request_state: Option<&'a str>,
     },
 }
@@ -1041,11 +1183,41 @@ fn classify_input_required(era: McpEra, result: &serde_json::Value) -> InputClas
         if req_map.is_empty() {
             return InputClass::Unsupported("unsupported input request");
         }
+        // Layer 1: map-level method check before per-entry inspection.
+        let mut saw_sampling = false;
+        let mut saw_elicitation = false;
         for entry in req_map.values() {
-            if entry.get("method").and_then(|m| m.as_str()) != Some("sampling/createMessage") {
-                return InputClass::Unsupported("unsupported input request");
+            match entry.get("method").and_then(|m| m.as_str()) {
+                Some("sampling/createMessage") => saw_sampling = true,
+                Some("elicitation/create") => saw_elicitation = true,
+                _ => return InputClass::Unsupported("unsupported input request"),
             }
         }
+        if saw_sampling && saw_elicitation {
+            return InputClass::Mixed;
+        }
+        if saw_sampling {
+            return InputClass::InputRequired;
+        }
+        // Layer 2: pure `elicitation/create` map — classify by `params.mode`.
+        let mut saw_url = false;
+        for entry in req_map.values() {
+            let Some(params_obj) = entry.get("params").and_then(|p| p.as_object()) else {
+                return InputClass::Unsupported("unsupported input request");
+            };
+            match params_obj.get("mode") {
+                None => {}
+                Some(mode_val) => match mode_val.as_str() {
+                    Some("form") => {}
+                    Some("url") => saw_url = true,
+                    _ => return InputClass::ElicitationInvalidMode,
+                },
+            }
+        }
+        if saw_url {
+            return InputClass::ElicitationUrl;
+        }
+        return InputClass::ElicitationForm;
     }
     InputClass::InputRequired
 }
@@ -1085,6 +1257,179 @@ fn parse_input_required(
     Ok((parsed, requests))
 }
 
+fn validate_requested_schema(schema: Option<&serde_json::Value>) -> Result<(), &'static str> {
+    let Some(schema_obj) = schema.and_then(|v| v.as_object()) else {
+        return Err("invalid elicitation schema");
+    };
+    if schema_obj.get("type").and_then(|v| v.as_str()) != Some("object") {
+        return Err("invalid elicitation schema");
+    }
+    let Some(props_obj) = schema_obj.get("properties").and_then(|v| v.as_object()) else {
+        return Err("invalid elicitation schema");
+    };
+    for prop_schema in props_obj.values() {
+        let Some(prop_obj) = prop_schema.as_object() else {
+            return Err("invalid elicitation schema");
+        };
+        match prop_obj.get("type").and_then(|v| v.as_str()) {
+            Some("string") | Some("number") | Some("integer") | Some("boolean") => {}
+            Some("array") => {
+                let items_type = prop_obj
+                    .get("items")
+                    .and_then(|v| v.as_object())
+                    .and_then(|o| o.get("type"))
+                    .and_then(|v| v.as_str());
+                if items_type != Some("string") {
+                    return Err("invalid elicitation schema");
+                }
+            }
+            _ => return Err("invalid elicitation schema"),
+        }
+    }
+    if let Some(req_val) = schema_obj.get("required") {
+        let Some(req_arr) = req_val.as_array() else {
+            return Err("invalid elicitation schema");
+        };
+        if !req_arr.iter().all(|v| v.is_string()) {
+            return Err("invalid elicitation schema");
+        }
+    }
+    Ok(())
+}
+
+fn parse_elicitation_required(
+    result: &serde_json::Value,
+) -> Result<(InputRequiredResult, BTreeMap<String, ElicitRequestParams>), &'static str> {
+    let parsed: InputRequiredResult =
+        serde_json::from_value(result.clone()).map_err(|_| "unsupported input request")?;
+    let Some(raw_map) = &parsed.input_requests else {
+        return Err("unsupported input request");
+    };
+    let mut requests = BTreeMap::new();
+    for (key, value) in raw_map {
+        let entry: ElicitInputRequestEntry =
+            serde_json::from_value(value.clone()).map_err(|_| "unsupported input request")?;
+        if entry.method != "elicitation/create" {
+            return Err("unsupported input request");
+        }
+        match entry.params.mode.as_deref() {
+            None | Some("form") => {}
+            Some("url") => return Err("unsupported elicitation mode"),
+            Some(_) => return Err("invalid elicitation mode"),
+        }
+        validate_requested_schema(entry.params.requested_schema.as_ref())?;
+        requests.insert(key.clone(), entry.params);
+    }
+    Ok((parsed, requests))
+}
+
+struct PreparedResponses<T> {
+    responses: Option<BTreeMap<String, T>>,
+    request_state: Option<String>,
+}
+
+fn build_sampling_responses(
+    first: &serde_json::Value,
+    handler: &dyn SamplingHandler,
+) -> Result<PreparedResponses<SamplingCreateMessageResponse>, AdapterError> {
+    let (parsed, requests) = parse_input_required(first).map_err(client_policy_error)?;
+    let responses = if requests.is_empty() {
+        // `inputRequests` absent + string `requestState` present -> pure state retry.
+        None
+    } else {
+        let mut map = BTreeMap::new();
+        for (key, req) in &requests {
+            let answer = match handler.handle(key, req) {
+                Ok(resp) => resp,
+                Err(SamplingHandlerError::Declined) => {
+                    return Err(client_policy_error("sampling declined"));
+                }
+                Err(SamplingHandlerError::Failed(detail)) => {
+                    return Err(client_policy_error(&format!(
+                        "sampling handler failed: {detail}"
+                    )));
+                }
+            };
+            map.insert(key.clone(), answer);
+        }
+        Some(map)
+    };
+    Ok(PreparedResponses {
+        responses,
+        request_state: parsed.request_state,
+    })
+}
+
+fn build_elicitation_responses(
+    first: &serde_json::Value,
+    handler: &dyn ElicitationHandler,
+) -> Result<PreparedResponses<ElicitResult>, AdapterError> {
+    let (parsed, requests) = parse_elicitation_required(first).map_err(client_policy_error)?;
+    let mut map = BTreeMap::new();
+    for (key, req) in &requests {
+        let answer = match handler.handle(key, req) {
+            Ok(res) => match res.action {
+                ElicitAction::Accept => res,
+                ElicitAction::Decline => {
+                    return Err(client_policy_error("elicitation declined"));
+                }
+                ElicitAction::Cancel => {
+                    return Err(client_policy_error("elicitation declined/cancelled"));
+                }
+            },
+            Err(ElicitationHandlerError::Declined) => {
+                return Err(client_policy_error("elicitation declined"));
+            }
+            Err(ElicitationHandlerError::Failed(detail)) => {
+                return Err(client_policy_error(&format!(
+                    "elicitation handler failed: {detail}"
+                )));
+            }
+        };
+        map.insert(key.clone(), answer);
+    }
+    Ok(PreparedResponses {
+        responses: Some(map),
+        request_state: parsed.request_state,
+    })
+}
+
+fn elicitation_non_form_error(class: InputClass, nested: bool) -> AdapterError {
+    match class {
+        InputClass::ElicitationUrl => client_policy_error("unsupported elicitation mode"),
+        InputClass::ElicitationInvalidMode => client_policy_error("invalid elicitation mode"),
+        InputClass::Mixed => client_policy_error("mixed sampling and elicitation not supported"),
+        InputClass::ElicitationForm if nested => {
+            client_policy_error("nested elicitation not supported")
+        }
+        InputClass::Unsupported(msg) => client_policy_error(msg),
+        _ => client_policy_error("unsupported input request"),
+    }
+}
+
+fn finish_mrtr_reply(
+    era: McpEra,
+    second: &serde_json::Value,
+    calls: &mut u64,
+    sampling_only: bool,
+) -> Result<String, AdapterError> {
+    let class = classify_input_required(era, second);
+    if class == InputClass::Normal {
+        *calls += 1;
+        return Ok(serde_json::to_string(second).unwrap_or_default());
+    }
+    if sampling_only {
+        let msg = match class {
+            InputClass::InputRequired => "nested sampling not supported",
+            InputClass::Unsupported(msg) => msg,
+            _ => "unsupported input request",
+        };
+        Err(client_policy_error(msg))
+    } else {
+        Err(elicitation_non_form_error(class, true))
+    }
+}
+
 fn drive_sampling_round<E>(
     era: McpEra,
     handler: &dyn SamplingHandler,
@@ -1100,48 +1445,114 @@ where
             *calls += 1;
             Ok(serde_json::to_string(&first).unwrap_or_default())
         }
-        InputClass::Unsupported(msg) => Err(client_policy_error(msg)),
         InputClass::InputRequired => {
-            let (parsed, requests) = parse_input_required(&first).map_err(client_policy_error)?;
-            let responses = if requests.is_empty() {
-                // `inputRequests` absent + string `requestState` present -> pure state retry.
-                None
-            } else {
-                let mut map = BTreeMap::new();
-                for (key, req) in &requests {
-                    let answer = match handler.handle(key, req) {
-                        Ok(resp) => resp,
-                        Err(SamplingHandlerError::Declined) => {
-                            return Err(client_policy_error("sampling declined"));
-                        }
-                        Err(SamplingHandlerError::Failed(detail)) => {
-                            return Err(client_policy_error(&format!(
-                                "sampling handler failed: {detail}"
-                            )));
-                        }
-                    };
-                    map.insert(key.clone(), answer);
-                }
-                Some(map)
-            };
-
+            let prepared = build_sampling_responses(&first, handler)?;
             let (_retry_id, second) = exchange(SamplingExchange::Retry {
                 original_request_id: original_id,
-                input_responses: responses.as_ref(),
-                request_state: parsed.request_state.as_deref(),
+                input_responses: prepared.responses.as_ref(),
+                request_state: prepared.request_state.as_deref(),
             })?;
-            match classify_input_required(era, &second) {
-                InputClass::Normal => {
-                    *calls += 1;
-                    Ok(serde_json::to_string(&second).unwrap_or_default())
-                }
-                InputClass::InputRequired => {
-                    Err(client_policy_error("nested sampling not supported"))
-                }
-                InputClass::Unsupported(msg) => Err(client_policy_error(msg)),
-            }
+            finish_mrtr_reply(era, &second, calls, true)
         }
+        InputClass::Unsupported(msg) => Err(client_policy_error(msg)),
+        InputClass::ElicitationForm
+        | InputClass::ElicitationUrl
+        | InputClass::ElicitationInvalidMode
+        | InputClass::Mixed => Err(client_policy_error("unsupported input request")),
     }
+}
+
+fn drive_elicitation_round<E>(
+    era: McpEra,
+    handler: &dyn ElicitationHandler,
+    calls: &mut u64,
+    mut exchange: E,
+) -> Result<String, AdapterError>
+where
+    E: FnMut(ElicitationExchange<'_>) -> Result<(u64, serde_json::Value), AdapterError>,
+{
+    let (original_id, first) = exchange(ElicitationExchange::Initial)?;
+    match classify_input_required(era, &first) {
+        InputClass::Normal => {
+            *calls += 1;
+            Ok(serde_json::to_string(&first).unwrap_or_default())
+        }
+        InputClass::ElicitationForm => {
+            let prepared = build_elicitation_responses(&first, handler)?;
+            let (_retry_id, second) = exchange(ElicitationExchange::Retry {
+                original_request_id: original_id,
+                input_responses: prepared.responses.as_ref(),
+                request_state: prepared.request_state.as_deref(),
+            })?;
+            finish_mrtr_reply(era, &second, calls, false)
+        }
+        other => Err(elicitation_non_form_error(other, false)),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MrtrExchange<'a> {
+    Initial,
+    Retry {
+        original_request_id: u64,
+        input_responses: Option<&'a BTreeMap<String, serde_json::Value>>,
+        request_state: Option<&'a str>,
+    },
+}
+
+fn drive_mrtr_round<E>(
+    era: McpEra,
+    sampling_handler: &dyn SamplingHandler,
+    elicitation_handler: &dyn ElicitationHandler,
+    calls: &mut u64,
+    mut exchange: E,
+) -> Result<String, AdapterError>
+where
+    E: FnMut(MrtrExchange<'_>) -> Result<(u64, serde_json::Value), AdapterError>,
+{
+    let (original_id, first) = exchange(MrtrExchange::Initial)?;
+    match classify_input_required(era, &first) {
+        InputClass::Normal => {
+            *calls += 1;
+            Ok(serde_json::to_string(&first).unwrap_or_default())
+        }
+        InputClass::InputRequired => {
+            let prepared = build_sampling_responses(&first, sampling_handler)?;
+            let serialized = serialize_response_map(prepared.responses.as_ref())?;
+            let (_retry_id, second) = exchange(MrtrExchange::Retry {
+                original_request_id: original_id,
+                input_responses: serialized.as_ref(),
+                request_state: prepared.request_state.as_deref(),
+            })?;
+            finish_mrtr_reply(era, &second, calls, true)
+        }
+        InputClass::ElicitationForm => {
+            let prepared = build_elicitation_responses(&first, elicitation_handler)?;
+            let serialized = serialize_response_map(prepared.responses.as_ref())?;
+            let (_retry_id, second) = exchange(MrtrExchange::Retry {
+                original_request_id: original_id,
+                input_responses: serialized.as_ref(),
+                request_state: prepared.request_state.as_deref(),
+            })?;
+            finish_mrtr_reply(era, &second, calls, false)
+        }
+        other => Err(elicitation_non_form_error(other, false)),
+    }
+}
+
+fn serialize_response_map<T: serde::Serialize>(
+    responses: Option<&BTreeMap<String, T>>,
+) -> Result<Option<BTreeMap<String, serde_json::Value>>, AdapterError> {
+    let Some(map) = responses else {
+        return Ok(None);
+    };
+    let mut serialized = BTreeMap::new();
+    for (key, value) in map {
+        let json_val = serde_json::to_value(value)
+            .map_err(|err| client_policy_error(&format!("invalid input responses: {err}")))?;
+        serialized.insert(key.clone(), json_val);
+    }
+    Ok(Some(serialized))
 }
 
 impl McpSession {
@@ -1149,9 +1560,10 @@ impl McpSession {
         &mut self,
         tool_name: &str,
         arguments: &serde_json::Value,
-        input_responses: Option<&BTreeMap<String, SamplingCreateMessageResponse>>,
+        input_responses: Option<&BTreeMap<String, serde_json::Value>>,
         request_state: Option<&str>,
         advertise_sampling: bool,
+        advertise_elicitation: bool,
     ) -> Result<(u64, serde_json::Value), AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
@@ -1174,12 +1586,15 @@ impl McpSession {
             params["requestState"] = serde_json::Value::String(state.to_string());
         }
         if self.era == Some(McpEra::Modern) {
-            let caps = if advertise_sampling {
-                serde_json::json!({ "sampling": {} })
-            } else {
-                serde_json::json!({})
-            };
-            params["_meta"] = modern_meta_with_capabilities(&negotiated_version, caps);
+            let mut caps = serde_json::Map::new();
+            if advertise_sampling {
+                caps.insert("sampling".to_string(), serde_json::json!({}));
+            }
+            if advertise_elicitation {
+                caps.insert("elicitation".to_string(), serde_json::json!({ "form": {} }));
+            }
+            params["_meta"] =
+                modern_meta_with_capabilities(&negotiated_version, serde_json::Value::Object(caps));
         }
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1212,15 +1627,17 @@ impl McpSession {
         Err(AdapterError::McpCold)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn retry_with_input_responses(
         &mut self,
         tool_name: &str,
         arguments: &serde_json::Value,
-        input_responses: Option<&BTreeMap<String, SamplingCreateMessageResponse>>,
+        input_responses: Option<&BTreeMap<String, serde_json::Value>>,
         request_state: Option<&str>,
         advertise_sampling: bool,
-        // Retained as logical-call correlation argument for upcoming `elicitation`
-        // reuse; per MCP 2026-07-28 MRTR, `logical_call_id` is never serialized into `params`.
+        advertise_elicitation: bool,
+        // Retained as logical-call correlation argument per MCP 2026-07-28 MRTR;
+        // `logical_call_id` is never serialized into `params`.
         _original_request_id: u64,
     ) -> Result<(u64, serde_json::Value), AdapterError> {
         self.call_tool_once(
@@ -1229,6 +1646,7 @@ impl McpSession {
             input_responses,
             request_state,
             advertise_sampling,
+            advertise_elicitation,
         )
     }
 
@@ -1245,21 +1663,112 @@ impl McpSession {
         let mut calls = self.calls;
         let outcome = drive_sampling_round(era, handler, &mut calls, |phase| match phase {
             SamplingExchange::Initial => {
-                self.call_tool_once(tool_name, &arguments, None, None, advertise_sampling)
+                self.call_tool_once(tool_name, &arguments, None, None, advertise_sampling, false)
             }
             SamplingExchange::Retry {
                 original_request_id,
                 input_responses,
                 request_state,
-            } => self.retry_with_input_responses(
+            } => {
+                let serialized = serialize_response_map(input_responses)?;
+                self.retry_with_input_responses(
+                    tool_name,
+                    &arguments,
+                    serialized.as_ref(),
+                    request_state,
+                    advertise_sampling,
+                    false,
+                    original_request_id,
+                )
+            }
+        });
+        self.calls = calls;
+        outcome
+    }
+
+    pub(crate) fn invoke_mcp_with_elicitation(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        handler: &dyn ElicitationHandler,
+        advertise_elicitation: bool,
+    ) -> Result<String, AdapterError> {
+        let (Some(_), Some(era)) = (&self.session, self.era) else {
+            return Err(AdapterError::McpCold);
+        };
+        let mut calls = self.calls;
+        let outcome = drive_elicitation_round(era, handler, &mut calls, |phase| match phase {
+            ElicitationExchange::Initial => self.call_tool_once(
                 tool_name,
                 &arguments,
+                None,
+                None,
+                false,
+                advertise_elicitation,
+            ),
+            ElicitationExchange::Retry {
+                original_request_id,
                 input_responses,
                 request_state,
-                advertise_sampling,
-                original_request_id,
-            ),
+            } => {
+                let serialized = serialize_response_map(input_responses)?;
+                self.retry_with_input_responses(
+                    tool_name,
+                    &arguments,
+                    serialized.as_ref(),
+                    request_state,
+                    false,
+                    advertise_elicitation,
+                    original_request_id,
+                )
+            }
         });
+        self.calls = calls;
+        outcome
+    }
+
+    pub(crate) fn invoke_mcp_with_mrtr(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        sampling_handler: &dyn SamplingHandler,
+        advertise_sampling: bool,
+        elicitation_handler: &dyn ElicitationHandler,
+        advertise_elicitation: bool,
+    ) -> Result<String, AdapterError> {
+        let (Some(_), Some(era)) = (&self.session, self.era) else {
+            return Err(AdapterError::McpCold);
+        };
+        let mut calls = self.calls;
+        let outcome = drive_mrtr_round(
+            era,
+            sampling_handler,
+            elicitation_handler,
+            &mut calls,
+            |phase| match phase {
+                MrtrExchange::Initial => self.call_tool_once(
+                    tool_name,
+                    &arguments,
+                    None,
+                    None,
+                    advertise_sampling,
+                    advertise_elicitation,
+                ),
+                MrtrExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => self.retry_with_input_responses(
+                    tool_name,
+                    &arguments,
+                    input_responses,
+                    request_state,
+                    advertise_sampling,
+                    advertise_elicitation,
+                    original_request_id,
+                ),
+            },
+        );
         self.calls = calls;
         outcome
     }
@@ -2741,5 +3250,703 @@ mod tests {
         assert!(recovered.warm);
         assert_eq!(recovered.establishments, 2);
         assert!(mcp.list().is_ok());
+    }
+
+    // --- T1 MCP elicitation unit tests (+14) ---
+
+    fn elicitation_request_json(mode: Option<&str>, message: &str) -> serde_json::Value {
+        let mut params = serde_json::json!({
+            "message": message,
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "confirmed": { "type": "boolean" }
+                },
+                "required": ["confirmed"]
+            }
+        });
+        if let Some(m) = mode {
+            params["mode"] = serde_json::Value::String(m.to_string());
+        }
+        serde_json::json!({
+            "method": "elicitation/create",
+            "params": params
+        })
+    }
+
+    #[test]
+    fn elicitation_auto_roundtrip_single_key_accepts_and_counts_one_call() {
+        let handler = FixedElicitationHandler::fixed_test();
+        let mut calls = 0;
+        let mut seen_phases = Vec::new();
+        let outcome =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => {
+                    seen_phases.push("initial".to_string());
+                    Ok((
+                        201,
+                        serde_json::json!({
+                            "resultType": "input_required",
+                            "inputRequests": {
+                                "e1": elicitation_request_json(None, "Confirm deployment?")
+                            },
+                            "requestState": "elicit-state-1"
+                        }),
+                    ))
+                }
+                ElicitationExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => {
+                    assert_eq!(original_request_id, 201);
+                    assert_eq!(request_state, Some("elicit-state-1"));
+                    let responses = input_responses.expect("elicitation responses map");
+                    assert_eq!(responses.len(), 1);
+                    let res = &responses["e1"];
+                    assert_eq!(res.action, ElicitAction::Accept);
+                    assert_eq!(
+                        serde_json::to_value(res).unwrap(),
+                        serde_json::json!({
+                            "action": "accept",
+                            "content": { "confirmed": true }
+                        })
+                    );
+                    seen_phases.push("retry".to_string());
+                    let retry_id = 202;
+                    assert_ne!(retry_id, original_request_id);
+                    Ok((
+                        retry_id,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            })
+            .expect("single round elicitation completes");
+
+        assert_eq!(seen_phases, vec!["initial", "retry"]);
+        assert_eq!(calls, 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&outcome).unwrap(),
+            serde_json::json!({ "resultType": "complete", "ok": true })
+        );
+    }
+
+    #[test]
+    fn elicitation_multi_requests_pairs_all_map_keys_in_one_retry() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingElicitHandler {
+            seen_keys: Arc<Mutex<Vec<String>>>,
+        }
+        impl ElicitationHandler for RecordingElicitHandler {
+            fn handle(
+                &self,
+                request_key: &str,
+                request: &ElicitRequestParams,
+            ) -> Result<ElicitResult, ElicitationHandlerError> {
+                self.seen_keys.lock().unwrap().push(request_key.to_string());
+                let mut content = serde_json::Map::new();
+                content.insert(
+                    "answer".to_string(),
+                    serde_json::Value::String(format!("{}:{}", request_key, request.message)),
+                );
+                Ok(ElicitResult {
+                    action: ElicitAction::Accept,
+                    content: Some(content),
+                })
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingElicitHandler {
+            seen_keys: Arc::clone(&seen),
+        };
+        let mut calls = 0;
+        let outcome =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => Ok((
+                    211,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {
+                            "e2": elicitation_request_json(Some("form"), "second"),
+                            "e1": elicitation_request_json(None, "first")
+                        },
+                        "requestState": "elicit-multi"
+                    }),
+                )),
+                ElicitationExchange::Retry {
+                    input_responses,
+                    request_state,
+                    ..
+                } => {
+                    assert_eq!(request_state, Some("elicit-multi"));
+                    let responses = input_responses.expect("two responses in one map");
+                    let keys: Vec<&str> = responses.keys().map(String::as_str).collect();
+                    assert_eq!(keys, vec!["e1", "e2"]);
+                    assert_eq!(
+                        responses["e1"].content.as_ref().unwrap()["answer"],
+                        "e1:first"
+                    );
+                    assert_eq!(
+                        responses["e2"].content.as_ref().unwrap()["answer"],
+                        "e2:second"
+                    );
+                    Ok((
+                        212,
+                        serde_json::json!({ "resultType": "complete", "responses": 2 }),
+                    ))
+                }
+            })
+            .expect("multi-key elicitation succeeds");
+
+        assert_eq!(*seen.lock().unwrap(), vec!["e1", "e2"]);
+        assert_eq!(calls, 1);
+        assert!(outcome.contains("\"responses\":2"));
+    }
+
+    #[test]
+    fn elicitation_result_content_shape_supports_primitives_and_string_array() {
+        let mut content = serde_json::Map::new();
+        content.insert("name".into(), serde_json::json!("alice"));
+        content.insert("count".into(), serde_json::json!(42));
+        content.insert("ok".into(), serde_json::json!(true));
+        content.insert("tags".into(), serde_json::json!(["alpha", "beta"]));
+        let handler = FixedElicitationHandler::with_result(ElicitResult {
+            action: ElicitAction::Accept,
+            content: Some(content),
+        });
+
+        let mut calls = 0;
+        let out =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => Ok((
+                    221,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {
+                            "e1": {
+                                "method": "elicitation/create",
+                                "params": {
+                                    "mode": "form",
+                                    "message": "Provide details",
+                                    "requestedSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "name": { "type": "string" },
+                                            "count": { "type": "number" },
+                                            "ok": { "type": "boolean" },
+                                            "tags": { "type": "array", "items": { "type": "string" } }
+                                        },
+                                        "required": ["name"]
+                                    }
+                                }
+                            }
+                        }
+                    }),
+                )),
+                ElicitationExchange::Retry {
+                    input_responses, ..
+                } => {
+                    let wire = serde_json::to_value(&input_responses.unwrap()["e1"]).unwrap();
+                    assert_eq!(wire["action"], "accept");
+                    assert_eq!(wire["content"]["name"], "alice");
+                    assert_eq!(wire["content"]["count"], 42);
+                    assert_eq!(wire["content"]["ok"], true);
+                    assert_eq!(wire["content"]["tags"], serde_json::json!(["alpha", "beta"]));
+                    Ok((222, serde_json::json!({ "resultType": "complete", "ok": true })))
+                }
+            })
+            .expect("all form content types accepted");
+        assert_eq!(calls, 1);
+        assert!(out.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn elicitation_declined_aborts_without_retry_and_keeps_zero_calls() {
+        struct ErrDeclineHandler;
+        impl ElicitationHandler for ErrDeclineHandler {
+            fn handle(
+                &self,
+                _request_key: &str,
+                _request: &ElicitRequestParams,
+            ) -> Result<ElicitResult, ElicitationHandlerError> {
+                Err(ElicitationHandlerError::Declined)
+            }
+        }
+
+        let declining = DecliningElicitationHandler;
+        let err_declining = ErrDeclineHandler;
+        for handler in [
+            &declining as &dyn ElicitationHandler,
+            &err_declining as &dyn ElicitationHandler,
+        ] {
+            let mut calls = 0;
+            let mut exchange_count = 0;
+            let err = drive_elicitation_round(McpEra::Modern, handler, &mut calls, |phase| {
+                exchange_count += 1;
+                match phase {
+                    ElicitationExchange::Initial => Ok((
+                        231,
+                        serde_json::json!({
+                            "resultType": "input_required",
+                            "inputRequests": { "e1": elicitation_request_json(None, "Confirm?") },
+                            "requestState": "state-1"
+                        }),
+                    )),
+                    ElicitationExchange::Retry { .. } => panic!("declined handler must not retry"),
+                }
+            })
+            .unwrap_err();
+            assert_eq!(exchange_count, 1);
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": "client_policy: elicitation declined",
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn elicitation_cancel_action_aborts_without_retry_and_keeps_zero_calls() {
+        let handler = FixedElicitationHandler::with_result(ElicitResult {
+            action: ElicitAction::Cancel,
+            content: None,
+        });
+        let mut calls = 0;
+        let mut exchange_count = 0;
+        let err = drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| {
+            exchange_count += 1;
+            match phase {
+                ElicitationExchange::Initial => Ok((
+                    241,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "e1": elicitation_request_json(Some("form"), "Cancel?") },
+                        "requestState": "state-cancel"
+                    }),
+                )),
+                ElicitationExchange::Retry { .. } => panic!("cancel action must not retry"),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(exchange_count, 1);
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: elicitation declined/cancelled",
+                "data": serde_json::Value::Null
+            }))
+        );
+    }
+
+    #[test]
+    fn elicitation_url_and_invalid_modes_rejected_without_calling_handler() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingElicitHandler {
+            invocations: AtomicUsize,
+        }
+        impl ElicitationHandler for CountingElicitHandler {
+            fn handle(
+                &self,
+                _request_key: &str,
+                _request: &ElicitRequestParams,
+            ) -> Result<ElicitResult, ElicitationHandlerError> {
+                self.invocations.fetch_add(1, Ordering::Relaxed);
+                Ok(FixedElicitationHandler::fixed_test().result)
+            }
+        }
+
+        let cases = [
+            (
+                serde_json::json!({
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "message": "Open browser",
+                        "url": "https://example.com/auth"
+                    }
+                }),
+                "client_policy: unsupported elicitation mode",
+            ),
+            (
+                serde_json::json!({
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "voice",
+                        "message": "Invalid mode"
+                    }
+                }),
+                "client_policy: invalid elicitation mode",
+            ),
+        ];
+
+        for (entry, expected_msg) in cases {
+            let handler = CountingElicitHandler {
+                invocations: AtomicUsize::new(0),
+            };
+            let mut calls = 0;
+            let err =
+                drive_elicitation_round(
+                    McpEra::Modern,
+                    &handler,
+                    &mut calls,
+                    |phase| match phase {
+                        ElicitationExchange::Initial => Ok((
+                            251,
+                            serde_json::json!({
+                                "resultType": "input_required",
+                                "inputRequests": { "e1": entry.clone() }
+                            }),
+                        )),
+                        ElicitationExchange::Retry { .. } => {
+                            panic!("unsupported mode must never retry")
+                        }
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(handler.invocations.load(Ordering::Relaxed), 0);
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": expected_msg,
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn elicitation_mixed_map_rejected_before_any_handler_side_effects() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingElicitHandler {
+            invocations: AtomicUsize,
+        }
+        impl ElicitationHandler for CountingElicitHandler {
+            fn handle(
+                &self,
+                _request_key: &str,
+                _request: &ElicitRequestParams,
+            ) -> Result<ElicitResult, ElicitationHandlerError> {
+                self.invocations.fetch_add(1, Ordering::Relaxed);
+                Ok(FixedElicitationHandler::fixed_test().result)
+            }
+        }
+
+        let handler = CountingElicitHandler {
+            invocations: AtomicUsize::new(0),
+        };
+        let mut calls = 0;
+        let err =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => Ok((
+                    261,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {
+                            "e1": elicitation_request_json(Some("form"), "Confirm?"),
+                            "s1": sampling_request_json(None, false)
+                        },
+                        "requestState": "mixed-1"
+                    }),
+                )),
+                ElicitationExchange::Retry { .. } => panic!("mixed map must never retry"),
+            })
+            .unwrap_err();
+
+        assert_eq!(handler.invocations.load(Ordering::Relaxed), 0);
+        assert_eq!(calls, 0);
+        match err {
+            AdapterError::McpToolError(obj) => {
+                assert_eq!(obj["code"], -32603);
+                assert_eq!(obj["data"], serde_json::Value::Null);
+                assert!(obj["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("client_policy:"));
+            }
+            other => panic!("expected McpToolError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn elicitation_handler_failure_aborts_without_retry_and_keeps_zero_calls() {
+        let handler = FailingElicitationHandler;
+        let mut calls = 0;
+        let mut exchange_count = 0;
+        let err = drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| {
+            exchange_count += 1;
+            match phase {
+                ElicitationExchange::Initial => Ok((
+                    271,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "e1": elicitation_request_json(None, "Fail?") }
+                    }),
+                )),
+                ElicitationExchange::Retry { .. } => panic!("failed handler must not retry"),
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(exchange_count, 1);
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: elicitation handler failed: test handler failure",
+                "data": serde_json::Value::Null
+            }))
+        );
+    }
+
+    #[test]
+    fn elicitation_roundtrip_omits_request_state_when_absent() {
+        let handler = FixedElicitationHandler::default();
+        let mut calls = 0;
+        let out =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => Ok((
+                    281,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "e1": elicitation_request_json(None, "Ask") }
+                    }),
+                )),
+                ElicitationExchange::Retry {
+                    input_responses,
+                    request_state,
+                    ..
+                } => {
+                    assert!(input_responses.is_some());
+                    assert_eq!(
+                        request_state, None,
+                        "absent requestState must not be fabricated"
+                    );
+                    Ok((
+                        282,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            })
+            .expect("roundtrip without requestState succeeds");
+        assert_eq!(calls, 1);
+        assert!(out.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn elicitation_roundtrip_echoes_request_state_present() {
+        let handler = FixedElicitationHandler::default();
+        let mut calls = 0;
+        let out =
+            drive_elicitation_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                ElicitationExchange::Initial => Ok((
+                    291,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "e1": elicitation_request_json(Some("form"), "Ask") },
+                        "requestState": "opaque-token-xyz"
+                    }),
+                )),
+                ElicitationExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => {
+                    assert_eq!(original_request_id, 291);
+                    assert!(input_responses.is_some());
+                    assert_eq!(request_state, Some("opaque-token-xyz"));
+                    Ok((
+                        292,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            })
+            .expect("roundtrip with requestState echoes verbatim");
+        assert_eq!(calls, 1);
+        assert!(out.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn elicitation_retry_transport_failures_map_to_cold() {
+        let handler = FixedElicitationHandler::fixed_test();
+        for label in ["write_failure", "read_timeout", "eof", "broken_frame"] {
+            let mut calls = 0;
+            let err =
+                drive_elicitation_round(
+                    McpEra::Modern,
+                    &handler,
+                    &mut calls,
+                    |phase| match phase {
+                        ElicitationExchange::Initial => Ok((
+                            301,
+                            serde_json::json!({
+                                "resultType": "input_required",
+                                "inputRequests": { "e1": elicitation_request_json(None, "Ask") },
+                                "requestState": label
+                            }),
+                        )),
+                        ElicitationExchange::Retry { .. } => Err(AdapterError::McpCold),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(
+                err,
+                AdapterError::McpCold,
+                "branch {label} must map to McpCold"
+            );
+            assert_eq!(calls, 0, "branch {label} must keep calls at 0");
+        }
+    }
+
+    #[test]
+    fn elicitation_capability_advertised_when_auto_with_handler() {
+        let handler = FixedElicitationHandler::fixed_test();
+        let (launch, _pid_file, log) = spec("modern", "elicit-cap-advertised");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        let out = mcp
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .expect("echo with elicitation capability advertised succeeds");
+        assert!(out.contains("echo"));
+        assert_eq!(mcp.snapshot().calls, 1);
+
+        let entries = wait_for_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({ "elicitation": { "form": {} } })
+        );
+    }
+
+    #[test]
+    fn elicitation_capability_omitted_when_not_advertised_or_legacy() {
+        let handler = FixedElicitationHandler::fixed_test();
+        let (launch, _pid_file, log) = spec("modern", "elicit-cap-omitted");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+
+        let out = mcp
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false)
+            .expect("echo without elicitation capability succeeds");
+        assert!(out.contains("echo"));
+        assert_eq!(mcp.snapshot().calls, 1);
+
+        let entries = wait_for_log(&log, 2);
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+
+        let (legacy_launch, _legacy_pid, legacy_log) = spec("legacy", "elicit-legacy-no-meta");
+        let mut legacy = McpSession::new(Some(legacy_launch), steady_limits());
+        legacy.ensure();
+        let legacy_out = legacy
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .expect("legacy echo succeeds");
+        assert!(legacy_out.contains("echo"));
+        let legacy_entries = wait_for_log(&legacy_log, 4);
+        assert!(legacy_entries[3]["params"].get("_meta").is_none());
+    }
+
+    #[test]
+    fn elicitation_invalid_requested_schema_rejected_locally() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingElicitHandler {
+            invocations: AtomicUsize,
+        }
+        impl ElicitationHandler for CountingElicitHandler {
+            fn handle(
+                &self,
+                _request_key: &str,
+                _request: &ElicitRequestParams,
+            ) -> Result<ElicitResult, ElicitationHandlerError> {
+                self.invocations.fetch_add(1, Ordering::Relaxed);
+                Ok(FixedElicitationHandler::fixed_test().result)
+            }
+        }
+
+        let bad_schemas = [
+            serde_json::json!({ "message": "missing schema" }),
+            serde_json::json!({ "message": "non-object schema", "requestedSchema": "bad" }),
+            serde_json::json!({ "message": "wrong root type", "requestedSchema": { "type": "string", "properties": {} } }),
+            serde_json::json!({ "message": "missing properties", "requestedSchema": { "type": "object" } }),
+            serde_json::json!({
+                "message": "nested object property",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "nested": { "type": "object" } }
+                }
+            }),
+            serde_json::json!({
+                "message": "bad array items type",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "nums": { "type": "array", "items": { "type": "number" } } }
+                }
+            }),
+            serde_json::json!({
+                "message": "non-array required",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "a": { "type": "string" } },
+                    "required": "a"
+                }
+            }),
+        ];
+
+        for params in bad_schemas {
+            let handler = CountingElicitHandler {
+                invocations: AtomicUsize::new(0),
+            };
+            let mut calls = 0;
+            let err =
+                drive_elicitation_round(
+                    McpEra::Modern,
+                    &handler,
+                    &mut calls,
+                    |phase| match phase {
+                        ElicitationExchange::Initial => Ok((
+                            311,
+                            serde_json::json!({
+                                "resultType": "input_required",
+                                "inputRequests": {
+                                    "e1": {
+                                        "method": "elicitation/create",
+                                        "params": params.clone()
+                                    }
+                                }
+                            }),
+                        )),
+                        ElicitationExchange::Retry { .. } => {
+                            panic!("invalid schema must not retry: {params}")
+                        }
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(handler.invocations.load(Ordering::Relaxed), 0);
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": "client_policy: invalid elicitation schema",
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
     }
 }

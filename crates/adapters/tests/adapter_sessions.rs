@@ -8,7 +8,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crevv_adapters::{
-    AdapterError, AdapterSupervisor, DecliningSamplingHandler, FailingSamplingHandler,
+    AdapterError, AdapterSupervisor, DecliningElicitationHandler, DecliningSamplingHandler,
+    ElicitAction, ElicitRequestParams, ElicitResult, ElicitationHandler, ElicitationHandlerError,
+    ElicitationMode, FailingElicitationHandler, FailingSamplingHandler, FixedElicitationHandler,
     FixedSamplingHandler, LaunchSpec, SamplingContent, SamplingCreateMessageRequest,
     SamplingCreateMessageResponse, SamplingHandler, SamplingHandlerError, SamplingMessageContent,
     SamplingMode, SessionLimits,
@@ -1864,4 +1866,675 @@ fn mcp_sampling_reclaims_session_on_transport_failure() {
     assert!(recovered.warm);
     assert_eq!(recovered.establishments, 2);
     supervisor.list_mcp("").expect("re-ensured session works");
+}
+
+// --- T4 MCP elicitation integration suite (AC-ELI-1..10, +10 tests) ---
+
+/// T4#1 (AC-ELI-1 + AC-ELI-3): Auto + executable handler handles one MRTR
+/// elicitation round, advertises `elicitation: { form: {} }`, increments
+/// `calls` once, and keeps the session warm.
+#[test]
+fn mcp_elicitation_auto_accept_roundtrip() {
+    let log = unique_log_path("int-elicit-auto");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-success-accept"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedElicitationHandler::fixed_test();
+    let first = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect("single-round MRTR elicitation completes");
+    assert_eq!(first.establishments, 1);
+    assert_eq!(first.calls, 1);
+    let parsed_first: serde_json::Value = serde_json::from_str(&first.output).unwrap();
+    assert_eq!(
+        parsed_first,
+        serde_json::json!({ "resultType": "complete", "ok": true, "responses": 1 })
+    );
+
+    let second = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect("follow-up call on completed session succeeds directly");
+    assert_eq!(second.establishments, 1);
+    assert_eq!(second.calls, 2);
+
+    let entries = wait_for_mcp_log(&log, 4);
+    assert_eq!(entries[1]["method"], "tools/call");
+    assert_eq!(
+        entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+        serde_json::json!({ "elicitation": { "form": {} } })
+    );
+    assert_eq!(entries[1]["input_required"], true);
+    assert_eq!(entries[1]["elicitation_requests"], 1);
+    assert_eq!(entries[1]["sampling_requests"], 0);
+
+    assert_eq!(entries[2]["method"], "tools/call");
+    assert_eq!(entries[2]["retry"], true);
+    assert_ne!(entries[2]["id"], entries[1]["id"]);
+    assert_eq!(entries[2]["logical_call_id"], entries[1]["id"]);
+    assert_eq!(entries[2]["input_responses"], 1);
+    assert_eq!(
+        entries[2]["params"]["inputResponses"]["e1"],
+        serde_json::json!({
+            "action": "accept",
+            "content": { "confirmed": true }
+        })
+    );
+}
+
+/// T4#2 (AC-ELI-10): explicit `decline` action aborts locally with
+/// `client_policy: elicitation declined`, `data: null`, `calls == 0`, warm.
+#[test]
+fn mcp_elicitation_decline_action_aborts_cleanly() {
+    let log = unique_log_path("int-elicit-decline-action");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-success-decline"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = DecliningElicitationHandler;
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("decline action must abort locally");
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: elicitation declined",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor
+        .list_mcp("")
+        .expect("session stays warm after decline");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let tool_calls: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|e| e["method"] == "tools/call")
+        .collect();
+    assert_eq!(tool_calls.len(), 1, "no retry must be sent on decline");
+}
+
+/// T4#3 (AC-ELI-10): explicit `cancel` action aborts locally with
+/// `client_policy: elicitation declined/cancelled`, `data: null`, `calls == 0`, warm.
+#[test]
+fn mcp_elicitation_cancel_action_aborts_cleanly() {
+    let log = unique_log_path("int-elicit-cancel-action");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-success-cancel"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedElicitationHandler::with_result(ElicitResult {
+        action: ElicitAction::Cancel,
+        content: None,
+    });
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("cancel action must abort locally");
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: elicitation declined/cancelled",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor
+        .list_mcp("")
+        .expect("session stays warm after cancel");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let tool_calls: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|e| e["method"] == "tools/call")
+        .collect();
+    assert_eq!(tool_calls.len(), 1, "no retry must be sent on cancel");
+}
+
+/// T4#4 (Parity pin): calling `invoke_mcp_with_elicitation` on a cold session
+/// returns `AdapterError::McpCold` without moving establishments or calls.
+#[test]
+fn mcp_elicitation_cold_session_returns_mcp_cold() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[("MCP_FIXTURE_MODE", "elicitation-success-accept")],
+        )),
+    );
+    let handler = FixedElicitationHandler::fixed_test();
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .unwrap_err();
+    assert_eq!(err, AdapterError::McpCold);
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.establishments, 0);
+    assert_eq!(snap.calls, 0);
+    assert!(!snap.warm);
+}
+
+/// T4#5 (AC-ELI-4): `mode: "url"` elicitation is rejected locally with
+/// `client_policy: unsupported elicitation mode`, zero handler invocations,
+/// no retry, `calls == 0`, and warm session.
+#[test]
+fn mcp_elicitation_url_mode_rejected_locally() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingElicitHandler {
+        count: AtomicUsize,
+    }
+    impl ElicitationHandler for CountingElicitHandler {
+        fn handle(
+            &self,
+            _request_key: &str,
+            _request: &ElicitRequestParams,
+        ) -> Result<ElicitResult, ElicitationHandlerError> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            Ok(FixedElicitationHandler::fixed_test().result)
+        }
+    }
+
+    let log = unique_log_path("int-elicit-url");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-url"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = CountingElicitHandler {
+        count: AtomicUsize::new(0),
+    };
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("url mode must be rejected locally");
+    assert_eq!(handler.count.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: unsupported elicitation mode",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor
+        .list_mcp("")
+        .expect("session stays warm after url mode rejection");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .count(),
+        1
+    );
+}
+
+/// T4#6 (AC-ELI-5): Mixed sampling + elicitation Map rejects the entire Map
+/// before any handler side effects, sends no partial `inputResponses`, keeps
+/// `calls == 0`, and leaves the session warm.
+#[test]
+fn mcp_elicitation_mixed_map_rejected_before_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSamplingHandler {
+        count: AtomicUsize,
+    }
+    impl SamplingHandler for CountingSamplingHandler {
+        fn handle(
+            &self,
+            _request_key: &str,
+            _request: &SamplingCreateMessageRequest,
+        ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            Ok(FixedSamplingHandler::fixed_test().response)
+        }
+    }
+
+    struct CountingElicitHandler {
+        count: AtomicUsize,
+    }
+    impl ElicitationHandler for CountingElicitHandler {
+        fn handle(
+            &self,
+            _request_key: &str,
+            _request: &ElicitRequestParams,
+        ) -> Result<ElicitResult, ElicitationHandlerError> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            Ok(FixedElicitationHandler::fixed_test().result)
+        }
+    }
+
+    let log = unique_log_path("int-elicit-mixed");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-mixed"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let sampling_handler = CountingSamplingHandler {
+        count: AtomicUsize::new(0),
+    };
+    let elicit_handler = CountingElicitHandler {
+        count: AtomicUsize::new(0),
+    };
+    let err = supervisor
+        .invoke_mcp_with_mrtr(
+            "echo",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&sampling_handler),
+            ElicitationMode::Auto,
+            Some(&elicit_handler),
+        )
+        .expect_err("mixed map must be rejected before any handler side effects");
+    assert_eq!(sampling_handler.count.load(Ordering::Relaxed), 0);
+    assert_eq!(elicit_handler.count.load(Ordering::Relaxed), 0);
+
+    match err {
+        AdapterError::McpToolError(obj) => {
+            assert_eq!(obj["code"], -32603);
+            assert_eq!(obj["data"], serde_json::Value::Null);
+            assert!(obj["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("client_policy:"));
+        }
+        other => panic!("expected McpToolError, got {other:?}"),
+    }
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor
+        .list_mcp("")
+        .expect("session stays warm after mixed map rejection");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let tool_calls: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|e| e["method"] == "tools/call")
+        .collect();
+    assert_eq!(
+        tool_calls.len(),
+        1,
+        "mixed map must not send any retry or partial inputResponses"
+    );
+    assert_eq!(tool_calls[0]["sampling_requests"], 1);
+    assert_eq!(tool_calls[0]["elicitation_requests"], 1);
+}
+
+/// T4#7 (AC-ELI-6): handler `Failed(detail)` aborts locally with
+/// `client_policy: elicitation handler failed: ...`, `data: null`,
+/// `calls == 0`, no retry, warm session.
+#[test]
+fn mcp_elicitation_handler_error_aborts_cleanly() {
+    let log = unique_log_path("int-elicit-handler-err");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-success-accept"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FailingElicitationHandler;
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("handler failure aborts cleanly");
+    assert_eq!(
+        err,
+        AdapterError::McpToolError(serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: elicitation handler failed: test handler failure",
+            "data": serde_json::Value::Null
+        }))
+    );
+
+    let snap = supervisor.mcp_snapshot();
+    assert_eq!(snap.calls, 0);
+    assert!(snap.warm);
+    supervisor.list_mcp("").expect("session remains usable");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .count(),
+        1
+    );
+}
+
+/// T4#8 (AC-ELI-3): both absent and present `requestState` paths use a fresh
+/// JSON-RPC `id`, carry 3-key namespaced `_meta`, and preserve `requestState`
+/// presence/absence faithfully.
+#[test]
+fn mcp_elicitation_request_state_absent_and_present_paths() {
+    let handler = FixedElicitationHandler::fixed_test();
+
+    // Path A: absent requestState
+    {
+        let log = unique_log_path("int-elicit-state-absent");
+        let mut supervisor = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(spec(
+                "mcp-fixture",
+                &[
+                    ("MCP_FIXTURE_MODE", "elicitation-success-accept"),
+                    ("MCP_FIXTURE_ELICIT_VARIANT", "absent-requeststate"),
+                    ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+                ],
+            )),
+        );
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let stats = supervisor
+            .invoke_mcp_with_elicitation(
+                "echo",
+                serde_json::json!({}),
+                ElicitationMode::Auto,
+                Some(&handler),
+            )
+            .expect("absent requestState roundtrip succeeds");
+        assert_eq!(stats.calls, 1);
+
+        let entries = wait_for_mcp_log(&log, 3);
+        let init = &entries[1];
+        let retry = &entries[2];
+        assert_ne!(retry["id"], init["id"]);
+        assert_eq!(retry["logical_call_id"], init["id"]);
+        assert!(retry["params"].get("requestState").is_none());
+        let meta = retry["params"]["_meta"].as_object().unwrap();
+        assert_eq!(meta.len(), 3);
+        assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+        assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+        assert_eq!(
+            meta.get("io.modelcontextprotocol/clientCapabilities"),
+            Some(&serde_json::json!({ "elicitation": { "form": {} } }))
+        );
+    }
+
+    // Path B: present requestState
+    {
+        let log = unique_log_path("int-elicit-state-present");
+        let mut supervisor = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(spec(
+                "mcp-fixture",
+                &[
+                    ("MCP_FIXTURE_MODE", "elicitation-success-accept"),
+                    ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+                ],
+            )),
+        );
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let stats = supervisor
+            .invoke_mcp_with_elicitation(
+                "echo",
+                serde_json::json!({}),
+                ElicitationMode::Auto,
+                Some(&handler),
+            )
+            .expect("present requestState roundtrip succeeds");
+        assert_eq!(stats.calls, 1);
+
+        let entries = wait_for_mcp_log(&log, 3);
+        let init = &entries[1];
+        let retry = &entries[2];
+        assert_ne!(retry["id"], init["id"]);
+        assert_eq!(retry["logical_call_id"], init["id"]);
+        assert_eq!(retry["params"]["requestState"], "elicit-state-1");
+        assert!(init["params"].get("logical_call_id").is_none());
+        assert!(retry["params"].get("logical_call_id").is_none());
+        let meta = retry["params"]["_meta"].as_object().unwrap();
+        assert_eq!(meta.len(), 3);
+        assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+        assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+        assert_eq!(
+            meta.get("io.modelcontextprotocol/clientCapabilities"),
+            Some(&serde_json::json!({ "elicitation": { "form": {} } }))
+        );
+    }
+}
+
+/// T4#9 (AC-ELI-7): retry timeout/transport failure reaps child (`McpCold`,
+/// `warm == false`, `pid == None`, child dead), and a subsequent `ensure_mcp`
+/// increments `establishments`.
+#[test]
+fn mcp_elicitation_reclaims_session_on_retry_timeout() {
+    let pid_file = unique_pid_path("int-elicit-timeout");
+    let log = unique_log_path("int-elicit-timeout");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "elicitation-timeout"),
+                ("MCP_FIXTURE_PID_FILE", pid_file.to_str().unwrap()),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(SessionLimits {
+        probe: Duration::from_secs(20),
+        call: Duration::from_millis(300),
+        shutdown: Duration::from_secs(2),
+    });
+    supervisor.ensure_mcp();
+
+    let before = supervisor.mcp_snapshot();
+    assert_eq!(before.establishments, 1);
+    assert!(before.warm);
+    let pid = wait_for_pid(&pid_file);
+
+    let handler = FixedElicitationHandler::fixed_test();
+    let err = supervisor
+        .invoke_mcp_with_elicitation(
+            "echo",
+            serde_json::json!({}),
+            ElicitationMode::Auto,
+            Some(&handler),
+        )
+        .expect_err("retry timeout maps to McpCold");
+    assert_eq!(err, AdapterError::McpCold);
+
+    let after = supervisor.mcp_snapshot();
+    assert!(!after.warm);
+    assert_eq!(after.pid, None);
+    assert_eq!(after.calls, 0);
+    assert_eq!(after.era, None);
+    assert!(wait_until_dead(pid), "child pid {pid} must be reaped");
+
+    let entries = wait_for_mcp_log(&log, 3);
+    assert_eq!(entries[1]["logical_call_id"], entries[1]["id"]);
+    assert_eq!(entries[2]["logical_call_id"], entries[1]["id"]);
+    assert_eq!(entries[2]["retry"], true);
+
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    let recovered = supervisor.mcp_snapshot();
+    assert!(recovered.warm);
+    assert_eq!(recovered.establishments, 2);
+    supervisor.list_mcp("").expect("re-ensured session works");
+}
+
+/// T4#11 (AC-ELI-2): Decline / Auto+None / DecliningHandler abort locally
+/// without retry, keep `calls == 0` and session warm, and omit `"elicitation"`
+/// capability when no executable handler is supplied.
+#[test]
+fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
+    let fixed = FixedElicitationHandler::fixed_test();
+    let declining = DecliningElicitationHandler;
+
+    let cases: [(
+        &str,
+        ElicitationMode,
+        Option<&dyn ElicitationHandler>,
+        serde_json::Value,
+    ); 3] = [
+        (
+            "decline-mode",
+            ElicitationMode::Decline,
+            Some(&fixed),
+            serde_json::json!({}),
+        ),
+        (
+            "auto-none",
+            ElicitationMode::Auto,
+            None,
+            serde_json::json!({}),
+        ),
+        (
+            "declining-handler",
+            ElicitationMode::Auto,
+            Some(&declining),
+            serde_json::json!({ "elicitation": { "form": {} } }),
+        ),
+    ];
+
+    for (tag, mode, handler, expected_caps) in cases {
+        let log = unique_log_path(&format!("int-elicit-decline-{tag}"));
+        let mut supervisor = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(spec(
+                "mcp-fixture",
+                &[
+                    ("MCP_FIXTURE_MODE", "elicitation-success-accept"),
+                    ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+                ],
+            )),
+        );
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let err = supervisor
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), mode, handler)
+            .expect_err("declined path must fail locally");
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: elicitation declined",
+                "data": serde_json::Value::Null
+            })),
+            "{tag}"
+        );
+
+        let snap = supervisor.mcp_snapshot();
+        assert_eq!(snap.calls, 0, "{tag}");
+        assert!(snap.warm, "{tag}");
+        supervisor
+            .list_mcp("")
+            .expect("session stays warm after policy decline");
+
+        let entries = wait_for_mcp_log(&log, 3);
+        let tool_calls: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .collect();
+        assert_eq!(tool_calls.len(), 1, "{tag}: no retry must be sent");
+        assert_eq!(
+            tool_calls[0]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            expected_caps,
+            "{tag}"
+        );
+    }
 }
