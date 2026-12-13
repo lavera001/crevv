@@ -33,6 +33,22 @@
 //!   `"s1"` / `"s2"` entries and `requestState: "state-multi"`.
 //! - `fail-on-retry` behaves like `input-required` on initial `tools/call`,
 //!   then closes stdout and exits immediately (EOF) when a retry arrives.
+//! - `elicitation-success-accept` behaves like `modern` but `tools/call` returns an
+//!   `InputRequiredResult` containing a form-mode `elicitation/create` entry
+//!   (with `requestState: "elicit-state-1"` by default, or omitted when
+//!   `MCP_FIXTURE_ELICIT_VARIANT=absent-requeststate`); on valid retry returns
+//!   `{"resultType":"complete","ok":true,"responses":N}`, then treats further
+//!   calls as complete.
+//! - `elicitation-success-decline` and `elicitation-success-cancel` share the
+//!   same initial wire behavior as `elicitation-success-accept`, driven by
+//!   client-side decline / cancel handlers.
+//! - `elicitation-timeout` behaves like `elicitation-success-accept` on initial
+//!   `tools/call`, then emits no reply on retry so the client hits call timeout.
+//! - `elicitation-url` returns an `InputRequiredResult` with `elicitation/create`
+//!   (`mode: "url"`) and rejects any unexpected retry.
+//! - `elicitation-mixed` returns an `InputRequiredResult` containing both
+//!   `sampling/createMessage` and `elicitation/create` entries, and rejects any
+//!   unexpected retry.
 //! - `roots` behaves like `modern` but answers `roots/list` with two fixed roots.
 //! - `roots-changed` behaves like `modern` but emits a `notifications/roots/list_changed`
 //!   notification after answering `roots/list`.
@@ -56,7 +72,7 @@
 //! - anything else → `-32601`
 //!
 //! `MCP_FIXTURE_LOG`, if set, receives one JSON line per received request:
-//! `{"seq":N,"id":…,"method":"…","params":…,"probe_round":N|null,"input_required":bool,"sampling_requests":N,"retry":bool,"input_responses":N,"logical_call_id":…}`.
+//! `{"seq":N,"id":…,"method":"…","params":…,"probe_round":N|null,"input_required":bool,"sampling_requests":N,"elicitation_requests":N,"retry":bool,"input_responses":N,"logical_call_id":…}`.
 //! `seq` starts at 1 and counts up. `probe_round` is the probe round the
 //! request belongs to, or `null` for anything that is not a probe: a new
 //! `server/discover` opens a round, the `-32022` retry that follows it stays
@@ -98,9 +114,10 @@ struct RootsChangedState {
     answered_roots_list: bool,
 }
 
-/// Per-session MRTR sampling state for `input-required*` / `fail-on-retry`.
+/// Per-session MRTR state for `input-required*` / `fail-on-retry` / `elicitation-*`.
 struct SamplingState {
     done: bool,
+    elicit_variant: String,
 }
 
 impl ProbeRounds {
@@ -149,12 +166,16 @@ fn main() {
         }
     }
     let mode = std::env::var("MCP_FIXTURE_MODE").unwrap_or_else(|_| "modern".to_string());
+    let elicit_variant = std::env::var("MCP_FIXTURE_ELICIT_VARIANT").unwrap_or_default();
     let log = std::env::var_os("MCP_FIXTURE_LOG");
     let mut rounds = ProbeRounds::new();
     let mut roots_changed = RootsChangedState {
         answered_roots_list: false,
     };
-    let mut sampling = SamplingState { done: false };
+    let mut sampling = SamplingState {
+        done: false,
+        elicit_variant,
+    };
     let mut pending_logical_call_id: Option<serde_json::Value> = None;
     let mut seq: u64 = 0;
 
@@ -206,10 +227,27 @@ fn main() {
             _ => None,
         };
         let is_input_required = reply_mrtr.is_some();
-        let sampling_requests = reply_mrtr
+        let req_map = reply_mrtr
             .and_then(|res| res.get("inputRequests"))
-            .and_then(|v| v.as_object())
-            .map(|m| m.len())
+            .and_then(|v| v.as_object());
+        let sampling_requests = req_map
+            .map(|m| {
+                m.values()
+                    .filter(|entry| {
+                        entry.get("method").and_then(|v| v.as_str())
+                            == Some("sampling/createMessage")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        let elicitation_requests = req_map
+            .map(|m| {
+                m.values()
+                    .filter(|entry| {
+                        entry.get("method").and_then(|v| v.as_str()) == Some("elicitation/create")
+                    })
+                    .count()
+            })
             .unwrap_or(0);
         let input_responses = if is_retry {
             params
@@ -247,6 +285,7 @@ fn main() {
                     "probe_round": probe_round,
                     "input_required": is_input_required,
                     "sampling_requests": sampling_requests,
+                    "elicitation_requests": elicitation_requests,
                     "retry": is_retry,
                     "input_responses": input_responses,
                     "logical_call_id": logical_call_id.unwrap_or(serde_json::Value::Null),
@@ -460,6 +499,64 @@ fn respond(
                     Action::Exit
                 } else {
                     Action::Reply(input_required_reply(id, false, "state-1"))
+                }
+            }
+            "elicitation-success-accept"
+            | "elicitation-success-decline"
+            | "elicitation-success-cancel" => {
+                let expected_state = if sampling.elicit_variant == "absent-requeststate" {
+                    None
+                } else {
+                    Some("elicit-state-1")
+                };
+                if is_sampling_retry(params) {
+                    if let Err(err_action) =
+                        validate_elicitation_retry(id.clone(), params, expected_state, &["e1"])
+                    {
+                        return err_action;
+                    }
+                    sampling.done = true;
+                    let count = params
+                        .get("inputResponses")
+                        .and_then(|v| v.as_object())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    Action::Reply(sampling_complete_reply(id, Some(count)))
+                } else if sampling.done {
+                    Action::Reply(sampling_complete_reply(id, Some(0)))
+                } else {
+                    Action::Reply(elicitation_input_required_reply(id, expected_state))
+                }
+            }
+            "elicitation-timeout" => {
+                if is_sampling_retry(params) {
+                    Action::Nothing
+                } else {
+                    Action::Reply(elicitation_input_required_reply(id, Some("elicit-state-1")))
+                }
+            }
+            "elicitation-url" => {
+                if is_sampling_retry(params) {
+                    Action::Reply(error_reply(
+                        id,
+                        -32602,
+                        "elicitation-url does not accept retry",
+                        None,
+                    ))
+                } else {
+                    Action::Reply(elicitation_url_reply(id, "elicit-url-1"))
+                }
+            }
+            "elicitation-mixed" => {
+                if is_sampling_retry(params) {
+                    Action::Reply(error_reply(
+                        id,
+                        -32602,
+                        "elicitation-mixed does not accept retry",
+                        None,
+                    ))
+                } else {
+                    Action::Reply(elicitation_mixed_reply(id, "elicit-mixed-1"))
                 }
             }
             _ => tool_call(id, params),
@@ -738,7 +835,123 @@ fn input_required_reply(
     )
 }
 
-/// Build the final tool result after successful sampling retry.
+fn validate_elicitation_retry(
+    id: Option<serde_json::Value>,
+    params: &serde_json::Value,
+    expected_state: Option<&str>,
+    expected_keys: &[&str],
+) -> Result<(), Action> {
+    let state_ok = match expected_state {
+        Some(expected) => params.get("requestState").and_then(|v| v.as_str()) == Some(expected),
+        None => params.get("requestState").is_none(),
+    };
+    let responses_ok = params
+        .get("inputResponses")
+        .and_then(|v| v.as_object())
+        .is_some_and(|map| {
+            expected_keys.iter().all(|k| {
+                map.get(*k)
+                    .and_then(|entry| entry.get("action"))
+                    .and_then(|a| a.as_str())
+                    == Some("accept")
+            })
+        });
+    if !state_ok || !responses_ok {
+        return Err(Action::Reply(error_reply(
+            id,
+            -32602,
+            "invalid requestState or inputResponses",
+            None,
+        )));
+    }
+    Ok(())
+}
+
+fn elicitation_form_entry() -> serde_json::Value {
+    serde_json::json!({
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "message": "Confirm deployment?",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "confirmed": { "type": "boolean" }
+                },
+                "required": ["confirmed"]
+            }
+        }
+    })
+}
+
+fn elicitation_input_required_reply(
+    id: Option<serde_json::Value>,
+    request_state: Option<&str>,
+) -> serde_json::Value {
+    let mut result = serde_json::json!({
+        "resultType": "input_required",
+        "inputRequests": {
+            "e1": elicitation_form_entry(),
+        },
+    });
+    if let Some(state) = request_state {
+        result["requestState"] = serde_json::Value::String(state.to_string());
+    }
+    result_reply(id, result)
+}
+
+fn elicitation_url_reply(id: Option<serde_json::Value>, request_state: &str) -> serde_json::Value {
+    result_reply(
+        id,
+        serde_json::json!({
+            "resultType": "input_required",
+            "inputRequests": {
+                "e1": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "message": "Complete authorization in browser",
+                        "url": "https://example.com/oauth/authorize"
+                    }
+                }
+            },
+            "requestState": request_state,
+        }),
+    )
+}
+
+fn elicitation_mixed_reply(
+    id: Option<serde_json::Value>,
+    request_state: &str,
+) -> serde_json::Value {
+    result_reply(
+        id,
+        serde_json::json!({
+            "resultType": "input_required",
+            "inputRequests": {
+                "s1": {
+                    "method": "sampling/createMessage",
+                    "params": {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": "Say hello from sampling"
+                                }
+                            }
+                        ],
+                        "maxTokens": 100
+                    }
+                },
+                "e1": elicitation_form_entry(),
+            },
+            "requestState": request_state,
+        }),
+    )
+}
+
+/// Build the final tool result after successful sampling/elicitation retry.
 fn sampling_complete_reply(
     id: Option<serde_json::Value>,
     responses_count: Option<usize>,
