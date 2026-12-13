@@ -11,9 +11,17 @@
 //! rejected as cold.
 
 use crate::cli_session::CliSession;
-use crate::mcp_session::McpSession;
+use crate::mcp_session::{DecliningSamplingHandler, McpSession, SamplingHandler};
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
+
+/// Policy controlling whether `tools/call` accepts peer `sampling/createMessage`
+/// requests under MCP `2026-07-28` MRTR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplingMode {
+    Auto,
+    Decline,
+}
 
 pub struct AdapterSupervisor {
     cli: CliSession,
@@ -48,6 +56,34 @@ impl AdapterSupervisor {
 
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
         self.mcp.invoke(input)
+    }
+
+    /// Run one MCP `tools/call` with explicit MRTR sampling policy.
+    ///
+    /// `SamplingMode::Auto` paired with `Some(handler)` advertises
+    /// `clientCapabilities.sampling = {}` on modern sessions and allows a
+    /// single MRTR round. `Auto` with `None`, or `SamplingMode::Decline`, does
+    /// not advertise sampling and rejects any `sampling/createMessage` locally.
+    pub fn invoke_mcp_with_sampling(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        mode: SamplingMode,
+        handler: Option<&dyn SamplingHandler>,
+    ) -> Result<SessionStats, AdapterError> {
+        let decline = DecliningSamplingHandler;
+        let (effective_handler, advertise_sampling): (&dyn SamplingHandler, bool) =
+            match (mode, handler) {
+                (SamplingMode::Auto, Some(h)) => (h, true),
+                _ => (&decline, false),
+            };
+        let output = self.mcp.invoke_mcp_with_sampling(
+            tool_name,
+            arguments,
+            effective_handler,
+            advertise_sampling,
+        )?;
+        Ok(self.mcp.stats(output))
     }
 
     /// List the tools the MCP peer offers, without running one.
@@ -395,5 +431,150 @@ mod tests {
         assert_eq!(stats.calls, 1);
         assert!(stats.warm);
         assert_eq!(stats.era, Some(McpEra::Legacy));
+    }
+
+    fn wait_for_fixture_log(path: &std::path::Path, min_entries: usize) -> Vec<serde_json::Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let entries: Vec<serde_json::Value> = std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .collect();
+            if entries.len() >= min_entries {
+                return entries;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture log stayed below {min_entries}: {entries:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn sampling_cold_session_returns_mcp_cold() {
+        use crate::FixedSamplingHandler;
+        let handler = FixedSamplingHandler::fixed_test();
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_sampling(
+                    "echo",
+                    serde_json::json!({}),
+                    SamplingMode::Auto,
+                    Some(&handler),
+                )
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_sampling("echo", serde_json::json!({}), SamplingMode::Auto, None)
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(
+            supervisor
+                .invoke_mcp_with_sampling(
+                    "echo",
+                    serde_json::json!({}),
+                    SamplingMode::Decline,
+                    Some(&handler),
+                )
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+        assert_eq!(supervisor.mcp_snapshot().establishments, 0);
+        assert!(!supervisor.mcp_snapshot().warm);
+    }
+
+    #[test]
+    fn sampling_auto_with_handler_advertises_capability_in_meta() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+        use crate::FixedSamplingHandler;
+
+        let log = unique_log_path("sup-sampling-auto-cap");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let handler = FixedSamplingHandler::fixed_test();
+        let stats = supervisor
+            .invoke_mcp_with_sampling(
+                "echo",
+                serde_json::json!({}),
+                SamplingMode::Auto,
+                Some(&handler),
+            )
+            .expect("warm auto call with handler succeeds");
+        assert_eq!(stats.calls, 1);
+        assert!(stats.output.contains("echo"));
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({ "sampling": {} })
+        );
+    }
+
+    #[test]
+    fn sampling_auto_none_does_not_advertise_capability() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+
+        let log = unique_log_path("sup-sampling-auto-none");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let stats = supervisor
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), SamplingMode::Auto, None)
+            .expect("warm auto call with None succeeds");
+        assert_eq!(stats.calls, 1);
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn sampling_decline_ignores_handler_and_returns_session_stats() {
+        use crate::test_support::{mcp_spec_with, unique_log_path};
+        use crate::FixedSamplingHandler;
+
+        let log = unique_log_path("sup-sampling-decline");
+        let spec = mcp_spec_with("modern", &[("MCP_FIXTURE_LOG", log.to_str().unwrap())]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp();
+
+        let handler = FixedSamplingHandler::fixed_test();
+        let stats = supervisor
+            .invoke_mcp_with_sampling(
+                "echo",
+                serde_json::json!({}),
+                SamplingMode::Decline,
+                Some(&handler),
+            )
+            .expect("decline call succeeds on normal tool and returns SessionStats");
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 1);
+        assert!(stats.warm);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+        assert!(stats.output.contains("echo"));
+
+        let entries = wait_for_fixture_log(&log, 2);
+        assert_eq!(entries[1]["method"], "tools/call");
+        assert_eq!(
+            entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
     }
 }

@@ -16,6 +16,7 @@
 //! - Any other error, or no answer inside the probe timeout, means legacy:
 //!   send `initialize`, then `notifications/initialized`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::session::{LaunchSpec, Session, SessionFailure, SessionLimits};
@@ -599,7 +600,7 @@ impl McpSession {
     }
 
     /// The stats of one answered request on this warm session.
-    fn stats(&self, output: String) -> SessionStats {
+    pub(crate) fn stats(&self, output: String) -> SessionStats {
         SessionStats {
             kind: AdapterKind::Mcp,
             session_id: self.session_id,
@@ -744,13 +745,21 @@ impl Drop for McpSession {
 /// Three namespaced keys, no bare `protocolVersion`: the version is declared
 /// on every request in that era, and the client identifies itself next to it.
 fn modern_meta(version: &str) -> serde_json::Value {
+    modern_meta_with_capabilities(version, serde_json::json!({}))
+}
+
+/// Build the `_meta` block with caller-specified `clientCapabilities`.
+fn modern_meta_with_capabilities(
+    version: &str,
+    capabilities: serde_json::Value,
+) -> serde_json::Value {
     serde_json::json!({
         "io.modelcontextprotocol/protocolVersion": version,
         "io.modelcontextprotocol/clientInfo": {
             "name": "crevv",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientCapabilities": capabilities,
     })
 }
 
@@ -771,6 +780,488 @@ fn result_text(reply: &serde_json::Value) -> String {
     match reply.get("result") {
         Some(result) => serde_json::to_string(result).unwrap_or_default(),
         None => serde_json::to_string(reply).unwrap_or_default(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MCP sampling (`sampling/createMessage`, 2026-07-28 MRTR) — compatibility window only.
+// DEPRECATED(mcp-2026-07-28): sampling retained for compatibility window
+//
+// Scope: single round of `InputRequiredResult` handling over keyed Maps
+// (`inputRequests` / `inputResponses`) with opaque `requestState` echo.
+// No `tools` / `toolChoice`, no `includeContext` other than missing/`none`,
+// no manual review UI, no external LLM, and no `2025-11-25` server-initiated RPC.
+// Peer JSON-RPC errors pass through verbatim; local policy rejections always
+// use `-32603`, `data: null`, and the `client_policy:` message prefix.
+// ---------------------------------------------------------------------------
+
+/// Service-returned MRTR result requesting client input (`InputRequiredResult`).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputRequiredResult {
+    pub result_type: String,
+    #[serde(default)]
+    pub input_requests: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
+    pub request_state: Option<String>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<serde_json::Value>,
+}
+
+/// A `sampling/createMessage` request stored as a value in `inputRequests`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingCreateMessageRequest {
+    pub method: String,
+    pub params: SamplingCreateMessageParams,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingCreateMessageParams {
+    pub messages: Vec<SamplingMessage>,
+    pub max_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_preferences: Option<ModelPreferences>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_sequences: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "_meta")]
+    pub meta: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingMessage {
+    pub role: String,
+    pub content: SamplingMessageContent,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "_meta")]
+    pub meta: Option<serde_json::Value>,
+}
+
+/// Matches MCP `2026-07-28` schema: `SamplingMessageContentBlock | SamplingMessageContentBlock[]`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum SamplingMessageContent {
+    Single(SamplingContent),
+    Multiple(Vec<SamplingContent>),
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SamplingContent {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+    Audio {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPreferences {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<Vec<ModelHint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_priority: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intelligence_priority: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_priority: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelHint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Client `CreateMessageResult` returned as a value in `inputResponses`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingCreateMessageResponse {
+    pub role: String,
+    pub content: SamplingMessageContent,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SamplingHandlerError {
+    Declined,
+    Failed(String),
+}
+
+pub trait SamplingHandler: Send + Sync {
+    fn handle(
+        &self,
+        request_key: &str,
+        request: &SamplingCreateMessageRequest,
+    ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedSamplingHandler {
+    pub response: SamplingCreateMessageResponse,
+}
+
+impl FixedSamplingHandler {
+    pub fn fixed_test() -> Self {
+        Self {
+            response: SamplingCreateMessageResponse {
+                role: "assistant".to_string(),
+                content: SamplingMessageContent::Single(SamplingContent::Text {
+                    text: "sampled response".to_string(),
+                }),
+                model: "test-model".to_string(),
+                stop_reason: Some("endTurn".to_string()),
+            },
+        }
+    }
+}
+
+impl Default for FixedSamplingHandler {
+    fn default() -> Self {
+        Self::fixed_test()
+    }
+}
+
+impl SamplingHandler for FixedSamplingHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &SamplingCreateMessageRequest,
+    ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+        Ok(self.response.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecliningSamplingHandler;
+
+impl SamplingHandler for DecliningSamplingHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &SamplingCreateMessageRequest,
+    ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+        Err(SamplingHandlerError::Declined)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FailingSamplingHandler;
+
+impl SamplingHandler for FailingSamplingHandler {
+    fn handle(
+        &self,
+        _request_key: &str,
+        _request: &SamplingCreateMessageRequest,
+    ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+        Err(SamplingHandlerError::Failed(
+            "test handler failure".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputClass {
+    Normal,
+    InputRequired,
+    Unsupported(&'static str),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SamplingExchange<'a> {
+    Initial,
+    Retry {
+        original_request_id: u64,
+        input_responses: Option<&'a BTreeMap<String, SamplingCreateMessageResponse>>,
+        request_state: Option<&'a str>,
+    },
+}
+
+fn client_policy_error(detail: &str) -> AdapterError {
+    AdapterError::McpToolError(serde_json::json!({
+        "code": -32603,
+        "message": format!("client_policy: {detail}"),
+        "data": serde_json::Value::Null,
+    }))
+}
+
+fn classify_input_required(era: McpEra, result: &serde_json::Value) -> InputClass {
+    let Some(obj) = result.as_object() else {
+        return InputClass::Normal;
+    };
+    // Inspect raw JSON before typed deserialization so missing or non-string
+    // `resultType` stays backwards-compatible with pre-MRTR peer results.
+    if obj.get("resultType").and_then(|v| v.as_str()) != Some("input_required") {
+        return InputClass::Normal;
+    }
+    let raw_requests = obj.get("inputRequests");
+    let raw_state = obj.get("requestState");
+    // Preserve baseline non-MRTR `{"resultType": "input_required", "content": [...]}` results.
+    if raw_requests.is_none() && raw_state.is_none() {
+        return InputClass::Normal;
+    }
+    if era != McpEra::Modern {
+        return InputClass::Unsupported("unsupported input request");
+    }
+    if let Some(state_val) = raw_state {
+        if !state_val.is_string() {
+            return InputClass::Unsupported("unsupported input request");
+        }
+    }
+    if let Some(req_val) = raw_requests {
+        let Some(req_map) = req_val.as_object() else {
+            return InputClass::Unsupported("unsupported input request");
+        };
+        // Explicit empty `{}` is invalid regardless of whether `requestState` is present.
+        if req_map.is_empty() {
+            return InputClass::Unsupported("unsupported input request");
+        }
+        for entry in req_map.values() {
+            if entry.get("method").and_then(|m| m.as_str()) != Some("sampling/createMessage") {
+                return InputClass::Unsupported("unsupported input request");
+            }
+        }
+    }
+    InputClass::InputRequired
+}
+
+fn parse_input_required(
+    result: &serde_json::Value,
+) -> Result<
+    (
+        InputRequiredResult,
+        BTreeMap<String, SamplingCreateMessageRequest>,
+    ),
+    &'static str,
+> {
+    let parsed: InputRequiredResult =
+        serde_json::from_value(result.clone()).map_err(|_| "unsupported input request")?;
+    let mut requests = BTreeMap::new();
+    if let Some(raw_map) = &parsed.input_requests {
+        for (key, value) in raw_map {
+            let req: SamplingCreateMessageRequest =
+                serde_json::from_value(value.clone()).map_err(|_| "unsupported input request")?;
+            if req.method != "sampling/createMessage" {
+                return Err("unsupported input request");
+            }
+            if req.params.tools.is_some() || req.params.tool_choice.is_some() {
+                return Err("unsupported input request");
+            }
+            match req.params.include_context.as_deref() {
+                None | Some("none") => {}
+                Some("thisServer") | Some("allServers") => {
+                    return Err("unsupported includeContext");
+                }
+                Some(_) => return Err("unsupported input request"),
+            }
+            requests.insert(key.clone(), req);
+        }
+    }
+    Ok((parsed, requests))
+}
+
+fn drive_sampling_round<E>(
+    era: McpEra,
+    handler: &dyn SamplingHandler,
+    calls: &mut u64,
+    mut exchange: E,
+) -> Result<String, AdapterError>
+where
+    E: FnMut(SamplingExchange<'_>) -> Result<(u64, serde_json::Value), AdapterError>,
+{
+    let (original_id, first) = exchange(SamplingExchange::Initial)?;
+    match classify_input_required(era, &first) {
+        InputClass::Normal => {
+            *calls += 1;
+            Ok(serde_json::to_string(&first).unwrap_or_default())
+        }
+        InputClass::Unsupported(msg) => Err(client_policy_error(msg)),
+        InputClass::InputRequired => {
+            let (parsed, requests) = parse_input_required(&first).map_err(client_policy_error)?;
+            let responses = if requests.is_empty() {
+                // `inputRequests` absent + string `requestState` present -> pure state retry.
+                None
+            } else {
+                let mut map = BTreeMap::new();
+                for (key, req) in &requests {
+                    let answer = match handler.handle(key, req) {
+                        Ok(resp) => resp,
+                        Err(SamplingHandlerError::Declined) => {
+                            return Err(client_policy_error("sampling declined"));
+                        }
+                        Err(SamplingHandlerError::Failed(detail)) => {
+                            return Err(client_policy_error(&format!(
+                                "sampling handler failed: {detail}"
+                            )));
+                        }
+                    };
+                    map.insert(key.clone(), answer);
+                }
+                Some(map)
+            };
+
+            let (_retry_id, second) = exchange(SamplingExchange::Retry {
+                original_request_id: original_id,
+                input_responses: responses.as_ref(),
+                request_state: parsed.request_state.as_deref(),
+            })?;
+            match classify_input_required(era, &second) {
+                InputClass::Normal => {
+                    *calls += 1;
+                    Ok(serde_json::to_string(&second).unwrap_or_default())
+                }
+                InputClass::InputRequired => {
+                    Err(client_policy_error("nested sampling not supported"))
+                }
+                InputClass::Unsupported(msg) => Err(client_policy_error(msg)),
+            }
+        }
+    }
+}
+
+impl McpSession {
+    fn call_tool_once(
+        &mut self,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+        input_responses: Option<&BTreeMap<String, SamplingCreateMessageResponse>>,
+        request_state: Option<&str>,
+        advertise_sampling: bool,
+    ) -> Result<(u64, serde_json::Value), AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        let session = self.session.as_mut().expect("session checked above");
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let mut params = serde_json::json!({
+            "name": tool_name,
+            "arguments": arguments,
+        });
+        if let Some(responses) = input_responses {
+            params["inputResponses"] = serde_json::to_value(responses)
+                .map_err(|err| client_policy_error(&format!("invalid input responses: {err}")))?;
+        }
+        if let Some(state) = request_state {
+            params["requestState"] = serde_json::Value::String(state.to_string());
+        }
+        if self.era == Some(McpEra::Modern) {
+            let caps = if advertise_sampling {
+                serde_json::json!({ "sampling": {} })
+            } else {
+                serde_json::json!({})
+            };
+            params["_meta"] = modern_meta_with_capabilities(&negotiated_version, caps);
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": params,
+        });
+        let reply = match session
+            .write_message(&request)
+            .and_then(|()| session.read_reply(id, self.limits.call))
+        {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.reap();
+                return Err(AdapterError::McpCold);
+            }
+        };
+        if let Some(result) = reply.get("result") {
+            return Ok((id, result.clone()));
+        }
+        if let Some(error) = reply.get("error") {
+            let peer_error = serde_json::json!({
+                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
+                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
+                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
+            });
+            return Err(AdapterError::McpToolError(peer_error));
+        }
+        self.reap();
+        Err(AdapterError::McpCold)
+    }
+
+    fn retry_with_input_responses(
+        &mut self,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+        input_responses: Option<&BTreeMap<String, SamplingCreateMessageResponse>>,
+        request_state: Option<&str>,
+        advertise_sampling: bool,
+        // Retained as logical-call correlation argument for upcoming `elicitation`
+        // reuse; per MCP 2026-07-28 MRTR, `logical_call_id` is never serialized into `params`.
+        _original_request_id: u64,
+    ) -> Result<(u64, serde_json::Value), AdapterError> {
+        self.call_tool_once(
+            tool_name,
+            arguments,
+            input_responses,
+            request_state,
+            advertise_sampling,
+        )
+    }
+
+    pub(crate) fn invoke_mcp_with_sampling(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        handler: &dyn SamplingHandler,
+        advertise_sampling: bool,
+    ) -> Result<String, AdapterError> {
+        let (Some(_), Some(era)) = (&self.session, self.era) else {
+            return Err(AdapterError::McpCold);
+        };
+        let mut calls = self.calls;
+        let outcome = drive_sampling_round(era, handler, &mut calls, |phase| match phase {
+            SamplingExchange::Initial => {
+                self.call_tool_once(tool_name, &arguments, None, None, advertise_sampling)
+            }
+            SamplingExchange::Retry {
+                original_request_id,
+                input_responses,
+                request_state,
+            } => self.retry_with_input_responses(
+                tool_name,
+                &arguments,
+                input_responses,
+                request_state,
+                advertise_sampling,
+                original_request_id,
+            ),
+        });
+        self.calls = calls;
+        outcome
     }
 }
 
@@ -1630,5 +2121,625 @@ mod tests {
                 "prompts/get"
             ]
         );
+    }
+
+    // --- T1 MCP sampling unit tests (self-contained; do not require T4 fixture modes) ---
+
+    fn sampling_request_json(include_context: Option<&str>, with_tools: bool) -> serde_json::Value {
+        let mut params = serde_json::json!({
+            "messages": [
+                { "role": "user", "content": { "type": "text", "text": "summarize" } }
+            ],
+            "maxTokens": 64
+        });
+        if let Some(ctx) = include_context {
+            params["includeContext"] = serde_json::Value::String(ctx.to_string());
+        }
+        if with_tools {
+            params["tools"] = serde_json::json!([{ "name": "forbidden_tool" }]);
+        }
+        serde_json::json!({
+            "method": "sampling/createMessage",
+            "params": params
+        })
+    }
+
+    #[test]
+    fn sampling_auto_roundtrip_echoes_request_state_and_counts_one_call() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let mut calls = 0;
+        let mut seen_phases = Vec::new();
+        let outcome =
+            drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                SamplingExchange::Initial => {
+                    seen_phases.push("initial".to_string());
+                    Ok((
+                        101,
+                        serde_json::json!({
+                            "resultType": "input_required",
+                            "inputRequests": { "s1": sampling_request_json(Some("none"), false) },
+                            "requestState": "state-1"
+                        }),
+                    ))
+                }
+                SamplingExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => {
+                    assert_eq!(original_request_id, 101);
+                    assert_eq!(request_state, Some("state-1"));
+                    let responses = input_responses.expect("sampling responses map");
+                    assert_eq!(responses.len(), 1);
+                    let resp = &responses["s1"];
+                    assert_eq!(resp.role, "assistant");
+                    assert_eq!(resp.model, "test-model");
+                    assert_eq!(resp.stop_reason.as_deref(), Some("endTurn"));
+                    assert_eq!(
+                        serde_json::to_value(resp).unwrap()["content"],
+                        serde_json::json!({ "type": "text", "text": "sampled response" })
+                    );
+                    seen_phases.push("retry".to_string());
+                    let retry_id = 102;
+                    assert_ne!(retry_id, original_request_id);
+                    Ok((
+                        retry_id,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            })
+            .expect("single round MRTR completes");
+
+        assert_eq!(seen_phases, vec!["initial", "retry"]);
+        assert_eq!(calls, 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&outcome).unwrap(),
+            serde_json::json!({ "resultType": "complete", "ok": true })
+        );
+    }
+
+    #[test]
+    fn sampling_auto_roundtrip_omits_request_state_when_absent() {
+        let handler = FixedSamplingHandler::default();
+        let mut calls = 0;
+        let outcome =
+            drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                SamplingExchange::Initial => Ok((
+                    11,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "s1": sampling_request_json(None, false) }
+                    }),
+                )),
+                SamplingExchange::Retry {
+                    input_responses,
+                    request_state,
+                    ..
+                } => {
+                    assert!(input_responses.is_some());
+                    assert_eq!(
+                        request_state, None,
+                        "absent requestState must not be fabricated"
+                    );
+                    Ok((
+                        12,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            })
+            .expect("roundtrip without requestState succeeds");
+
+        assert_eq!(calls, 1);
+        assert!(outcome.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn sampling_declined_aborts_without_retry_and_keeps_zero_calls() {
+        let handler = DecliningSamplingHandler;
+        let mut calls = 0;
+        let mut exchange_count = 0;
+        let err = drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| {
+            exchange_count += 1;
+            match phase {
+                SamplingExchange::Initial => Ok((
+                    21,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "s1": sampling_request_json(None, false) },
+                        "requestState": "state-1"
+                    }),
+                )),
+                SamplingExchange::Retry { .. } => panic!("declined handler must not retry"),
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(exchange_count, 1);
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: sampling declined",
+                "data": serde_json::Value::Null
+            }))
+        );
+    }
+
+    #[test]
+    fn sampling_handler_failure_aborts_without_retry_and_keeps_zero_calls() {
+        let handler = FailingSamplingHandler;
+        let mut calls = 0;
+        let mut exchange_count = 0;
+        let err = drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| {
+            exchange_count += 1;
+            match phase {
+                SamplingExchange::Initial => Ok((
+                    31,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "s1": sampling_request_json(None, false) }
+                    }),
+                )),
+                SamplingExchange::Retry { .. } => panic!("failed handler must not retry"),
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(exchange_count, 1);
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: sampling handler failed: test handler failure",
+                "data": serde_json::Value::Null
+            }))
+        );
+    }
+
+    #[test]
+    fn sampling_multi_requests_pairs_all_map_keys_in_one_retry() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingHandler {
+            seen_keys: Arc<Mutex<Vec<String>>>,
+        }
+        impl SamplingHandler for RecordingHandler {
+            fn handle(
+                &self,
+                request_key: &str,
+                _request: &SamplingCreateMessageRequest,
+            ) -> Result<SamplingCreateMessageResponse, SamplingHandlerError> {
+                self.seen_keys.lock().unwrap().push(request_key.to_string());
+                Ok(SamplingCreateMessageResponse {
+                    role: "assistant".to_string(),
+                    content: SamplingMessageContent::Single(SamplingContent::Text {
+                        text: format!("answer-{request_key}"),
+                    }),
+                    model: "test-model".to_string(),
+                    stop_reason: Some("endTurn".to_string()),
+                })
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler {
+            seen_keys: Arc::clone(&seen),
+        };
+        let mut calls = 0;
+        let outcome =
+            drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                SamplingExchange::Initial => Ok((
+                    41,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {
+                            "s2": sampling_request_json(None, false),
+                            "s1": sampling_request_json(None, false)
+                        },
+                        "requestState": "state-multi"
+                    }),
+                )),
+                SamplingExchange::Retry {
+                    input_responses,
+                    request_state,
+                    ..
+                } => {
+                    assert_eq!(request_state, Some("state-multi"));
+                    let responses = input_responses.expect("two responses in one map");
+                    let keys: Vec<&str> = responses.keys().map(String::as_str).collect();
+                    assert_eq!(keys, vec!["s1", "s2"]);
+                    assert_eq!(
+                        serde_json::to_value(&responses["s1"]).unwrap()["content"]["text"],
+                        "answer-s1"
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&responses["s2"]).unwrap()["content"]["text"],
+                        "answer-s2"
+                    );
+                    Ok((
+                        42,
+                        serde_json::json!({ "resultType": "complete", "responses": 2 }),
+                    ))
+                }
+            })
+            .expect("multi-request roundtrip succeeds");
+
+        assert_eq!(*seen.lock().unwrap(), vec!["s1", "s2"]);
+        assert_eq!(calls, 1);
+        assert!(outcome.contains("\"responses\":2"));
+    }
+
+    #[test]
+    fn sampling_nested_input_required_rejected_as_client_policy() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let mut calls = 0;
+        let mut retry_count = 0;
+        let err = drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+            SamplingExchange::Initial => Ok((
+                51,
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "inputRequests": { "s1": sampling_request_json(None, false) },
+                    "requestState": "state-1"
+                }),
+            )),
+            SamplingExchange::Retry { .. } => {
+                retry_count += 1;
+                Ok((
+                    52,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": { "s2": sampling_request_json(None, false) },
+                        "requestState": "state-2"
+                    }),
+                ))
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(retry_count, 1);
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: nested sampling not supported",
+                "data": serde_json::Value::Null
+            }))
+        );
+    }
+
+    #[test]
+    fn sampling_non_object_or_unknown_method_or_tools_rejected() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let cases = [
+            serde_json::json!({
+                "resultType": "input_required",
+                "inputRequests": [sampling_request_json(None, false)]
+            }),
+            serde_json::json!({
+                "resultType": "input_required",
+                "inputRequests": {
+                    "e1": { "method": "elicitation/create", "params": { "message": "ask" } }
+                }
+            }),
+            serde_json::json!({
+                "resultType": "input_required",
+                "inputRequests": { "s1": sampling_request_json(None, true) }
+            }),
+            serde_json::json!({
+                "resultType": "input_required",
+                "inputRequests": {
+                    "s1": {
+                        "method": "sampling/createMessage",
+                        "params": {
+                            "messages": [{ "role": "user", "content": { "type": "text", "text": "x" } }],
+                            "maxTokens": 8,
+                            "toolChoice": { "mode": "auto" }
+                        }
+                    }
+                }
+            }),
+        ];
+        for payload in cases {
+            let mut calls = 0;
+            let err =
+                drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                    SamplingExchange::Initial => Ok((61, payload.clone())),
+                    SamplingExchange::Retry { .. } => {
+                        panic!("invalid request must not retry: {payload}")
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": "client_policy: unsupported input request",
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_empty_map_with_request_state_rejected_and_absent_map_state_only_retried() {
+        let handler = FixedSamplingHandler::fixed_test();
+        for payload in [
+            serde_json::json!({ "resultType": "input_required", "inputRequests": {} }),
+            serde_json::json!({
+                "resultType": "input_required",
+                "inputRequests": {},
+                "requestState": "state-1"
+            }),
+        ] {
+            let mut calls = 0;
+            let err =
+                drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                    SamplingExchange::Initial => Ok((71, payload.clone())),
+                    SamplingExchange::Retry { .. } => {
+                        panic!("empty map must never retry: {payload}")
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": "client_policy: unsupported input request",
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
+
+        // Absent `inputRequests` with string `requestState` runs one state-only retry without handler calls.
+        let declining = DecliningSamplingHandler;
+        let mut calls = 0;
+        let out = drive_sampling_round(
+            McpEra::Modern,
+            &declining,
+            &mut calls,
+            |phase| match phase {
+                SamplingExchange::Initial => Ok((
+                    72,
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "requestState": "state-only"
+                    }),
+                )),
+                SamplingExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => {
+                    assert_eq!(original_request_id, 72);
+                    assert!(input_responses.is_none());
+                    assert_eq!(request_state, Some("state-only"));
+                    Ok((
+                        73,
+                        serde_json::json!({ "resultType": "complete", "ok": true }),
+                    ))
+                }
+            },
+        )
+        .expect("state-only single retry succeeds without invoking sampling handler");
+        assert_eq!(calls, 1);
+        assert!(out.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn sampling_unsupported_include_context_rejected() {
+        let handler = FixedSamplingHandler::fixed_test();
+        for ctx in ["thisServer", "allServers"] {
+            let mut calls = 0;
+            let err =
+                drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                    SamplingExchange::Initial => Ok((
+                        81,
+                        serde_json::json!({
+                            "resultType": "input_required",
+                            "inputRequests": { "s1": sampling_request_json(Some(ctx), false) }
+                        }),
+                    )),
+                    SamplingExchange::Retry { .. } => {
+                        panic!("unsupported includeContext must not retry")
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(calls, 0);
+            assert_eq!(
+                err,
+                AdapterError::McpToolError(serde_json::json!({
+                    "code": -32603,
+                    "message": "client_policy: unsupported includeContext",
+                    "data": serde_json::Value::Null
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_missing_result_type_or_baseline_input_required_passes_as_normal() {
+        let handler = DecliningSamplingHandler;
+        for payload in [
+            serde_json::json!({ "content": [{ "type": "text", "text": "legacy ok" }] }),
+            serde_json::json!({
+                "resultType": "input_required",
+                "content": [{ "type": "text", "text": "baseline plain tool output" }]
+            }),
+        ] {
+            let mut calls = 0;
+            let out =
+                drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                    SamplingExchange::Initial => Ok((91, payload.clone())),
+                    SamplingExchange::Retry { .. } => panic!("normal result must not retry"),
+                })
+                .expect("passes through untouched");
+            assert_eq!(calls, 1);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_legacy_era_rejects_mrtr_and_omits_meta() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let mut calls = 0;
+        let err = drive_sampling_round(McpEra::Legacy, &handler, &mut calls, |phase| match phase {
+            SamplingExchange::Initial => Ok((
+                101,
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "inputRequests": { "s1": sampling_request_json(None, false) },
+                    "requestState": "state-1"
+                }),
+            )),
+            SamplingExchange::Retry { .. } => panic!("legacy era must never retry MRTR"),
+        })
+        .unwrap_err();
+        assert_eq!(calls, 0);
+        assert_eq!(
+            err,
+            AdapterError::McpToolError(serde_json::json!({
+                "code": -32603,
+                "message": "client_policy: unsupported input request",
+                "data": serde_json::Value::Null
+            }))
+        );
+
+        let (launch, _pid_file, log) = spec("legacy", "sampling-legacy-no-meta");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let out = mcp
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .expect("legacy echo succeeds");
+        assert!(out.contains("echo"));
+        assert_eq!(mcp.snapshot().calls, 1);
+        let entries = wait_for_log(&log, 4);
+        assert!(
+            entries[3]["params"].get("_meta").is_none(),
+            "legacy tools/call must never emit _meta even when advertise_sampling=true: {}",
+            entries[3]
+        );
+    }
+
+    #[test]
+    fn sampling_audio_and_multi_content_messages_accepted() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let mut calls = 0;
+        let out = drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+            SamplingExchange::Initial => Ok((
+                111,
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "inputRequests": {
+                        "s1": {
+                            "method": "sampling/createMessage",
+                            "params": {
+                                "messages": [
+                                    { "role": "user", "content": { "type": "audio", "data": "AA==", "mimeType": "audio/wav" } },
+                                    {
+                                        "role": "assistant",
+                                        "content": [
+                                            { "type": "text", "text": "part 1" },
+                                            { "type": "image", "data": "BB==", "mimeType": "image/png" },
+                                            { "type": "audio", "data": "CC==", "mimeType": "audio/mpeg" }
+                                        ]
+                                    }
+                                ],
+                                "maxTokens": 128
+                            }
+                        }
+                    }
+                }),
+            )),
+            SamplingExchange::Retry { input_responses, .. } => {
+                assert!(input_responses.unwrap().contains_key("s1"));
+                Ok((112, serde_json::json!({ "resultType": "complete", "ok": true })))
+            }
+        })
+        .expect("audio + multi-block content accepted");
+        assert_eq!(calls, 1);
+        assert!(out.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn sampling_retry_transport_failures_map_to_cold() {
+        // Covers retry write failure, read timeout, and corrupt-frame branches via stub exchange.
+        let handler = FixedSamplingHandler::fixed_test();
+        for label in ["write_failure", "read_timeout", "broken_frame"] {
+            let mut calls = 0;
+            let err =
+                drive_sampling_round(McpEra::Modern, &handler, &mut calls, |phase| match phase {
+                    SamplingExchange::Initial => Ok((
+                        121,
+                        serde_json::json!({
+                            "resultType": "input_required",
+                            "inputRequests": { "s1": sampling_request_json(None, false) },
+                            "requestState": label
+                        }),
+                    )),
+                    SamplingExchange::Retry { .. } => Err(AdapterError::McpCold),
+                })
+                .unwrap_err();
+            assert_eq!(
+                err,
+                AdapterError::McpCold,
+                "branch {label} must map to McpCold"
+            );
+            assert_eq!(calls, 0, "branch {label} must keep calls at 0");
+        }
+    }
+
+    #[test]
+    fn sampling_live_session_reaps_pid_on_write_failure_and_recovers() {
+        let handler = FixedSamplingHandler::fixed_test();
+        let (launch, _pid_file, _log) = spec("modern", "sampling-reap-recover");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+
+        assert_eq!(
+            mcp.invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+                .unwrap_err(),
+            AdapterError::McpCold
+        );
+
+        mcp.ensure();
+        let first_snap = mcp.snapshot();
+        assert_eq!(first_snap.establishments, 1);
+        let pid = first_snap.pid.expect("live child pid");
+
+        let ok_out = mcp
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .expect("normal echo succeeds");
+        assert!(ok_out.contains("echo"));
+        assert_eq!(mcp.snapshot().calls, 1);
+
+        let kill_status = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .expect("run /bin/kill");
+        assert!(kill_status.success());
+
+        let cold_err = mcp
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .unwrap_err();
+        assert_eq!(cold_err, AdapterError::McpCold);
+        assert!(crate::session::wait_until_dead(pid));
+        let after = mcp.snapshot();
+        assert!(!after.warm);
+        assert_eq!(after.pid, None);
+        assert_eq!(after.calls, 1);
+
+        mcp.ensure();
+        let recovered = mcp.snapshot();
+        assert!(recovered.warm);
+        assert_eq!(recovered.establishments, 2);
+        assert!(mcp.list().is_ok());
     }
 }

@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crevv_adapters::{
-    AdapterError, AdapterKind, AdapterSupervisor, LaunchSpec, McpEra, SessionStats,
+    AdapterError, AdapterKind, AdapterSupervisor, LaunchSpec, McpCallRequest, McpEra,
+    SamplingHandler, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 
@@ -308,13 +309,25 @@ impl Core {
     /// consulted, so an unready session never turns a malformed request into
     /// "not ready".
     fn timed_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        let input = match mcp_call_input(request) {
-            Ok(input) => input,
+        self.timed_mcp_inner(request, SamplingMode::Auto, None)
+    }
+
+    fn timed_mcp_inner(
+        &mut self,
+        request: &JsonRpcRequest,
+        mode: SamplingMode,
+        handler: Option<&dyn SamplingHandler>,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let call = match mcp_call_input(request) {
+            Ok(call) => call,
             Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
         };
         // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
-        match self.adapters.invoke_mcp(&input) {
+        match self
+            .adapters
+            .invoke_mcp_with_sampling(&call.name, call.arguments, mode, handler)
+        {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 (
@@ -391,9 +404,8 @@ fn accepts_no_params(params: &serde_json::Value) -> bool {
 /// Read one call out of `adapter.mcp.call`, or say what is wrong with it.
 ///
 /// Two checks, both local: the outer `params` must carry a text `input`, and
-/// that text must be a call. The text is handed on unchanged so the session
-/// parses the same bytes the caller wrote.
-fn mcp_call_input(request: &JsonRpcRequest) -> Result<String, String> {
+/// that text must parse into a well-formed `McpCallRequest`.
+fn mcp_call_input(request: &JsonRpcRequest) -> Result<McpCallRequest, String> {
     let input = request
         .params
         .get("input")
@@ -405,8 +417,7 @@ fn mcp_call_input(request: &JsonRpcRequest) -> Result<String, String> {
             )
         })?;
     crevv_adapters::parse_mcp_call_input(input)
-        .map_err(|reason| format!("invalid input for adapter.mcp.call: {reason}"))?;
-    Ok(input.to_string())
+        .map_err(|reason| format!("invalid input for adapter.mcp.call: {reason}"))
 }
 
 /// Read one URI out of `adapter.mcp.resources.read`, or say what is wrong with it.
@@ -1606,5 +1617,114 @@ mod tests {
         assert!(missing_err.data.is_none());
         let (_, stop) = core.dispatch(&JsonRpcRequest::new(3, "shutdown", serde_json::json!({})));
         assert_eq!(stop, AfterResponse::Shutdown);
+    }
+
+    // --- T3 MCP sampling dispatch unit tests (self-contained on `modern` fixture) ---
+
+    #[test]
+    fn mcp_call_auto_none_never_advertises_sampling_capability() {
+        let (mut core, log) = core_with_mcp_log("t3-auto-none");
+        ensure_mcp(&mut core, 1);
+
+        let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        let body = resp.result.expect("warm echo succeeds");
+        assert_eq!(body["calls"], 1);
+
+        let calls = tool_calls_in(&mcp_log(&log));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn mcp_call_invalid_params_before_cold() {
+        let mut core = Core::new();
+        let (bad, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": r#"{"name":""}"# }),
+        ));
+        assert_eq!(bad.error.expect("invalid input error").code, -32602);
+
+        let (cold, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        ));
+        let err = cold.error.expect("cold error after valid shape");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+    }
+
+    #[test]
+    fn mcp_call_peer_error_data_null_filled() {
+        let mut core = core_with_fixtures();
+        ensure_mcp(&mut core, 1);
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("nope", serde_json::json!({})),
+        ));
+        let err = resp.error.expect("peer error maps to -32003");
+        assert_eq!(err.code, -32003);
+        let peer_error = err.data.expect("data")["peer_error"].clone();
+        assert_eq!(peer_error["code"], -32602);
+        assert_eq!(peer_error["data"], serde_json::Value::Null);
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["calls"], 0);
+    }
+
+    #[test]
+    fn mcp_call_client_policy_error_maps_to_32003_verbatim() {
+        let policy = serde_json::json!({
+            "code": -32603,
+            "message": "client_policy: sampling declined",
+            "data": serde_json::Value::Null,
+        });
+        let resp = adapter_error(1, AdapterError::McpToolError(policy.clone()));
+        let err = resp.error.expect("client_policy maps to -32003");
+        assert_eq!(err.code, -32003);
+        assert_eq!(err.data, Some(serde_json::json!({ "peer_error": policy })));
+        assert!(resp.result.is_none());
+    }
+
+    #[test]
+    fn mcp_call_test_handler_helper_advertises_sampling_and_succeeds() {
+        let (mut core, log) = core_with_mcp_log("t3-test-handler");
+        ensure_mcp(&mut core, 1);
+
+        let handler = crevv_adapters::FixedSamplingHandler::fixed_test();
+        let req = JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            mcp_call_params("echo", serde_json::json!({})),
+        );
+        let (resp, keep) = core.timed_mcp_inner(&req, SamplingMode::Auto, Some(&handler));
+        assert_eq!(keep, AfterResponse::Continue);
+        let body = resp.result.expect("test helper call succeeds");
+        assert_eq!(body["calls"], 1);
+
+        let calls = tool_calls_in(&mcp_log(&log));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+            serde_json::json!({ "sampling": {} })
+        );
     }
 }
