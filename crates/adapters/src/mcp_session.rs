@@ -1490,6 +1490,56 @@ where
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MrtrExchange<'a> {
+    Initial,
+    Retry {
+        original_request_id: u64,
+        input_responses: Option<&'a BTreeMap<String, serde_json::Value>>,
+        request_state: Option<&'a str>,
+    },
+}
+
+fn drive_mrtr_round<E>(
+    era: McpEra,
+    sampling_handler: &dyn SamplingHandler,
+    elicitation_handler: &dyn ElicitationHandler,
+    calls: &mut u64,
+    mut exchange: E,
+) -> Result<String, AdapterError>
+where
+    E: FnMut(MrtrExchange<'_>) -> Result<(u64, serde_json::Value), AdapterError>,
+{
+    let (original_id, first) = exchange(MrtrExchange::Initial)?;
+    match classify_input_required(era, &first) {
+        InputClass::Normal => {
+            *calls += 1;
+            Ok(serde_json::to_string(&first).unwrap_or_default())
+        }
+        InputClass::InputRequired => {
+            let prepared = build_sampling_responses(&first, sampling_handler)?;
+            let serialized = serialize_response_map(prepared.responses.as_ref())?;
+            let (_retry_id, second) = exchange(MrtrExchange::Retry {
+                original_request_id: original_id,
+                input_responses: serialized.as_ref(),
+                request_state: prepared.request_state.as_deref(),
+            })?;
+            finish_mrtr_reply(era, &second, calls, true)
+        }
+        InputClass::ElicitationForm => {
+            let prepared = build_elicitation_responses(&first, elicitation_handler)?;
+            let serialized = serialize_response_map(prepared.responses.as_ref())?;
+            let (_retry_id, second) = exchange(MrtrExchange::Retry {
+                original_request_id: original_id,
+                input_responses: serialized.as_ref(),
+                request_state: prepared.request_state.as_deref(),
+            })?;
+            finish_mrtr_reply(era, &second, calls, false)
+        }
+        other => Err(elicitation_non_form_error(other, false)),
+    }
+}
+
 fn serialize_response_map<T: serde::Serialize>(
     responses: Option<&BTreeMap<String, T>>,
 ) -> Result<Option<BTreeMap<String, serde_json::Value>>, AdapterError> {
@@ -1673,6 +1723,52 @@ impl McpSession {
                 )
             }
         });
+        self.calls = calls;
+        outcome
+    }
+
+    pub(crate) fn invoke_mcp_with_mrtr(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        sampling_handler: &dyn SamplingHandler,
+        advertise_sampling: bool,
+        elicitation_handler: &dyn ElicitationHandler,
+        advertise_elicitation: bool,
+    ) -> Result<String, AdapterError> {
+        let (Some(_), Some(era)) = (&self.session, self.era) else {
+            return Err(AdapterError::McpCold);
+        };
+        let mut calls = self.calls;
+        let outcome = drive_mrtr_round(
+            era,
+            sampling_handler,
+            elicitation_handler,
+            &mut calls,
+            |phase| match phase {
+                MrtrExchange::Initial => self.call_tool_once(
+                    tool_name,
+                    &arguments,
+                    None,
+                    None,
+                    advertise_sampling,
+                    advertise_elicitation,
+                ),
+                MrtrExchange::Retry {
+                    original_request_id,
+                    input_responses,
+                    request_state,
+                } => self.retry_with_input_responses(
+                    tool_name,
+                    &arguments,
+                    input_responses,
+                    request_state,
+                    advertise_sampling,
+                    advertise_elicitation,
+                    original_request_id,
+                ),
+            },
+        );
         self.calls = calls;
         outcome
     }

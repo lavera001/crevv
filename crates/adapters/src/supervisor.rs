@@ -83,11 +83,8 @@ impl AdapterSupervisor {
         handler: Option<&dyn SamplingHandler>,
     ) -> Result<SessionStats, AdapterError> {
         let decline = DecliningSamplingHandler;
-        let (effective_handler, advertise_sampling): (&dyn SamplingHandler, bool) =
-            match (mode, handler) {
-                (SamplingMode::Auto, Some(h)) => (h, true),
-                _ => (&decline, false),
-            };
+        let (effective_handler, advertise_sampling) =
+            resolve_sampling_policy(mode, handler, &decline);
         let output = self.mcp.invoke_mcp_with_sampling(
             tool_name,
             arguments,
@@ -112,15 +109,40 @@ impl AdapterSupervisor {
         handler: Option<&dyn ElicitationHandler>,
     ) -> Result<SessionStats, AdapterError> {
         let decline = DecliningElicitationHandler;
-        let (effective_handler, advertise_elicitation): (&dyn ElicitationHandler, bool) =
-            match (mode, handler) {
-                (ElicitationMode::Auto, Some(h)) => (h, true),
-                _ => (&decline, false),
-            };
+        let (effective_handler, advertise_elicitation) =
+            resolve_elicitation_policy(mode, handler, &decline);
         let output = self.mcp.invoke_mcp_with_elicitation(
             tool_name,
             arguments,
             effective_handler,
+            advertise_elicitation,
+        )?;
+        Ok(self.mcp.stats(output))
+    }
+
+    /// Run one MCP `tools/call` with explicit MRTR policies for both sampling
+    /// and elicitation.
+    pub fn invoke_mcp_with_mrtr(
+        &mut self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        sampling_mode: SamplingMode,
+        sampling_handler: Option<&dyn SamplingHandler>,
+        elicitation_mode: ElicitationMode,
+        elicitation_handler: Option<&dyn ElicitationHandler>,
+    ) -> Result<SessionStats, AdapterError> {
+        let decline_sampling = DecliningSamplingHandler;
+        let decline_elicitation = DecliningElicitationHandler;
+        let (effective_sampling, advertise_sampling) =
+            resolve_sampling_policy(sampling_mode, sampling_handler, &decline_sampling);
+        let (effective_elicitation, advertise_elicitation) =
+            resolve_elicitation_policy(elicitation_mode, elicitation_handler, &decline_elicitation);
+        let output = self.mcp.invoke_mcp_with_mrtr(
+            tool_name,
+            arguments,
+            effective_sampling,
+            advertise_sampling,
+            effective_elicitation,
             advertise_elicitation,
         )?;
         Ok(self.mcp.stats(output))
@@ -201,6 +223,28 @@ impl AdapterSupervisor {
 impl Default for AdapterSupervisor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn resolve_sampling_policy<'a>(
+    mode: SamplingMode,
+    handler: Option<&'a dyn SamplingHandler>,
+    fallback: &'a DecliningSamplingHandler,
+) -> (&'a dyn SamplingHandler, bool) {
+    match (mode, handler) {
+        (SamplingMode::Auto, Some(h)) => (h, true),
+        _ => (fallback, false),
+    }
+}
+
+fn resolve_elicitation_policy<'a>(
+    mode: ElicitationMode,
+    handler: Option<&'a dyn ElicitationHandler>,
+    fallback: &'a DecliningElicitationHandler,
+) -> (&'a dyn ElicitationHandler, bool) {
+    match (mode, handler) {
+        (ElicitationMode::Auto, Some(h)) => (h, true),
+        _ => (fallback, false),
     }
 }
 
