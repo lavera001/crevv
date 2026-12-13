@@ -29,7 +29,7 @@ pub use mcp_session::{
     SUPPORTED_MCP_VERSIONS,
 };
 pub use session::{LaunchSpec, SessionLimits};
-pub use supervisor::AdapterSupervisor;
+pub use supervisor::{AdapterSupervisor, SamplingMode};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

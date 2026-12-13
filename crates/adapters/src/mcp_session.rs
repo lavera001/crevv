@@ -1002,7 +1002,6 @@ enum SamplingExchange<'a> {
     },
 }
 
-#[allow(dead_code)]
 fn client_policy_error(detail: &str) -> AdapterError {
     AdapterError::McpToolError(serde_json::json!({
         "code": -32603,
@@ -1011,7 +1010,6 @@ fn client_policy_error(detail: &str) -> AdapterError {
     }))
 }
 
-#[allow(dead_code)]
 fn classify_input_required(era: McpEra, result: &serde_json::Value) -> InputClass {
     let Some(obj) = result.as_object() else {
         return InputClass::Normal;
@@ -1052,7 +1050,6 @@ fn classify_input_required(era: McpEra, result: &serde_json::Value) -> InputClas
     InputClass::InputRequired
 }
 
-#[allow(dead_code)]
 fn parse_input_required(
     result: &serde_json::Value,
 ) -> Result<
@@ -1088,7 +1085,6 @@ fn parse_input_required(
     Ok((parsed, requests))
 }
 
-#[allow(dead_code)]
 fn drive_sampling_round<E>(
     era: McpEra,
     handler: &dyn SamplingHandler,
@@ -1149,7 +1145,6 @@ where
 }
 
 impl McpSession {
-    #[allow(dead_code)]
     fn call_tool_once(
         &mut self,
         tool_name: &str,
@@ -1217,7 +1212,6 @@ impl McpSession {
         Err(AdapterError::McpCold)
     }
 
-    #[allow(dead_code)]
     fn retry_with_input_responses(
         &mut self,
         tool_name: &str,
@@ -1238,7 +1232,6 @@ impl McpSession {
         )
     }
 
-    #[allow(dead_code)]
     pub(crate) fn invoke_mcp_with_sampling(
         &mut self,
         tool_name: &str,
