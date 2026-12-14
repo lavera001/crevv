@@ -148,6 +148,7 @@ impl Core {
             "adapter.mcp.prompts.get" => self.timed_mcp_prompts_get(request),
             "adapter.mcp.roots" => self.timed_mcp_roots(request),
             "adapter.mcp.logging_set_level" => self.timed_mcp_logging_set_level(request),
+            "adapter.mcp.logs" => self.timed_mcp_logs(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             "adapter.mcp.cancel" => self.timed_mcp_cancel(request),
@@ -451,6 +452,47 @@ impl Core {
                 ok(request.id, serde_json::json!({})),
                 AfterResponse::Continue,
             ),
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.logs`: drain the warm session's `notifications/message`
+    /// buffer once, without increments (CV-28).
+    ///
+    /// Shape is decided before the session is consulted: anything other than
+    /// `{}`/`null`/omitted is `-32602`, never "not ready". Each entry carries
+    /// the lowercase RFC-5424 `level` and the rendered `data`; the peer's own
+    /// `logger` is deliberately not part of this contract.
+    fn timed_mcp_logs(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.logs: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        match self.adapters.logs_mcp() {
+            Ok(entries) => {
+                let logs: Vec<serde_json::Value> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        serde_json::json!({
+                            "level": entry.level.as_str(),
+                            "data": entry.data,
+                        })
+                    })
+                    .collect();
+                (
+                    ok(request.id, serde_json::json!({ "logs": logs })),
+                    AfterResponse::Continue,
+                )
+            }
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
@@ -3945,6 +3987,105 @@ for raw in sys.stdin:
                 .any(|m| m == "resources/read"),
             "subscribe/updated must never auto-invoke resources/read"
         );
+        handle.join().unwrap();
+    }
+
+    // --- CV-28: adapter.mcp.logs dispatch tests ---
+
+    #[test]
+    fn mcp_logs_rejects_bad_params_before_cold_check() {
+        let mut core = Core::new();
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!("bad"),
+            serde_json::json!({ "limit": 10 }),
+            serde_json::json!({ "level": "info" }),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(1, "adapter.mcp.logs", bad));
+            assert_eq!(keep, AfterResponse::Continue);
+            let err = resp.error.expect("bad params must return -32602");
+            assert_eq!(err.code, -32602);
+        }
+        for ok_shape in [serde_json::Value::Null, serde_json::json!({})] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(2, "adapter.mcp.logs", ok_shape));
+            let err = resp.error.expect("cold session must return -32002");
+            assert_eq!(err.code, -32002);
+            assert_eq!(
+                err.data,
+                Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_logs_drains_http_sse_logs_with_zero_outbound_http_and_omits_logger() {
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| {
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let sse = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"warning\",\"logger\":\"x\",\"data\":\"hello\"}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"error\",\"logger\":\"x\",\"data\":{{\"k\":\"v\"}}}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[]}}}}\n\n"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        ensure_mcp(&mut core, 1);
+        let (tools_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert!(tools_resp.error.is_none());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (drained, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.logs",
+            serde_json::json!({}),
+        ));
+        let body = drained.result.expect("logs drain");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "logs": [
+                    { "level": "warning", "data": "hello" },
+                    { "level": "error", "data": "{\"k\":\"v\"}" },
+                ]
+            })
+        );
+        assert!(
+            !serde_json::to_string(&body).unwrap().contains("logger"),
+            "the peer's logger is not part of this contract"
+        );
+        // The drain itself sent nothing: only ensure and tools/list were on the wire.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (again, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.logs",
+            serde_json::Value::Null,
+        ));
+        assert_eq!(again.result, Some(serde_json::json!({ "logs": [] })));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let st = status.result.unwrap();
+        assert_eq!(st["mcp"]["calls"], 0);
+        assert_eq!(st["mcp"]["establishments"], 1);
         handle.join().unwrap();
     }
 }

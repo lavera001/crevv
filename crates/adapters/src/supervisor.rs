@@ -13,7 +13,7 @@
 use crate::cli_session::CliSession;
 use crate::mcp_session::{
     validate_http_config, DecliningElicitationHandler, DecliningSamplingHandler,
-    ElicitationHandler, ListChangedKind, LogLevel, McpSession, SamplingHandler,
+    ElicitationHandler, ListChangedKind, LogLevel, LogNotification, McpSession, SamplingHandler,
 };
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
@@ -172,6 +172,17 @@ impl AdapterSupervisor {
     /// for the warm MCP session (stdio non-blocking drain / HTTP zero I/O).
     pub fn resource_updates_mcp(&mut self) -> Result<Vec<String>, AdapterError> {
         self.mcp.take_resource_updates()
+    }
+
+    /// Drain all `notifications/message` entries accumulated for the warm MCP
+    /// session (CV-28).
+    ///
+    /// Same contract as `list_changed_mcp`: a non-blocking drain of already
+    /// buffered frames over stdio, zero network I/O over Streamable HTTP, and
+    /// `AdapterError::McpCold` for a cold session. `calls` and `establishments`
+    /// never move.
+    pub fn logs_mcp(&mut self) -> Result<Vec<LogNotification>, AdapterError> {
+        self.mcp.take_logs()
     }
 
     /// Hand the most recent call's request id to the caller, once (CV-22).
@@ -1297,6 +1308,81 @@ for raw in sys.stdin:
         supervisor.ensure_mcp_checked().expect("http re-ensure");
         assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        handle.join().unwrap();
+    }
+
+    // --- CV-28: supervisor log drain tests ---
+
+    #[test]
+    fn logs_mcp_rejects_cold_session_and_drains_once_without_moving_calls() {
+        let mut cold = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        assert_eq!(cold.logs_mcp(), Err(AdapterError::McpCold));
+
+        let mut supervisor = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(mcp_spec("logging-notification-on-call")),
+        );
+        supervisor.mcp.set_limits(steady_limits());
+        supervisor.ensure_mcp_checked().expect("ensure");
+        supervisor
+            .set_log_level(LogLevel::Warning)
+            .expect("set Warning");
+        supervisor
+            .invoke_mcp(r#"{"name":"emit","arguments":{"levels":["debug","warning","error"]}}"#)
+            .expect("emit succeeds");
+        // `logging/setLevel` counts as one call and the emit as another.
+        assert_eq!(supervisor.mcp_snapshot().calls, 2);
+
+        assert_eq!(
+            supervisor.logs_mcp(),
+            Ok(vec![
+                LogNotification {
+                    level: LogLevel::Warning,
+                    data: "emitted:warning".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Error,
+                    data: "emitted:error".to_string(),
+                },
+            ])
+        );
+        assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
+        // Draining logs never moves either counter.
+        assert_eq!(supervisor.mcp_snapshot().calls, 2);
+        assert_eq!(supervisor.mcp_snapshot().establishments, 1);
+    }
+
+    #[test]
+    fn logs_mcp_clears_on_close_and_reap() {
+        let (url, hits, handle) = spawn_http_ping_server(vec![200, 200, 401, 200]);
+        let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+        supervisor.ensure_mcp_checked().expect("http ensure");
+
+        // close() (through reconfigure) drops the buffered log with the transport.
+        let _ = supervisor
+            .mcp
+            .handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": { "level": "warning", "logger": "srv", "data": "stale-close" }
+            }));
+        supervisor.reconfigure_mcp_http(&url, None, false);
+        assert_eq!(supervisor.logs_mcp(), Err(AdapterError::McpCold));
+        supervisor.ensure_mcp_checked().expect("http re-ensure");
+        assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
+
+        // reap() (the 401 that faults the session) drops it the same way.
+        let _ = supervisor
+            .mcp
+            .handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": { "level": "error", "logger": "srv", "data": "stale-reap" }
+            }));
+        assert_eq!(supervisor.invoke_mcp(ECHO_CALL), Err(AdapterError::McpCold));
+        supervisor.ensure_mcp_checked().expect("http rebuild");
+        assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
         handle.join().unwrap();
     }
 }
