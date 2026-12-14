@@ -6749,15 +6749,33 @@ for raw in sys.stdin:
 
     #[test]
     fn take_logs_preserves_fifo_filtering_with_set_level() {
-        let (launch, _pid_file, _log) = spec("logging-notification-on-call", "log-take");
-        let mut mcp = McpSession::new(Some(launch), steady_limits());
-        mcp.ensure();
-
-        mcp.send_set_level(LogLevel::Warning).expect("set Warning");
-        mcp.invoke(
-            r#"{"name":"emit","arguments":{"levels":["debug","info","notice","warning","error","critical","alert","emergency"]}}"#,
-        )
-        .expect("emit all levels succeeds");
+        // The threshold `logging/setLevel` installs on a warm session. The
+        // child-driven exchange is covered by the existing e2e cases and by
+        // `adapter_sessions`; this case keeps the filter/encoding assertions
+        // off the process-scheduling path.
+        let http_cfg =
+            http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap();
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg)),
+        );
+        mcp.set_level(LogLevel::Warning);
+        for level in [
+            "debug",
+            "info",
+            "notice",
+            "warning",
+            "error",
+            "critical",
+            "alert",
+            "emergency",
+        ] {
+            let frame = log_message_frame(level, &format!("emitted:{level}"));
+            assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        }
 
         let drained = mcp.take_logs().expect("drain logs");
         assert_eq!(
