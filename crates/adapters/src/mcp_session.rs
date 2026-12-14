@@ -734,16 +734,6 @@ impl McpSession {
         }
     }
 
-    /// Send one `prompts/get` over the already-negotiated session.
-    ///
-    /// The caller provides a prompt name and optional arguments. The request
-    /// shape follows the era: modern peer gets `_meta`, legacy peer does not.
-    ///
-    /// Getting a prompt is a business call: the counter increments on success
-    /// or on a peer `isError` result. A peer `error` response is a protocol
-    /// error: the session stays usable, the counter does not move, and the
-    /// peer's own error goes back to the caller. Transport failure reclaims
-    /// the session.
     /// Record one `list_changed` category once per drain window, keeping
     /// first-seen order (max 4 entries).
     fn record_list_changed(&mut self, kind: ListChangedKind) {
@@ -782,6 +772,15 @@ impl McpSession {
     }
 
     /// Send one `prompts/get` over the already-negotiated session.
+    ///
+    /// The caller provides a prompt name and optional arguments. The request
+    /// shape follows the era: modern peer gets `_meta`, legacy peer does not.
+    ///
+    /// Getting a prompt is a business call: the counter increments on success
+    /// or on a peer `isError` result. A peer `error` response is a protocol
+    /// error: the session stays usable, the counter does not move, and the
+    /// peer's own error goes back to the caller. Transport failure reclaims
+    /// the session.
     #[allow(dead_code)]
     pub(crate) fn get_prompt(
         &mut self,
