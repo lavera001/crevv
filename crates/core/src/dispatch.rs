@@ -418,12 +418,11 @@ impl Core {
             Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
         };
         match self.adapters.cancel_mcp(request_id) {
-            Ok(sent) => (
+            Ok(_sent) => (
                 ok(
                     request.id,
                     serde_json::json!({
                         "cancelled": true,
-                        "sent": sent,
                         "requestId": request_id,
                     }),
                 ),
@@ -2759,10 +2758,6 @@ mod tests {
         let cancel_body = cancel_resp.result.expect("cancel result");
         assert_eq!(cancel_body["cancelled"], true);
         assert_eq!(cancel_body["requestId"], rid);
-        assert_eq!(
-            cancel_body["sent"], false,
-            "the call already settled by the time of this dispatch (serial model)"
-        );
         assert_eq!(body["calls"], 1);
         assert_eq!(body["establishments"], 1);
         assert!(body["core_overhead_ns"].is_number());
@@ -2791,7 +2786,6 @@ mod tests {
             .result
             .expect("cancel of a finished id succeeds");
         assert_eq!(cancel_body["cancelled"], true);
-        assert_eq!(cancel_body["sent"], false);
         assert_eq!(
             body["output"], output_once,
             "the finished result is untouched"
@@ -2819,20 +2813,19 @@ mod tests {
                 "shape first, cold second"
             );
         }
-        // Well-formed but cold: idempotent-first means an unknown id is a
-        // silent success even on a cold core (there is no live call it could
-        // name). The cold refusal is reserved for an id that names the live
-        // call, which a cold core cannot have; the session-layer cases pin
-        // that arm, so here we pin the pair shape-first.
+        // Shape first, cold second: a well-formed id on a cold core is the
+        // cold refusal, never a silent success.
         let (resp, _) = core.dispatch(&JsonRpcRequest::new(
             2,
             "adapter.mcp.cancel",
             serde_json::json!({ "requestId": 12 }),
         ));
-        let body = resp
-            .result
-            .expect("an unknown id cancels silently, even cold");
-        assert_eq!(body["cancelled"], true);
+        let err = resp.error.expect("a cold refusal");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
     }
 
     /// AC-CAN-13 (dispatch side): unknown and duplicate cancels are
@@ -2849,7 +2842,7 @@ mod tests {
             ));
             let body = resp.result.expect("unknown id cancels silently");
             assert_eq!(body["cancelled"], true);
-            assert_eq!(body["sent"], false);
+            assert!(body.get("sent").is_none(), "no unapproved sent key: {body}");
         }
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
             3,

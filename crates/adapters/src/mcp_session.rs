@@ -254,9 +254,6 @@ pub(crate) struct McpSession {
     /// with one request in flight and no new thread, this flag is the whole
     /// "second caller" the model has.
     cancel_requested: bool,
-    /// Whether the next exchange must defer a seeded cancel to the round
-    /// after it (unit-level seam; see `exchange_with_notifications`).
-    defer_cancel_seed: bool,
     /// Settle shape of the call that just ended by cancellation, drained by
     /// the supervisor next to the progress frames. `Some(id)` means the call
     /// carrying that request id was cancelled and produced no result.
@@ -286,7 +283,6 @@ impl McpSession {
             pending_frames: Vec::new(),
             in_flight_request_id: None,
             cancel_requested: false,
-            defer_cancel_seed: false,
             cancelled_request_id: None,
             last_request_id: None,
         }
@@ -341,7 +337,6 @@ impl McpSession {
                 self.log_notifications.clear();
                 self.in_flight_request_id = None;
                 self.cancel_requested = false;
-                self.defer_cancel_seed = false;
                 self.cancelled_request_id = None;
                 self.last_request_id = None;
                 self.active_progress_token = None;
@@ -814,15 +809,17 @@ impl McpSession {
     /// notification goes out from here when the id matches, so this method
     /// is also where the fixed reason is written.
     pub(crate) fn request_cancel(&mut self, request_id: u64) -> Result<bool, AdapterError> {
-        // Idempotent first: an id that is not the one in flight (finished,
-        // unknown, or already asked for) is a silent success even on a cold
-        // session — there is nothing to cancel and nothing to send. Only a
-        // cancel that names the live call reaches the cold check below.
-        if self.in_flight_request_id != Some(request_id) || self.cancel_requested {
-            return Ok(false);
-        }
+        // Shape has already been validated by the caller. Cold comes before
+        // idempotence: a cold session has no in-flight call, so every id is
+        // unknown there, and the approved cold arm would otherwise be dead.
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
+        }
+        // Idempotent second: an id that is not the one in flight (finished,
+        // unknown, or already asked for) is a silent success and sends
+        // nothing.
+        if self.in_flight_request_id != Some(request_id) || self.cancel_requested {
+            return Ok(false);
         }
         let notification = serde_json::json!({
             "jsonrpc": "2.0",
@@ -860,15 +857,6 @@ impl McpSession {
         id: u64,
     ) -> Result<serde_json::Value, AdapterError> {
         self.in_flight_request_id = Some(id);
-        // Whether a cancel that was seeded before this exchange is allowed to
-        // settle it. The first round of an MRTR call reports `false` (the
-        // seed is meant for the retry round); every other exchange — a plain
-        // call, a retry, a listing — observes the flag on its first pass.
-        // The flag itself is only set by `request_cancel` in production; the
-        // seeded form exists so unit tests can place a cancel on an exact
-        // round in the serial model.
-        let defer_seed = self.defer_cancel_seed;
-        self.defer_cancel_seed = false;
         // Written first so the request is on the wire before any waiting; a
         // failed write is the existing cold path, unchanged.
         {
@@ -892,7 +880,7 @@ impl McpSession {
         let reply = loop {
             // The cancel check comes first, before any sleeping: a flag that
             // is already set settles the call without one more wait cycle.
-            if !defer_seed && self.cancel_pending_for(id) {
+            if self.cancel_pending_for(id) {
                 // Drain whatever the step already collected, then settle.
                 self.pending_frames.extend(std::mem::take(&mut frames));
                 return Err(self.settle_cancelled(id));
@@ -911,7 +899,7 @@ impl McpSession {
                 // for while this step waited, settle now; otherwise it is
                 // the loop's other turn and the deadline is re-read.
                 Err(SessionFailure::Timeout) => {
-                    if !defer_seed && self.cancel_pending_for(id) {
+                    if self.cancel_pending_for(id) {
                         self.pending_frames.extend(std::mem::take(&mut frames));
                         return Err(self.settle_cancelled(id));
                     }
@@ -927,9 +915,7 @@ impl McpSession {
         // The call answered normally: forget its registration. A cancelled
         // call's registration is settled in `settle_cancelled` instead.
         self.in_flight_request_id = None;
-        // A deferred seed survives a normal first round: it belongs to the
-        // retry round of this logical call, not to the round that just ended.
-        self.cancel_requested = self.cancel_requested && defer_seed;
+        self.cancel_requested = false;
         Ok(reply)
     }
 
@@ -1186,7 +1172,6 @@ impl McpSession {
         self.log_level = None;
         self.in_flight_request_id = None;
         self.cancel_requested = false;
-        self.defer_cancel_seed = false;
         self.cancelled_request_id = None;
     }
 
@@ -1202,7 +1187,6 @@ impl McpSession {
         // reply for, because there is no transport left to read one on.
         self.in_flight_request_id = None;
         self.cancel_requested = false;
-        self.defer_cancel_seed = false;
         self.cancelled_request_id = None;
     }
 
@@ -2202,11 +2186,6 @@ impl McpSession {
         // the arm: the first round's frames are what the retry's cancel is
         // meant to be able to clear.
         if input_responses.is_none() {
-            // First round of a logical call: a seeded cancel is deferred to
-            // the retry round (AC-CAN-12's seam). Plain calls never reach
-            // here with `input_responses` set, and they observe the flag
-            // immediately in `invoke`, so deferring here only affects MRTR.
-            self.defer_cancel_seed = true;
             self.set_active_progress_token(progress_token.cloned());
         }
         let mut meta = if self.era == Some(McpEra::Modern) {
@@ -2535,6 +2514,28 @@ mod tests {
                 entries
             );
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Wait until the peer log is quiet, then return its final contents.
+    ///
+    /// CV-22 AC-CAN-11 reads the settled log: counting at two entries can race
+    /// a late retry frame, so poll until the count is unchanged across two
+    /// reads spaced a short settle apart.
+    fn wait_for_log_quiet(path: &PathBuf) -> Vec<serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut last_len = usize::MAX;
+        loop {
+            let entries = log_entries(path);
+            if entries.len() == last_len {
+                return entries;
+            }
+            last_len = entries.len();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "peer log did not settle: {entries:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -5373,19 +5374,68 @@ mod tests {
         mcp.cancel_requested = false;
     }
 
-    /// AC-CAN-3 (finished id): a no-op success, nothing sent.
+    /// AC-CAN-3 (finished id) stays a no-op success on a warm session. The
+    /// cold arm is pinned separately below: cold comes before idempotence.
     #[test]
     fn cancel_of_a_finished_id_is_a_noop_success() {
-        let mut mcp = McpSession::new(None, steady_limits());
+        let (launch, _pid_file, _log) = spec("slow", "cancel-finished");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
         assert_eq!(mcp.request_cancel(999_999), Ok(false));
     }
 
-    /// AC-CAN-3 (unknown id): the same, and no flag is left set.
+    /// AC-CAN-3 (unknown id): on a warm session, the same no-op success and
+    /// no flag is left set.
     #[test]
     fn cancel_of_an_unknown_id_is_a_noop_success() {
-        let mut mcp = McpSession::new(None, steady_limits());
+        let (launch, _pid_file, _log) = spec("slow", "cancel-unknown");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
         assert_eq!(mcp.request_cancel(42), Ok(false));
         assert!(!mcp.cancel_requested);
+    }
+
+    /// AC-CAN-5: a cold session refuses before idempotence. Every id is
+    /// unknown on a cold core, so idempotent-first would make the cold arm
+    /// of the spec unreachable.
+    #[test]
+    fn cancel_on_a_cold_session_is_cold() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        assert_eq!(mcp.request_cancel(42), Err(AdapterError::McpCold));
+    }
+
+    /// AC-CAN-10: with a zero call budget the loop's first cancel check still
+    /// wins over the deadline re-read; the same seeded cancel on a generous
+    /// budget settles identically. Total budget is not extended by stepping.
+    #[test]
+    fn cancel_vs_zero_budget_timeout_is_first_observer_wins() {
+        let (launch, _pid_file, _log) = spec("slow-noreply", "cancel-timeout");
+        let mut zero = McpSession::new(
+            Some(launch.clone()),
+            limits(Duration::from_secs(3), Duration::ZERO),
+        );
+        zero.ensure();
+        zero.cancel_requested = true;
+        let zero_result = zero.invoke(&slow_call_input("t1"));
+        assert!(
+            matches!(&zero_result, Err(AdapterError::McpToolError(_))),
+            "the first cancel check beats the zero-budget deadline: {zero_result:?}"
+        );
+        assert!(zero.take_cancelled().is_some());
+        assert_eq!(zero.snapshot().calls, 1);
+        assert!(zero.snapshot().warm);
+
+        let (launch2, _pid_file2, _log2) = spec("slow-noreply", "cancel-timeout2");
+        let mut roomy = McpSession::new(Some(launch2), steady_limits());
+        roomy.ensure();
+        roomy.cancel_requested = true;
+        let roomy_result = roomy.invoke(&slow_call_input("t1"));
+        assert!(
+            matches!(&roomy_result, Err(AdapterError::McpToolError(_))),
+            "with budget to spare the cancel settles: {roomy_result:?}"
+        );
+        assert!(roomy.take_cancelled().is_some());
+        assert_eq!(roomy.snapshot().calls, 1);
     }
 
     /// AC-CAN-7: a late reply after cancellation is dropped, the session
@@ -5495,7 +5545,7 @@ mod tests {
             "the settle is recorded on the side channel"
         );
         assert_eq!(mcp.snapshot().calls, 1, "one logical call, counted once");
-        let entries = wait_for_log(&log, 2);
+        let entries = wait_for_log_quiet(&log);
         let calls: Vec<&serde_json::Value> = entries
             .iter()
             .filter(|e| e["method"] == "tools/call")
@@ -5514,15 +5564,43 @@ mod tests {
         let (launch, _pid_file, log) = spec("slow", "cancel-mrtr-retry");
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
+        // Drive the two rounds by hand (same module, real session): round one
+        // goes out for real and classifies InputRequired, then the cancel is
+        // armed for the retry exchange specifically. The retry settles as
+        // cancelled — both rounds are on the wire, the logical call counts
+        // once, and no progress survives it.
+        let arguments =
+            serde_json::json!({ "frames": [ { "progressToken": "t1", "progress": 10 } ] });
+        let (first_id, first) = mcp
+            .call_tool_once(
+                "progress-input-required",
+                &arguments,
+                None,
+                None,
+                true,
+                false,
+                Some(&serde_json::json!("t1")),
+            )
+            .expect("the first round goes out");
+        assert_eq!(
+            classify_input_required(mcp.era.expect("warm era"), &first),
+            InputClass::InputRequired,
+            "the first round really is an MRTR first round: {first}"
+        );
         let handler = FixedSamplingHandler::fixed_test();
-        // The cancel is seeded before the call goes out (the only seam the
-        // serial model exposes from this layer). The first round still goes
-        // out and its InputRequiredResult classifies normally; the seeded
-        // flag is observed when the retry exchange starts, so the logical
-        // call settles as cancelled there — both rounds are on the wire,
-        // the call counts once, and no progress survives it.
+        let prepared = build_sampling_responses(&first, &handler).expect("responses prepared");
+        let serialized =
+            serialize_response_map(prepared.responses.as_ref()).expect("responses serialize");
         mcp.cancel_requested = true;
-        let result = invoke_mpc_with_sampling_for_test(&mut mcp, &handler);
+        let result = mcp.retry_with_input_responses(
+            "progress-input-required",
+            &arguments,
+            serialized.as_ref(),
+            prepared.request_state.as_deref(),
+            true,
+            false,
+            first_id,
+        );
         assert!(
             matches!(&result, Err(AdapterError::McpToolError(_))),
             "settles as cancelled on the retry round: {result:?}"
@@ -5556,7 +5634,7 @@ mod tests {
     #[allow(dead_code)]
     fn invoke_mpc_with_sampling_for_test(
         mcp: &mut McpSession,
-        handler: &FixedSamplingHandler,
+        handler: &dyn SamplingHandler,
     ) -> Result<String, AdapterError> {
         mcp.invoke_mcp_with_sampling(
             "progress-input-required",
