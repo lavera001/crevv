@@ -1368,6 +1368,10 @@ for raw in sys.stdin:
             }));
         supervisor.reconfigure_mcp_http(&url, None, false);
         assert_eq!(supervisor.logs_mcp(), Err(AdapterError::McpCold));
+        assert!(
+            supervisor.mcp.log_notifications.is_empty(),
+            "close() must drop the buffered log, not wait for the next ensure"
+        );
         supervisor.ensure_mcp_checked().expect("http re-ensure");
         assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
 
@@ -1380,6 +1384,10 @@ for raw in sys.stdin:
                 "params": { "level": "error", "logger": "srv", "data": "stale-reap" }
             }));
         assert_eq!(supervisor.invoke_mcp(ECHO_CALL), Err(AdapterError::McpCold));
+        assert!(
+            supervisor.mcp.log_notifications.is_empty(),
+            "reap() must drop the buffered log, not wait for the next ensure"
+        );
         supervisor.ensure_mcp_checked().expect("http rebuild");
         assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
