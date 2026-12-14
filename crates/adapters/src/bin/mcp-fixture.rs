@@ -61,6 +61,11 @@
 //! - `logging-notification-on-call` extends `logging-set-level-success`: when
 //!   `tools/call` invokes `"emit"` with `arguments.levels` (array of strings), it writes
 //!   one `notifications/message` frame per level to stdout before writing the `tools/call` reply.
+//! - `progress` behaves like `modern` but `tools/call` on the names `progress`,
+//!   `progress-malformed` and `progress-error` first emits `notifications/progress`
+//!   frames taken from `arguments.frames` (an array of `params` objects), then
+//!   replies: normal result for `progress`, the default four malformed frames for
+//!   `progress-malformed`, and a protocol `error` for `progress-error`.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -712,12 +717,79 @@ fn respond(
     }
 }
 
+/// Emit the given progress `params` frames, then reply with `reply`.
+///
+/// Every frame is written verbatim: the peer under test does not pre-filter, so
+/// a malformed frame, an unknown token, or an out-of-order `progress` value
+/// reaches the caller exactly as the fixture was told to send it.
+fn progress_then_reply(params: &serde_json::Value, reply: serde_json::Value) -> Action {
+    let frames = params
+        .get("arguments")
+        .and_then(|args| args.get("frames"))
+        .and_then(|frames| frames.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let notifications = frames
+        .into_iter()
+        .map(|frame| {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": frame,
+            })
+        })
+        .collect();
+    Action::NotifyThenReply {
+        notifications,
+        reply,
+    }
+}
+
+/// The fixed result the `progress` tool answers with.
+fn progress_ok_reply(id: Option<serde_json::Value>) -> serde_json::Value {
+    result_reply(
+        id,
+        serde_json::json!({
+            "content": [ { "type": "text", "text": "progressed" } ],
+            "isError": false,
+        }),
+    )
+}
+
 /// Dispatch one `tools/call` on its tool name.
 fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Action {
     let name = params
         .get("name")
         .and_then(|value| value.as_str())
         .unwrap_or("");
+    // The progress tools need the frames-before-reply shape, which the plain
+    // `reply` value below cannot express, so they answer on their own first.
+    if name == "progress" {
+        return progress_then_reply(params, progress_ok_reply(id));
+    }
+    if name == "progress-malformed" {
+        // The caller passes no frames here: the fixture emits its own fixed
+        // set (a frame with no token, one for somebody else's token, one with a
+        // non-numeric progress, one with a non-numeric total, and one good one)
+        // so the malformed case is pinned in one place.
+        let malformed_frames = serde_json::json!([
+            { "progress": 10 },
+            { "progressToken": "other", "progress": 30 },
+            { "progressToken": "t1", "progress": "half" },
+            { "progressToken": "t1", "progress": 40, "total": true },
+            { "progressToken": "t1", "progress": 50 }
+        ]);
+        let mut with_frames = params.clone();
+        if let Some(args) = with_frames.get_mut("arguments") {
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("frames".to_string(), malformed_frames);
+            }
+        }
+        return progress_then_reply(&with_frames, progress_ok_reply(id));
+    }
+    if name == "progress-error" {
+        return progress_then_reply(params, error_reply(id, -32602, "progress refused", None));
+    }
     let reply = match name {
         "echo" => result_reply(
             id,
