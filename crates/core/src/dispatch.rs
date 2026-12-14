@@ -137,6 +137,13 @@ impl Core {
             "adapter.mcp.tools" => self.timed_mcp_tools(request),
             "adapter.mcp.resources" => self.timed_mcp_resources(request),
             "adapter.mcp.resources.read" => self.timed_mcp_resources_read(request),
+            "adapter.mcp.resources.subscribe" => {
+                self.timed_mcp_resource_subscription(request, true)
+            }
+            "adapter.mcp.resources.unsubscribe" => {
+                self.timed_mcp_resource_subscription(request, false)
+            }
+            "adapter.mcp.resources.updated" => self.timed_mcp_resource_updates(request),
             "adapter.mcp.prompts" => self.timed_mcp_prompts(request),
             "adapter.mcp.prompts.get" => self.timed_mcp_prompts_get(request),
             "adapter.mcp.roots" => self.timed_mcp_roots(request),
@@ -257,7 +264,7 @@ impl Core {
         &mut self,
         request: &JsonRpcRequest,
     ) -> (JsonRpcResponse, AfterResponse) {
-        let uri = match mcp_read_resource_input(request) {
+        let uri = match mcp_resource_uri_input(request, "adapter.mcp.resources.read") {
             Ok(uri) => uri,
             Err(message) => {
                 return (error(request.id, -32602, message), AfterResponse::Continue);
@@ -273,6 +280,67 @@ impl Core {
                     AfterResponse::Continue,
                 )
             }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.resources.subscribe` / `adapter.mcp.resources.unsubscribe`:
+    /// register or remove resource update interest for one absolute URI without
+    /// incrementing `calls` or `establishments`.
+    fn timed_mcp_resource_subscription(
+        &mut self,
+        request: &JsonRpcRequest,
+        subscribe: bool,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let method = if subscribe {
+            "adapter.mcp.resources.subscribe"
+        } else {
+            "adapter.mcp.resources.unsubscribe"
+        };
+        let uri = match mcp_resource_uri_input(request, method) {
+            Ok(uri) => uri,
+            Err(message) => {
+                return (error(request.id, -32602, message), AfterResponse::Continue);
+            }
+        };
+        let outcome = if subscribe {
+            self.adapters.subscribe_resource_mcp(&uri)
+        } else {
+            self.adapters.unsubscribe_resource_mcp(&uri)
+        };
+        match outcome {
+            Ok(()) => (
+                ok(request.id, serde_json::json!({})),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.resources.updated`: drain deduplicated
+    /// `notifications/resources/updated` URIs without touching `calls`.
+    fn timed_mcp_resource_updates(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.resources.updated: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        match self.adapters.resource_updates_mcp() {
+            Ok(uris) => (
+                ok(request.id, serde_json::json!({ "uris": uris })),
+                AfterResponse::Continue,
+            ),
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
@@ -707,19 +775,19 @@ fn mcp_call_input(request: &JsonRpcRequest) -> Result<McpCallRequest, String> {
         .map_err(|reason| format!("invalid input for adapter.mcp.call: {reason}"))
 }
 
-/// Read one URI out of `adapter.mcp.resources.read`, or say what is wrong with it.
+/// Read one absolute `uri` out of a resource request (`resources.read`,
+/// `resources.subscribe`, or `resources.unsubscribe`), or explain why it is invalid.
 ///
-/// The outer `params` must carry a text `uri`, and that text must be a valid
-/// URI. The text is handed on unchanged so the session uses the same bytes the
+/// The text is handed on unchanged so the session uses the same bytes the
 /// caller wrote.
-fn mcp_read_resource_input(request: &JsonRpcRequest) -> Result<String, String> {
+fn mcp_resource_uri_input(request: &JsonRpcRequest, method: &str) -> Result<String, String> {
     let uri = request
         .params
         .get("uri")
         .and_then(|value| value.as_str())
         .ok_or_else(|| {
             format!(
-                "invalid params for adapter.mcp.resources.read: {}, expected {{\"uri\": \"<uri string>\"}}",
+                "invalid params for {method}: {}, expected {{\"uri\": \"<uri string>\"}}",
                 request.params
             )
         })?;
@@ -3599,5 +3667,284 @@ sys.exit(0)
             serde_json::json!({}),
         ));
         assert_eq!(status.result.unwrap()["mcp"]["warm"], false);
+    }
+
+    // --- CV-27: adapter.mcp.resources.subscribe / unsubscribe / updated tests ---
+
+    #[test]
+    fn mcp_subscribe_and_unsubscribe_validate_uri_before_cold_check() {
+        let mut core = Core::new();
+        for method in [
+            "adapter.mcp.resources.subscribe",
+            "adapter.mcp.resources.unsubscribe",
+        ] {
+            for bad in [
+                serde_json::Value::Null,
+                serde_json::json!([]),
+                serde_json::json!({}),
+                serde_json::json!({ "uri": 42 }),
+                serde_json::json!({ "uri": "" }),
+                serde_json::json!({ "uri": "relative/without-scheme" }),
+            ] {
+                let (resp, _) = core.dispatch(&JsonRpcRequest::new(1, method, bad));
+                let err = resp.error.expect("invalid uri shape must return -32602");
+                assert_eq!(err.code, -32602);
+            }
+            let (cold, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                method,
+                serde_json::json!({ "uri": "file:///ok" }),
+            ));
+            let err = cold.error.expect("cold session must return -32002");
+            assert_eq!(err.code, -32002);
+            assert_eq!(
+                err.data,
+                Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_resources_updated_rejects_bad_params_before_cold_check() {
+        let mut core = Core::new();
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!("bad"),
+            serde_json::json!({ "uri": "file:///unexpected" }),
+        ] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                1,
+                "adapter.mcp.resources.updated",
+                bad,
+            ));
+            let err = resp.error.expect("bad params must return -32602");
+            assert_eq!(err.code, -32602);
+        }
+        for ok_shape in [serde_json::Value::Null, serde_json::json!({})] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.resources.updated",
+                ok_shape,
+            ));
+            let err = resp.error.expect("cold session must return -32002");
+            assert_eq!(err.code, -32002);
+        }
+    }
+
+    #[test]
+    fn mcp_subscribe_and_unsubscribe_return_empty_object_without_moving_counters() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocol" + "Version":"2026-07-28","capabilities":{}}}), flush=True)
+    else:
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+"#;
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(LaunchSpec {
+                program: std::path::PathBuf::from("python3"),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+        );
+        core.adapters.set_mcp_limits(crevv_adapters::SessionLimits {
+            probe: std::time::Duration::from_secs(5),
+            call: std::time::Duration::from_secs(5),
+            shutdown: std::time::Duration::from_secs(2),
+        });
+        ensure_mcp(&mut core, 1);
+
+        let (sub_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.resources.subscribe",
+            serde_json::json!({ "uri": "file:///watched/one", "extra": 1 }),
+        ));
+        assert_eq!(sub_resp.result, Some(serde_json::json!({})));
+        let (unsub_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.resources.unsubscribe",
+            serde_json::json!({ "uri": "file:///watched/one" }),
+        ));
+        assert_eq!(unsub_resp.result, Some(serde_json::json!({})));
+
+        let (st_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let st = st_resp.result.expect("status");
+        assert_eq!(st["mcp"]["calls"], 0);
+        assert_eq!(st["mcp"]["establishments"], 1);
+    }
+
+    #[test]
+    fn mcp_subscribe_maps_peer_error_without_dropping_session() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocol" + "Version":"2026-07-28","capabilities":{}}}), flush=True)
+    elif m == "resources/subscribe" and req["params"]["uri"] == "file:///unsupported":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"error":{"code":-32601,"message":"not supported"}}), flush=True)
+    else:
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+"#;
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(LaunchSpec {
+                program: std::path::PathBuf::from("python3"),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+        );
+        core.adapters.set_mcp_limits(crevv_adapters::SessionLimits {
+            probe: std::time::Duration::from_secs(5),
+            call: std::time::Duration::from_secs(5),
+            shutdown: std::time::Duration::from_secs(2),
+        });
+        ensure_mcp(&mut core, 1);
+
+        let (err_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.resources.subscribe",
+            serde_json::json!({ "uri": "file:///unsupported" }),
+        ));
+        let err = err_resp.error.expect("peer error maps to -32003");
+        assert_eq!(err.code, -32003);
+        assert_eq!(err.data.unwrap()["peer_error"]["code"], -32601);
+
+        let (ok_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.resources.subscribe",
+            serde_json::json!({ "uri": "file:///supported" }),
+        ));
+        assert_eq!(ok_resp.result, Some(serde_json::json!({})));
+    }
+
+    #[test]
+    fn mcp_resources_updated_drains_http_sse_updates_with_zero_outbound_http() {
+        let saw_mcp_name = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let saw_clone = std::sync::Arc::clone(&saw_mcp_name);
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(move |req| {
+                let lower = req.to_ascii_lowercase();
+                for line in lower.lines() {
+                    if let Some(val) = line.strip_prefix("mcp-name:") {
+                        saw_clone.lock().unwrap().push(val.trim().to_string());
+                    }
+                }
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let sse = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///sse/a\"}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///sse/b\"}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///sse/a\"}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{}}}}\n\n"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        ensure_mcp(&mut core, 1);
+
+        let (sub_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.resources.subscribe",
+            serde_json::json!({ "uri": "file:///sse/a" }),
+        ));
+        assert_eq!(sub_resp.result, Some(serde_json::json!({})));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(saw_mcp_name.lock().unwrap().as_slice(), ["file:///sse/a"]);
+
+        let (drained, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.resources.updated",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            drained.result,
+            Some(serde_json::json!({ "uris": ["file:///sse/a", "file:///sse/b"] }))
+        );
+        // Zero outbound HTTP requests during updated drain.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let (empty, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.resources.updated",
+            serde_json::Value::Null,
+        ));
+        assert_eq!(empty.result, Some(serde_json::json!({ "uris": [] })));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_resources_updated_does_not_auto_call_resources_read() {
+        let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let methods_clone = std::sync::Arc::clone(&methods);
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(move |req| {
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                if let Some(m) = parsed.get("method").and_then(|v| v.as_str()) {
+                    methods_clone.lock().unwrap().push(m.to_string());
+                }
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let sse = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///no-auto-read\"}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{}}}}\n\n"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        ensure_mcp(&mut core, 1);
+        let (sub_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.resources.subscribe",
+            serde_json::json!({ "uri": "file:///no-auto-read" }),
+        ));
+        assert_eq!(sub_resp.result, Some(serde_json::json!({})));
+        let (upd_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.resources.updated",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            upd_resp.result,
+            Some(serde_json::json!({ "uris": ["file:///no-auto-read"] }))
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            !methods
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| m == "resources/read"),
+            "subscribe/updated must never auto-invoke resources/read"
+        );
+        handle.join().unwrap();
     }
 }

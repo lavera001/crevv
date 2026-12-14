@@ -55,6 +55,12 @@ const LOG_NOTIFICATION_CAPACITY: usize = 256;
 /// empty again by the time the next call starts.
 const PROGRESS_NOTIFICATION_CAPACITY: usize = 256;
 
+/// How many distinct resource URIs from `notifications/resources/updated`
+/// one session keeps queued between drains (CV-27). Deduplicates on arrival
+/// so duplicate URIs never evict the oldest entry; FIFO eviction only runs
+/// when a brand-new URI arrives at full capacity.
+const RESOURCE_UPDATED_CAPACITY: usize = 256;
+
 /// The `code` carried by the synthetic peer-error payload of a cancelled
 /// call (CV-22). It is the one value no real peer frame uses for this settle.
 /// The core never sees it: the supervisor's `take_cancelled` side channel is
@@ -304,6 +310,11 @@ pub(crate) struct McpSession {
     /// session in first-seen arrival order (max 4 entries, cleared on drain /
     /// establish / close / reap, preserved across call cancellation).
     pending_list_changed: Vec<ListChangedKind>,
+    /// Deduplicated `notifications/resources/updated` URIs queued for this
+    /// session in first-seen arrival order (max `RESOURCE_UPDATED_CAPACITY`,
+    /// cleared on drain / establish / close / reap, preserved across
+    /// call cancellation).
+    pending_resource_updates: Vec<String>,
 }
 
 impl McpSession {
@@ -349,6 +360,7 @@ impl McpSession {
             cancelled_request_id: None,
             last_request_id: None,
             pending_list_changed: Vec::new(),
+            pending_resource_updates: Vec::new(),
         }
     }
 
@@ -479,6 +491,7 @@ impl McpSession {
         self.progress_notifications.clear();
         self.pending_frames.clear();
         self.pending_list_changed.clear();
+        self.pending_resource_updates.clear();
     }
 
     /// Send one `tools/list` over the already-negotiated session.
@@ -604,6 +617,17 @@ impl McpSession {
             }
             Some("notifications/prompts/list_changed") => {
                 self.record_list_changed(ListChangedKind::Prompts);
+                None
+            }
+            Some("notifications/resources/updated") => {
+                if let Some(uri) = notification
+                    .get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.record_resource_updated(uri.to_string());
+                }
                 None
             }
             Some("notifications/progress") => {
@@ -742,6 +766,44 @@ impl McpSession {
         }
     }
 
+    /// Record one updated resource URI once per drain window, preserving
+    /// first-seen order without evicting when an already-queued URI repeats.
+    fn record_resource_updated(&mut self, uri: String) {
+        if self
+            .pending_resource_updates
+            .iter()
+            .any(|existing| existing == &uri)
+        {
+            return;
+        }
+        if self.pending_resource_updates.len() >= RESOURCE_UPDATED_CAPACITY {
+            let excess = self.pending_resource_updates.len() + 1 - RESOURCE_UPDATED_CAPACITY;
+            self.pending_resource_updates.drain(..excess);
+        }
+        self.pending_resource_updates.push(uri);
+    }
+
+    /// Ensure the session is warm and drain any already-buffered stdio frames
+    /// into notification handlers, reaping on EOF or framing error.
+    fn ensure_warm_and_drain_stdio(&mut self) -> Result<(), AdapterError> {
+        if self.channel.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        if let Some(McpChannel::Stdio(session)) = self.channel.as_mut() {
+            let drained = match session.drain_buffered_notifications() {
+                Ok(frames) => frames,
+                Err(_) => {
+                    self.reap();
+                    return Err(AdapterError::McpCold);
+                }
+            };
+            for frame in drained {
+                let _ = self.handle_incoming_notification(&frame);
+            }
+        }
+        Ok(())
+    }
+
     /// Drain all accumulated `list_changed` notifications for this session.
     ///
     /// Returns `McpCold` when unready. Over stdio, performs a non-blocking
@@ -749,26 +811,64 @@ impl McpSession {
     /// error; over Streamable HTTP, performs zero network I/O and returns what
     /// prior POST SSE responses already buffered.
     pub(crate) fn take_list_changed(&mut self) -> Result<Vec<ListChangedKind>, AdapterError> {
+        self.ensure_warm_and_drain_stdio()?;
+        Ok(std::mem::take(&mut self.pending_list_changed))
+    }
+
+    /// Drain all accumulated `notifications/resources/updated` URIs for this session.
+    ///
+    /// Shares the same non-blocking stdio drain and zero-network-I/O HTTP
+    /// semantics as `take_list_changed`.
+    pub(crate) fn take_resource_updates(&mut self) -> Result<Vec<String>, AdapterError> {
+        self.ensure_warm_and_drain_stdio()?;
+        Ok(std::mem::take(&mut self.pending_resource_updates))
+    }
+
+    /// Subscribe to notifications for one resource URI (`resources/subscribe`).
+    ///
+    /// Subscription is control-plane bookkeeping rather than a tool run, so
+    /// `calls` and `establishments` do not move. Peer JSON-RPC errors surface
+    /// as `McpToolError` (`-32003`) while keeping the session warm.
+    pub(crate) fn subscribe_resource(&mut self, uri: &str) -> Result<(), AdapterError> {
+        self.send_resource_subscription("resources/subscribe", uri)
+    }
+
+    /// Unsubscribe from notifications for one resource URI (`resources/unsubscribe`).
+    pub(crate) fn unsubscribe_resource(&mut self, uri: &str) -> Result<(), AdapterError> {
+        self.send_resource_subscription("resources/unsubscribe", uri)
+    }
+
+    fn send_resource_subscription(&mut self, method: &str, uri: &str) -> Result<(), AdapterError> {
         if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        match self.channel.as_mut() {
-            Some(McpChannel::Stdio(session)) => {
-                let drained = match session.drain_buffered_notifications() {
-                    Ok(frames) => frames,
-                    Err(_) => {
-                        self.reap();
-                        return Err(AdapterError::McpCold);
-                    }
-                };
-                for frame in drained {
-                    let _ = self.handle_incoming_notification(&frame);
-                }
-                Ok(std::mem::take(&mut self.pending_list_changed))
-            }
-            Some(McpChannel::Http(_)) => Ok(std::mem::take(&mut self.pending_list_changed)),
-            None => Err(AdapterError::McpCold),
+        let id = crate::next_session_id();
+        let negotiated_version = self
+            .protocol_version
+            .clone()
+            .unwrap_or_else(|| SUPPORTED_MCP_VERSIONS[0].to_string());
+        let params = if let Some(McpEra::Modern) = self.era {
+            serde_json::json!({
+                "uri": uri,
+                "_meta": modern_meta(&negotiated_version),
+            })
+        } else {
+            serde_json::json!({
+                "uri": uri,
+            })
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let reply = self.exchange_request(&request, id)?;
+        if reply.get("result").is_some_and(|r| r.is_object()) {
+            return Ok(());
         }
+        self.reap();
+        Err(AdapterError::McpCold)
     }
 
     /// Send one `prompts/get` over the already-negotiated session.
@@ -1331,6 +1431,7 @@ impl McpSession {
         self.progress_notifications.clear();
         self.pending_frames.clear();
         self.pending_list_changed.clear();
+        self.pending_resource_updates.clear();
     }
 
     fn reap(&mut self) {
@@ -1350,6 +1451,7 @@ impl McpSession {
         self.progress_notifications.clear();
         self.pending_frames.clear();
         self.pending_list_changed.clear();
+        self.pending_resource_updates.clear();
     }
 
     #[cfg(test)]
@@ -6120,5 +6222,333 @@ for raw in sys.stdin:
         assert_eq!(mcp.log_notifications.len(), 1);
         assert_eq!(mcp.log_notifications[0].1, "from-list");
         mcp.close();
+    }
+
+    #[test]
+    fn subscribe_and_unsubscribe_send_era_shaped_requests_without_moving_calls() {
+        for (era, version, expect_meta) in [
+            (McpEra::Modern, SUPPORTED_MCP_VERSIONS[0], true),
+            (McpEra::Legacy, LEGACY_MCP_VERSION, false),
+        ] {
+            let log = std::env::temp_dir().join(format!(
+                "crevv-sub-test-{}-{version}.jsonl",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&log);
+            let script = format!(
+                r#"
+import sys, json
+log_path = {log:?}
+for raw in sys.stdin:
+    req = json.loads(raw)
+    with open(log_path, "a") as fh:
+        fh.write(json.dumps(req) + "\n")
+    print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
+"#
+            );
+            let session = Session::spawn(&LaunchSpec {
+                program: std::path::PathBuf::from("python3"),
+                args: vec!["-u".into(), "-c".into(), script],
+                env: Vec::new(),
+            })
+            .expect("spawn python3");
+            let mut mcp = McpSession::new(None, steady_limits());
+            mcp.mark_established(
+                Some(session.pid()),
+                era,
+                version.to_string(),
+                McpChannel::Stdio(session),
+            );
+            mcp.subscribe_resource("file:///watched/one")
+                .expect("subscribe");
+            mcp.unsubscribe_resource("file:///watched/one")
+                .expect("unsubscribe");
+            let snap = mcp.stats(String::new());
+            assert_eq!(snap.calls, 0);
+            assert_eq!(snap.establishments, 1);
+            mcp.close();
+
+            let logged: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+                .expect("read capture")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("json"))
+                .collect();
+            let _ = std::fs::remove_file(&log);
+            assert_eq!(logged.len(), 2);
+            assert_eq!(logged[0]["method"], "resources/subscribe");
+            assert_eq!(logged[0]["params"]["uri"], "file:///watched/one");
+            assert_eq!(logged[1]["method"], "resources/unsubscribe");
+            assert_eq!(logged[1]["params"]["uri"], "file:///watched/one");
+            assert_eq!(logged[0]["params"].get("_meta").is_some(), expect_meta);
+            assert_eq!(logged[1]["params"].get("_meta").is_some(), expect_meta);
+        }
+    }
+
+    #[test]
+    fn subscribe_maps_peer_error_to_mcp_tool_error_and_reaps_non_object_result() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    uri = req["params"]["uri"]
+    if uri == "file:///unsupported":
+        print(json.dumps({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32601,"message":"Method not found"}}), flush=True)
+    elif uri == "file:///bad-result":
+        print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":"not-an-object"}), flush=True)
+    else:
+        print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{}}), flush=True)
+"#;
+        let session = Session::spawn(&LaunchSpec {
+            program: std::path::PathBuf::from("python3"),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: Vec::new(),
+        })
+        .expect("spawn python3");
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            Some(session.pid()),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session),
+        );
+        let peer_err = mcp
+            .subscribe_resource("file:///unsupported")
+            .expect_err("peer error");
+        assert!(matches!(peer_err, AdapterError::McpToolError(ref v) if v["code"] == -32601));
+        mcp.subscribe_resource("file:///ok")
+            .expect("session stays warm after peer error");
+        assert_eq!(
+            mcp.subscribe_resource("file:///bad-result"),
+            Err(AdapterError::McpCold)
+        );
+        assert_eq!(
+            mcp.unsubscribe_resource("file:///ok"),
+            Err(AdapterError::McpCold)
+        );
+    }
+
+    #[test]
+    fn resource_updated_notification_records_valid_uri_and_ignores_missing_empty_or_non_object_params(
+    ) {
+        let mut mcp = McpSession::new(None, steady_limits());
+        for bad in [
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated" }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": null }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": [] }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {} }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": { "uri": 123 } }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": { "uri": "" } }),
+        ] {
+            assert_eq!(mcp.handle_incoming_notification(&bad), None);
+        }
+        assert!(mcp.pending_resource_updates.is_empty());
+
+        let ok = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///valid/one", "_meta": { "extra": true } }
+        });
+        assert_eq!(mcp.handle_incoming_notification(&ok), None);
+        assert_eq!(
+            mcp.pending_resource_updates,
+            vec!["file:///valid/one".to_string()]
+        );
+    }
+
+    #[test]
+    fn resource_updated_deduplicates_without_evicting_full_capacity_and_evicts_oldest_on_overflow()
+    {
+        let mut mcp = McpSession::new(None, steady_limits());
+        for i in 0..RESOURCE_UPDATED_CAPACITY {
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": format!("file:///r/{i}") }
+            }));
+        }
+        assert_eq!(
+            mcp.pending_resource_updates.len(),
+            RESOURCE_UPDATED_CAPACITY
+        );
+        assert_eq!(mcp.pending_resource_updates[0], "file:///r/0");
+
+        // Repeating an existing URI at full capacity must NOT evict the oldest entry.
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///r/5" }
+        }));
+        assert_eq!(mcp.pending_resource_updates[0], "file:///r/0");
+        assert_eq!(
+            mcp.pending_resource_updates.last().map(String::as_str),
+            Some("file:///r/255")
+        );
+
+        // Adding a brand-new URI at full capacity evicts only the oldest ("file:///r/0").
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///r/new" }
+        }));
+        assert_eq!(
+            mcp.pending_resource_updates.len(),
+            RESOURCE_UPDATED_CAPACITY
+        );
+        assert_eq!(mcp.pending_resource_updates[0], "file:///r/1");
+        assert_eq!(
+            mcp.pending_resource_updates.last().map(String::as_str),
+            Some("file:///r/new")
+        );
+    }
+
+    #[test]
+    fn take_resource_updates_is_cold_before_ensure_and_reaps_stdio_errors() {
+        let mut cold = McpSession::new(None, steady_limits());
+        assert_eq!(cold.take_resource_updates(), Err(AdapterError::McpCold));
+
+        let mut discard = std::collections::HashSet::new();
+        discard.insert(77);
+        let (tx_ok, session_ok) =
+            Session::for_test_channel(999, std::collections::VecDeque::new(), discard);
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","id":77,"result":{}}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///u1"}}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///u1"}}"#.to_string(),
+            ))
+            .unwrap();
+        let mut mcp_ok = McpSession::new(None, steady_limits());
+        mcp_ok.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session_ok),
+        );
+        assert_eq!(
+            mcp_ok.take_resource_updates(),
+            Ok(vec!["file:///u1".to_string()])
+        );
+        assert_eq!(mcp_ok.take_resource_updates(), Ok(Vec::new()));
+        assert_eq!(mcp_ok.take_list_changed(), Ok(vec![ListChangedKind::Tools]));
+
+        for bad_line in [
+            None,
+            Some("not-json"),
+            Some(r#"{"jsonrpc":"2.0","id":888,"result":{}}"#),
+        ] {
+            let (tx, session_bad) = Session::for_test_channel(
+                999,
+                std::collections::VecDeque::new(),
+                std::collections::HashSet::new(),
+            );
+            tx.send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///lost"}}"#.to_string(),
+            ))
+            .unwrap();
+            match bad_line {
+                None => tx.send(crate::session::LineEvent::Eof).unwrap(),
+                Some(line) => tx
+                    .send(crate::session::LineEvent::Line(line.to_string()))
+                    .unwrap(),
+            }
+            let mut mcp_bad = McpSession::new(None, steady_limits());
+            mcp_bad.mark_established(
+                None,
+                McpEra::Modern,
+                SUPPORTED_MCP_VERSIONS[0].to_string(),
+                McpChannel::Stdio(session_bad),
+            );
+            assert_eq!(mcp_bad.take_resource_updates(), Err(AdapterError::McpCold));
+            assert!(mcp_bad.pending_resource_updates.is_empty());
+        }
+    }
+
+    #[test]
+    fn take_resource_updates_allows_re_recording_same_uri_after_drain() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(
+                http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap(),
+            )),
+        );
+        let note = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///same" }
+        });
+        mcp.handle_incoming_notification(&note);
+        assert_eq!(mcp.take_resource_updates(), Ok(vec!["file:///same".into()]));
+        assert_eq!(mcp.take_resource_updates(), Ok(Vec::new()));
+        mcp.handle_incoming_notification(&note);
+        assert_eq!(mcp.take_resource_updates(), Ok(vec!["file:///same".into()]));
+    }
+
+    #[test]
+    fn resource_updates_survive_cancellation_and_clear_on_close_reap_re_ensure() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        let http_cfg =
+            http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap();
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg.clone())),
+        );
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///keep-across-cancel" }
+        }));
+        assert!(mcp.take_progress_notifications().is_empty());
+        assert_eq!(
+            mcp.pending_resource_updates,
+            vec!["file:///keep-across-cancel".to_string()]
+        );
+
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg.clone())),
+        );
+        assert_eq!(mcp.take_resource_updates(), Ok(Vec::new()));
+
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///clear-on-close" }
+        }));
+        mcp.close();
+        assert!(mcp.pending_resource_updates.is_empty());
+
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg)),
+        );
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "file:///clear-on-reap" }
+        }));
+        mcp.reap();
+        assert!(mcp.pending_resource_updates.is_empty());
     }
 }

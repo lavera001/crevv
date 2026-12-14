@@ -1360,3 +1360,116 @@ fn mcp_list_changed_routes_all_kinds_and_roots_changed_over_uds() {
     assert_eq!(shutdown2.result, Some(serde_json::json!({ "ok": true })));
     assert!(wait_exit(&mut guard2.0).success());
 }
+
+/// AC-SUB-1..8: end-to-end UDS `adapter.mcp.resources.{subscribe,unsubscribe,updated}`
+/// routes URI updates with dedup, preserves session on peer error, never moves
+/// `calls`, and never auto-invokes `resources/read`.
+#[test]
+fn mcp_resource_subscriptions_roundtrip_and_updated_over_uds() {
+    let socket = std::env::temp_dir().join(format!(
+        "crevv-it-subscriptions-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket);
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "subscriptions")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core subscriptions");
+    let mut guard = ChildGuard(child);
+    wait_until_ping(&socket);
+
+    // Cold shape rejection (-32602) happens before cold session rejection (-32002).
+    let bad_shape = rpc(
+        &socket,
+        1,
+        "adapter.mcp.resources.subscribe",
+        serde_json::json!({ "uri": "not-a-uri" }),
+    );
+    assert_eq!(bad_shape.error.as_ref().expect("-32602").code, -32602);
+    let cold_sub = rpc(
+        &socket,
+        2,
+        "adapter.mcp.resources.subscribe",
+        serde_json::json!({ "uri": "file:///doc/a" }),
+    );
+    assert_eq!(cold_sub.error.as_ref().expect("-32002").code, -32002);
+
+    let ensure_resp = ensure(&socket, 3, "adapter.mcp.ensure");
+    assert_eq!(ensure_resp["establishments"], 1);
+
+    // Peer error on unsupported URI surfaces as -32003 and leaves session warm.
+    let unsupported = rpc(
+        &socket,
+        4,
+        "adapter.mcp.resources.subscribe",
+        serde_json::json!({ "uri": "file:///unsupported" }),
+    );
+    let peer_err = unsupported.error.expect("-32003");
+    assert_eq!(peer_err.code, -32003);
+    assert_eq!(peer_err.data.unwrap()["peer_error"]["code"], -32602);
+
+    let sub_ok = rpc(
+        &socket,
+        5,
+        "adapter.mcp.resources.subscribe",
+        serde_json::json!({ "uri": "file:///doc/first-emit" }),
+    );
+    assert_eq!(sub_ok.result, Some(serde_json::json!({})));
+
+    let emit_input = r#"{"name":"emit_resource_updated","arguments":{"uris":["file:///doc/two","file:///doc/first-emit","file:///doc/three"],"includeMalformed":true}}"#;
+    let call_resp = rpc(
+        &socket,
+        6,
+        "adapter.mcp.call",
+        serde_json::json!({ "input": emit_input }),
+    );
+    assert!(call_resp.error.is_none());
+
+    let updated = rpc(
+        &socket,
+        7,
+        "adapter.mcp.resources.updated",
+        serde_json::json!({}),
+    );
+    assert_eq!(
+        updated.result,
+        Some(serde_json::json!({
+            "uris": ["file:///doc/first-emit", "file:///doc/two", "file:///doc/three"]
+        }))
+    );
+
+    let updated_empty = rpc(
+        &socket,
+        8,
+        "adapter.mcp.resources.updated",
+        serde_json::Value::Null,
+    );
+    assert_eq!(
+        updated_empty.result,
+        Some(serde_json::json!({ "uris": [] }))
+    );
+
+    let unsub = rpc(
+        &socket,
+        9,
+        "adapter.mcp.resources.unsubscribe",
+        serde_json::json!({ "uri": "file:///doc/first-emit" }),
+    );
+    assert_eq!(unsub.result, Some(serde_json::json!({})));
+
+    let st = rpc(&socket, 10, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("status");
+    // Only the explicit tools/call incremented `calls`; subscribe/unsubscribe/updated stayed 0.
+    assert_eq!(st["mcp"]["calls"], 1);
+    assert_eq!(st["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 11, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    assert!(wait_exit(&mut guard.0).success());
+}
