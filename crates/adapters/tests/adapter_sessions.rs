@@ -3560,3 +3560,152 @@ fn stdio_fixture_list_and_call_deliver_all_list_changed_kinds_and_clear_on_re_en
     assert_eq!(supervisor.mcp_snapshot().establishments, 2);
     assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
 }
+
+#[test]
+fn http_sse_subscribe_sets_mcp_name_and_drains_updated_without_network() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http test server");
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/mcp");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let methods_seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+    let methods_srv = Arc::clone(&methods_seen);
+
+    let handle = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
+            let req = read_loopback_http_request(&mut stream);
+            let mut mcp_name = None;
+            for line in req.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("mcp-name") {
+                        mcp_name = Some(v.trim().to_string());
+                    }
+                }
+            }
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let parsed: serde_json::Value = serde_json::from_str(body_part).unwrap();
+            let method = parsed["method"].as_str().unwrap_or("").to_string();
+            let id = parsed["id"].clone();
+            methods_srv.lock().unwrap().push((method, mcp_name));
+
+            let resp = match idx {
+                0 | 2 => {
+                    let body = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#);
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                _ => {
+                    let sse = format!(
+                        "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///http/1\"}}}}\n\n\
+                         data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///http/2\"}}}}\n\n\
+                         data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///http/1\"}}}}\n\n\
+                         data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{}}}}\n\n"
+                    );
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                }
+            };
+            stream.write_all(resp.as_bytes()).expect("write");
+        }
+    });
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+    supervisor.ensure_mcp_checked().expect("http ensure");
+    supervisor
+        .subscribe_resource_mcp("file:///http/1")
+        .expect("subscribe sse");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        supervisor.resource_updates_mcp(),
+        Ok(vec!["file:///http/1".into(), "file:///http/2".into()])
+    );
+    assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "resource_updates_mcp must perform zero HTTP requests"
+    );
+    supervisor
+        .unsubscribe_resource_mcp("file:///http/1")
+        .expect("unsubscribe");
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(supervisor.mcp_snapshot().calls, 0);
+    handle.join().unwrap();
+
+    let seen = methods_seen.lock().unwrap();
+    assert_eq!(seen[0], ("ping".into(), None));
+    assert_eq!(
+        seen[1],
+        ("resources/subscribe".into(), Some("file:///http/1".into()))
+    );
+    assert_eq!(
+        seen[2],
+        (
+            "resources/unsubscribe".into(),
+            Some("file:///http/1".into())
+        )
+    );
+}
+
+#[test]
+fn stdio_fixture_subscribe_updates_dedup_and_clear_on_re_ensure() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[("MCP_FIXTURE_MODE", "subscriptions")],
+        )),
+    );
+    supervisor
+        .ensure_mcp_checked()
+        .expect("ensure subscriptions");
+
+    supervisor
+        .subscribe_resource_mcp("file:///watched/emit")
+        .expect("subscribe emit");
+    let call_input = r#"{"name":"emit_resource_updated","arguments":{"uris":["file:///watched/two","file:///watched/emit","file:///watched/three"],"includeMalformed":true}}"#;
+    let call_stats = supervisor.invoke_mcp(call_input).expect("emit tool");
+    assert_eq!(call_stats.calls, 1);
+
+    let updated = supervisor.resource_updates_mcp().expect("drain stdio");
+    assert_eq!(
+        updated,
+        vec![
+            "file:///watched/emit".to_string(),
+            "file:///watched/two".to_string(),
+            "file:///watched/three".to_string(),
+        ]
+    );
+    assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
+
+    // Leave one update unread, force reconfigure + re-ensure, verify stale update cleared.
+    supervisor
+        .subscribe_resource_mcp("file:///stale/emit")
+        .expect("emit stale before reset");
+    supervisor.reconfigure_mcp_stdio(Some(spec(
+        "mcp-fixture",
+        &[("MCP_FIXTURE_MODE", "subscriptions")],
+    )));
+    assert_eq!(
+        supervisor.resource_updates_mcp(),
+        Err(AdapterError::McpCold)
+    );
+    supervisor
+        .ensure_mcp_checked()
+        .expect("re-ensure fresh session");
+    assert_eq!(supervisor.mcp_snapshot().establishments, 2);
+    assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
+}

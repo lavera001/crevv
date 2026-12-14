@@ -806,6 +806,55 @@ fn respond(
                     reply,
                 }
             }
+            "subscriptions"
+                if params.get("name").and_then(|v| v.as_str()) == Some("emit_resource_updated") =>
+            {
+                let mut notifications: Vec<serde_json::Value> = params
+                    .get("arguments")
+                    .and_then(|a| a.get("uris"))
+                    .and_then(|u| u.as_array())
+                    .map(|uris| {
+                        uris.iter()
+                            .filter_map(|entry| entry.as_str())
+                            .map(|uri| {
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/resources/updated",
+                                    "params": { "uri": uri },
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if params
+                    .get("arguments")
+                    .and_then(|a| a.get("includeMalformed"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+                {
+                    notifications.push(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/resources/updated",
+                        "params": { "uri": "" },
+                    }));
+                    notifications.push(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/resources/updated",
+                        "params": {},
+                    }));
+                }
+                let reply = result_reply(
+                    id,
+                    serde_json::json!({
+                        "content": [ { "type": "text", "text": "resource-updated-emitted" } ],
+                        "isError": false,
+                    }),
+                );
+                Action::NotifyThenReply {
+                    notifications,
+                    reply,
+                }
+            }
             _ => tool_call(id, params),
         },
         "resources/read" => match mode {
@@ -816,6 +865,32 @@ fn respond(
                 "id": id,
             })),
             _ => resource_read(id, params),
+        },
+        "resources/subscribe" => match mode {
+            "die-on-call" => Action::Exit,
+            "subscriptions" => {
+                let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                if uri == "file:///unsupported" {
+                    Action::Reply(error_reply(id, -32602, "subscription unsupported", None))
+                } else if uri.ends_with("emit") {
+                    Action::NotifyThenReply {
+                        notifications: vec![serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/resources/updated",
+                            "params": { "uri": uri },
+                        })],
+                        reply: result_reply(id, serde_json::json!({})),
+                    }
+                } else {
+                    Action::Reply(result_reply(id, serde_json::json!({})))
+                }
+            }
+            _ => Action::Reply(error_reply(id, -32601, "Method not found", None)),
+        },
+        "resources/unsubscribe" => match mode {
+            "die-on-call" => Action::Exit,
+            "subscriptions" => Action::Reply(result_reply(id, serde_json::json!({}))),
+            _ => Action::Reply(error_reply(id, -32601, "Method not found", None)),
         },
         "prompts/get" => {
             // Modern meta validation for prompts/get
