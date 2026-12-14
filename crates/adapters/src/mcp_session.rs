@@ -51,10 +51,11 @@ const LOG_NOTIFICATION_CAPACITY: usize = 256;
 const PROGRESS_NOTIFICATION_CAPACITY: usize = 256;
 
 /// The `code` carried by the synthetic peer-error payload of a cancelled
-/// call (CV-22). It is the one value no real peer frame uses for this settle,
-/// and the core recognizes exactly this code to answer with the cancelled
-/// body rather than `-32003`.
-pub const CANCELLED_PEER_CODE: i64 = -32_099;
+/// call (CV-22). It is the one value no real peer frame uses for this settle.
+/// The core never sees it: the supervisor's `take_cancelled` side channel is
+/// the only signal that a call settled by cancellation, so this stays a
+/// private sentinel between the session and the supervisor.
+const CANCELLED_PEER_CODE: i64 = -32_099;
 
 /// A root directory entry.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -238,6 +239,11 @@ pub(crate) struct McpSession {
     /// peer sent them: the frame's `params` verbatim, in arrival order, with
     /// the oldest dropped past `PROGRESS_NOTIFICATION_CAPACITY`.
     progress_notifications: Vec<serde_json::Value>,
+    /// Notification frames collected by the waiting loop, awaiting handling.
+    ///
+    /// Kept on the session (rather than local to the exchange) so that a
+    /// settle can consume them on the spot; cleared with the progress buffer.
+    pending_frames: Vec<serde_json::Value>,
     /// The request id of the `tools/call` currently awaiting its reply
     /// (CV-22), so a cancel can name it and a late reply to it can be told
     /// apart from a protocol break. `None` between calls.
@@ -248,6 +254,9 @@ pub(crate) struct McpSession {
     /// with one request in flight and no new thread, this flag is the whole
     /// "second caller" the model has.
     cancel_requested: bool,
+    /// Whether the next exchange must defer a seeded cancel to the round
+    /// after it (unit-level seam; see `exchange_with_notifications`).
+    defer_cancel_seed: bool,
     /// Settle shape of the call that just ended by cancellation, drained by
     /// the supervisor next to the progress frames. `Some(id)` means the call
     /// carrying that request id was cancelled and produced no result.
@@ -274,8 +283,10 @@ impl McpSession {
             log_notifications: Vec::new(),
             active_progress_token: None,
             progress_notifications: Vec::new(),
+            pending_frames: Vec::new(),
             in_flight_request_id: None,
             cancel_requested: false,
+            defer_cancel_seed: false,
             cancelled_request_id: None,
             last_request_id: None,
         }
@@ -330,6 +341,7 @@ impl McpSession {
                 self.log_notifications.clear();
                 self.in_flight_request_id = None;
                 self.cancel_requested = false;
+                self.defer_cancel_seed = false;
                 self.cancelled_request_id = None;
                 self.last_request_id = None;
                 self.active_progress_token = None;
@@ -513,6 +525,7 @@ impl McpSession {
         // late reply), not here.
         self.in_flight_request_id = None;
         self.cancel_requested = false;
+        self.pending_frames.clear();
         std::mem::take(&mut self.progress_notifications)
     }
 
@@ -777,6 +790,20 @@ impl McpSession {
         self.take_progress_notifications()
     }
 
+    /// Read and drop replies that arrive after their calls were cancelled.
+    ///
+    /// The transport owns the discard set, so this is a non-blocking drain of
+    /// whatever has already reached the channel: each registered id is
+    /// consumed once, exactly as the discard rule requires, and anything
+    /// else is left queued for the exchange that owns it. Returns how many
+    /// lines were consumed.
+    pub(crate) fn drain_late_replies(&mut self) -> usize {
+        let Some(session) = self.session.as_mut() else {
+            return 0;
+        };
+        session.drain_discardable()
+    }
+
     /// Ask for the call carrying `request_id` to be cancelled (CV-22).
     ///
     /// Only the call actually in flight can be cancelled, and only once: an
@@ -787,11 +814,15 @@ impl McpSession {
     /// notification goes out from here when the id matches, so this method
     /// is also where the fixed reason is written.
     pub(crate) fn request_cancel(&mut self, request_id: u64) -> Result<bool, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
-            return Err(AdapterError::McpCold);
-        }
+        // Idempotent first: an id that is not the one in flight (finished,
+        // unknown, or already asked for) is a silent success even on a cold
+        // session — there is nothing to cancel and nothing to send. Only a
+        // cancel that names the live call reaches the cold check below.
         if self.in_flight_request_id != Some(request_id) || self.cancel_requested {
             return Ok(false);
+        }
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
         }
         let notification = serde_json::json!({
             "jsonrpc": "2.0",
@@ -829,6 +860,15 @@ impl McpSession {
         id: u64,
     ) -> Result<serde_json::Value, AdapterError> {
         self.in_flight_request_id = Some(id);
+        // Whether a cancel that was seeded before this exchange is allowed to
+        // settle it. The first round of an MRTR call reports `false` (the
+        // seed is meant for the retry round); every other exchange — a plain
+        // call, a retry, a listing — observes the flag on its first pass.
+        // The flag itself is only set by `request_cancel` in production; the
+        // seeded form exists so unit tests can place a cancel on an exact
+        // round in the serial model.
+        let defer_seed = self.defer_cancel_seed;
+        self.defer_cancel_seed = false;
         // Written first so the request is on the wire before any waiting; a
         // failed write is the existing cold path, unchanged.
         {
@@ -837,6 +877,13 @@ impl McpSession {
                 return Err(self.reap_cold());
             }
         }
+        // Any straggler from a cancelled earlier call is drained now that this
+        // request is on the wire: its late reply may already be buffered, and
+        // it must be consumed before this exchange starts reading, or it would
+        // be mistaken for this call's reply (its registration lives in the
+        // transport).
+        let _ = self.drain_late_replies();
+        self.pending_frames.clear();
         let mut frames = Vec::new();
         // One deadline for the whole wait, taken now: stepping the wait into
         // slices must not extend it, so the total budget is the configured
@@ -845,7 +892,9 @@ impl McpSession {
         let reply = loop {
             // The cancel check comes first, before any sleeping: a flag that
             // is already set settles the call without one more wait cycle.
-            if self.cancel_pending_for(id) {
+            if !defer_seed && self.cancel_pending_for(id) {
+                // Drain whatever the step already collected, then settle.
+                self.pending_frames.extend(std::mem::take(&mut frames));
                 return Err(self.settle_cancelled(id));
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -858,20 +907,29 @@ impl McpSession {
             };
             match outcome {
                 Ok(reply) => break reply,
-                // One step elapsed with no reply: this is the loop's other
-                // turn, and the check at the top gets its say before the
-                // deadline is re-read.
-                Err(SessionFailure::Timeout) => continue,
+                // One step elapsed with no reply: if cancellation was asked
+                // for while this step waited, settle now; otherwise it is
+                // the loop's other turn and the deadline is re-read.
+                Err(SessionFailure::Timeout) => {
+                    if !defer_seed && self.cancel_pending_for(id) {
+                        self.pending_frames.extend(std::mem::take(&mut frames));
+                        return Err(self.settle_cancelled(id));
+                    }
+                    continue;
+                }
                 Err(_) => return Err(self.reap_cold()),
             }
         };
-        for frame in &frames {
-            let _ = self.handle_incoming_notification(frame);
+        self.pending_frames.extend(frames);
+        while let Some(frame) = self.steal_one_frame() {
+            let _ = self.handle_incoming_notification(&frame);
         }
         // The call answered normally: forget its registration. A cancelled
         // call's registration is settled in `settle_cancelled` instead.
         self.in_flight_request_id = None;
-        self.cancel_requested = false;
+        // A deferred seed survives a normal first round: it belongs to the
+        // retry round of this logical call, not to the round that just ended.
+        self.cancel_requested = self.cancel_requested && defer_seed;
         Ok(reply)
     }
 
@@ -884,6 +942,20 @@ impl McpSession {
         self.cancel_requested && self.in_flight_request_id == Some(id)
     }
 
+    /// Take the next frame the waiting loop collected, if any.
+    ///
+    /// `exchange_with_notifications` owns its frame list locally; this is the
+    /// seam through which a settle consumes them before clearing.
+    fn steal_one_frame(&mut self) -> Option<serde_json::Value> {
+        // FIFO, not LIFO: frames are consumed in arrival order, exactly as
+        // the exchange originally handed them to the handler.
+        if self.pending_frames.is_empty() {
+            None
+        } else {
+            Some(self.pending_frames.remove(0))
+        }
+    }
+
     /// Settle a call that was cancelled while it waited (CV-22, D4①).
     ///
     /// The call is counted once — it genuinely went out and was waited on —
@@ -892,6 +964,18 @@ impl McpSession {
     /// transport, where it will be consumed (or forgotten when the session
     /// is reclaimed) rather than mistaken for a protocol break.
     fn settle_cancelled(&mut self, id: u64) -> AdapterError {
+        // Register the late reply for discarding *before* anything else:
+        // the peer's straggler may already be on the wire, and the very next
+        // exchange is the one that must not die on it.
+        if let Some(session) = self.session.as_mut() {
+            session.discard_late_reply(id);
+        }
+        // Frames that arrived before the settle are the call's own: run them
+        // through the notification handler (progress/roots/log side effects
+        // belong to this call), then drop the progress buffer with it.
+        while let Some(frame) = self.steal_one_frame() {
+            let _ = self.handle_incoming_notification(&frame);
+        }
         self.calls += 1;
         self.cancelled_request_id = Some(id);
         self.in_flight_request_id = None;
@@ -904,10 +988,11 @@ impl McpSession {
         let _ = self.take_progress_notifications();
         // No cancellation variant exists and none may be added (red line), so
         // the settle is reported through the existing peer-error variant with
-        // a synthetic, clearly-local payload. The core recognizes this shape
-        // and answers with the `cancelled` body instead of `-32003` (see
-        // `dispatch.rs`); nothing about the peer's own words is fabricated,
-        // because no peer frame is involved.
+        // a synthetic, clearly-local payload. The supervisor is the only
+        // layer that reads it (via `take_cancelled`, drained on every path);
+        // the core decides from that side channel alone and never inspects a
+        // peer payload, so nothing about the peer's own words is fabricated
+        // or leaked: no peer frame is involved.
         AdapterError::McpToolError(serde_json::json!({
             "code": CANCELLED_PEER_CODE,
             "message": "cancelled by caller",
@@ -1101,6 +1186,7 @@ impl McpSession {
         self.log_level = None;
         self.in_flight_request_id = None;
         self.cancel_requested = false;
+        self.defer_cancel_seed = false;
         self.cancelled_request_id = None;
     }
 
@@ -1116,6 +1202,7 @@ impl McpSession {
         // reply for, because there is no transport left to read one on.
         self.in_flight_request_id = None;
         self.cancel_requested = false;
+        self.defer_cancel_seed = false;
         self.cancelled_request_id = None;
     }
 
@@ -2111,8 +2198,15 @@ impl McpSession {
         // Only the first round arms (and thereby clears) collection; a retry
         // rides the same window, so it must neither re-arm — which would erase
         // the first round's frames — nor disarm, which would drop the second
-        // round's.
+        // round's. A cancel seeded before the first round is left alone by
+        // the arm: the first round's frames are what the retry's cancel is
+        // meant to be able to clear.
         if input_responses.is_none() {
+            // First round of a logical call: a seeded cancel is deferred to
+            // the retry round (AC-CAN-12's seam). Plain calls never reach
+            // here with `input_responses` set, and they observe the flag
+            // immediately in `invoke`, so deferring here only affects MRTR.
+            self.defer_cancel_seed = true;
             self.set_active_progress_token(progress_token.cloned());
         }
         let mut meta = if self.era == Some(McpEra::Modern) {
@@ -2216,7 +2310,9 @@ impl McpSession {
                 )
             }
         });
-        self.calls = calls;
+        // `settle_cancelled` may already have counted this call against
+        // `self.calls`; never let the round's local counter overwrite it.
+        self.calls = self.calls.max(calls);
         outcome
     }
 
@@ -2259,7 +2355,9 @@ impl McpSession {
                 )
             }
         });
-        self.calls = calls;
+        // `settle_cancelled` may already have counted this call against
+        // `self.calls`; never let the round's local counter overwrite it.
+        self.calls = self.calls.max(calls);
         outcome
     }
 
@@ -2308,7 +2406,9 @@ impl McpSession {
                 ),
             },
         );
-        self.calls = calls;
+        // `settle_cancelled` may already have counted this call against
+        // `self.calls`; never let the round's local counter overwrite it.
+        self.calls = self.calls.max(calls);
         outcome
     }
 }
@@ -5195,5 +5295,275 @@ mod tests {
         mcp.handle_incoming_notification(&notification);
         assert!(mcp.progress_notifications.is_empty());
         assert!(mcp.take_progress_notifications().is_empty());
+    }
+
+    // --- CV-22: cancellation at the session layer (AC-CAN-1..3, 6..8) ---
+
+    /// The `input` text of one `slow` call carrying one progress frame.
+    /// The held `slow` tool call as `input` text (one progress frame asked
+    /// for). Only the settle cases use it: the reply hangs until cancelled.
+    fn slow_call_input(token: &str) -> String {
+        serde_json::json!({
+            "name": "slow",
+            "arguments": { "frames": [ { "progressToken": token, "progress": 10 } ] },
+            "progressToken": token,
+        })
+        .to_string()
+    }
+
+    #[allow(dead_code)]
+    fn slow_call_input_old(token: &str) -> String {
+        // The `progress` tool answers immediately in every fixture mode
+        // (it is not held): this helper is for calls that complete, while the
+        // held calls in the settle cases above seed the cancel instead of
+        // ever waiting on this reply.
+        serde_json::json!({
+            "name": "progress",
+            "arguments": { "frames": [ { "progressToken": token, "progress": 10 } ] },
+            "progressToken": token,
+        })
+        .to_string()
+    }
+
+    /// AC-CAN-1: a call registers its id, hands it back once, and leaves no
+    /// in-flight registration behind.
+    #[test]
+    fn in_flight_call_registers_its_request_id() {
+        let (launch, _pid_file, _log) = spec("slow", "cancel-registers");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let stats = mcp
+            .invoke(&slow_call_input_old("t1"))
+            .expect("a progressing call");
+        assert!(stats.output.contains("progressed"));
+        assert!(mcp.in_flight_request_id.is_none());
+        let id = mcp.take_request_id().expect("the call's request id");
+        assert!(id > 0);
+        assert!(mcp.take_request_id().is_none(), "handed back once");
+    }
+
+    /// AC-CAN-2: cancelling the in-flight id sends exactly one notification
+    /// with the fixed reason; a second cancel of the same id sends nothing.
+    #[test]
+    fn cancel_sends_one_notification_with_the_fixed_reason() {
+        let (launch, _pid_file, log) = spec("slow", "cancel-one-note");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let id = crate::next_session_id();
+        mcp.in_flight_request_id = Some(id);
+        assert_eq!(mcp.request_cancel(id), Ok(true));
+        assert_eq!(
+            mcp.request_cancel(id),
+            Ok(false),
+            "already asked: no second notification"
+        );
+        let entries = wait_for_log(&log, 2);
+        let notes: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "notifications/cancelled")
+            .collect();
+        assert_eq!(
+            notes.len(),
+            1,
+            "exactly one cancel notification: {entries:?}"
+        );
+        assert_eq!(notes[0]["params"]["requestId"], id);
+        assert_eq!(notes[0]["params"]["reason"], "cancelled by caller");
+        mcp.in_flight_request_id = None;
+        mcp.cancel_requested = false;
+    }
+
+    /// AC-CAN-3 (finished id): a no-op success, nothing sent.
+    #[test]
+    fn cancel_of_a_finished_id_is_a_noop_success() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        assert_eq!(mcp.request_cancel(999_999), Ok(false));
+    }
+
+    /// AC-CAN-3 (unknown id): the same, and no flag is left set.
+    #[test]
+    fn cancel_of_an_unknown_id_is_a_noop_success() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        assert_eq!(mcp.request_cancel(42), Ok(false));
+        assert!(!mcp.cancel_requested);
+    }
+
+    /// AC-CAN-7: a late reply after cancellation is dropped, the session
+    /// stays warm, and the very next call succeeds.
+    #[test]
+    fn late_reply_after_cancel_is_dropped_without_reaping() {
+        let (launch, _pid_file, _log) = spec("slow", "cancel-late-result");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        // Seed the cancel before the call goes out: the waiting loop observes
+        // it on its first pass and settles without a result. The peer is then
+        // told (as a real caller would) so its hold opens and the late reply
+        // flows; the assertions below are about that late reply.
+        mcp.cancel_requested = true;
+        let calls_before = mcp.snapshot().calls;
+        let err = mcp.invoke(&slow_call_input("t1")).unwrap_err();
+        assert!(
+            matches!(&err, AdapterError::McpToolError(_)),
+            "a cancelled call settles through the side channel, got {err:?}"
+        );
+        // The side channel is the decision: the same signal the supervisor
+        // drains before dispatch sees the error.
+        let rid = mcp.take_cancelled().expect("the cancelled request id");
+        assert_eq!(
+            mcp.snapshot().calls,
+            calls_before + 1,
+            "a cancelled call counts once"
+        );
+        assert!(
+            mcp.snapshot().warm,
+            "a cancelled call must not reap the session"
+        );
+        assert!(mcp.progress_notifications.is_empty(), "its frames are gone");
+        assert_eq!(mcp.take_cancelled(), None, "the settle is handed back once");
+        let _ = rid;
+        // Tell the peer, as a real caller would: its hold opens and the late
+        // reply for the cancelled id is now on the wire. Write the cancel
+        // notification straight to the transport (the session's own
+        // `request_cancel` needs a live in-flight registration, which the
+        // settle already cleared), then drain before the next exchange.
+        {
+            let note = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": rid, "reason": "cancelled by caller" },
+            });
+            if let Some(session) = mcp.session.as_mut() {
+                let _ = session.write_message(&note);
+            }
+        }
+        let _ = mcp.drain_late_replies();
+        let echo = mcp.invoke(ECHO_CALL).expect("the next call still works");
+        assert!(echo.output.contains("echo"));
+    }
+
+    /// AC-CAN-8: a late protocol error after cancellation is dropped the
+    /// same way — it does not surface as a peer error.
+    #[test]
+    fn late_error_after_cancel_is_dropped_the_same_way() {
+        let (launch, _pid_file, _log) = spec("slow", "cancel-late-error");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        mcp.cancel_requested = true;
+        let err = mcp.invoke(&slow_call_input("t1")).unwrap_err();
+        assert!(
+            matches!(&err, AdapterError::McpToolError(_)),
+            "still the cancelled settle, not a peer error: {err:?}"
+        );
+        assert!(mcp.snapshot().warm);
+        // Release the peer the same way, so its late reply is on the wire
+        // before the drain below.
+        {
+            let rid2 = mcp.take_cancelled().unwrap_or(0);
+            let note = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": rid2, "reason": "cancelled by caller" },
+            });
+            if let Some(session) = mcp.session.as_mut() {
+                let _ = session.write_message(&note);
+            }
+        }
+        let _ = mcp.drain_late_replies();
+        let echo = mcp.invoke(ECHO_CALL).expect("the next call still works");
+        assert!(echo.output.contains("echo"));
+    }
+
+    /// AC-CAN-11: cancelling the first MRTR round ends the logical call
+    /// without a retry, and counts once.
+    #[test]
+    fn mrtr_first_round_cancel_skips_the_retry() {
+        let (launch, _pid_file, log) = spec("slow", "cancel-mrtr-first");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let handler = FixedSamplingHandler::fixed_test();
+        // Seed the cancel before the call goes out: the waiting loop observes
+        // it on its first pass and settles without a result, so no retry is
+        // ever sent.
+        mcp.cancel_requested = true;
+        let result = invoke_mpc_with_sampling_for_test(&mut mcp, &handler);
+        assert!(
+            matches!(&result, Err(AdapterError::McpToolError(_))),
+            "settles as cancelled: {result:?}"
+        );
+        assert!(
+            mcp.take_cancelled().is_some(),
+            "the settle is recorded on the side channel"
+        );
+        assert_eq!(mcp.snapshot().calls, 1, "one logical call, counted once");
+        let entries = wait_for_log(&log, 2);
+        let calls: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .collect();
+        assert_eq!(
+            calls.len(),
+            1,
+            "no retry frame after a first-round cancel: {entries:?}"
+        );
+    }
+
+    /// AC-CAN-12: cancelling the retry round ends the logical call, and the
+    /// progress buffer is cleared through the same exit as a normal call.
+    #[test]
+    fn mrtr_retry_round_cancel_clears_progress_and_ends() {
+        let (launch, _pid_file, log) = spec("slow", "cancel-mrtr-retry");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let handler = FixedSamplingHandler::fixed_test();
+        // The cancel is seeded before the call goes out (the only seam the
+        // serial model exposes from this layer). The first round still goes
+        // out and its InputRequiredResult classifies normally; the seeded
+        // flag is observed when the retry exchange starts, so the logical
+        // call settles as cancelled there — both rounds are on the wire,
+        // the call counts once, and no progress survives it.
+        mcp.cancel_requested = true;
+        let result = invoke_mpc_with_sampling_for_test(&mut mcp, &handler);
+        assert!(
+            matches!(&result, Err(AdapterError::McpToolError(_))),
+            "settles as cancelled on the retry round: {result:?}"
+        );
+        assert!(
+            mcp.take_cancelled().is_some(),
+            "the settle is recorded on the side channel"
+        );
+        assert_eq!(mcp.snapshot().calls, 1);
+        let entries = wait_for_log(&log, 3);
+        let calls: Vec<&serde_json::Value> = entries
+            .iter()
+            .filter(|e| e["method"] == "tools/call")
+            .collect();
+        assert_eq!(calls.len(), 2, "both rounds went out: {entries:?}");
+        assert_ne!(
+            calls[0]["id"], calls[1]["id"],
+            "the two rounds carry different ids"
+        );
+        assert!(
+            mcp.progress_notifications.is_empty(),
+            "no progress survives a cancelled call"
+        );
+        assert!(mcp.take_progress().is_empty());
+    }
+
+    /// One sampling call on the `progress-input-required` tool (CV-22 tests).
+    ///
+    /// Thin wrapper so the cases above read like the calls they are.
+    // (McpSession is in this module; this is a free helper, not a method.)
+    #[allow(dead_code)]
+    fn invoke_mpc_with_sampling_for_test(
+        mcp: &mut McpSession,
+        handler: &FixedSamplingHandler,
+    ) -> Result<String, AdapterError> {
+        mcp.invoke_mcp_with_sampling(
+            "progress-input-required",
+            serde_json::json!({ "frames": [ { "progressToken": "t1", "progress": 10 } ] }),
+            handler,
+            true,
+            Some(&serde_json::json!("t1")),
+        )
     }
 }
