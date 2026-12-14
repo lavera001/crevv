@@ -2,7 +2,7 @@
 //!
 //! These peers are test targets only. Nothing here is a product entry point.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
 #[test]
@@ -1204,4 +1204,107 @@ fn mcp_fixture_progress_malformed_mode_emits_the_bad_frames() {
     drop(stdin);
     let status = child.wait().expect("wait mcp-fixture");
     assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}
+
+// --- CV-22: the slow hold itself (AC-CAN-2 fixture side) ---
+
+/// Spawn the `slow` peer already discovered, ready for one held call.
+fn slow_child() -> (
+    std::process::Child,
+    std::process::ChildStdin,
+    BufReader<std::process::ChildStdout>,
+) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "slow")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{{"_meta":{meta}}}}}"#
+    )
+    .expect("write discover");
+    stdin.flush().expect("flush discover");
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read discover reply");
+    (child, stdin, stdout)
+}
+
+/// AC-CAN-2 (fixture side): a matching cancel opens the hold and the late
+/// reply still goes out — the caller, not the peer, decides to drop it.
+#[test]
+fn mcp_fixture_slow_mode_holds_the_reply_until_cancelled() {
+    let (mut child, mut stdin, mut stdout) = slow_child();
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"slow","arguments":{{"frames":[{{"progressToken":"t1","progress":10}}]}},"_meta":{meta}}}}}"#
+    )
+    .expect("write slow call");
+    stdin.flush().expect("flush slow call");
+
+    let mut line = String::new();
+    stdout
+        .read_line(&mut line)
+        .expect("read the progress frame");
+    let note: serde_json::Value = serde_json::from_str(line.trim()).expect("frame is json");
+    assert_eq!(note["method"], "notifications/progress");
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":1,"reason":"cancelled by caller"}}}}"#
+    )
+    .expect("write cancel");
+    stdin.flush().expect("flush cancel");
+
+    line.clear();
+    stdout.read_line(&mut line).expect("read the late reply");
+    let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("reply is json");
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["result"]["content"][0]["text"], "progressed");
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}
+
+/// AC-CAN-2 (fixture side): the `test/release` control frame opens the hold
+/// without any cancel, and the reply goes out normally.
+#[test]
+fn mcp_fixture_slow_mode_releases_on_the_test_frame() {
+    let (mut child, mut stdin, mut stdout) = slow_child();
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"slow-quiet","arguments":{{"frames":[]}},"_meta":{meta}}}}}"#
+    )
+    .expect("write slow-quiet call");
+    stdin.flush().expect("flush slow-quiet call");
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"test/release","params":{{"requestId":1}}}}"#
+    )
+    .expect("write release");
+    stdin.flush().expect("flush release");
+
+    // slow-quiet sends no late reply: the next line read times out at EOF
+    // only after stdin closes, so close stdin and expect a clean exit with
+    // no reply frame in between.
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+    let mut rest = String::new();
+    stdout
+        .read_to_string(&mut rest)
+        .expect("read remaining output");
+    assert!(
+        !rest.contains("\"id\":1"),
+        "slow-quiet must not send its held reply: {rest}"
+    );
 }

@@ -84,6 +84,21 @@ pub(crate) struct Session {
     lines: Receiver<LineEvent>,
     stdout_join: Option<JoinHandle<()>>,
     stderr_join: Option<JoinHandle<()>>,
+    /// Request ids whose late replies are to be dropped rather than treated
+    /// as a protocol break (CV-22, F1(i) authorized change).
+    ///
+    /// An id lands here when its call was cancelled; its late reply, if the
+    /// peer sends one anyway, is discarded and removed on the way through.
+    /// The set lives in the transport on purpose: the frame never reaches the
+    /// caller as anything but a protocol error, so the discard decision has
+    /// to be made where the frame is read. It is cleared only when the
+    /// session is reclaimed, never between calls.
+    discard_reply_ids: std::collections::HashSet<u64>,
+    /// Lines read by a drain that did not belong to a cancelled request.
+    ///
+    /// Replayed before anything new is read from the channel, so a drain
+    /// never loses or reorders input.
+    holdback: std::collections::VecDeque<String>,
 }
 
 impl Session {
@@ -151,12 +166,76 @@ impl Session {
             lines,
             stdout_join: Some(stdout_join),
             stderr_join: Some(stderr_join),
+            discard_reply_ids: std::collections::HashSet::new(),
+            holdback: std::collections::VecDeque::new(),
         })
     }
 
     /// Operating-system process id of the child.
     pub(crate) fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Non-blockingly consume already-buffered lines that carry a registered
+    /// discard id, dropping each registration as it is consumed.
+    ///
+    /// This is the drain the session layer runs before its next exchange so a
+    /// straggler that arrived after a cancelled call cannot be mistaken for
+    /// that call's reply. Lines carrying any other id are kept in a small
+    /// holdback list and replayed first by the next read, so nothing is lost
+    /// and nothing is guessed at here.
+    pub(crate) fn drain_discardable(&mut self) -> usize {
+        let mut consumed = 0usize;
+        // Buffered holdback lines first: a straggler read during the previous
+        // exchange's drain is still here, and it is consumed exactly like a
+        // freshly read one.
+        while let Some(line) = self.holdback.pop_front() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                continue;
+            };
+            let wanted = value.get("id").and_then(|id| id.as_u64());
+            if let Some(w) = wanted {
+                if self.discard_reply_ids.remove(&w) {
+                    consumed += 1;
+                    continue;
+                }
+            }
+            self.holdback.push_front(line);
+            break;
+        }
+        while !self.discard_reply_ids.is_empty() {
+            // The straggler may still be in flight: wait briefly for it rather
+            // than concluding there is none. Bounded by the set itself — each
+            // registered id is either consumed or the channel goes quiet.
+            match self
+                .lines
+                .recv_timeout(std::time::Duration::from_millis(200))
+            {
+                Ok(LineEvent::Line(line)) => {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                        continue;
+                    };
+                    let wanted = value.get("id").and_then(|id| id.as_u64());
+                    if let Some(w) = wanted {
+                        if self.discard_reply_ids.remove(&w) {
+                            consumed += 1;
+                            continue;
+                        }
+                    }
+                    // Not a registered straggler: keep it for the next read.
+                    self.holdback.push_back(line);
+                }
+                _ => break,
+            }
+        }
+        consumed
+    }
+
+    /// Remember that a late reply carrying this id is to be dropped, not
+    /// treated as a protocol break (CV-22). One-shot: consuming the frame
+    /// removes the registration; reclaiming the session clears the whole set.
+    pub(crate) fn discard_late_reply(&mut self, id: u64) {
+        self.discard_reply_ids.insert(id);
     }
 
     /// Write one message as a single line followed by `\n`, then flush.
@@ -187,11 +266,70 @@ impl Session {
         self.read_reply_with_notifications(expected_id, limit, &mut ignored)
     }
 
-    /// Wait for the reply carrying `expected_id`, collecting incoming
-    /// notification frames (JSON lines without an `id`) into `notifications`.
+    /// One step of the wait for the reply carrying `expected_id`, collecting
+    /// incoming notification frames (JSON lines without an `id`) into
+    /// `notifications`.
     ///
-    /// Any line that is not valid JSON, or that carries a different `id`, is a
-    /// protocol error: stdout is reserved for protocol frames.
+    /// The caller drives the loop and owns the deadline, so it can check its
+    /// own conditions (cancellation, side-channel progress) between steps
+    /// without resetting the total budget: pass the *remaining* time each
+    /// step, never a fresh limit. `Timeout` here means "this step's slice
+    /// elapsed with no reply yet", not that the call's deadline has passed.
+    ///
+    /// Any line that is not valid JSON, or that carries a different `id`
+    /// (other than one registered for discarding), is a protocol error:
+    /// stdout is reserved for protocol frames.
+    pub(crate) fn read_reply_step(
+        &mut self,
+        expected_id: u64,
+        limit: Duration,
+        notifications: &mut Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value, SessionFailure> {
+        // One step only: wait for at most one line (or the slice deadline).
+        // The caller owns the overall deadline and re-derives the remaining
+        // time each step, so stepping never extends the call's budget.
+        let remaining = limit;
+        if remaining.is_zero() {
+            return Err(SessionFailure::Timeout);
+        }
+        // Exactly one line per step (or the slice elapses): notifications are
+        // collected, the expected reply returns, a registered late reply is
+        // dropped, and anything else is still a protocol break.
+        let next_line = match self.holdback.pop_front() {
+            Some(held) => Some(held),
+            None => match self.lines.recv_timeout(remaining) {
+                Ok(LineEvent::Line(line)) => Some(line),
+                Ok(LineEvent::Eof) => return Err(SessionFailure::Eof),
+                Err(RecvTimeoutError::Timeout) => return Err(SessionFailure::Timeout),
+                Err(RecvTimeoutError::Disconnected) => return Err(SessionFailure::Eof),
+            },
+        };
+        let Some(line) = next_line else {
+            return Err(SessionFailure::Timeout);
+        };
+        let value = serde_json::from_str::<serde_json::Value>(line.trim())
+            .map_err(|_| SessionFailure::Protocol)?;
+        let Some(id) = value.get("id") else {
+            notifications.push(value);
+            return Err(SessionFailure::Timeout);
+        };
+        if id.as_u64() != Some(expected_id) {
+            if let Some(wanted) = id.as_u64() {
+                if self.discard_reply_ids.remove(&wanted) {
+                    // A registered late reply, wherever it was buffered:
+                    // consume it and keep stepping inside this same call, so
+                    // a buffered straggler can never masquerade as the
+                    // answer to a later exchange.
+                    return self.read_reply_step(expected_id, remaining, notifications);
+                }
+            }
+            return Err(SessionFailure::Protocol);
+        }
+        Ok(value)
+    }
+
+    /// Wait for the reply carrying `expected_id` under one overall deadline,
+    /// collecting incoming notification frames into `notifications`.
     pub(crate) fn read_reply_with_notifications(
         &mut self,
         expected_id: u64,
@@ -204,22 +342,10 @@ impl Session {
             if remaining.is_zero() {
                 return Err(SessionFailure::Timeout);
             }
-            match self.lines.recv_timeout(remaining) {
-                Ok(LineEvent::Line(line)) => {
-                    let value = serde_json::from_str::<serde_json::Value>(line.trim())
-                        .map_err(|_| SessionFailure::Protocol)?;
-                    let Some(id) = value.get("id") else {
-                        notifications.push(value);
-                        continue;
-                    };
-                    if id.as_u64() != Some(expected_id) {
-                        return Err(SessionFailure::Protocol);
-                    }
-                    return Ok(value);
-                }
-                Ok(LineEvent::Eof) => return Err(SessionFailure::Eof),
-                Err(RecvTimeoutError::Timeout) => return Err(SessionFailure::Timeout),
-                Err(RecvTimeoutError::Disconnected) => return Err(SessionFailure::Eof),
+            match self.read_reply_step(expected_id, remaining, notifications) {
+                Ok(reply) => return Ok(reply),
+                Err(SessionFailure::Timeout) => continue,
+                Err(other) => return Err(other),
             }
         }
     }

@@ -37,6 +37,11 @@ pub enum ElicitationMode {
 pub struct AdapterSupervisor {
     cli: CliSession,
     mcp: McpSession,
+    /// The peer request id of the most recent call, awaiting the core.
+    last_request_id: Option<u64>,
+    /// The request id of the most recent call that settled by cancellation,
+    /// awaiting the core. `None` when the last call ended any other way.
+    last_cancelled: Option<u64>,
     /// Progress frames collected by the last call, awaiting the core.
     ///
     /// This is a side channel rather than part of `SessionStats` on purpose:
@@ -58,6 +63,8 @@ impl AdapterSupervisor {
             cli: CliSession::new(cli, SessionLimits::default()),
             mcp: McpSession::new(mcp, SessionLimits::default()),
             last_progress: Vec::new(),
+            last_request_id: None,
+            last_cancelled: None,
         }
     }
 
@@ -75,8 +82,36 @@ impl AdapterSupervisor {
 
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
         let result = self.mcp.invoke(input);
-        self.last_progress = self.mcp.take_progress();
-        result
+        self.drain_call_outcomes();
+        // A cancellation settles as the session's synthetic peer error; the
+        // supervisor is the only layer that translates it, so the sentinel
+        // never reaches the core. The cancelled id stays readable through
+        // `take_cancelled` for the response body.
+        match result {
+            Err(AdapterError::McpToolError(_)) if self.last_cancelled.is_some() => {
+                Ok(self.mcp.stats(String::new()))
+            }
+            other => other,
+        }
+    }
+
+    /// Ask for the in-flight call carrying `request_id` to be cancelled.
+    ///
+    /// `Ok(true)` means the notification went out; `Ok(false)` means there
+    /// was nothing to cancel (finished or unknown id) and nothing was sent.
+    /// A cold session is the one refusal, as everywhere else.
+    pub fn cancel_mcp(&mut self, request_id: u64) -> Result<bool, AdapterError> {
+        self.mcp.request_cancel(request_id)
+    }
+
+    /// Hand the most recent call's request id to the caller, once (CV-22).
+    pub fn take_request_id(&mut self) -> Option<u64> {
+        self.last_request_id.take()
+    }
+
+    /// Hand the most recent cancelled call's request id to the caller, once.
+    pub fn take_cancelled(&mut self) -> Option<u64> {
+        self.last_cancelled.take()
     }
 
     /// Hand the progress frames collected by the last call to the caller, once.
@@ -86,6 +121,44 @@ impl AdapterSupervisor {
     /// puts it on the response; a second read returns nothing.
     pub fn take_progress(&mut self) -> Vec<serde_json::Value> {
         std::mem::take(&mut self.last_progress)
+    }
+
+    /// Drain the side channels of the call that just returned.
+    ///
+    /// Runs on every path, success or failure, so cancelled-call state can
+    /// never leak into the next call. The cancellation sentinel is consumed
+    /// here: after this, `last_cancelled` is the only record that the call
+    /// settled by cancellation, and the synthetic peer error is translated
+    /// by the caller-facing methods below.
+    fn drain_call_outcomes(&mut self) {
+        self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
+    }
+
+    /// Translate the session's cancellation settle into a successful stats
+    /// result carrying no output.
+    ///
+    /// The session reports a cancelled call through its synthetic peer-error
+    /// payload (there is no cancellation variant and none may be added).
+    /// Only this layer translates it: the payload's code is never compared
+    /// here, only the side-channel record that the session already filled
+    /// during the same call. Every other error — a real peer refusal above
+    /// all — passes through untouched.
+    fn settle_cancelled_stats(
+        &mut self,
+        result: Result<String, AdapterError>,
+    ) -> Result<SessionStats, AdapterError> {
+        // Drain before `?`: frames for a call that failed are left with the
+        // caller, not carried into the next one.
+        self.drain_call_outcomes();
+        match result {
+            Err(AdapterError::McpToolError(_)) if self.last_cancelled.is_some() => {
+                Ok(self.mcp.stats(String::new()))
+            }
+            Ok(output) => Ok(self.mcp.stats(output)),
+            Err(err) => Err(err),
+        }
     }
 
     /// Run one MCP `tools/call` with explicit MRTR sampling policy.
@@ -112,11 +185,7 @@ impl AdapterSupervisor {
             advertise_sampling,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// Run one MCP `tools/call` with explicit MRTR elicitation policy.
@@ -144,11 +213,7 @@ impl AdapterSupervisor {
             advertise_elicitation,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// Run one MCP `tools/call` with explicit MRTR policies for both sampling
@@ -179,11 +244,7 @@ impl AdapterSupervisor {
             advertise_elicitation,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// List the tools the MCP peer offers, without running one.

@@ -66,6 +66,13 @@
 //!   frames taken from `arguments.frames` (an array of `params` objects), then
 //!   replies: normal result for `progress`, the default four malformed frames for
 //!   `progress-malformed`, and a protocol `error` for `progress-error`.
+//! - `slow` behaves like `modern` but `tools/call` on the names `slow`,
+//!   `slow-quiet`, `slow-error` and `slow-noreply` holds its reply until the
+//!   matching `notifications/cancelled` (or a `test/release` control frame)
+//!   arrives: `slow` then still sends the late reply, `slow-error` sends a
+//!   late protocol `error` frame, `slow-quiet` sends nothing, and `slow-noreply`
+//!   never replies at all. The hold is the main loop's blocked read on the
+//!   next line, so there is no timer and no thread to race.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -114,6 +121,17 @@ enum Action {
     },
     /// Nothing goes out: the peer stays up but says nothing.
     Nothing,
+    /// Hold this reply until its request is cancelled or released (`slow`).
+    ///
+    /// Carries the would-be reply, the tool name, and whether a late reply is
+    /// still sent once the hold opens (`slow` sends it, `slow-quiet` does not).
+    Hold {
+        reply: serde_json::Value,
+        tool: String,
+        request_id: Option<serde_json::Value>,
+        send_late: bool,
+        frames: Vec<serde_json::Value>,
+    },
     /// The peer exits right away.
     Exit,
 }
@@ -200,7 +218,11 @@ fn main() {
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
+    // One lock for the whole run: the hold below keeps reading from this same
+    // iterator, because a second `stdin.lock()` would block forever (the
+    // first lock is still held by the outer loop's iterator).
+    let mut input_lines = stdin.lock().lines();
+    while let Some(line) = input_lines.next() {
         let Ok(line) = line else { break };
         let line = line.trim();
         if line.is_empty() {
@@ -314,6 +336,33 @@ fn main() {
         }
 
         match action {
+            Action::Hold {
+                reply,
+                tool,
+                request_id,
+                send_late,
+                frames: held_frames,
+            } => {
+                // Emit the held call's progress frames first, then hold: the
+                // loop keeps reading lines until the matching cancel or a
+                // `test/release` frame arrives. No timer, no thread — the
+                // hold *is* the blocked read.
+                for frame in &held_frames {
+                    let note = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/progress",
+                        "params": frame,
+                    });
+                    if write_json_line(&mut stdout, &note).is_err() {
+                        break;
+                    }
+                }
+                let _ = &tool;
+                let released = hold_until_released(&mut input_lines, &request_id, &log, &mut seq);
+                if released && send_late && write_json_line(&mut stdout, &reply).is_err() {
+                    break;
+                }
+            }
             Action::Nothing => {}
             Action::Exit => {
                 let _ = stdout.flush();
@@ -824,6 +873,29 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
         };
         return progress_then_reply(params, reply);
     }
+    if name == "slow" || name == "slow-quiet" || name == "slow-error" {
+        let frames = params
+            .get("arguments")
+            .and_then(|args| args.get("frames"))
+            .and_then(|frames| frames.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let reply = if name == "slow-error" {
+            error_reply(id.clone(), -32603, "late peer protocol error", None)
+        } else {
+            progress_ok_reply(id.clone())
+        };
+        return Action::Hold {
+            frames,
+            reply,
+            tool: name.to_string(),
+            request_id: id.clone(),
+            send_late: name == "slow" || name == "slow-error",
+        };
+    }
+    if name == "slow-noreply" {
+        return Action::Nothing;
+    }
     if name == "progress-malformed" {
         // The caller passes no frames here: the fixture emits its own fixed
         // set (a frame with no token, one for somebody else's token, one with a
@@ -1188,6 +1260,80 @@ fn sampling_complete_reply(
         body["responses"] = serde_json::json!(n);
     }
     result_reply(id, body)
+}
+
+/// Read lines until the held call is released by a matching cancel or a
+/// `test/release` control frame. Returns `true` when released.
+///
+/// Other lines read during the hold are logged (they are real input lines)
+/// and otherwise ignored: the hold is a blocked read, so the next frame the
+/// caller sends is the one that decides. EOF also releases, as a hold with
+/// nobody left to answer.
+fn hold_until_released(
+    lines: &mut impl Iterator<Item = std::io::Result<String>>,
+    request_id: &Option<serde_json::Value>,
+    log: &Option<std::ffi::OsString>,
+    seq: &mut u64,
+) -> bool {
+    for line in lines.by_ref() {
+        let Ok(line) = line else { return true };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        *seq += 1;
+        if let Some(path) = log {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    file,
+                    "{}",
+                    serde_json::json!({
+                        "seq": *seq,
+                        "id": value.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                        "method": value.get("method").cloned().unwrap_or(serde_json::Value::Null),
+                        "params": value.get("params").cloned().unwrap_or(serde_json::Value::Null),
+                        "held": true,
+                    })
+                );
+            }
+        }
+        let method = value.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        if method == "notifications/cancelled" {
+            let wanted = value
+                .get("params")
+                .and_then(|p| p.get("requestId"))
+                .cloned();
+            if wanted == *request_id
+                || wanted
+                    .as_ref()
+                    .and_then(|w| w.as_u64())
+                    .is_some_and(|w| request_id.as_ref().and_then(|r| r.as_u64()) == Some(w))
+            {
+                return true;
+            }
+        } else if method == "test/release" {
+            let wanted = value
+                .get("params")
+                .and_then(|p| p.get("requestId"))
+                .cloned();
+            if wanted == *request_id
+                || wanted
+                    .as_ref()
+                    .and_then(|w| w.as_u64())
+                    .is_some_and(|w| request_id.as_ref().and_then(|r| r.as_u64()) == Some(w))
+            {
+                return true;
+            }
+        }
+    }
+    true
 }
 
 fn write_json_line(stdout: &mut impl Write, frame: &serde_json::Value) -> std::io::Result<()> {
