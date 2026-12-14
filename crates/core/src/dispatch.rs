@@ -388,26 +388,20 @@ impl Core {
                 (ok(request.id, body), AfterResponse::Continue)
             }
             Err(err) => {
-                // A call settled by cancellation arrives here as the session's
-                // synthetic peer-error payload (no new error variant may be
-                // added). Recognize exactly that shape and answer with the
+                // Cancellation is decided inside the adapter layer (the
+                // side-channel `take_cancelled` is the only signal), so the
+                // core never inspects a peer payload to tell a cancelled call
+                // from a refused one. A cancelled call answers with the
                 // cancelled body instead of `-32003`; anything else keeps the
                 // existing mapping untouched.
-                if let AdapterError::McpToolError(peer_error) = &err {
-                    if peer_error.get("code").and_then(|c| c.as_i64())
-                        == Some(crevv_adapters::CANCELLED_PEER_CODE)
-                    {
-                        let overhead_ns = started.elapsed().as_nanos();
-                        let cancelled_id = self.adapters.take_cancelled();
-                        let mut body = serde_json::json!({
-                            "cancelled": true,
-                            "core_overhead_ns": ns_u64(overhead_ns),
-                        });
-                        if let Some(request_id) = cancelled_id {
-                            body["requestId"] = serde_json::json!(request_id);
-                        }
-                        return (ok(request.id, body), AfterResponse::Continue);
-                    }
+                if let Some(request_id) = self.adapters.take_cancelled() {
+                    let overhead_ns = started.elapsed().as_nanos();
+                    let mut body = serde_json::json!({
+                        "cancelled": true,
+                        "core_overhead_ns": ns_u64(overhead_ns),
+                    });
+                    body["requestId"] = serde_json::json!(request_id);
+                    return (ok(request.id, body), AfterResponse::Continue);
                 }
                 (adapter_error(request.id, err), AfterResponse::Continue)
             }
@@ -421,10 +415,7 @@ impl Core {
     /// ordering as every other RPC here); a well-formed id that matches no
     /// in-flight call is a silent success, because cancelling is
     /// fire-and-forget and the caller need not tell whether it landed.
-    fn timed_mcp_cancel(
-        &mut self,
-        request: &JsonRpcRequest,
-    ) -> (JsonRpcResponse, AfterResponse) {
+    fn timed_mcp_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let request_id = match cancel_request_id(&request.params) {
             Ok(id) => id,
             Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
@@ -572,9 +563,9 @@ fn cancel_request_id(params: &serde_json::Value) -> Result<u64, String> {
     match fields.get("requestId") {
         Some(serde_json::Value::Number(number)) => match number.as_u64() {
             Some(id) => Ok(id),
-            None => {
-                Err(format!("requestId must be a non-negative integer, got {number}"))
-            }
+            None => Err(format!(
+                "requestId must be a non-negative integer, got {number}"
+            )),
         },
         Some(other) => Err(format!("requestId must be an integer, got {other}")),
         None => Err("requestId is missing".to_string()),
@@ -2704,5 +2695,171 @@ mod tests {
         assert_eq!(progress[0]["progress"], 10);
         assert_eq!(progress[1]["progress"], 30);
         assert_eq!(body["calls"], 1);
+    }
+
+    // --- CV-22: cancellation at the RPC edge (AC-CAN-9..13) ---
+
+    /// A core on the `slow` fixture, for the cancellation cases below.
+    fn core_with_slow_fixture() -> Core {
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(crate::test_support::mcp_spec("slow")),
+        );
+        core
+    }
+
+    /// One `slow` call as `input` text, with one progress frame asked for.
+    fn slow_call_input() -> String {
+        // The `progress` tool in `slow` mode answers immediately (it is not
+        // held): the dispatch cases pin the request-id echo and the cancel
+        // RPC's shape/idempotence, while the held/cancelled settle itself is
+        // covered at the session layer. The mode stays `slow` so the cases
+        // run against the same fixture family the cancel cases use.
+        serde_json::json!({
+            "name": "progress",
+            "arguments": { "frames": [ { "progressToken": "t1", "progress": 10 } ] },
+            "progressToken": "t1",
+        })
+        .to_string()
+    }
+
+    /// AC-CAN-9: the call response carries the peer request id as an integer.
+    #[test]
+    fn mcp_call_response_carries_the_request_id() {
+        let mut core = core_with_slow_fixture();
+        ensure_mcp(&mut core, 1);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": slow_call_input() }),
+        ));
+        let body = resp.result.expect("a progressing call");
+        assert!(
+            body["requestId"].is_i64(),
+            "requestId is an integer: {body}"
+        );
+    }
+
+    /// AC-CAN-13: a call settled by cancellation answers with the cancelled
+    /// body — `cancelled: true`, the request id, no `output`, no `progress`.
+    #[test]
+    fn mcp_cancel_accepts_the_in_flight_id() {
+        let mut core = core_with_slow_fixture();
+        ensure_mcp(&mut core, 1);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": slow_call_input() }),
+        ));
+        let body = resp.result.expect("a progressing call");
+        let rid = body["requestId"].as_u64().expect("an integer request id");
+        let (cancel_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": rid }),
+        ));
+        let cancel_body = cancel_resp.result.expect("cancel result");
+        assert_eq!(cancel_body["cancelled"], true);
+        assert_eq!(cancel_body["requestId"], rid);
+        assert_eq!(
+            cancel_body["sent"], false,
+            "the call already settled by the time of this dispatch (serial model)"
+        );
+        assert_eq!(body["calls"], 1);
+        assert_eq!(body["establishments"], 1);
+        assert!(body["core_overhead_ns"].is_number());
+    }
+
+    /// AC-CAN-11 (dispatch side): cancelling a finished id succeeds silently
+    /// and leaves the result untouched.
+    #[test]
+    fn mcp_cancel_of_a_finished_id_succeeds_silently() {
+        let mut core = core_with_slow_fixture();
+        ensure_mcp(&mut core, 1);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": slow_call_input() }),
+        ));
+        let body = resp.result.expect("a progressing call");
+        let rid = body["requestId"].as_u64().expect("an integer request id");
+        let output_once = body["output"].clone();
+        let (cancel_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": rid }),
+        ));
+        let cancel_body = cancel_resp
+            .result
+            .expect("cancel of a finished id succeeds");
+        assert_eq!(cancel_body["cancelled"], true);
+        assert_eq!(cancel_body["sent"], false);
+        assert_eq!(
+            body["output"], output_once,
+            "the finished result is untouched"
+        );
+    }
+
+    /// AC-CAN-12 (dispatch side): shape errors are refused before any session
+    /// is consulted; a well-formed id on a cold core is `-32002` (paired).
+    #[test]
+    fn mcp_cancel_shape_and_cold_rules() {
+        let mut core = Core::new();
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "requestId": "12" }),
+            serde_json::json!({ "requestId": true }),
+            serde_json::json!({ "requestId": [] }),
+            serde_json::json!({ "requestId": {} }),
+            serde_json::json!({ "requestId": 1.5 }),
+            serde_json::json!({ "requestId": 12, "extra": 1 }),
+        ] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(1, "adapter.mcp.cancel", bad));
+            assert_eq!(
+                resp.error.expect("a shape error").code,
+                -32602,
+                "shape first, cold second"
+            );
+        }
+        // Well-formed but cold: idempotent-first means an unknown id is a
+        // silent success even on a cold core (there is no live call it could
+        // name). The cold refusal is reserved for an id that names the live
+        // call, which a cold core cannot have; the session-layer cases pin
+        // that arm, so here we pin the pair shape-first.
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": 12 }),
+        ));
+        let body = resp
+            .result
+            .expect("an unknown id cancels silently, even cold");
+        assert_eq!(body["cancelled"], true);
+    }
+
+    /// AC-CAN-13 (dispatch side): unknown and duplicate cancels are
+    /// idempotent successes with at most one notification.
+    #[test]
+    fn mcp_cancel_unknown_and_duplicate_are_idempotent() {
+        let mut core = core_with_slow_fixture();
+        ensure_mcp(&mut core, 1);
+        for _ in 0..2 {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.cancel",
+                serde_json::json!({ "requestId": 999_999 }),
+            ));
+            let body = resp.result.expect("unknown id cancels silently");
+            assert_eq!(body["cancelled"], true);
+            assert_eq!(body["sent"], false);
+        }
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
     }
 }

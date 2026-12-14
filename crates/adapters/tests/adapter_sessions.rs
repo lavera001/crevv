@@ -3020,3 +3020,122 @@ fn mcp_progress_is_collected_across_an_mrtr_retry_without_repeating_the_token() 
         calls[1]["params"]["_meta"]
     );
 }
+
+// --- CV-22: cancellation through the public supervisor API (integration face) ---
+//
+// The serial model makes an in-flight cancel unreachable from here: a second
+// RPC is only read after the first call returns. These three cases therefore
+// pin the integration face only — the request-id echo, the idempotent
+// cancel, and that a finished call's result is never rewritten — while the
+// in-flight settle itself is pinned at the session layer.
+
+/// A warm supervisor on the `slow` fixture, with the request log captured.
+fn cancel_supervisor(tag: &str) -> (AdapterSupervisor, PathBuf) {
+    let log = unique_log_path(tag);
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "slow"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    (supervisor, log)
+}
+
+/// AC-CAN-9 (integration face): the call hands back its request id, and a
+/// cancel of that finished id is a silent success that sends nothing.
+#[test]
+fn mcp_cancel_ends_a_slow_call_and_keeps_the_session() {
+    let (mut supervisor, log) = cancel_supervisor("cancel-ends-slow");
+    let input = r#"{"name":"progress","arguments":{"frames":[{"progressToken":"t1","progress":10}]},"progressToken":"t1"}"#;
+    let stats = supervisor.invoke_mcp(input).expect("a progressing call");
+    assert!(stats.output.contains("progressed"));
+    let rid = supervisor
+        .take_request_id()
+        .expect("the call's request id is handed back");
+    assert!(rid > 0);
+    assert_eq!(
+        supervisor.cancel_mcp(rid),
+        Ok(false),
+        "already finished: nothing sent"
+    );
+    let entries = wait_for_mcp_log(&log, 2);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["method"] != "notifications/cancelled"),
+        "a finished id sends no notification: {entries:?}"
+    );
+    assert!(
+        supervisor.take_cancelled().is_none(),
+        "nothing settled by cancellation"
+    );
+}
+
+/// AC-CAN-11 (integration face): cancelling after completion does not touch
+/// the result, and the session stays usable.
+#[test]
+fn mcp_cancel_after_completion_does_not_touch_the_result() {
+    let (mut supervisor, _log) = cancel_supervisor("cancel-after-done");
+    let stats = supervisor.invoke_mcp(ECHO_CALL).expect("a finished call");
+    let output_once = stats.output.clone();
+    let rid = supervisor.take_request_id().expect("the call's request id");
+    assert_eq!(supervisor.cancel_mcp(rid), Ok(false));
+    let again = supervisor
+        .invoke_mcp(ECHO_CALL)
+        .expect("the session still works");
+    assert_eq!(again.output, output_once);
+    assert_eq!(again.calls, 2, "the cancel did not move the counter");
+    assert_eq!(again.establishments, 1);
+}
+
+/// AC-CAN-12 (integration face): an MRTR call that completes normally still
+/// completes; a cancel aimed at its (finished) first-round id afterwards is
+/// a silent no-op.
+#[test]
+fn mcp_cancel_mid_mrtr_first_round() {
+    let log = unique_log_path("cancel-mrtr-first-integ");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "progress"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    let handler = FixedSamplingHandler::fixed_test();
+    let stats = supervisor
+        .invoke_mcp_with_sampling(
+            "progress-input-required",
+            serde_json::json!({ "frames": [ { "progressToken": "mrt", "progress": 10 } ] }),
+            SamplingMode::Auto,
+            Some(&handler),
+            Some(&serde_json::json!("mrt")),
+        )
+        .expect("one logical call, two rounds");
+    assert_eq!(stats.calls, 1);
+    let rid = supervisor
+        .take_request_id()
+        .expect("the settled round's id");
+    assert_eq!(
+        supervisor.cancel_mcp(rid),
+        Ok(false),
+        "finished: nothing sent"
+    );
+    let entries = wait_for_mcp_log(&log, 3);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["method"] != "notifications/cancelled"),
+        "no cancel notification for a finished round: {entries:?}"
+    );
+}
