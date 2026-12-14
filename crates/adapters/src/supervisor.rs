@@ -82,10 +82,17 @@ impl AdapterSupervisor {
 
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
         let result = self.mcp.invoke(input);
-        self.last_progress = self.mcp.take_progress();
-        self.last_request_id = self.mcp.take_request_id();
-        self.last_cancelled = self.mcp.take_cancelled();
-        result
+        self.drain_call_outcomes();
+        // A cancellation settles as the session's synthetic peer error; the
+        // supervisor is the only layer that translates it, so the sentinel
+        // never reaches the core. The cancelled id stays readable through
+        // `take_cancelled` for the response body.
+        match result {
+            Err(AdapterError::McpToolError(_)) if self.last_cancelled.is_some() => {
+                Ok(self.mcp.stats(String::new()))
+            }
+            other => other,
+        }
     }
 
     /// Ask for the in-flight call carrying `request_id` to be cancelled.
@@ -116,6 +123,44 @@ impl AdapterSupervisor {
         std::mem::take(&mut self.last_progress)
     }
 
+    /// Drain the side channels of the call that just returned.
+    ///
+    /// Runs on every path, success or failure, so cancelled-call state can
+    /// never leak into the next call. The cancellation sentinel is consumed
+    /// here: after this, `last_cancelled` is the only record that the call
+    /// settled by cancellation, and the synthetic peer error is translated
+    /// by the caller-facing methods below.
+    fn drain_call_outcomes(&mut self) {
+        self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
+    }
+
+    /// Translate the session's cancellation settle into a successful stats
+    /// result carrying no output.
+    ///
+    /// The session reports a cancelled call through its synthetic peer-error
+    /// payload (there is no cancellation variant and none may be added).
+    /// Only this layer translates it: the payload's code is never compared
+    /// here, only the side-channel record that the session already filled
+    /// during the same call. Every other error — a real peer refusal above
+    /// all — passes through untouched.
+    fn settle_cancelled_stats(
+        &mut self,
+        result: Result<String, AdapterError>,
+    ) -> Result<SessionStats, AdapterError> {
+        // Drain before `?`: frames for a call that failed are left with the
+        // caller, not carried into the next one.
+        self.drain_call_outcomes();
+        match result {
+            Err(AdapterError::McpToolError(_)) if self.last_cancelled.is_some() => {
+                Ok(self.mcp.stats(String::new()))
+            }
+            Ok(output) => Ok(self.mcp.stats(output)),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Run one MCP `tools/call` with explicit MRTR sampling policy.
     ///
     /// `SamplingMode::Auto` paired with `Some(handler)` advertises
@@ -140,13 +185,7 @@ impl AdapterSupervisor {
             advertise_sampling,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        self.last_request_id = self.mcp.take_request_id();
-        self.last_cancelled = self.mcp.take_cancelled();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// Run one MCP `tools/call` with explicit MRTR elicitation policy.
@@ -174,13 +213,7 @@ impl AdapterSupervisor {
             advertise_elicitation,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        self.last_request_id = self.mcp.take_request_id();
-        self.last_cancelled = self.mcp.take_cancelled();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// Run one MCP `tools/call` with explicit MRTR policies for both sampling
@@ -211,13 +244,7 @@ impl AdapterSupervisor {
             advertise_elicitation,
             progress_token,
         );
-        // Drain before `?`: frames for a call that failed are left with the
-        // caller, not carried into the next one.
-        self.last_progress = self.mcp.take_progress();
-        self.last_request_id = self.mcp.take_request_id();
-        self.last_cancelled = self.mcp.take_cancelled();
-        let output = result?;
-        Ok(self.mcp.stats(output))
+        self.settle_cancelled_stats(result)
     }
 
     /// List the tools the MCP peer offers, without running one.

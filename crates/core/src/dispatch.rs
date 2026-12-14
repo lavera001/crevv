@@ -377,6 +377,20 @@ impl Core {
         ) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
+                // Cancellation is decided inside the adapter layer (the
+                // supervisor translates the session's settle before it
+                // returns), so a cancelled call arrives here as a success
+                // whose side channel is set. The core reads only that
+                // public signal — the cancelled request id — and renders the
+                // cancelled body; it never inspects a peer payload.
+                if let Some(request_id) = self.adapters.take_cancelled() {
+                    let body = serde_json::json!({
+                        "cancelled": true,
+                        "requestId": request_id,
+                        "core_overhead_ns": ns_u64(overhead_ns),
+                    });
+                    return (ok(request.id, body), AfterResponse::Continue);
+                }
                 let mut body = stats_body(&stats, overhead_ns);
                 if let Some(request_id) = self.adapters.take_request_id() {
                     body["requestId"] = serde_json::json!(request_id);
@@ -387,24 +401,7 @@ impl Core {
                 }
                 (ok(request.id, body), AfterResponse::Continue)
             }
-            Err(err) => {
-                // Cancellation is decided inside the adapter layer (the
-                // side-channel `take_cancelled` is the only signal), so the
-                // core never inspects a peer payload to tell a cancelled call
-                // from a refused one. A cancelled call answers with the
-                // cancelled body instead of `-32003`; anything else keeps the
-                // existing mapping untouched.
-                if let Some(request_id) = self.adapters.take_cancelled() {
-                    let overhead_ns = started.elapsed().as_nanos();
-                    let mut body = serde_json::json!({
-                        "cancelled": true,
-                        "core_overhead_ns": ns_u64(overhead_ns),
-                    });
-                    body["requestId"] = serde_json::json!(request_id);
-                    return (ok(request.id, body), AfterResponse::Continue);
-                }
-                (adapter_error(request.id, err), AfterResponse::Continue)
-            }
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
 
