@@ -479,6 +479,34 @@ fn respond(
                 "id": id,
             })),
             "input-required" => {
+                // `arguments.frames` (any tool name) ride out before the reply,
+                // exactly as in `progress` mode: this is what lets a progress
+                // token be observed across both MRTR rounds.
+                let frames = params
+                    .get("arguments")
+                    .and_then(|args| args.get("frames"))
+                    .and_then(|frames| frames.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let notify = |reply: serde_json::Value| {
+                    if frames.is_empty() {
+                        Action::Reply(reply)
+                    } else {
+                        Action::NotifyThenReply {
+                            notifications: frames
+                                .iter()
+                                .map(|frame| {
+                                    serde_json::json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "notifications/progress",
+                                        "params": frame,
+                                    })
+                                })
+                                .collect(),
+                            reply,
+                        }
+                    }
+                };
                 if is_sampling_retry(params) {
                     if let Err(err_action) =
                         validate_sampling_retry(id.clone(), params, "state-1", &["s1"])
@@ -486,11 +514,11 @@ fn respond(
                         return err_action;
                     }
                     sampling.done = true;
-                    Action::Reply(sampling_complete_reply(id, None))
+                    notify(sampling_complete_reply(id, None))
                 } else if sampling.done {
-                    Action::Reply(sampling_complete_reply(id, None))
+                    notify(sampling_complete_reply(id, None))
                 } else {
-                    Action::Reply(input_required_reply(id, false, "state-1"))
+                    notify(input_required_reply(id, false, "state-1"))
                 }
             }
             "input-required-nested" => {
@@ -764,7 +792,7 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
         .unwrap_or("");
     // The progress tools need the frames-before-reply shape, which the plain
     // `reply` value below cannot express, so they answer on their own first.
-    if name == "progress" {
+    if name == "progress" || name == "progress-input-required" {
         // `arguments.failResult: true` answers an ordinary `isError: true`
         // result instead: the same frames, the other reply shape. That is the
         // control case for "a protocol error drops progress, but a tool that
@@ -774,7 +802,25 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
             .and_then(|args| args.get("failResult"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let reply = if fail_result {
+        let reply = if name == "progress-input-required" && !fail_result {
+            result_reply(
+                id,
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "inputRequests": {
+                        "probing": {
+                            "method": "sampling/createMessage",
+                            "params": {
+                                "messages": [ { "role": "user", "content": { "type": "text", "text": "say something" } } ],
+                                "modelPreferences": { "hints": [ { "name": "test-model" } ] },
+                                "includeContext": "none",
+                            },
+                        }
+                    },
+                    "requestState": "state-1",
+                }),
+            )
+        } else if fail_result {
             result_reply(
                 id,
                 serde_json::json!({

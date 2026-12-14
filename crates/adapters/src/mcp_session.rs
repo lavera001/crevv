@@ -429,7 +429,7 @@ impl McpSession {
                     let active_token: &serde_json::Value = active;
                     // `token` borrows `params` and `active` borrows `self`:
                     // decide first, then record (which needs `&mut self`).
-                    let token_matches = matches!(token, Some(tok) if tok == active_token);
+                    let token_matches = token == Some(active_token);
                     if token_matches && Self::progress_params_accept(params) {
                         let frame = params.clone();
                         self.record_progress_notification(frame);
@@ -466,6 +466,10 @@ impl McpSession {
     /// `1`. Arming also empties the buffer, so nothing collected for an earlier
     /// call can leak into this one.
     pub(crate) fn set_active_progress_token(&mut self, token: Option<serde_json::Value>) {
+        eprintln!(
+            "SET token={token:?} buffered={:?}",
+            self.progress_notifications
+        );
         self.active_progress_token = token;
         self.progress_notifications.clear();
     }
@@ -487,6 +491,10 @@ impl McpSession {
     /// the `>` test and the `excess` computation are a pair, and capacity is
     /// not shrunk.
     fn record_progress_notification(&mut self, params: serde_json::Value) {
+        eprintln!(
+            "RECORD len_before={} params={params:?}",
+            self.progress_notifications.len()
+        );
         self.progress_notifications.push(params);
         if self.progress_notifications.len() > PROGRESS_NOTIFICATION_CAPACITY {
             let excess = self.progress_notifications.len() - PROGRESS_NOTIFICATION_CAPACITY;
@@ -1940,11 +1948,13 @@ impl McpSession {
         // its three required keys beside it. A retry of the same logical call
         // does not repeat the token (`input_responses` present): one token, one
         // live request.
-        self.set_active_progress_token(if input_responses.is_none() {
-            progress_token.cloned()
-        } else {
-            None
-        });
+        // Only the first round arms (and thereby clears) collection; a retry
+        // rides the same window, so it must neither re-arm — which would erase
+        // the first round's frames — nor disarm, which would drop the second
+        // round's.
+        if input_responses.is_none() {
+            self.set_active_progress_token(progress_token.cloned());
+        }
         let mut meta = if self.era == Some(McpEra::Modern) {
             let mut caps = serde_json::Map::new();
             if advertise_sampling {
