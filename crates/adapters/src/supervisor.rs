@@ -105,14 +105,17 @@ impl AdapterSupervisor {
         let decline = DecliningSamplingHandler;
         let (effective_handler, advertise_sampling) =
             resolve_sampling_policy(mode, handler, &decline);
-        let (output, progress) = self.mcp.invoke_mcp_with_sampling(
+        let result = self.mcp.invoke_mcp_with_sampling(
             tool_name,
             arguments,
             effective_handler,
             advertise_sampling,
             progress_token,
-        )?;
-        self.last_progress = progress;
+        );
+        // Drain before `?`: frames for a call that failed are left with the
+        // caller, not carried into the next one.
+        self.last_progress = self.mcp.take_progress();
+        let output = result?;
         Ok(self.mcp.stats(output))
     }
 
@@ -134,14 +137,17 @@ impl AdapterSupervisor {
         let decline = DecliningElicitationHandler;
         let (effective_handler, advertise_elicitation) =
             resolve_elicitation_policy(mode, handler, &decline);
-        let (output, progress) = self.mcp.invoke_mcp_with_elicitation(
+        let result = self.mcp.invoke_mcp_with_elicitation(
             tool_name,
             arguments,
             effective_handler,
             advertise_elicitation,
             progress_token,
-        )?;
-        self.last_progress = progress;
+        );
+        // Drain before `?`: frames for a call that failed are left with the
+        // caller, not carried into the next one.
+        self.last_progress = self.mcp.take_progress();
+        let output = result?;
         Ok(self.mcp.stats(output))
     }
 
@@ -163,7 +169,7 @@ impl AdapterSupervisor {
             resolve_sampling_policy(sampling_mode, sampling_handler, &decline_sampling);
         let (effective_elicitation, advertise_elicitation) =
             resolve_elicitation_policy(elicitation_mode, elicitation_handler, &decline_elicitation);
-        let (output, progress) = self.mcp.invoke_mcp_with_mrtr(
+        let result = self.mcp.invoke_mcp_with_mrtr(
             tool_name,
             arguments,
             effective_sampling,
@@ -171,8 +177,11 @@ impl AdapterSupervisor {
             effective_elicitation,
             advertise_elicitation,
             progress_token,
-        )?;
-        self.last_progress = progress;
+        );
+        // Drain before `?`: frames for a call that failed are left with the
+        // caller, not carried into the next one.
+        self.last_progress = self.mcp.take_progress();
+        let output = result?;
         Ok(self.mcp.stats(output))
     }
 

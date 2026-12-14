@@ -466,10 +466,6 @@ impl McpSession {
     /// `1`. Arming also empties the buffer, so nothing collected for an earlier
     /// call can leak into this one.
     pub(crate) fn set_active_progress_token(&mut self, token: Option<serde_json::Value>) {
-        eprintln!(
-            "SET token={token:?} buffered={:?}",
-            self.progress_notifications
-        );
         self.active_progress_token = token;
         self.progress_notifications.clear();
     }
@@ -491,10 +487,6 @@ impl McpSession {
     /// the `>` test and the `excess` computation are a pair, and capacity is
     /// not shrunk.
     fn record_progress_notification(&mut self, params: serde_json::Value) {
-        eprintln!(
-            "RECORD len_before={} params={params:?}",
-            self.progress_notifications.len()
-        );
         self.progress_notifications.push(params);
         if self.progress_notifications.len() > PROGRESS_NOTIFICATION_CAPACITY {
             let excess = self.progress_notifications.len() - PROGRESS_NOTIFICATION_CAPACITY;
@@ -2023,7 +2015,7 @@ impl McpSession {
         handler: &dyn SamplingHandler,
         advertise_sampling: bool,
         progress_token: Option<&serde_json::Value>,
-    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
+    ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
@@ -2056,7 +2048,7 @@ impl McpSession {
             }
         });
         self.calls = calls;
-        outcome.map(|output| (output, self.take_progress_notifications()))
+        outcome
     }
 
     pub(crate) fn invoke_mcp_with_elicitation(
@@ -2066,7 +2058,7 @@ impl McpSession {
         handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
         progress_token: Option<&serde_json::Value>,
-    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
+    ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
@@ -2099,7 +2091,7 @@ impl McpSession {
             }
         });
         self.calls = calls;
-        outcome.map(|output| (output, self.take_progress_notifications()))
+        outcome
     }
 
     pub(crate) fn invoke_mcp_with_mrtr(
@@ -2111,7 +2103,7 @@ impl McpSession {
         elicitation_handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
         progress_token: Option<&serde_json::Value>,
-    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
+    ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
@@ -2147,7 +2139,7 @@ impl McpSession {
             },
         );
         self.calls = calls;
-        outcome.map(|output| (output, self.take_progress_notifications()))
+        outcome
     }
 }
 
@@ -3505,7 +3497,7 @@ mod tests {
         let out = mcp
             .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
-        assert!(out.0.contains("echo"));
+        assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
         let entries = wait_for_log(&log, 4);
         assert!(
@@ -3603,7 +3595,7 @@ mod tests {
         let ok_out = mcp
             .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("normal echo succeeds");
-        assert!(ok_out.0.contains("echo"));
+        assert!(ok_out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let kill_status = std::process::Command::new("/bin/kill")
@@ -4197,7 +4189,7 @@ mod tests {
         let out = mcp
             .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("echo with elicitation capability advertised succeeds");
-        assert!(out.0.contains("echo"));
+        assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let entries = wait_for_log(&log, 2);
@@ -4218,7 +4210,7 @@ mod tests {
         let out = mcp
             .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false, None)
             .expect("echo without elicitation capability succeeds");
-        assert!(out.0.contains("echo"));
+        assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let entries = wait_for_log(&log, 2);
@@ -4233,7 +4225,7 @@ mod tests {
         let legacy_out = legacy
             .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
-        assert!(legacy_out.0.contains("echo"));
+        assert!(legacy_out.contains("echo"));
         let legacy_entries = wait_for_log(&legacy_log, 4);
         assert!(legacy_entries[3]["params"].get("_meta").is_none());
     }
