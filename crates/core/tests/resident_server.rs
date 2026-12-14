@@ -1473,3 +1473,91 @@ fn mcp_resource_subscriptions_roundtrip_and_updated_over_uds() {
     assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
     assert!(wait_exit(&mut guard.0).success());
 }
+
+/// AC-LOGD-1..6: end-to-end UDS `adapter.mcp.logs` — shape rejection before
+/// the cold check, filtered one-shot drain of real peer logs, no `logger`
+/// field on the wire, and neither `calls` nor `establishments` moved by the
+/// drain itself.
+#[test]
+fn mcp_logs_filters_drains_and_clears_over_uds() {
+    let socket = std::env::temp_dir().join(format!("crevv-it-logs-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "logging-notification-on-call")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core logs");
+    let mut guard = ChildGuard(child);
+    wait_until_ping(&socket);
+
+    // Shape rejection (-32602) happens before the cold session check (-32002).
+    let bad_shape = rpc(
+        &socket,
+        1,
+        "adapter.mcp.logs",
+        serde_json::json!({ "limit": 10 }),
+    );
+    assert_eq!(bad_shape.error.as_ref().expect("-32602").code, -32602);
+    let cold = rpc(&socket, 2, "adapter.mcp.logs", serde_json::json!({}));
+    let cold_err = cold.error.expect("-32002");
+    assert_eq!(cold_err.code, -32002);
+    assert_eq!(
+        cold_err.data,
+        Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+    );
+
+    let ensure_resp = ensure(&socket, 3, "adapter.mcp.ensure");
+    assert_eq!(ensure_resp["establishments"], 1);
+
+    let set_level = rpc(
+        &socket,
+        4,
+        "adapter.mcp.logging_set_level",
+        serde_json::json!({ "level": "warning" }),
+    );
+    assert_eq!(set_level.result, Some(serde_json::json!({})));
+
+    let emit_input = r#"{"name":"emit","arguments":{"levels":["debug","notice","warning","error","emergency"]}}"#;
+    let call_resp = rpc(
+        &socket,
+        5,
+        "adapter.mcp.call",
+        serde_json::json!({ "input": emit_input }),
+    );
+    assert!(call_resp.error.is_none());
+
+    let drained = rpc(&socket, 6, "adapter.mcp.logs", serde_json::json!({}));
+    let body = drained.result.expect("logs result");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "logs": [
+                { "level": "warning", "data": "emitted:warning" },
+                { "level": "error", "data": "emitted:error" },
+                { "level": "emergency", "data": "emitted:emergency" },
+            ]
+        })
+    );
+    assert!(
+        !serde_json::to_string(&body).unwrap().contains("logger"),
+        "no logger field reaches the UDS caller"
+    );
+
+    let again = rpc(&socket, 7, "adapter.mcp.logs", serde_json::Value::Null);
+    assert_eq!(again.result, Some(serde_json::json!({ "logs": [] })));
+
+    let st = rpc(&socket, 8, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("status");
+    // `logging_set_level` counts one call and the emit another; the drain none.
+    assert_eq!(st["mcp"]["calls"], 2);
+    assert_eq!(st["mcp"]["establishments"], 1);
+
+    let shutdown = rpc(&socket, 9, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    assert!(wait_exit(&mut guard.0).success());
+}

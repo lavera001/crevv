@@ -38,11 +38,11 @@ pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 
 /// How many `notifications/message` entries one session keeps at most.
 ///
-/// Nothing reads this buffer in a production build, and the default
-/// `log_level = None` accepts every level by spec, so an unbounded `Vec`
-/// would grow with the peer's send rate for as long as the session lives.
-/// Past this bound the oldest entries are dropped first (FIFO), which keeps
-/// memory flat without changing what any caller can observe.
+/// The default `log_level = None` accepts every level by spec, so an
+/// unbounded `Vec` would grow with the peer's send rate for as long as the
+/// session lives. Past this bound the oldest entries are dropped first
+/// (FIFO), which keeps memory flat without changing what any caller can
+/// observe: `take_logs` hands out the newest entries in arrival order.
 const LOG_NOTIFICATION_CAPACITY: usize = 256;
 
 /// How many `notifications/progress` frames one call may collect.
@@ -177,6 +177,18 @@ impl LogLevel {
     }
 }
 
+/// One `notifications/message` entry that passed the session's level filter.
+///
+/// The drained shape handed to callers (CV-28): the severity as the peer's
+/// own lowercase RFC-5424 name and its `data` already rendered to a string.
+/// The peer's `logger` is deliberately absent — the contract is `level` plus
+/// `data` only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogNotification {
+    pub level: LogLevel,
+    pub data: String,
+}
+
 /// A tool call as it arrives from a caller: a tool name, its arguments, and
 /// the progress token the caller wants notifications for.
 ///
@@ -273,7 +285,6 @@ pub(crate) struct McpSession {
     protocol_version: Option<String>,
     channel: Option<McpChannel>,
     pub(crate) log_level: Option<LogLevel>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) log_notifications: Vec<(LogLevel, String)>,
     /// The progress token of the call in flight, exactly as the caller gave
     /// it. `None` means nobody asked for progress, in which case every
@@ -822,6 +833,21 @@ impl McpSession {
     pub(crate) fn take_resource_updates(&mut self) -> Result<Vec<String>, AdapterError> {
         self.ensure_warm_and_drain_stdio()?;
         Ok(std::mem::take(&mut self.pending_resource_updates))
+    }
+
+    /// Drain all accumulated `notifications/message` entries for this session.
+    ///
+    /// Shares the same non-blocking stdio drain and zero-network-I/O HTTP
+    /// semantics as `take_list_changed`: buffered stdio frames are handled
+    /// first so a log that arrived before this call is in the result, and a
+    /// transport break reaps the session and reports `McpCold`. The buffer is
+    /// taken whole, so a second call returns nothing; `calls` never moves.
+    pub(crate) fn take_logs(&mut self) -> Result<Vec<LogNotification>, AdapterError> {
+        self.ensure_warm_and_drain_stdio()?;
+        Ok(std::mem::take(&mut self.log_notifications)
+            .into_iter()
+            .map(|(level, data)| LogNotification { level, data })
+            .collect())
     }
 
     /// Subscribe to notifications for one resource URI (`resources/subscribe`).
@@ -1432,6 +1458,7 @@ impl McpSession {
         self.pending_frames.clear();
         self.pending_list_changed.clear();
         self.pending_resource_updates.clear();
+        self.log_notifications.clear();
     }
 
     fn reap(&mut self) {
@@ -1452,6 +1479,7 @@ impl McpSession {
         self.pending_frames.clear();
         self.pending_list_changed.clear();
         self.pending_resource_updates.clear();
+        self.log_notifications.clear();
     }
 
     #[cfg(test)]
@@ -6550,5 +6578,253 @@ for raw in sys.stdin:
         }));
         mcp.reap();
         assert!(mcp.pending_resource_updates.is_empty());
+    }
+
+    // --- CV-28: MCP log drain exit (AC-LOGD-1..5) ---
+
+    #[test]
+    fn take_logs_is_cold_before_ensure_and_reaps_stdio_errors() {
+        let mut cold = McpSession::new(None, steady_limits());
+        assert_eq!(cold.take_logs(), Err(AdapterError::McpCold));
+
+        // One warm stdio window holding a reply for a discarded id, two log
+        // notifications and a list_changed sibling: the drain consumes the
+        // reply, keeps the sibling, and returns the logs in arrival order.
+        let (tx_ok, session_ok) = Session::for_test_channel(
+            999,
+            std::collections::VecDeque::new(),
+            std::collections::HashSet::from([77u64]),
+        );
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","id":77,"result":{}}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","logger":"srv","data":"first"}}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.to_string(),
+            ))
+            .unwrap();
+        tx_ok
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"error","logger":"srv","data":"second"}}"#.to_string(),
+            ))
+            .unwrap();
+        let mut mcp_ok = McpSession::new(None, steady_limits());
+        mcp_ok.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session_ok),
+        );
+        assert_eq!(
+            mcp_ok.take_logs(),
+            Ok(vec![
+                LogNotification {
+                    level: LogLevel::Info,
+                    data: "first".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Error,
+                    data: "second".to_string(),
+                },
+            ])
+        );
+        assert_eq!(mcp_ok.take_logs(), Ok(Vec::new()));
+        assert_eq!(mcp_ok.take_list_changed(), Ok(vec![ListChangedKind::Tools]));
+        assert!(mcp_ok.snapshot().warm);
+
+        // EOF, a malformed line, and an unregistered id each reap the session
+        // and report the cold error; nothing buffered survives that reap.
+        for bad_line in [
+            None,
+            Some("not-json"),
+            Some(r#"{"jsonrpc":"2.0","id":888,"result":{}}"#),
+        ] {
+            let (tx, session_bad) = Session::for_test_channel(
+                999,
+                std::collections::VecDeque::new(),
+                std::collections::HashSet::new(),
+            );
+            tx.send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","logger":"srv","data":"lost"}}"#.to_string(),
+            ))
+            .unwrap();
+            match bad_line {
+                None => tx.send(crate::session::LineEvent::Eof).unwrap(),
+                Some(line) => tx
+                    .send(crate::session::LineEvent::Line(line.to_string()))
+                    .unwrap(),
+            }
+            let mut mcp_bad = McpSession::new(None, steady_limits());
+            mcp_bad.mark_established(
+                None,
+                McpEra::Modern,
+                SUPPORTED_MCP_VERSIONS[0].to_string(),
+                McpChannel::Stdio(session_bad),
+            );
+            assert_eq!(mcp_bad.take_logs(), Err(AdapterError::McpCold));
+            assert!(mcp_bad.log_notifications.is_empty());
+        }
+    }
+
+    #[test]
+    fn take_logs_drains_once_preserves_order_and_256_fifo_tail() {
+        const EXTRA: usize = 5;
+        let http_cfg =
+            http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap();
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg)),
+        );
+        for i in 0..LOG_NOTIFICATION_CAPACITY + EXTRA {
+            let frame = log_message_frame("info", &format!("m{i}"));
+            assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        }
+
+        let drained = mcp.take_logs().expect("a warm session drains");
+        assert_eq!(drained.len(), LOG_NOTIFICATION_CAPACITY);
+        for (i, entry) in drained.iter().enumerate() {
+            assert_eq!(entry.level, LogLevel::Info);
+            assert_eq!(entry.data, format!("m{}", EXTRA + i));
+        }
+        assert!(mcp.log_notifications.is_empty());
+        assert_eq!(mcp.take_logs(), Ok(Vec::new()));
+        assert_eq!(mcp.snapshot().calls, 0);
+    }
+
+    #[test]
+    fn logs_survive_cancellation_and_clear_on_close_reap_re_ensure() {
+        let http_cfg =
+            http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap();
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg.clone())),
+        );
+        mcp.handle_incoming_notification(&log_message_frame("warning", "keep-across-cancel"));
+        // A cancelled call keeps the logs that arrived before it settled.
+        assert!(mcp.take_progress_notifications().is_empty());
+        let _ = mcp.settle_cancelled(10);
+        assert_eq!(
+            mcp.log_notifications,
+            vec![(LogLevel::Warning, "keep-across-cancel".to_string())]
+        );
+
+        // A fresh establishment drops whatever the previous session left.
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg.clone())),
+        );
+        assert!(mcp.log_notifications.is_empty());
+
+        // `close()` drops the buffer together with the transport.
+        mcp.handle_incoming_notification(&log_message_frame("info", "clear-on-close"));
+        mcp.close();
+        assert!(mcp.log_notifications.is_empty());
+
+        // `reap()` does the same for a session reclaimed after a fault.
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg)),
+        );
+        mcp.handle_incoming_notification(&log_message_frame("info", "clear-on-reap"));
+        mcp.reap();
+        assert!(mcp.log_notifications.is_empty());
+    }
+
+    #[test]
+    fn take_logs_preserves_fifo_filtering_with_set_level() {
+        // The threshold `logging/setLevel` installs on a warm session. The
+        // child-driven exchange is covered by the existing e2e cases and by
+        // `adapter_sessions`; this case keeps the filter/encoding assertions
+        // off the process-scheduling path.
+        let http_cfg =
+            http_session::validate_http_config("https://127.0.0.1:1/mcp", None, false).unwrap();
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Http(http_session::HttpClient::new(http_cfg)),
+        );
+        mcp.set_level(LogLevel::Warning);
+        for level in [
+            "debug",
+            "info",
+            "notice",
+            "warning",
+            "error",
+            "critical",
+            "alert",
+            "emergency",
+        ] {
+            let frame = log_message_frame(level, &format!("emitted:{level}"));
+            assert_eq!(mcp.handle_incoming_notification(&frame), None);
+        }
+
+        let drained = mcp.take_logs().expect("drain logs");
+        assert_eq!(
+            drained,
+            vec![
+                LogNotification {
+                    level: LogLevel::Warning,
+                    data: "emitted:warning".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Error,
+                    data: "emitted:error".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Critical,
+                    data: "emitted:critical".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Alert,
+                    data: "emitted:alert".to_string(),
+                },
+                LogNotification {
+                    level: LogLevel::Emergency,
+                    data: "emitted:emergency".to_string(),
+                },
+            ]
+        );
+        assert_eq!(
+            drained
+                .iter()
+                .map(|entry| entry.level.as_str())
+                .collect::<Vec<_>>(),
+            vec!["warning", "error", "critical", "alert", "emergency"]
+        );
+        assert_eq!(mcp.take_logs(), Ok(Vec::new()));
+
+        // Non-string `data` arrives already rendered to its JSON text, and the
+        // peer's `logger` never reaches the drained entry.
+        mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": { "level": "error", "logger": "srv", "data": { "k": "v" } }
+        }));
+        assert_eq!(
+            mcp.take_logs(),
+            Ok(vec![LogNotification {
+                level: LogLevel::Error,
+                data: r#"{"k":"v"}"#.to_string(),
+            }])
+        );
     }
 }
