@@ -426,8 +426,13 @@ impl McpSession {
                 // silently: the peer is not ours to police, and a dropped frame
                 // must never fail a call that is otherwise fine.
                 if let (Some(active), Some(params)) = (&self.active_progress_token, params) {
-                    if token == Some(active) && Self::progress_params_accept(params) {
-                        self.record_progress_notification(params.clone());
+                    let active_token: &serde_json::Value = active;
+                    // `token` borrows `params` and `active` borrows `self`:
+                    // decide first, then record (which needs `&mut self`).
+                    let token_matches = matches!(token, Some(tok) if tok == active_token);
+                    if token_matches && Self::progress_params_accept(params) {
+                        let frame = params.clone();
+                        self.record_progress_notification(frame);
                     }
                 }
                 None
@@ -4781,5 +4786,257 @@ mod tests {
             "an empty nextCursor must stay an empty string: {output}"
         );
         assert!(!output["nextCursor"].is_null(), "it must not become null");
+    }
+
+    // --- CV-21: the progress token on the wire (AC-PROG-1, 2, 3, 4) ---
+
+    /// The params the peer logged for the one `tools/call` in this test.
+    fn logged_call_params(path: &PathBuf) -> serde_json::Value {
+        let entries = wait_for_log(path, 2);
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry["method"] == "tools/call")
+            .unwrap_or_else(|| panic!("no tools/call reached the peer: {entries:?}"))["params"]
+            .clone()
+    }
+
+    /// AC-PROG-1: a modern peer gets the token beside its three-key `_meta`.
+    #[test]
+    fn modern_call_puts_the_token_in_meta() {
+        let (launch, _pid_file, log) = spec("modern", "progress-modern-meta");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"echo","arguments":{},"progressToken":"t1"}"#;
+        mcp.invoke(input).expect("a warm echo");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"]["progressToken"], "t1");
+        {
+            let meta = params["_meta"].as_object().expect("_meta is an object");
+            assert_eq!(meta["progressToken"], "t1");
+            assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+            assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+            assert!(meta.contains_key("io.modelcontextprotocol/clientCapabilities"));
+            assert!(!meta.contains_key("protocolVersion"));
+        }
+    }
+
+    /// AC-PROG-2: an integer token goes out as an integer.
+    #[test]
+    fn integer_token_goes_out_as_an_integer() {
+        let (launch, _pid_file, log) = spec("legacy", "progress-legacy-int");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"echo","arguments":{},"progressToken":7}"#;
+        mcp.invoke(input).expect("a warm echo");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"], serde_json::json!({ "progressToken": 7 }));
+        assert!(params["_meta"]["progressToken"].is_i64());
+    }
+
+    /// AC-PROG-3: no token, and no `progressToken` key leaves the session.
+    #[test]
+    fn no_token_means_no_progress_token_key() {
+        for (mode, tag, input) in [
+            (
+                "modern",
+                "progress-none-modern",
+                r#"{"name":"echo","arguments":{}}"#,
+            ),
+            (
+                "legacy",
+                "progress-null-legacy",
+                r#"{"name":"echo","arguments":{},"progressToken":null}"#,
+            ),
+        ] {
+            let (launch, _pid_file, log) = spec(mode, tag);
+            let mut mcp = McpSession::new(Some(launch), steady_limits());
+            mcp.ensure();
+            mcp.invoke(input).expect("a warm echo");
+            let params = logged_call_params(&log);
+            assert!(
+                params["_meta"].get("progressToken").is_none(),
+                "{mode} must not send a progress token: {params}"
+            );
+        }
+    }
+
+    /// AC-PROG-4: an empty-string token is a token. Both halves are asserted in
+    /// the same test: the key goes out, and a frame answering that token is
+    /// collected.
+    #[test]
+    fn empty_cursor_token_is_forwarded_and_matched() {
+        let (launch, _pid_file, log) = spec("progress", "progress-empty-token");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"progress","arguments":{"frames":[{"progressToken":"","progress":12}]},"progressToken":""}"#;
+        let stats = mcp.invoke(input).expect("a warm progressing call");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"]["progressToken"], "");
+        assert_eq!(
+            stats.output,
+            r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#
+        );
+        let frames = mcp.take_progress();
+        assert_eq!(
+            frames,
+            vec![serde_json::json!({ "progressToken": "", "progress": 12 })],
+            "a frame answering the empty token must be collected"
+        );
+    }
+
+    /// AC-PROG-5 (parse layer): every shape the token may take.
+    #[test]
+    fn parse_mcp_call_input_reads_progress_token() {
+        let read = |input: &str| parse_mcp_call_input(input).unwrap().progress_token;
+        assert_eq!(read(r#"{"name":"echo"}"#), None);
+        assert_eq!(read(r#"{"name":"echo","progressToken":null}"#), None);
+        assert_eq!(
+            read(r#"{"name":"echo","progressToken":""}"#),
+            Some(serde_json::Value::String(String::new()))
+        );
+        assert_eq!(
+            read(r#"{"name":"echo","progressToken":7}"#),
+            Some(serde_json::json!(7))
+        );
+        for bad in [
+            r#"{"name":"echo","progressToken":true}"#,
+            r#"{"name":"echo","progressToken":1.5}"#,
+            r#"{"name":"echo","progressToken":[]}"#,
+            r#"{"name":"echo","progressToken":{}}"#,
+        ] {
+            assert!(
+                parse_mcp_call_input(bad).is_err(),
+                "a non-string, non-integer token must be refused: {bad}"
+            );
+        }
+    }
+
+    /// AC-PROG-11 (unit level): the buffer holds the newest 256, drops the rest.
+    #[test]
+    fn progress_buffer_is_bounded_fifo() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        for n in 0..260 {
+            mcp.record_progress_notification(serde_json::json!({
+                "progressToken": "t1",
+                "progress": n,
+            }));
+        }
+        let frames = mcp.take_progress_notifications();
+        assert_eq!(frames.len(), PROGRESS_NOTIFICATION_CAPACITY);
+        assert_eq!(
+            frames.first().unwrap()["progress"],
+            4,
+            "the four oldest frames are the ones dropped"
+        );
+        assert_eq!(frames.last().unwrap()["progress"], 259);
+        assert!(mcp.take_progress_notifications().is_empty());
+    }
+
+    /// AC-PROG-7/8: matching is by value *and* kind; malformed frames drop whole.
+    #[test]
+    fn progress_frames_matching_and_shape_rules() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        let frames = [
+            // (frame, kept?)
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 10 }),
+                true,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 7.5, "message": "halfway" }),
+                true,
+            ),
+            (serde_json::json!({ "progressToken": "t1" }), false),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": "12" }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 20, "total": true }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 20, "message": 3 }),
+                false,
+            ),
+            (serde_json::json!({ "progress": 30 }), false),
+            (
+                serde_json::json!({ "progressToken": "other", "progress": 40 }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": 1, "progress": 50 }),
+                false,
+            ),
+            (serde_json::json!({}), false),
+        ];
+        for (frame, _kept) in &frames {
+            let notification = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": frame,
+            });
+            mcp.handle_incoming_notification(&notification);
+        }
+        let kept: Vec<serde_json::Value> = mcp.progress_notifications.clone();
+        assert_eq!(
+            kept.len(),
+            2,
+            "only the two well-formed matching frames survive"
+        );
+        assert_eq!(kept[0]["progress"], 10);
+        assert_eq!(kept[1]["progress"], 7.5);
+    }
+
+    /// AC-PROG-9: out-of-order and repeated values are kept as they arrived.
+    #[test]
+    fn progress_out_of_order_and_duplicates_are_kept_verbatim() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        for value in [75, 25, 25] {
+            mcp.record_progress_notification(serde_json::json!({
+                "progressToken": "t1",
+                "progress": value,
+                "total": 100,
+            }));
+        }
+        let frames = mcp.take_progress_notifications();
+        let values: Vec<i64> = frames
+            .iter()
+            .map(|frame| frame["progress"].as_i64().unwrap())
+            .collect();
+        assert_eq!(values, vec![75, 25, 25]);
+    }
+
+    /// AC-PROG-10 (unit level): a second drain is empty, and a fresh session
+    /// starts with no active token and no buffer.
+    #[test]
+    fn progress_is_drained_once_and_cleared() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        mcp.record_progress_notification(serde_json::json!({
+            "progressToken": "t1",
+            "progress": 1,
+        }));
+        assert_eq!(mcp.take_progress_notifications().len(), 1);
+        assert!(mcp.take_progress_notifications().is_empty());
+        assert!(mcp.active_progress_token.is_none());
+    }
+
+    /// AC-PROG-10 (unit level): with nobody asking, a well-formed frame goes nowhere.
+    #[test]
+    fn progress_without_a_token_is_dropped() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        let notification = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": "t1", "progress": 10 }
+        });
+        mcp.handle_incoming_notification(&notification);
+        assert!(mcp.progress_notifications.is_empty());
+        assert!(mcp.take_progress_notifications().is_empty());
     }
 }
