@@ -153,6 +153,7 @@ impl AdapterSupervisor {
 
     /// Run one MCP `tools/call` with explicit MRTR policies for both sampling
     /// and elicitation.
+    #[allow(clippy::too_many_arguments)]
     pub fn invoke_mcp_with_mrtr(
         &mut self,
         tool_name: &str,

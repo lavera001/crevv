@@ -1907,6 +1907,7 @@ fn serialize_response_map<T: serde::Serialize>(
 }
 
 impl McpSession {
+    #[allow(clippy::too_many_arguments)]
     fn call_tool_once(
         &mut self,
         tool_name: &str,
@@ -2094,6 +2095,7 @@ impl McpSession {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn invoke_mcp_with_mrtr(
         &mut self,
         tool_name: &str,
