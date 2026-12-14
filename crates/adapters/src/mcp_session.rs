@@ -40,6 +40,16 @@ pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 /// memory flat without changing what any caller can observe.
 const LOG_NOTIFICATION_CAPACITY: usize = 256;
 
+/// How many `notifications/progress` frames one call may collect.
+///
+/// The bound is the same one the log buffer uses, and for the same reason: a
+/// peer that floods progress frames must not grow this process without limit.
+/// Dropping happens at the head, so the newest frames — the ones describing
+/// where the work has got to — are the ones that survive. Unlike the log
+/// buffer this one is drained by the caller that asked for progress, so it is
+/// empty again by the time the next call starts.
+const PROGRESS_NOTIFICATION_CAPACITY: usize = 256;
+
 /// A root directory entry.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +224,14 @@ pub(crate) struct McpSession {
     pub(crate) log_level: Option<LogLevel>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) log_notifications: Vec<(LogLevel, String)>,
+    /// The progress token of the call in flight, exactly as the caller gave
+    /// it. `None` means nobody asked for progress, in which case every
+    /// progress frame is dropped on the floor (see `handle_incoming_notification`).
+    active_progress_token: Option<serde_json::Value>,
+    /// Progress frames collected for the call in flight, kept exactly as the
+    /// peer sent them: the frame's `params` verbatim, in arrival order, with
+    /// the oldest dropped past `PROGRESS_NOTIFICATION_CAPACITY`.
+    progress_notifications: Vec<serde_json::Value>,
 }
 
 impl McpSession {
@@ -230,6 +248,8 @@ impl McpSession {
             session: None,
             log_level: None,
             log_notifications: Vec::new(),
+            active_progress_token: None,
+            progress_notifications: Vec::new(),
         }
     }
 
@@ -280,6 +300,8 @@ impl McpSession {
                 self.session = Some(session);
                 self.log_level = None;
                 self.log_notifications.clear();
+                self.active_progress_token = None;
+                self.progress_notifications.clear();
             }
             Err(_) => session.finish(Duration::ZERO),
         }
@@ -395,6 +417,21 @@ impl McpSession {
         let method = notification.get("method").and_then(|v| v.as_str());
         match method {
             Some("notifications/roots/list_changed") => Some(RootNotification::ListChanged),
+            Some("notifications/progress") => {
+                let params = notification.get("params");
+                let token = params.and_then(|p| p.get("progressToken"));
+                // Only frames answering the token of the call in flight are
+                // kept. No active token (nobody asked), a different value, or
+                // a different kind (`"1"` against `1`) all drop the frame
+                // silently: the peer is not ours to police, and a dropped frame
+                // must never fail a call that is otherwise fine.
+                if let (Some(active), Some(params)) = (&self.active_progress_token, params) {
+                    if token == Some(active) && Self::progress_params_accept(params) {
+                        self.record_progress_notification(params.clone());
+                    }
+                }
+                None
+            }
             Some("notifications/message") => {
                 let params = notification.get("params");
                 let severity = params
@@ -415,6 +452,66 @@ impl McpSession {
             }
             _ => None,
         }
+    }
+
+    /// Arm (or disarm) progress collection for the call about to go out.
+    ///
+    /// The token is kept exactly as the caller supplied it; a frame only counts
+    /// if its token is equal in both value *and* kind, so `"1"` never matches
+    /// `1`. Arming also empties the buffer, so nothing collected for an earlier
+    /// call can leak into this one.
+    pub(crate) fn set_active_progress_token(&mut self, token: Option<serde_json::Value>) {
+        self.active_progress_token = token;
+        self.progress_notifications.clear();
+    }
+
+    /// Hand the collected progress frames to the caller and start again.
+    ///
+    /// An empty result means the peer sent nothing usable for this call; the
+    /// caller then omits the `progress` key rather than sending an empty array.
+    pub(crate) fn take_progress_notifications(&mut self) -> Vec<serde_json::Value> {
+        self.active_progress_token = None;
+        std::mem::take(&mut self.progress_notifications)
+    }
+
+    /// Record one progress frame that already matched the active token.
+    ///
+    /// Appends at the tail and, once the buffer is over
+    /// `PROGRESS_NOTIFICATION_CAPACITY`, drops the oldest entries from the head
+    /// so the newest entries survive in arrival order. As with the log buffer,
+    /// the `>` test and the `excess` computation are a pair, and capacity is
+    /// not shrunk.
+    fn record_progress_notification(&mut self, params: serde_json::Value) {
+        self.progress_notifications.push(params);
+        if self.progress_notifications.len() > PROGRESS_NOTIFICATION_CAPACITY {
+            let excess = self.progress_notifications.len() - PROGRESS_NOTIFICATION_CAPACITY;
+            self.progress_notifications.drain(..excess).for_each(drop);
+        }
+    }
+
+    /// Whether a progress frame's `params` are well formed enough to keep.
+    ///
+    /// `progress` has to be there and numeric; `total` and `message` are
+    /// optional but, when present, have to be of the right kind. Anything else
+    /// is dropped whole — a frame is never partially repaired.
+    fn progress_params_accept(params: &serde_json::Value) -> bool {
+        let Some(progress) = params.get("progress") else {
+            return false;
+        };
+        if !progress.is_number() {
+            return false;
+        }
+        if let Some(total) = params.get("total") {
+            if !total.is_number() {
+                return false;
+            }
+        }
+        if let Some(message) = params.get("message") {
+            if !message.is_string() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Record one notification that already passed the level threshold.
@@ -579,6 +676,10 @@ impl McpSession {
         // variant for "bad input" in the library: callers validate first, so
         // the only way to get here is a caller that skipped that step.
         let call = parse_mcp_call_input(input).map_err(|_| AdapterError::McpCold)?;
+        // Arm before anything can fail: a refused or unanswered call still has
+        // to leave the buffer empty, and `take_progress_notifications` below
+        // clears the token on every path that gets as far as an exchange.
+        self.set_active_progress_token(call.progress_token.clone());
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -591,8 +692,16 @@ impl McpSession {
             "name": call.name,
             "arguments": call.arguments,
         });
-        if let Some(McpEra::Modern) = self.era {
-            params["_meta"] = modern_meta(&negotiated_version);
+        let mut meta = if self.era == Some(McpEra::Modern) {
+            modern_meta(&negotiated_version)
+        } else {
+            serde_json::json!({})
+        };
+        if let Some(token) = &call.progress_token {
+            meta["progressToken"] = token.clone();
+        }
+        if meta.as_object().is_some_and(|fields| !fields.is_empty()) {
+            params["_meta"] = meta;
         }
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -614,6 +723,15 @@ impl McpSession {
         // Neither `result` nor `error`: not a legal answer to a call.
         self.reap();
         Err(AdapterError::McpCold)
+    }
+
+    /// Drain the progress collected for the call that just ran.
+    ///
+    /// This is the exit the supervisor and the core read from, and it is also
+    /// what clears the active token, so a call that ended in an error leaves
+    /// nothing behind for the next one.
+    pub(crate) fn take_progress(&mut self) -> Vec<serde_json::Value> {
+        self.take_progress_notifications()
     }
 
     fn exchange_with_notifications(
@@ -1792,6 +1910,7 @@ impl McpSession {
         request_state: Option<&str>,
         advertise_sampling: bool,
         advertise_elicitation: bool,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<(u64, serde_json::Value), AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
@@ -1812,7 +1931,16 @@ impl McpSession {
         if let Some(state) = request_state {
             params["requestState"] = serde_json::Value::String(state.to_string());
         }
-        if self.era == Some(McpEra::Modern) {
+        // The token goes out in `_meta` in both eras; only the modern era adds
+        // its three required keys beside it. A retry of the same logical call
+        // does not repeat the token (`input_responses` present): one token, one
+        // live request.
+        self.set_active_progress_token(if input_responses.is_none() {
+            progress_token.cloned()
+        } else {
+            None
+        });
+        let mut meta = if self.era == Some(McpEra::Modern) {
             let mut caps = serde_json::Map::new();
             if advertise_sampling {
                 caps.insert("sampling".to_string(), serde_json::json!({}));
@@ -1820,8 +1948,17 @@ impl McpSession {
             if advertise_elicitation {
                 caps.insert("elicitation".to_string(), serde_json::json!({ "form": {} }));
             }
-            params["_meta"] =
-                modern_meta_with_capabilities(&negotiated_version, serde_json::Value::Object(caps));
+            modern_meta_with_capabilities(&negotiated_version, serde_json::Value::Object(caps))
+        } else {
+            serde_json::json!({})
+        };
+        if let Some(token) = progress_token {
+            if input_responses.is_none() {
+                meta["progressToken"] = token.clone();
+            }
+        }
+        if meta.as_object().is_some_and(|fields| !fields.is_empty()) {
+            params["_meta"] = meta;
         }
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1860,6 +1997,7 @@ impl McpSession {
             request_state,
             advertise_sampling,
             advertise_elicitation,
+            None,
         )
     }
 
@@ -1869,15 +2007,22 @@ impl McpSession {
         arguments: serde_json::Value,
         handler: &dyn SamplingHandler,
         advertise_sampling: bool,
-    ) -> Result<String, AdapterError> {
+        progress_token: Option<&serde_json::Value>,
+    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
         let mut calls = self.calls;
         let outcome = drive_sampling_round(era, handler, &mut calls, |phase| match phase {
-            SamplingExchange::Initial => {
-                self.call_tool_once(tool_name, &arguments, None, None, advertise_sampling, false)
-            }
+            SamplingExchange::Initial => self.call_tool_once(
+                tool_name,
+                &arguments,
+                None,
+                None,
+                advertise_sampling,
+                false,
+                progress_token,
+            ),
             SamplingExchange::Retry {
                 original_request_id,
                 input_responses,
@@ -1896,7 +2041,7 @@ impl McpSession {
             }
         });
         self.calls = calls;
-        outcome
+        outcome.map(|output| (output, self.take_progress_notifications()))
     }
 
     pub(crate) fn invoke_mcp_with_elicitation(
@@ -1905,7 +2050,8 @@ impl McpSession {
         arguments: serde_json::Value,
         handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
-    ) -> Result<String, AdapterError> {
+        progress_token: Option<&serde_json::Value>,
+    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
@@ -1918,6 +2064,7 @@ impl McpSession {
                 None,
                 false,
                 advertise_elicitation,
+                progress_token,
             ),
             ElicitationExchange::Retry {
                 original_request_id,
@@ -1937,7 +2084,7 @@ impl McpSession {
             }
         });
         self.calls = calls;
-        outcome
+        outcome.map(|output| (output, self.take_progress_notifications()))
     }
 
     pub(crate) fn invoke_mcp_with_mrtr(
@@ -1948,7 +2095,8 @@ impl McpSession {
         advertise_sampling: bool,
         elicitation_handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
-    ) -> Result<String, AdapterError> {
+        progress_token: Option<&serde_json::Value>,
+    ) -> Result<(String, Vec<serde_json::Value>), AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
@@ -1966,6 +2114,7 @@ impl McpSession {
                     None,
                     advertise_sampling,
                     advertise_elicitation,
+                    progress_token,
                 ),
                 MrtrExchange::Retry {
                     original_request_id,
@@ -1983,7 +2132,7 @@ impl McpSession {
             },
         );
         self.calls = calls;
-        outcome
+        outcome.map(|output| (output, self.take_progress_notifications()))
     }
 }
 
@@ -3339,9 +3488,9 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         let out = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
-        assert!(out.contains("echo"));
+        assert!(out.0.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
         let entries = wait_for_log(&log, 4);
         assert!(
@@ -3426,7 +3575,7 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
 
         assert_eq!(
-            mcp.invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            mcp.invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
                 .unwrap_err(),
             AdapterError::McpCold
         );
@@ -3437,9 +3586,9 @@ mod tests {
         let pid = first_snap.pid.expect("live child pid");
 
         let ok_out = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("normal echo succeeds");
-        assert!(ok_out.contains("echo"));
+        assert!(ok_out.0.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let kill_status = std::process::Command::new("/bin/kill")
@@ -3449,7 +3598,7 @@ mod tests {
         assert!(kill_status.success());
 
         let cold_err = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .unwrap_err();
         assert_eq!(cold_err, AdapterError::McpCold);
         assert!(crate::session::wait_until_dead(pid));
@@ -4031,9 +4180,9 @@ mod tests {
         mcp.ensure();
 
         let out = mcp
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("echo with elicitation capability advertised succeeds");
-        assert!(out.contains("echo"));
+        assert!(out.0.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let entries = wait_for_log(&log, 2);
@@ -4052,9 +4201,9 @@ mod tests {
         mcp.ensure();
 
         let out = mcp
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false, None)
             .expect("echo without elicitation capability succeeds");
-        assert!(out.contains("echo"));
+        assert!(out.0.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
 
         let entries = wait_for_log(&log, 2);
@@ -4067,9 +4216,9 @@ mod tests {
         let mut legacy = McpSession::new(Some(legacy_launch), steady_limits());
         legacy.ensure();
         let legacy_out = legacy
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
-        assert!(legacy_out.contains("echo"));
+        assert!(legacy_out.0.contains("echo"));
         let legacy_entries = wait_for_log(&legacy_log, 4);
         assert!(legacy_entries[3]["params"].get("_meta").is_none());
     }

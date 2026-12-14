@@ -37,6 +37,13 @@ pub enum ElicitationMode {
 pub struct AdapterSupervisor {
     cli: CliSession,
     mcp: McpSession,
+    /// Progress frames collected by the last call, awaiting the core.
+    ///
+    /// This is a side channel rather than part of `SessionStats` on purpose:
+    /// the stats shape is a red line, and progress is not session state. It is
+    /// drained by `take_progress` after every call, so it is empty between
+    /// calls (and after an error).
+    last_progress: Vec<serde_json::Value>,
 }
 
 impl AdapterSupervisor {
@@ -50,6 +57,7 @@ impl AdapterSupervisor {
         Self {
             cli: CliSession::new(cli, SessionLimits::default()),
             mcp: McpSession::new(mcp, SessionLimits::default()),
+            last_progress: Vec::new(),
         }
     }
 
@@ -66,7 +74,18 @@ impl AdapterSupervisor {
     }
 
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
-        self.mcp.invoke(input)
+        let result = self.mcp.invoke(input);
+        self.last_progress = self.mcp.take_progress();
+        result
+    }
+
+    /// Hand the progress frames collected by the last call to the caller, once.
+    ///
+    /// Empty for a call that asked for none, or that ended before any frame
+    /// arrived. The core reads this immediately after a successful call and
+    /// puts it on the response; a second read returns nothing.
+    pub fn take_progress(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.last_progress)
     }
 
     /// Run one MCP `tools/call` with explicit MRTR sampling policy.
@@ -81,16 +100,19 @@ impl AdapterSupervisor {
         arguments: serde_json::Value,
         mode: SamplingMode,
         handler: Option<&dyn SamplingHandler>,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<SessionStats, AdapterError> {
         let decline = DecliningSamplingHandler;
         let (effective_handler, advertise_sampling) =
             resolve_sampling_policy(mode, handler, &decline);
-        let output = self.mcp.invoke_mcp_with_sampling(
+        let (output, progress) = self.mcp.invoke_mcp_with_sampling(
             tool_name,
             arguments,
             effective_handler,
             advertise_sampling,
+            progress_token,
         )?;
+        self.last_progress = progress;
         Ok(self.mcp.stats(output))
     }
 
@@ -107,16 +129,19 @@ impl AdapterSupervisor {
         arguments: serde_json::Value,
         mode: ElicitationMode,
         handler: Option<&dyn ElicitationHandler>,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<SessionStats, AdapterError> {
         let decline = DecliningElicitationHandler;
         let (effective_handler, advertise_elicitation) =
             resolve_elicitation_policy(mode, handler, &decline);
-        let output = self.mcp.invoke_mcp_with_elicitation(
+        let (output, progress) = self.mcp.invoke_mcp_with_elicitation(
             tool_name,
             arguments,
             effective_handler,
             advertise_elicitation,
+            progress_token,
         )?;
+        self.last_progress = progress;
         Ok(self.mcp.stats(output))
     }
 
@@ -130,6 +155,7 @@ impl AdapterSupervisor {
         sampling_handler: Option<&dyn SamplingHandler>,
         elicitation_mode: ElicitationMode,
         elicitation_handler: Option<&dyn ElicitationHandler>,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<SessionStats, AdapterError> {
         let decline_sampling = DecliningSamplingHandler;
         let decline_elicitation = DecliningElicitationHandler;
@@ -137,14 +163,16 @@ impl AdapterSupervisor {
             resolve_sampling_policy(sampling_mode, sampling_handler, &decline_sampling);
         let (effective_elicitation, advertise_elicitation) =
             resolve_elicitation_policy(elicitation_mode, elicitation_handler, &decline_elicitation);
-        let output = self.mcp.invoke_mcp_with_mrtr(
+        let (output, progress) = self.mcp.invoke_mcp_with_mrtr(
             tool_name,
             arguments,
             effective_sampling,
             advertise_sampling,
             effective_elicitation,
             advertise_elicitation,
+            progress_token,
         )?;
+        self.last_progress = progress;
         Ok(self.mcp.stats(output))
     }
 
@@ -550,13 +578,20 @@ mod tests {
                     serde_json::json!({}),
                     SamplingMode::Auto,
                     Some(&handler),
+                    None
                 )
                 .unwrap_err(),
             AdapterError::McpCold
         );
         assert_eq!(
             supervisor
-                .invoke_mcp_with_sampling("echo", serde_json::json!({}), SamplingMode::Auto, None)
+                .invoke_mcp_with_sampling(
+                    "echo",
+                    serde_json::json!({}),
+                    SamplingMode::Auto,
+                    None,
+                    None
+                )
                 .unwrap_err(),
             AdapterError::McpCold
         );
@@ -567,6 +602,7 @@ mod tests {
                     serde_json::json!({}),
                     SamplingMode::Decline,
                     Some(&handler),
+                    None
                 )
                 .unwrap_err(),
             AdapterError::McpCold
@@ -593,6 +629,7 @@ mod tests {
                 serde_json::json!({}),
                 SamplingMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("warm auto call with handler succeeds");
         assert_eq!(stats.calls, 1);
@@ -617,7 +654,13 @@ mod tests {
         supervisor.ensure_mcp();
 
         let stats = supervisor
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), SamplingMode::Auto, None)
+            .invoke_mcp_with_sampling(
+                "echo",
+                serde_json::json!({}),
+                SamplingMode::Auto,
+                None,
+                None,
+            )
             .expect("warm auto call with None succeeds");
         assert_eq!(stats.calls, 1);
 
@@ -647,6 +690,7 @@ mod tests {
                 serde_json::json!({}),
                 SamplingMode::Decline,
                 Some(&handler),
+                None,
             )
             .expect("decline call succeeds on normal tool and returns SessionStats");
         assert_eq!(stats.establishments, 1);
@@ -678,6 +722,7 @@ mod tests {
                     serde_json::json!({}),
                     ElicitationMode::Auto,
                     Some(&handler),
+                    None
                 )
                 .unwrap_err(),
             AdapterError::McpCold
@@ -689,6 +734,7 @@ mod tests {
                     serde_json::json!({}),
                     ElicitationMode::Auto,
                     None,
+                    None
                 )
                 .unwrap_err(),
             AdapterError::McpCold
@@ -700,6 +746,7 @@ mod tests {
                     serde_json::json!({}),
                     ElicitationMode::Decline,
                     Some(&handler),
+                    None
                 )
                 .unwrap_err(),
             AdapterError::McpCold
@@ -726,6 +773,7 @@ mod tests {
                 serde_json::json!({}),
                 ElicitationMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("warm auto call with handler succeeds");
         assert_eq!(stats.calls, 1);
@@ -750,7 +798,13 @@ mod tests {
         supervisor.ensure_mcp();
 
         let stats = supervisor
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), ElicitationMode::Auto, None)
+            .invoke_mcp_with_elicitation(
+                "echo",
+                serde_json::json!({}),
+                ElicitationMode::Auto,
+                None,
+                None,
+            )
             .expect("warm auto call with None succeeds");
         assert_eq!(stats.calls, 1);
 
@@ -780,6 +834,7 @@ mod tests {
                 serde_json::json!({}),
                 ElicitationMode::Decline,
                 Some(&handler),
+                None,
             )
             .expect("decline call succeeds on normal tool and returns SessionStats");
         assert_eq!(stats.establishments, 1);

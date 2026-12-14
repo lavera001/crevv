@@ -312,7 +312,7 @@ impl Core {
     /// consulted, so an unready session never turns a malformed request into
     /// "not ready".
     fn timed_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        self.run_timed_mcp(request, |adapters, name, arguments| {
+        self.run_timed_mcp(request, |adapters, name, arguments, progress_token| {
             adapters.invoke_mcp_with_mrtr(
                 name,
                 arguments,
@@ -320,6 +320,7 @@ impl Core {
                 None,
                 ElicitationMode::Auto,
                 None,
+                progress_token,
             )
         })
     }
@@ -331,8 +332,8 @@ impl Core {
         mode: SamplingMode,
         handler: Option<&dyn crevv_adapters::SamplingHandler>,
     ) -> (JsonRpcResponse, AfterResponse) {
-        self.run_timed_mcp(request, |adapters, name, arguments| {
-            adapters.invoke_mcp_with_sampling(name, arguments, mode, handler)
+        self.run_timed_mcp(request, |adapters, name, arguments, progress_token| {
+            adapters.invoke_mcp_with_sampling(name, arguments, mode, handler, progress_token)
         })
     }
 
@@ -343,8 +344,8 @@ impl Core {
         mode: ElicitationMode,
         handler: Option<&dyn crevv_adapters::ElicitationHandler>,
     ) -> (JsonRpcResponse, AfterResponse) {
-        self.run_timed_mcp(request, |adapters, name, arguments| {
-            adapters.invoke_mcp_with_elicitation(name, arguments, mode, handler)
+        self.run_timed_mcp(request, |adapters, name, arguments, progress_token| {
+            adapters.invoke_mcp_with_elicitation(name, arguments, mode, handler, progress_token)
         })
     }
 
@@ -358,6 +359,7 @@ impl Core {
             &mut AdapterSupervisor,
             &str,
             serde_json::Value,
+            Option<&serde_json::Value>,
         ) -> Result<SessionStats, AdapterError>,
     {
         let call = match mcp_call_input(request) {
@@ -366,13 +368,20 @@ impl Core {
         };
         // Handshake happens in `adapter.mcp.ensure`. This interval is only the warm call.
         let started = Instant::now();
-        match invoke(&mut self.adapters, &call.name, call.arguments) {
+        match invoke(
+            &mut self.adapters,
+            &call.name,
+            call.arguments,
+            call.progress_token.as_ref(),
+        ) {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
-                (
-                    ok(request.id, stats_body(&stats, overhead_ns)),
-                    AfterResponse::Continue,
-                )
+                let mut body = stats_body(&stats, overhead_ns);
+                let progress = self.adapters.take_progress();
+                if !progress.is_empty() {
+                    body["progress"] = serde_json::Value::Array(progress);
+                }
+                (ok(request.id, body), AfterResponse::Continue)
             }
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }

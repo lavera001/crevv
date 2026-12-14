@@ -1430,6 +1430,7 @@ fn mcp_sampling_auto_handles_input_required() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("single-round MRTR completes");
     assert_eq!(first.establishments, 1);
@@ -1446,6 +1447,7 @@ fn mcp_sampling_auto_handles_input_required() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("follow-up call on completed session succeeds directly");
     assert_eq!(second.establishments, 1);
@@ -1508,7 +1510,7 @@ fn mcp_sampling_declined_aborts_cleanly() {
         supervisor.ensure_mcp();
 
         let err = supervisor
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), mode, handler)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), mode, handler, None)
             .expect_err("declined path must fail locally");
         assert_eq!(
             err,
@@ -1567,6 +1569,7 @@ fn mcp_sampling_retry_carries_namespaced_meta_and_request_state() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("sampling roundtrip completes");
 
@@ -1630,6 +1633,7 @@ fn mcp_sampling_nested_input_required_rejected() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("nested input_required must be rejected");
     assert_eq!(
@@ -1674,6 +1678,7 @@ fn mcp_sampling_unsupported_requests_rejected() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("peer error surfaces verbatim");
     match err {
@@ -1742,6 +1747,7 @@ fn mcp_sampling_multiple_requests_in_one_round() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("multi-request roundtrip succeeds");
 
@@ -1789,6 +1795,7 @@ fn mcp_sampling_handler_error_aborts_cleanly() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("handler failure aborts cleanly");
     assert_eq!(
@@ -1847,6 +1854,7 @@ fn mcp_sampling_reclaims_session_on_transport_failure() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("retry EOF maps to McpCold");
     assert_eq!(err, AdapterError::McpCold);
@@ -1898,6 +1906,7 @@ fn mcp_elicitation_auto_accept_roundtrip() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("single-round MRTR elicitation completes");
     assert_eq!(first.establishments, 1);
@@ -1914,6 +1923,7 @@ fn mcp_elicitation_auto_accept_roundtrip() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("follow-up call on completed session succeeds directly");
     assert_eq!(second.establishments, 1);
@@ -1968,6 +1978,7 @@ fn mcp_elicitation_decline_action_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("decline action must abort locally");
     assert_eq!(
@@ -2022,6 +2033,7 @@ fn mcp_elicitation_cancel_action_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("cancel action must abort locally");
     assert_eq!(
@@ -2066,6 +2078,7 @@ fn mcp_elicitation_cold_session_returns_mcp_cold() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .unwrap_err();
     assert_eq!(err, AdapterError::McpCold);
@@ -2120,6 +2133,7 @@ fn mcp_elicitation_url_mode_rejected_locally() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("url mode must be rejected locally");
     assert_eq!(handler.count.load(Ordering::Relaxed), 0);
@@ -2212,6 +2226,7 @@ fn mcp_elicitation_mixed_map_rejected_before_handler() {
             Some(&sampling_handler),
             ElicitationMode::Auto,
             Some(&elicit_handler),
+            None,
         )
         .expect_err("mixed map must be rejected before any handler side effects");
     assert_eq!(sampling_handler.count.load(Ordering::Relaxed), 0);
@@ -2276,6 +2291,7 @@ fn mcp_elicitation_handler_error_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("handler failure aborts cleanly");
     assert_eq!(
@@ -2332,6 +2348,7 @@ fn mcp_elicitation_request_state_absent_and_present_paths() {
                 serde_json::json!({}),
                 ElicitationMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("absent requestState roundtrip succeeds");
         assert_eq!(stats.calls, 1);
@@ -2374,6 +2391,7 @@ fn mcp_elicitation_request_state_absent_and_present_paths() {
                 serde_json::json!({}),
                 ElicitationMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("present requestState roundtrip succeeds");
         assert_eq!(stats.calls, 1);
@@ -2434,6 +2452,7 @@ fn mcp_elicitation_reclaims_session_on_retry_timeout() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("retry timeout maps to McpCold");
     assert_eq!(err, AdapterError::McpCold);
@@ -2508,7 +2527,7 @@ fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
         supervisor.ensure_mcp();
 
         let err = supervisor
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), mode, handler)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), mode, handler, None)
             .expect_err("declined path must fail locally");
         assert_eq!(
             err,
