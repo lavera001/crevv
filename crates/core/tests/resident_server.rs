@@ -1155,3 +1155,70 @@ fn mcp_list_pagination_over_the_socket_walks_every_page() {
     let exit = wait_exit(&mut guard.0);
     assert!(exit.success(), "core exit status {exit}");
 }
+
+/// AC-PROG-6 / AC-PROG-12: progress frames come back on the side channel over a
+/// real socket, the tool result is untouched, and a call without a token
+/// carries no `progress` key at all.
+#[test]
+fn mcp_progress_over_the_socket_is_passed_through() {
+    let socket =
+        std::env::temp_dir().join(format!("crevv-it-progress-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+
+    let child = core_command()
+        .env("MCP_FIXTURE_MODE", "progress")
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core");
+    let mut guard = ChildGuard(child);
+
+    wait_until_ping(&socket);
+    let ensured = ensure(&socket, 2, "adapter.mcp.ensure");
+    assert_eq!(ensured["warm"], true);
+    assert_eq!(ensured["establishments"], 1);
+
+    let input = r#"{"name":"progress","arguments":{"frames":[{"progressToken":"sock","progress":25,"total":100},{"progressToken":"sock","progress":50,"total":100},{"progressToken":"sock","progress":75,"total":100}]},"progressToken":"sock"}"#;
+    let body = call_tool_response(&socket, 3, "adapter.mcp.call", input)
+        .result
+        .expect("a progressing call over the socket");
+    assert_eq!(body["calls"], 1);
+    assert_eq!(body["establishments"], 1);
+    assert!(
+        body["core_overhead_ns"].is_number(),
+        "the call still reports a measured overhead"
+    );
+    assert_eq!(
+        body["output"], r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#,
+        "the tool result is exactly what the peer answered"
+    );
+    let progress = body["progress"].as_array().expect("a progress array");
+    assert_eq!(progress.len(), 3, "all three frames, in order: {body}");
+    assert_eq!(progress[0]["progress"], 25);
+    assert_eq!(progress[1]["progress"], 50);
+    assert_eq!(progress[2]["progress"], 75);
+    for frame in progress {
+        assert_eq!(frame["progressToken"], "sock");
+        assert_eq!(frame["total"], 100);
+    }
+
+    // No token: the same frames are not even collected, and the key is absent.
+    let untokened =
+        r#"{"name":"progress","arguments":{"frames":[{"progressToken":"sock","progress":25}]}}"#;
+    let body = call_tool_response(&socket, 4, "adapter.mcp.call", untokened)
+        .result
+        .expect("a call without a token");
+    assert!(
+        body.get("progress").is_none(),
+        "no token, no progress key: {body}"
+    );
+    assert_eq!(body["calls"], 2);
+
+    let shutdown = rpc(&socket, 7, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+    let exit = wait_exit(&mut guard.0);
+    assert!(exit.success(), "core exit status {exit}");
+}

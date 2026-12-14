@@ -40,6 +40,16 @@ pub const LEGACY_MCP_VERSION: &str = "2025-11-25";
 /// memory flat without changing what any caller can observe.
 const LOG_NOTIFICATION_CAPACITY: usize = 256;
 
+/// How many `notifications/progress` frames one call may collect.
+///
+/// The bound is the same one the log buffer uses, and for the same reason: a
+/// peer that floods progress frames must not grow this process without limit.
+/// Dropping happens at the head, so the newest frames — the ones describing
+/// where the work has got to — are the ones that survive. Unlike the log
+/// buffer this one is drained by the caller that asked for progress, so it is
+/// empty again by the time the next call starts.
+const PROGRESS_NOTIFICATION_CAPACITY: usize = 256;
+
 /// A root directory entry.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +138,8 @@ impl LogLevel {
     }
 }
 
-/// A tool call as it arrives from a caller: a tool name and its arguments.
+/// A tool call as it arrives from a caller: a tool name, its arguments, and
+/// the progress token the caller wants notifications for.
 ///
 /// `arguments` is always a JSON object here; the shape rules live in
 /// [`parse_mcp_call_input`] so they can be tested without a session.
@@ -136,9 +147,14 @@ impl LogLevel {
 pub struct McpCallRequest {
     pub name: String,
     pub arguments: serde_json::Value,
+    /// The caller's `progressToken`, kept exactly as supplied: a string or an
+    /// integer. `None` — absent or explicit `null` — asks for no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_token: Option<serde_json::Value>,
 }
 
-/// Read a `{"name": …, "arguments": …}` object out of the caller's `input`.
+/// Read a `{"name": …, "arguments": …, "progressToken": …}` object out of the
+/// caller's `input`.
 ///
 /// The caller's `input` is one JSON object as text. A missing `arguments` means
 /// `{}`; an explicit `null` is a mistake and is refused rather than silently
@@ -166,7 +182,26 @@ pub fn parse_mcp_call_input(input: &str) -> Result<McpCallRequest, String> {
         }
         Some(other) => return Err(format!("arguments must be a JSON object, got {other}")),
     };
-    Ok(McpCallRequest { name, arguments })
+    // `null` is the one value accepted besides a string or an integer, and it
+    // means no progress: it has to be asked about before "is it a string", or
+    // the default that every generated client emits would be refused.
+    let progress_token = match fields.get("progressToken") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(serde_json::Value::String(text.clone())),
+        Some(serde_json::Value::Number(number)) if number.is_i64() || number.is_u64() => {
+            Some(serde_json::Value::Number(number.clone()))
+        }
+        Some(other) => {
+            return Err(format!(
+                "progressToken must be a string or integer, got {other}"
+            ))
+        }
+    };
+    Ok(McpCallRequest {
+        name,
+        arguments,
+        progress_token,
+    })
 }
 
 /// Which protocol era a session settled on.
@@ -189,6 +224,14 @@ pub(crate) struct McpSession {
     pub(crate) log_level: Option<LogLevel>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) log_notifications: Vec<(LogLevel, String)>,
+    /// The progress token of the call in flight, exactly as the caller gave
+    /// it. `None` means nobody asked for progress, in which case every
+    /// progress frame is dropped on the floor (see `handle_incoming_notification`).
+    active_progress_token: Option<serde_json::Value>,
+    /// Progress frames collected for the call in flight, kept exactly as the
+    /// peer sent them: the frame's `params` verbatim, in arrival order, with
+    /// the oldest dropped past `PROGRESS_NOTIFICATION_CAPACITY`.
+    progress_notifications: Vec<serde_json::Value>,
 }
 
 impl McpSession {
@@ -205,6 +248,8 @@ impl McpSession {
             session: None,
             log_level: None,
             log_notifications: Vec::new(),
+            active_progress_token: None,
+            progress_notifications: Vec::new(),
         }
     }
 
@@ -255,6 +300,8 @@ impl McpSession {
                 self.session = Some(session);
                 self.log_level = None;
                 self.log_notifications.clear();
+                self.active_progress_token = None;
+                self.progress_notifications.clear();
             }
             Err(_) => session.finish(Duration::ZERO),
         }
@@ -370,6 +417,26 @@ impl McpSession {
         let method = notification.get("method").and_then(|v| v.as_str());
         match method {
             Some("notifications/roots/list_changed") => Some(RootNotification::ListChanged),
+            Some("notifications/progress") => {
+                let params = notification.get("params");
+                let token = params.and_then(|p| p.get("progressToken"));
+                // Only frames answering the token of the call in flight are
+                // kept. No active token (nobody asked), a different value, or
+                // a different kind (`"1"` against `1`) all drop the frame
+                // silently: the peer is not ours to police, and a dropped frame
+                // must never fail a call that is otherwise fine.
+                if let (Some(active), Some(params)) = (&self.active_progress_token, params) {
+                    let active_token: &serde_json::Value = active;
+                    // `token` borrows `params` and `active` borrows `self`:
+                    // decide first, then record (which needs `&mut self`).
+                    let token_matches = token == Some(active_token);
+                    if token_matches && Self::progress_params_accept(params) {
+                        let frame = params.clone();
+                        self.record_progress_notification(frame);
+                    }
+                }
+                None
+            }
             Some("notifications/message") => {
                 let params = notification.get("params");
                 let severity = params
@@ -390,6 +457,66 @@ impl McpSession {
             }
             _ => None,
         }
+    }
+
+    /// Arm (or disarm) progress collection for the call about to go out.
+    ///
+    /// The token is kept exactly as the caller supplied it; a frame only counts
+    /// if its token is equal in both value *and* kind, so `"1"` never matches
+    /// `1`. Arming also empties the buffer, so nothing collected for an earlier
+    /// call can leak into this one.
+    pub(crate) fn set_active_progress_token(&mut self, token: Option<serde_json::Value>) {
+        self.active_progress_token = token;
+        self.progress_notifications.clear();
+    }
+
+    /// Hand the collected progress frames to the caller and start again.
+    ///
+    /// An empty result means the peer sent nothing usable for this call; the
+    /// caller then omits the `progress` key rather than sending an empty array.
+    pub(crate) fn take_progress_notifications(&mut self) -> Vec<serde_json::Value> {
+        self.active_progress_token = None;
+        std::mem::take(&mut self.progress_notifications)
+    }
+
+    /// Record one progress frame that already matched the active token.
+    ///
+    /// Appends at the tail and, once the buffer is over
+    /// `PROGRESS_NOTIFICATION_CAPACITY`, drops the oldest entries from the head
+    /// so the newest entries survive in arrival order. As with the log buffer,
+    /// the `>` test and the `excess` computation are a pair, and capacity is
+    /// not shrunk.
+    fn record_progress_notification(&mut self, params: serde_json::Value) {
+        self.progress_notifications.push(params);
+        if self.progress_notifications.len() > PROGRESS_NOTIFICATION_CAPACITY {
+            let excess = self.progress_notifications.len() - PROGRESS_NOTIFICATION_CAPACITY;
+            self.progress_notifications.drain(..excess).for_each(drop);
+        }
+    }
+
+    /// Whether a progress frame's `params` are well formed enough to keep.
+    ///
+    /// `progress` has to be there and numeric; `total` and `message` are
+    /// optional but, when present, have to be of the right kind. Anything else
+    /// is dropped whole — a frame is never partially repaired.
+    fn progress_params_accept(params: &serde_json::Value) -> bool {
+        let Some(progress) = params.get("progress") else {
+            return false;
+        };
+        if !progress.is_number() {
+            return false;
+        }
+        if let Some(total) = params.get("total") {
+            if !total.is_number() {
+                return false;
+            }
+        }
+        if let Some(message) = params.get("message") {
+            if !message.is_string() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Record one notification that already passed the level threshold.
@@ -554,6 +681,10 @@ impl McpSession {
         // variant for "bad input" in the library: callers validate first, so
         // the only way to get here is a caller that skipped that step.
         let call = parse_mcp_call_input(input).map_err(|_| AdapterError::McpCold)?;
+        // Arm before anything can fail: a refused or unanswered call still has
+        // to leave the buffer empty, and `take_progress_notifications` below
+        // clears the token on every path that gets as far as an exchange.
+        self.set_active_progress_token(call.progress_token.clone());
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
@@ -566,8 +697,16 @@ impl McpSession {
             "name": call.name,
             "arguments": call.arguments,
         });
-        if let Some(McpEra::Modern) = self.era {
-            params["_meta"] = modern_meta(&negotiated_version);
+        let mut meta = if self.era == Some(McpEra::Modern) {
+            modern_meta(&negotiated_version)
+        } else {
+            serde_json::json!({})
+        };
+        if let Some(token) = &call.progress_token {
+            meta["progressToken"] = token.clone();
+        }
+        if meta.as_object().is_some_and(|fields| !fields.is_empty()) {
+            params["_meta"] = meta;
         }
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -589,6 +728,15 @@ impl McpSession {
         // Neither `result` nor `error`: not a legal answer to a call.
         self.reap();
         Err(AdapterError::McpCold)
+    }
+
+    /// Drain the progress collected for the call that just ran.
+    ///
+    /// This is the exit the supervisor and the core read from, and it is also
+    /// what clears the active token, so a call that ended in an error leaves
+    /// nothing behind for the next one.
+    pub(crate) fn take_progress(&mut self) -> Vec<serde_json::Value> {
+        self.take_progress_notifications()
     }
 
     fn exchange_with_notifications(
@@ -1759,6 +1907,7 @@ fn serialize_response_map<T: serde::Serialize>(
 }
 
 impl McpSession {
+    #[allow(clippy::too_many_arguments)]
     fn call_tool_once(
         &mut self,
         tool_name: &str,
@@ -1767,6 +1916,7 @@ impl McpSession {
         request_state: Option<&str>,
         advertise_sampling: bool,
         advertise_elicitation: bool,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<(u64, serde_json::Value), AdapterError> {
         if self.session.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
@@ -1787,7 +1937,18 @@ impl McpSession {
         if let Some(state) = request_state {
             params["requestState"] = serde_json::Value::String(state.to_string());
         }
-        if self.era == Some(McpEra::Modern) {
+        // The token goes out in `_meta` in both eras; only the modern era adds
+        // its three required keys beside it. A retry of the same logical call
+        // does not repeat the token (`input_responses` present): one token, one
+        // live request.
+        // Only the first round arms (and thereby clears) collection; a retry
+        // rides the same window, so it must neither re-arm — which would erase
+        // the first round's frames — nor disarm, which would drop the second
+        // round's.
+        if input_responses.is_none() {
+            self.set_active_progress_token(progress_token.cloned());
+        }
+        let mut meta = if self.era == Some(McpEra::Modern) {
             let mut caps = serde_json::Map::new();
             if advertise_sampling {
                 caps.insert("sampling".to_string(), serde_json::json!({}));
@@ -1795,8 +1956,17 @@ impl McpSession {
             if advertise_elicitation {
                 caps.insert("elicitation".to_string(), serde_json::json!({ "form": {} }));
             }
-            params["_meta"] =
-                modern_meta_with_capabilities(&negotiated_version, serde_json::Value::Object(caps));
+            modern_meta_with_capabilities(&negotiated_version, serde_json::Value::Object(caps))
+        } else {
+            serde_json::json!({})
+        };
+        if let Some(token) = progress_token {
+            if input_responses.is_none() {
+                meta["progressToken"] = token.clone();
+            }
+        }
+        if meta.as_object().is_some_and(|fields| !fields.is_empty()) {
+            params["_meta"] = meta;
         }
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1835,6 +2005,7 @@ impl McpSession {
             request_state,
             advertise_sampling,
             advertise_elicitation,
+            None,
         )
     }
 
@@ -1844,15 +2015,22 @@ impl McpSession {
         arguments: serde_json::Value,
         handler: &dyn SamplingHandler,
         advertise_sampling: bool,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
         };
         let mut calls = self.calls;
         let outcome = drive_sampling_round(era, handler, &mut calls, |phase| match phase {
-            SamplingExchange::Initial => {
-                self.call_tool_once(tool_name, &arguments, None, None, advertise_sampling, false)
-            }
+            SamplingExchange::Initial => self.call_tool_once(
+                tool_name,
+                &arguments,
+                None,
+                None,
+                advertise_sampling,
+                false,
+                progress_token,
+            ),
             SamplingExchange::Retry {
                 original_request_id,
                 input_responses,
@@ -1880,6 +2058,7 @@ impl McpSession {
         arguments: serde_json::Value,
         handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
@@ -1893,6 +2072,7 @@ impl McpSession {
                 None,
                 false,
                 advertise_elicitation,
+                progress_token,
             ),
             ElicitationExchange::Retry {
                 original_request_id,
@@ -1915,6 +2095,7 @@ impl McpSession {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn invoke_mcp_with_mrtr(
         &mut self,
         tool_name: &str,
@@ -1923,6 +2104,7 @@ impl McpSession {
         advertise_sampling: bool,
         elicitation_handler: &dyn ElicitationHandler,
         advertise_elicitation: bool,
+        progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
         let (Some(_), Some(era)) = (&self.session, self.era) else {
             return Err(AdapterError::McpCold);
@@ -1941,6 +2123,7 @@ impl McpSession {
                     None,
                     advertise_sampling,
                     advertise_elicitation,
+                    progress_token,
                 ),
                 MrtrExchange::Retry {
                     original_request_id,
@@ -3314,7 +3497,7 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         let out = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
         assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
@@ -3401,7 +3584,7 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
 
         assert_eq!(
-            mcp.invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            mcp.invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
                 .unwrap_err(),
             AdapterError::McpCold
         );
@@ -3412,7 +3595,7 @@ mod tests {
         let pid = first_snap.pid.expect("live child pid");
 
         let ok_out = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .expect("normal echo succeeds");
         assert!(ok_out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
@@ -3424,7 +3607,7 @@ mod tests {
         assert!(kill_status.success());
 
         let cold_err = mcp
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), &handler, true, None)
             .unwrap_err();
         assert_eq!(cold_err, AdapterError::McpCold);
         assert!(crate::session::wait_until_dead(pid));
@@ -4006,7 +4189,7 @@ mod tests {
         mcp.ensure();
 
         let out = mcp
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("echo with elicitation capability advertised succeeds");
         assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
@@ -4027,7 +4210,7 @@ mod tests {
         mcp.ensure();
 
         let out = mcp
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, false, None)
             .expect("echo without elicitation capability succeeds");
         assert!(out.contains("echo"));
         assert_eq!(mcp.snapshot().calls, 1);
@@ -4042,7 +4225,7 @@ mod tests {
         let mut legacy = McpSession::new(Some(legacy_launch), steady_limits());
         legacy.ensure();
         let legacy_out = legacy
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), &handler, true, None)
             .expect("legacy echo succeeds");
         assert!(legacy_out.contains("echo"));
         let legacy_entries = wait_for_log(&legacy_log, 4);
@@ -4607,5 +4790,242 @@ mod tests {
             "an empty nextCursor must stay an empty string: {output}"
         );
         assert!(!output["nextCursor"].is_null(), "it must not become null");
+    }
+
+    // --- CV-21: the progress token on the wire (AC-PROG-1, 2, 3, 4) ---
+
+    /// The params the peer logged for the one `tools/call` in this test.
+    fn logged_call_params(path: &PathBuf) -> serde_json::Value {
+        let entries = wait_for_log(path, 2);
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry["method"] == "tools/call")
+            .unwrap_or_else(|| panic!("no tools/call reached the peer: {entries:?}"))["params"]
+            .clone()
+    }
+
+    /// AC-PROG-1: a modern peer gets the token beside its three-key `_meta`.
+    #[test]
+    fn modern_call_puts_the_token_in_meta() {
+        let (launch, _pid_file, log) = spec("modern", "progress-modern-meta");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"echo","arguments":{},"progressToken":"t1"}"#;
+        mcp.invoke(input).expect("a warm echo");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"]["progressToken"], "t1");
+        {
+            let meta = params["_meta"].as_object().expect("_meta is an object");
+            assert_eq!(meta["progressToken"], "t1");
+            assert!(meta.contains_key("io.modelcontextprotocol/protocolVersion"));
+            assert!(meta.contains_key("io.modelcontextprotocol/clientInfo"));
+            assert!(meta.contains_key("io.modelcontextprotocol/clientCapabilities"));
+            assert!(!meta.contains_key("protocolVersion"));
+        }
+    }
+
+    /// AC-PROG-2: an integer token goes out as an integer.
+    #[test]
+    fn integer_token_goes_out_as_an_integer() {
+        let (launch, _pid_file, log) = spec("legacy", "progress-legacy-int");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"echo","arguments":{},"progressToken":7}"#;
+        mcp.invoke(input).expect("a warm echo");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"], serde_json::json!({ "progressToken": 7 }));
+        assert!(params["_meta"]["progressToken"].is_i64());
+    }
+
+    /// AC-PROG-3: no token, and no `progressToken` key leaves the session.
+    #[test]
+    fn no_token_means_no_progress_token_key() {
+        for (mode, tag, input) in [
+            (
+                "modern",
+                "progress-none-modern",
+                r#"{"name":"echo","arguments":{}}"#,
+            ),
+            (
+                "legacy",
+                "progress-null-legacy",
+                r#"{"name":"echo","arguments":{},"progressToken":null}"#,
+            ),
+        ] {
+            let (launch, _pid_file, log) = spec(mode, tag);
+            let mut mcp = McpSession::new(Some(launch), steady_limits());
+            mcp.ensure();
+            mcp.invoke(input).expect("a warm echo");
+            let params = logged_call_params(&log);
+            assert!(
+                params["_meta"].get("progressToken").is_none(),
+                "{mode} must not send a progress token: {params}"
+            );
+        }
+    }
+
+    /// AC-PROG-4: an empty-string token is a token. Both halves are asserted in
+    /// the same test: the key goes out, and a frame answering that token is
+    /// collected.
+    #[test]
+    fn empty_cursor_token_is_forwarded_and_matched() {
+        let (launch, _pid_file, log) = spec("progress", "progress-empty-token");
+        let mut mcp = McpSession::new(Some(launch), steady_limits());
+        mcp.ensure();
+        let input = r#"{"name":"progress","arguments":{"frames":[{"progressToken":"","progress":12}]},"progressToken":""}"#;
+        let stats = mcp.invoke(input).expect("a warm progressing call");
+        let params = logged_call_params(&log);
+        assert_eq!(params["_meta"]["progressToken"], "");
+        assert_eq!(
+            stats.output,
+            r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#
+        );
+        let frames = mcp.take_progress();
+        assert_eq!(
+            frames,
+            vec![serde_json::json!({ "progressToken": "", "progress": 12 })],
+            "a frame answering the empty token must be collected"
+        );
+    }
+
+    /// AC-PROG-5 (parse layer): every shape the token may take.
+    #[test]
+    fn parse_mcp_call_input_reads_progress_token() {
+        let read = |input: &str| parse_mcp_call_input(input).unwrap().progress_token;
+        assert_eq!(read(r#"{"name":"echo"}"#), None);
+        assert_eq!(read(r#"{"name":"echo","progressToken":null}"#), None);
+        assert_eq!(
+            read(r#"{"name":"echo","progressToken":""}"#),
+            Some(serde_json::Value::String(String::new()))
+        );
+        assert_eq!(
+            read(r#"{"name":"echo","progressToken":7}"#),
+            Some(serde_json::json!(7))
+        );
+        for bad in [
+            r#"{"name":"echo","progressToken":true}"#,
+            r#"{"name":"echo","progressToken":1.5}"#,
+            r#"{"name":"echo","progressToken":[]}"#,
+            r#"{"name":"echo","progressToken":{}}"#,
+        ] {
+            assert!(
+                parse_mcp_call_input(bad).is_err(),
+                "a non-string, non-integer token must be refused: {bad}"
+            );
+        }
+    }
+
+    /// AC-PROG-11 (unit level): the buffer holds the newest 256, drops the rest.
+    #[test]
+    fn progress_buffer_is_bounded_fifo() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        for n in 0..260 {
+            mcp.record_progress_notification(serde_json::json!({
+                "progressToken": "t1",
+                "progress": n,
+            }));
+        }
+        let frames = mcp.take_progress_notifications();
+        assert_eq!(frames.len(), PROGRESS_NOTIFICATION_CAPACITY);
+        assert_eq!(
+            frames.first().unwrap()["progress"],
+            4,
+            "the four oldest frames are the ones dropped"
+        );
+        assert_eq!(frames.last().unwrap()["progress"], 259);
+        assert!(mcp.take_progress_notifications().is_empty());
+    }
+
+    /// AC-PROG-7/8: matching is by value *and* kind; malformed frames drop whole.
+    #[test]
+    fn progress_frames_matching_and_shape_rules() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        let frames = [
+            // (frame, kept?)
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 10 }),
+                true,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 7.5, "message": "halfway" }),
+                true,
+            ),
+            (serde_json::json!({ "progressToken": "t1" }), false),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": "12" }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 20, "total": true }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": "t1", "progress": 20, "message": 3 }),
+                false,
+            ),
+            (serde_json::json!({ "progress": 30 }), false),
+            (
+                serde_json::json!({ "progressToken": "other", "progress": 40 }),
+                false,
+            ),
+            (
+                serde_json::json!({ "progressToken": 1, "progress": 50 }),
+                false,
+            ),
+            (serde_json::json!({}), false),
+        ];
+        for (frame, _kept) in &frames {
+            let notification = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": frame,
+            });
+            mcp.handle_incoming_notification(&notification);
+        }
+        let kept: Vec<serde_json::Value> = mcp.progress_notifications.clone();
+        assert_eq!(
+            kept.len(),
+            2,
+            "only the two well-formed matching frames survive"
+        );
+        assert_eq!(kept[0]["progress"], 10);
+        assert_eq!(kept[1]["progress"], 7.5);
+    }
+
+    /// AC-PROG-9: out-of-order and repeated values are kept as they arrived.
+    #[test]
+    fn progress_out_of_order_and_duplicates_are_kept_verbatim() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
+        for value in [75, 25, 25] {
+            mcp.record_progress_notification(serde_json::json!({
+                "progressToken": "t1",
+                "progress": value,
+                "total": 100,
+            }));
+        }
+        let frames = mcp.take_progress_notifications();
+        let values: Vec<i64> = frames
+            .iter()
+            .map(|frame| frame["progress"].as_i64().unwrap())
+            .collect();
+        assert_eq!(values, vec![75, 25, 25]);
+    }
+
+    /// AC-PROG-10 (unit level): with nobody asking, a well-formed frame goes nowhere.
+    #[test]
+    fn progress_without_a_token_is_dropped() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        let notification = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": "t1", "progress": 10 }
+        });
+        mcp.handle_incoming_notification(&notification);
+        assert!(mcp.progress_notifications.is_empty());
+        assert!(mcp.take_progress_notifications().is_empty());
     }
 }

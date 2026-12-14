@@ -1430,6 +1430,7 @@ fn mcp_sampling_auto_handles_input_required() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("single-round MRTR completes");
     assert_eq!(first.establishments, 1);
@@ -1446,6 +1447,7 @@ fn mcp_sampling_auto_handles_input_required() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("follow-up call on completed session succeeds directly");
     assert_eq!(second.establishments, 1);
@@ -1508,7 +1510,7 @@ fn mcp_sampling_declined_aborts_cleanly() {
         supervisor.ensure_mcp();
 
         let err = supervisor
-            .invoke_mcp_with_sampling("echo", serde_json::json!({}), mode, handler)
+            .invoke_mcp_with_sampling("echo", serde_json::json!({}), mode, handler, None)
             .expect_err("declined path must fail locally");
         assert_eq!(
             err,
@@ -1567,6 +1569,7 @@ fn mcp_sampling_retry_carries_namespaced_meta_and_request_state() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("sampling roundtrip completes");
 
@@ -1630,6 +1633,7 @@ fn mcp_sampling_nested_input_required_rejected() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("nested input_required must be rejected");
     assert_eq!(
@@ -1674,6 +1678,7 @@ fn mcp_sampling_unsupported_requests_rejected() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("peer error surfaces verbatim");
     match err {
@@ -1742,6 +1747,7 @@ fn mcp_sampling_multiple_requests_in_one_round() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("multi-request roundtrip succeeds");
 
@@ -1789,6 +1795,7 @@ fn mcp_sampling_handler_error_aborts_cleanly() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("handler failure aborts cleanly");
     assert_eq!(
@@ -1847,6 +1854,7 @@ fn mcp_sampling_reclaims_session_on_transport_failure() {
             serde_json::json!({}),
             SamplingMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("retry EOF maps to McpCold");
     assert_eq!(err, AdapterError::McpCold);
@@ -1898,6 +1906,7 @@ fn mcp_elicitation_auto_accept_roundtrip() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("single-round MRTR elicitation completes");
     assert_eq!(first.establishments, 1);
@@ -1914,6 +1923,7 @@ fn mcp_elicitation_auto_accept_roundtrip() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect("follow-up call on completed session succeeds directly");
     assert_eq!(second.establishments, 1);
@@ -1968,6 +1978,7 @@ fn mcp_elicitation_decline_action_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("decline action must abort locally");
     assert_eq!(
@@ -2022,6 +2033,7 @@ fn mcp_elicitation_cancel_action_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("cancel action must abort locally");
     assert_eq!(
@@ -2066,6 +2078,7 @@ fn mcp_elicitation_cold_session_returns_mcp_cold() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .unwrap_err();
     assert_eq!(err, AdapterError::McpCold);
@@ -2120,6 +2133,7 @@ fn mcp_elicitation_url_mode_rejected_locally() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("url mode must be rejected locally");
     assert_eq!(handler.count.load(Ordering::Relaxed), 0);
@@ -2212,6 +2226,7 @@ fn mcp_elicitation_mixed_map_rejected_before_handler() {
             Some(&sampling_handler),
             ElicitationMode::Auto,
             Some(&elicit_handler),
+            None,
         )
         .expect_err("mixed map must be rejected before any handler side effects");
     assert_eq!(sampling_handler.count.load(Ordering::Relaxed), 0);
@@ -2276,6 +2291,7 @@ fn mcp_elicitation_handler_error_aborts_cleanly() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("handler failure aborts cleanly");
     assert_eq!(
@@ -2332,6 +2348,7 @@ fn mcp_elicitation_request_state_absent_and_present_paths() {
                 serde_json::json!({}),
                 ElicitationMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("absent requestState roundtrip succeeds");
         assert_eq!(stats.calls, 1);
@@ -2374,6 +2391,7 @@ fn mcp_elicitation_request_state_absent_and_present_paths() {
                 serde_json::json!({}),
                 ElicitationMode::Auto,
                 Some(&handler),
+                None,
             )
             .expect("present requestState roundtrip succeeds");
         assert_eq!(stats.calls, 1);
@@ -2434,6 +2452,7 @@ fn mcp_elicitation_reclaims_session_on_retry_timeout() {
             serde_json::json!({}),
             ElicitationMode::Auto,
             Some(&handler),
+            None,
         )
         .expect_err("retry timeout maps to McpCold");
     assert_eq!(err, AdapterError::McpCold);
@@ -2508,7 +2527,7 @@ fn mcp_elicitation_decline_mode_and_auto_none_abort_cleanly() {
         supervisor.ensure_mcp();
 
         let err = supervisor
-            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), mode, handler)
+            .invoke_mcp_with_elicitation("echo", serde_json::json!({}), mode, handler, None)
             .expect_err("declined path must fail locally");
         assert_eq!(
             err,
@@ -2847,5 +2866,157 @@ fn mcp_list_pages_do_not_move_the_call_counter() {
         logged_count(&entries, "resources/list"),
         3,
         "three calls, three peer requests, and no paging inside one call: {entries:?}"
+    );
+}
+
+// --- CV-21: progress through the public supervisor API (AC-PROG-6, 7, 10, 11) ---
+
+/// A warm supervisor on the `progress` fixture, with the request log captured.
+fn progress_supervisor(tag: &str) -> (AdapterSupervisor, PathBuf) {
+    let log = unique_log_path(tag);
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "progress"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+    (supervisor, log)
+}
+
+/// AC-PROG-6 / AC-PROG-12: the frames come back in order, the tool result is
+/// untouched, and each call counts once however many frames arrived.
+#[test]
+fn mcp_progress_frames_come_back_in_order_on_the_call() {
+    let (mut supervisor, log) = progress_supervisor("progress-order");
+    let frames = serde_json::json!([
+        { "progressToken": "t1", "progress": 25, "total": 100, "message": "quarter" },
+        { "progressToken": "t1", "progress": 50, "total": 100 },
+        { "progressToken": "t1", "progress": 75, "total": 100, "message": "three quarters" },
+    ]);
+    let input =
+        format!(r#"{{"name":"progress","arguments":{{"frames":{frames}}},"progressToken":"t1"}}"#);
+    let stats = supervisor.invoke_mcp(&input).expect("a progressing call");
+    assert_eq!(
+        stats.output, r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#,
+        "progress must not touch the tool result"
+    );
+    assert_eq!(stats.calls, 1);
+    assert_eq!(
+        supervisor.take_progress(),
+        frames.as_array().unwrap().clone()
+    );
+
+    let again = supervisor
+        .invoke_mcp(&input)
+        .expect("a second progressing call");
+    assert_eq!(again.calls, 2, "each call counts once, frames or no frames");
+    assert_eq!(supervisor.take_progress().len(), 3);
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let calls: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["method"] == "tools/call")
+        .collect();
+    assert_eq!(calls.len(), 2, "two calls reached the peer: {entries:?}");
+    for call in calls {
+        assert_eq!(call["params"]["_meta"]["progressToken"], "t1");
+    }
+}
+
+/// AC-PROG-10: a frame answering a token nobody is listening for any more
+/// never reaches the next caller, even when the peer sends it again.
+#[test]
+fn mcp_progress_unknown_token_does_not_leak_into_the_next_call() {
+    let (mut supervisor, _log) = progress_supervisor("progress-no-leak");
+    let frames = serde_json::json!([
+        { "progressToken": "gone", "progress": 10 },
+        { "progressToken": "gone", "progress": 20 },
+    ]);
+    let with_token = format!(
+        r#"{{"name":"progress","arguments":{{"frames":{frames}}},"progressToken":"gone"}}"#
+    );
+    supervisor.invoke_mcp(&with_token).expect("the first call");
+    assert_eq!(supervisor.take_progress().len(), 2);
+
+    let without_token = format!(r#"{{"name":"progress","arguments":{{"frames":{frames}}}}}"#);
+    supervisor
+        .invoke_mcp(&without_token)
+        .expect("the second call");
+    assert!(
+        supervisor.take_progress().is_empty(),
+        "frames for a previous call's token must not appear here"
+    );
+}
+
+/// AC-PROG-1/6 (MRTR): the token rides the first round only, and frames from
+/// **both** rounds are collected.
+#[test]
+fn mcp_progress_is_collected_across_an_mrtr_retry_without_repeating_the_token() {
+    let log = unique_log_path("progress-mrtr");
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[
+                ("MCP_FIXTURE_MODE", "progress"),
+                ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
+            ],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let stats = supervisor
+        .invoke_mcp_with_sampling(
+            "progress-input-required",
+            serde_json::json!({
+                "frames": [
+                    { "progressToken": "mrt", "progress": 10 },
+                    { "progressToken": "mrt", "progress": 20 }
+                ]
+            }),
+            SamplingMode::Auto,
+            Some(&handler),
+            Some(&serde_json::json!("mrt")),
+        )
+        .expect("one logical call, two rounds");
+    assert_eq!(stats.calls, 1, "an MRTR round is one call");
+    assert_eq!(
+        stats.output, r#"{"ok":true,"resultType":"complete"}"#,
+        "the tool's final result is untouched by the progress frames"
+    );
+
+    let frames = supervisor.take_progress();
+    let progresses: Vec<i64> = frames
+        .iter()
+        .map(|frame| frame["progress"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        progresses,
+        vec![10, 20, 10, 20],
+        "one frame per round, emitted on both: {frames:?}"
+    );
+
+    let entries = wait_for_mcp_log(&log, 3);
+    let calls: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["method"] == "tools/call")
+        .collect();
+    assert_eq!(calls.len(), 2, "initial call plus one retry: {entries:?}");
+    assert_eq!(
+        calls[0]["params"]["_meta"]["progressToken"], "mrt",
+        "the token rides the first round"
+    );
+    assert!(
+        calls[1]["params"]["_meta"].get("progressToken").is_none(),
+        "the retry must not repeat the token: {:?}",
+        calls[1]["params"]["_meta"]
     );
 }
