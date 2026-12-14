@@ -50,6 +50,12 @@ const LOG_NOTIFICATION_CAPACITY: usize = 256;
 /// empty again by the time the next call starts.
 const PROGRESS_NOTIFICATION_CAPACITY: usize = 256;
 
+/// The `code` carried by the synthetic peer-error payload of a cancelled
+/// call (CV-22). It is the one value no real peer frame uses for this settle,
+/// and the core recognizes exactly this code to answer with the cancelled
+/// body rather than `-32003`.
+pub const CANCELLED_PEER_CODE: i64 = -32_099;
+
 /// A root directory entry.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,6 +238,24 @@ pub(crate) struct McpSession {
     /// peer sent them: the frame's `params` verbatim, in arrival order, with
     /// the oldest dropped past `PROGRESS_NOTIFICATION_CAPACITY`.
     progress_notifications: Vec<serde_json::Value>,
+    /// The request id of the `tools/call` currently awaiting its reply
+    /// (CV-22), so a cancel can name it and a late reply to it can be told
+    /// apart from a protocol break. `None` between calls.
+    in_flight_request_id: Option<u64>,
+    /// Whether the in-flight call has been asked to cancel (CV-22).
+    ///
+    /// Set only through `request_cancel` and read only by the waiting loop:
+    /// with one request in flight and no new thread, this flag is the whole
+    /// "second caller" the model has.
+    cancel_requested: bool,
+    /// Settle shape of the call that just ended by cancellation, drained by
+    /// the supervisor next to the progress frames. `Some(id)` means the call
+    /// carrying that request id was cancelled and produced no result.
+    cancelled_request_id: Option<u64>,
+    /// The request id of the most recently sent `tools/call`, kept until the
+    /// supervisor reads it. Only `tools/call` registers here; listings and
+    /// reads do not (they are not cancellable, spec §3.1).
+    last_request_id: Option<u64>,
 }
 
 impl McpSession {
@@ -250,6 +274,10 @@ impl McpSession {
             log_notifications: Vec::new(),
             active_progress_token: None,
             progress_notifications: Vec::new(),
+            in_flight_request_id: None,
+            cancel_requested: false,
+            cancelled_request_id: None,
+            last_request_id: None,
         }
     }
 
@@ -300,6 +328,10 @@ impl McpSession {
                 self.session = Some(session);
                 self.log_level = None;
                 self.log_notifications.clear();
+                self.in_flight_request_id = None;
+                self.cancel_requested = false;
+                self.cancelled_request_id = None;
+                self.last_request_id = None;
                 self.active_progress_token = None;
                 self.progress_notifications.clear();
             }
@@ -476,6 +508,11 @@ impl McpSession {
     /// caller then omits the `progress` key rather than sending an empty array.
     pub(crate) fn take_progress_notifications(&mut self) -> Vec<serde_json::Value> {
         self.active_progress_token = None;
+        // The in-flight registration ends with the call, whichever way it
+        // ended: cancelled registrations survive in the transport (for the
+        // late reply), not here.
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
         std::mem::take(&mut self.progress_notifications)
     }
 
@@ -714,6 +751,7 @@ impl McpSession {
             "method": "tools/call",
             "params": params,
         });
+        self.last_request_id = Some(id);
         let reply = self.exchange_with_notifications(&request, id)?;
         if let Some(result) = reply.get("result") {
             self.calls += 1;
@@ -739,29 +777,149 @@ impl McpSession {
         self.take_progress_notifications()
     }
 
+    /// Ask for the call carrying `request_id` to be cancelled (CV-22).
+    ///
+    /// Only the call actually in flight can be cancelled, and only once: an
+    /// id that has finished, or never existed, is answered `Ok(false)` and
+    /// nothing is sent — cancelling is fire-and-forget, so the caller never
+    /// has to tell whether it landed. A cold session is the one refusal,
+    /// reported as `McpCold` like every other not-ready path. The actual
+    /// notification goes out from here when the id matches, so this method
+    /// is also where the fixed reason is written.
+    pub(crate) fn request_cancel(&mut self, request_id: u64) -> Result<bool, AdapterError> {
+        if self.session.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        if self.in_flight_request_id != Some(request_id) || self.cancel_requested {
+            return Ok(false);
+        }
+        let notification = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": request_id,
+                "reason": "cancelled by caller",
+            },
+        });
+        let session = self.session.as_mut().expect("warm checked above");
+        session
+            .write_message(&notification)
+            .map_err(|_| AdapterError::McpCold)?;
+        self.cancel_requested = true;
+        Ok(true)
+    }
+
+    /// The request id of the call that most recently went out, once.
+    ///
+    /// The supervisor reads it after a call to hand the caller the key it
+    /// will need to cancel that call later.
+    pub(crate) fn take_request_id(&mut self) -> Option<u64> {
+        self.last_request_id.take()
+    }
+
+    /// The request id of the call that most recently settled by cancellation,
+    /// once (CV-22). `None` when the last call ended any other way.
+    pub(crate) fn take_cancelled(&mut self) -> Option<u64> {
+        self.cancelled_request_id.take()
+    }
+
     fn exchange_with_notifications(
         &mut self,
         request: &serde_json::Value,
         id: u64,
     ) -> Result<serde_json::Value, AdapterError> {
-        let mut frames = Vec::new();
-        let outcome = {
+        self.in_flight_request_id = Some(id);
+        // Written first so the request is on the wire before any waiting; a
+        // failed write is the existing cold path, unchanged.
+        {
             let session = self.session.as_mut().expect("session checked above");
-            session.write_message(request).and_then(|()| {
-                session.read_reply_with_notifications(id, self.limits.call, &mut frames)
-            })
-        };
-        let reply = match outcome {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
+            if session.write_message(request).is_err() {
+                return Err(self.reap_cold());
+            }
+        }
+        let mut frames = Vec::new();
+        // One deadline for the whole wait, taken now: stepping the wait into
+        // slices must not extend it, so the total budget is the configured
+        // call limit and nothing more.
+        let deadline = std::time::Instant::now() + self.limits.call;
+        let reply = loop {
+            // The cancel check comes first, before any sleeping: a flag that
+            // is already set settles the call without one more wait cycle.
+            if self.cancel_pending_for(id) {
+                return Err(self.settle_cancelled(id));
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(self.reap_cold());
+            }
+            let outcome = {
+                let session = self.session.as_mut().expect("session checked above");
+                session.read_reply_step(id, remaining, &mut frames)
+            };
+            match outcome {
+                Ok(reply) => break reply,
+                // One step elapsed with no reply: this is the loop's other
+                // turn, and the check at the top gets its say before the
+                // deadline is re-read.
+                Err(SessionFailure::Timeout) => continue,
+                Err(_) => return Err(self.reap_cold()),
             }
         };
         for frame in &frames {
             let _ = self.handle_incoming_notification(frame);
         }
+        // The call answered normally: forget its registration. A cancelled
+        // call's registration is settled in `settle_cancelled` instead.
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
         Ok(reply)
+    }
+
+    /// Whether cancellation has been asked for the request now in flight.
+    ///
+    /// Only the request that is actually waiting counts: a stale flag left
+    /// over from an earlier call (which `take_progress_notifications` clears)
+    /// must never settle a later one.
+    fn cancel_pending_for(&self, id: u64) -> bool {
+        self.cancel_requested && self.in_flight_request_id == Some(id)
+    }
+
+    /// Settle a call that was cancelled while it waited (CV-22, D4①).
+    ///
+    /// The call is counted once — it genuinely went out and was waited on —
+    /// its progress is drained through the same exit the supervisor already
+    /// reads, and its late reply is registered for discarding in the
+    /// transport, where it will be consumed (or forgotten when the session
+    /// is reclaimed) rather than mistaken for a protocol break.
+    fn settle_cancelled(&mut self, id: u64) -> AdapterError {
+        self.calls += 1;
+        self.cancelled_request_id = Some(id);
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
+        if let Some(session) = self.session.as_mut() {
+            session.discard_late_reply(id);
+        }
+        // The frames collected so far belong to this call and are dropped
+        // with it; the supervisor drains the (now empty) buffer next.
+        let _ = self.take_progress_notifications();
+        // No cancellation variant exists and none may be added (red line), so
+        // the settle is reported through the existing peer-error variant with
+        // a synthetic, clearly-local payload. The core recognizes this shape
+        // and answers with the `cancelled` body instead of `-32003` (see
+        // `dispatch.rs`); nothing about the peer's own words is fabricated,
+        // because no peer frame is involved.
+        AdapterError::McpToolError(serde_json::json!({
+            "code": CANCELLED_PEER_CODE,
+            "message": "cancelled by caller",
+            "data": { "reason": "cancelled_by_caller" },
+        }))
+    }
+
+    /// Reclaim the session after a transport failure, as every other cold
+    /// path does, and report the cold error.
+    fn reap_cold(&mut self) -> AdapterError {
+        self.reap();
+        AdapterError::McpCold
     }
 
     /// The `tools/list` exchange, with no counter movement of its own.
@@ -941,6 +1099,9 @@ impl McpSession {
         self.pid = None;
         self.era = None;
         self.log_level = None;
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
+        self.cancelled_request_id = None;
     }
 
     fn reap(&mut self) {
@@ -950,6 +1111,12 @@ impl McpSession {
         self.pid = None;
         self.era = None;
         self.log_level = None;
+        // A reclaimed session forgets its in-flight bookkeeping entirely,
+        // late-reply registrations included: nothing is left to discard a
+        // reply for, because there is no transport left to read one on.
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
+        self.cancelled_request_id = None;
     }
 
     fn probe(&self, session: &mut Session) -> Result<(McpEra, String), SessionFailure> {
@@ -1974,6 +2141,7 @@ impl McpSession {
             "method": "tools/call",
             "params": params,
         });
+        self.last_request_id = Some(id);
         let reply = self.exchange_with_notifications(&request, id)?;
         if let Some(result) = reply.get("result") {
             return Ok((id, result.clone()));

@@ -84,6 +84,16 @@ pub(crate) struct Session {
     lines: Receiver<LineEvent>,
     stdout_join: Option<JoinHandle<()>>,
     stderr_join: Option<JoinHandle<()>>,
+    /// Request ids whose late replies are to be dropped rather than treated
+    /// as a protocol break (CV-22, F1(i) authorized change).
+    ///
+    /// An id lands here when its call was cancelled; its late reply, if the
+    /// peer sends one anyway, is discarded and removed on the way through.
+    /// The set lives in the transport on purpose: the frame never reaches the
+    /// caller as anything but a protocol error, so the discard decision has
+    /// to be made where the frame is read. It is cleared only when the
+    /// session is reclaimed, never between calls.
+    discard_reply_ids: std::collections::HashSet<u64>,
 }
 
 impl Session {
@@ -151,12 +161,20 @@ impl Session {
             lines,
             stdout_join: Some(stdout_join),
             stderr_join: Some(stderr_join),
+            discard_reply_ids: std::collections::HashSet::new(),
         })
     }
 
     /// Operating-system process id of the child.
     pub(crate) fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Remember that a late reply carrying this id is to be dropped, not
+    /// treated as a protocol break (CV-22). One-shot: consuming the frame
+    /// removes the registration; reclaiming the session clears the whole set.
+    pub(crate) fn discard_late_reply(&mut self, id: u64) {
+        self.discard_reply_ids.insert(id);
     }
 
     /// Write one message as a single line followed by `\n`, then flush.
@@ -187,12 +205,20 @@ impl Session {
         self.read_reply_with_notifications(expected_id, limit, &mut ignored)
     }
 
-    /// Wait for the reply carrying `expected_id`, collecting incoming
-    /// notification frames (JSON lines without an `id`) into `notifications`.
+    /// One step of the wait for the reply carrying `expected_id`, collecting
+    /// incoming notification frames (JSON lines without an `id`) into
+    /// `notifications`.
     ///
-    /// Any line that is not valid JSON, or that carries a different `id`, is a
-    /// protocol error: stdout is reserved for protocol frames.
-    pub(crate) fn read_reply_with_notifications(
+    /// The caller drives the loop and owns the deadline, so it can check its
+    /// own conditions (cancellation, side-channel progress) between steps
+    /// without resetting the total budget: pass the *remaining* time each
+    /// step, never a fresh limit. `Timeout` here means "this step's slice
+    /// elapsed with no reply yet", not that the call's deadline has passed.
+    ///
+    /// Any line that is not valid JSON, or that carries a different `id`
+    /// (other than one registered for discarding), is a protocol error:
+    /// stdout is reserved for protocol frames.
+    pub(crate) fn read_reply_step(
         &mut self,
         expected_id: u64,
         limit: Duration,
@@ -213,6 +239,14 @@ impl Session {
                         continue;
                     };
                     if id.as_u64() != Some(expected_id) {
+                        // A reply for a cancelled request: drop it (and the
+                        // registration) instead of breaking the session. Any
+                        // other unexpected id is still a protocol error.
+                        if let Some(wanted) = id.as_u64() {
+                            if self.discard_reply_ids.remove(&wanted) {
+                                continue;
+                            }
+                        }
                         return Err(SessionFailure::Protocol);
                     }
                     return Ok(value);
@@ -220,6 +254,28 @@ impl Session {
                 Ok(LineEvent::Eof) => return Err(SessionFailure::Eof),
                 Err(RecvTimeoutError::Timeout) => return Err(SessionFailure::Timeout),
                 Err(RecvTimeoutError::Disconnected) => return Err(SessionFailure::Eof),
+            }
+        }
+    }
+
+    /// Wait for the reply carrying `expected_id` under one overall deadline,
+    /// collecting incoming notification frames into `notifications`.
+    pub(crate) fn read_reply_with_notifications(
+        &mut self,
+        expected_id: u64,
+        limit: Duration,
+        notifications: &mut Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value, SessionFailure> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(SessionFailure::Timeout);
+            }
+            match self.read_reply_step(expected_id, remaining, notifications) {
+                Ok(reply) => return Ok(reply),
+                Err(SessionFailure::Timeout) => continue,
+                Err(other) => return Err(other),
             }
         }
     }
