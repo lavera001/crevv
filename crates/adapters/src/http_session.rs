@@ -445,7 +445,7 @@ fn mcp_name_for<'a>(method: &str, params: Option<&'a serde_json::Value>) -> Opti
             .get("name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty()),
-        "resources/read" => params
+        "resources/read" | "resources/subscribe" | "resources/unsubscribe" => params
             .get("uri")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty()),
@@ -1144,5 +1144,24 @@ mod tests {
             .expect("direct connection ignores proxy config");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_name_for_covers_subscribe_and_unsubscribe() {
+        let sub_params = serde_json::json!({ "uri": "file:///watched/doc.md" });
+        let empty_params = serde_json::json!({ "uri": "" });
+        assert_eq!(
+            mcp_name_for("resources/subscribe", Some(&sub_params)),
+            Some("file:///watched/doc.md")
+        );
+        assert_eq!(
+            mcp_name_for("resources/unsubscribe", Some(&sub_params)),
+            Some("file:///watched/doc.md")
+        );
+        assert_eq!(
+            mcp_name_for("resources/subscribe", Some(&empty_params)),
+            None
+        );
+        assert_eq!(mcp_name_for("resources/subscribe", None), None);
     }
 }
