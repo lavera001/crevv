@@ -12,8 +12,8 @@
 
 use crate::cli_session::CliSession;
 use crate::mcp_session::{
-    DecliningElicitationHandler, DecliningSamplingHandler, ElicitationHandler, LogLevel,
-    McpSession, SamplingHandler,
+    validate_http_config, DecliningElicitationHandler, DecliningSamplingHandler,
+    ElicitationHandler, LogLevel, McpSession, SamplingHandler,
 };
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
@@ -68,6 +68,44 @@ impl AdapterSupervisor {
         }
     }
 
+    /// Configure a Streamable HTTP MCP endpoint instead of a stdio subprocess.
+    pub fn new_with_mcp_http(
+        cli: Option<LaunchSpec>,
+        url: &str,
+        auth: Option<&str>,
+        allow_private: bool,
+    ) -> Self {
+        Self {
+            cli: CliSession::new(cli, SessionLimits::default()),
+            mcp: McpSession::new_http(url, auth, allow_private, SessionLimits::default()),
+            last_progress: Vec::new(),
+            last_request_id: None,
+            last_cancelled: None,
+        }
+    }
+
+    /// Validate a Streamable HTTP endpoint URL and optional authorization header
+    /// without opening any network connection or echoing secrets.
+    pub fn validate_http_config(url: &str, auth: Option<&str>) -> Result<(), String> {
+        validate_http_config(url, auth, false).map(|_| ())
+    }
+
+    /// Close any warm MCP session and switch to stdio configuration (AC-HTTP-15).
+    pub fn reconfigure_mcp_stdio(&mut self, mcp: Option<LaunchSpec>) {
+        self.mcp.reconfigure_stdio(mcp);
+        self.last_progress.clear();
+        self.last_request_id = None;
+        self.last_cancelled = None;
+    }
+
+    /// Close any warm MCP session and switch to Streamable HTTP configuration (AC-HTTP-15).
+    pub fn reconfigure_mcp_http(&mut self, url: &str, auth: Option<&str>, allow_private: bool) {
+        self.mcp.reconfigure_http(url, auth, allow_private);
+        self.last_progress.clear();
+        self.last_request_id = None;
+        self.last_cancelled = None;
+    }
+
     pub fn ensure_cli(&mut self) -> Result<(), AdapterError> {
         self.cli.ensure_started()
     }
@@ -78,6 +116,12 @@ impl AdapterSupervisor {
 
     pub fn ensure_mcp(&mut self) {
         self.mcp.ensure();
+    }
+
+    /// Ensure the MCP session is ready, propagating probe/configuration failure
+    /// for Streamable HTTP while preserving silent unready state for stdio.
+    pub fn ensure_mcp_checked(&mut self) -> Result<(), AdapterError> {
+        self.mcp.ensure_checked()
     }
 
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
@@ -920,5 +964,144 @@ mod tests {
             entries[1]["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
             serde_json::json!({})
         );
+    }
+
+    fn spawn_http_ping_server(
+        outcomes: Vec<u16>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_bg = std::sync::Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for status in outcomes {
+                let (mut stream, _) = listener.accept().expect("accept");
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).expect("read header");
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((name, val)) = line.split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).expect("read body");
+                }
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let resp = if status == 200 {
+                    let json_body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "content": [ { "type": "text", "text": "ok" } ] }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json_body}",
+                        json_body.len()
+                    )
+                } else {
+                    format!("HTTP/1.1 {status} Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/mcp"), hits, handle)
+    }
+
+    /// AC-HTTP-15: switching between stdio and HTTP closes the prior session,
+    /// prevents dual-warm state, and rebuilds cleanly on the next `ensure`.
+    #[test]
+    fn switching_between_stdio_and_http_resets_warm_and_establishes_fresh() {
+        use crate::test_support::mcp_spec;
+
+        let (url, hits, handle) = spawn_http_ping_server(vec![200, 401, 200]);
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        supervisor.set_mcp_limits(steady_limits());
+        supervisor.ensure_mcp_checked().expect("stdio ensure");
+        let s1 = supervisor.mcp_snapshot();
+        assert!(s1.warm);
+        assert!(s1.pid.is_some());
+        assert_eq!(s1.establishments, 1);
+
+        supervisor.reconfigure_mcp_http(&url, None, false);
+        assert!(!supervisor.mcp_snapshot().warm);
+        assert!(supervisor.mcp_snapshot().pid.is_none());
+
+        supervisor.ensure_mcp_checked().expect("http ensure");
+        let s2 = supervisor.mcp_snapshot();
+        assert!(s2.warm);
+        assert!(s2.pid.is_none());
+        assert_eq!(s2.establishments, 2);
+
+        // 401 reaps the warm HTTP session; a follow-up ensure rebuilds it.
+        assert_eq!(
+            supervisor.invoke_mcp(r#"{"name":"echo","arguments":{}}"#),
+            Err(AdapterError::McpCold)
+        );
+        assert!(!supervisor.mcp_snapshot().warm);
+        supervisor.ensure_mcp_checked().expect("http re-ensure");
+        assert_eq!(supervisor.mcp_snapshot().establishments, 3);
+
+        supervisor.reconfigure_mcp_stdio(Some(mcp_spec("modern")));
+        assert!(!supervisor.mcp_snapshot().warm);
+        supervisor.ensure_mcp_checked().expect("stdio re-ensure");
+        let s4 = supervisor.mcp_snapshot();
+        assert!(s4.warm);
+        assert!(s4.pid.is_some());
+        assert_eq!(s4.establishments, 4);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+        handle.join().unwrap();
+    }
+
+    /// AC-HTTP-11: HTTP SessionStats reports `pid == None`, `McpEra::Modern`,
+    /// and `protocol_version == Some("2026-07-28")`.
+    #[test]
+    fn http_session_stats_reports_pid_none_and_modern_era() {
+        let (url, _hits, handle) = spawn_http_ping_server(vec![200]);
+        let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+        supervisor.ensure_mcp_checked().expect("http ensure");
+        let stats = supervisor.mcp_snapshot();
+        assert!(stats.warm);
+        assert_eq!(stats.pid, None);
+        assert_eq!(stats.era, Some(McpEra::Modern));
+        assert_eq!(stats.protocol_version.as_deref(), Some("2026-07-28"));
+        assert_eq!(stats.establishments, 1);
+        assert_eq!(stats.calls, 0);
+        handle.join().unwrap();
+    }
+
+    /// AC-HTTP-10 / CV-22: `cancel_mcp` on a warm HTTP session succeeds silently
+    /// with `Ok(false)` and sends zero outbound requests.
+    #[test]
+    fn http_cancel_is_noop_when_warm_and_sends_nothing() {
+        let (url, hits, handle) = spawn_http_ping_server(vec![200]);
+        let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+        supervisor.ensure_mcp_checked().expect("http ensure");
+        assert_eq!(supervisor.cancel_mcp(1), Ok(false));
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "only the initial ping went over the wire"
+        );
+        handle.join().unwrap();
     }
 }

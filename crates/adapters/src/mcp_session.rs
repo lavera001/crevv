@@ -22,6 +22,11 @@ use std::time::Duration;
 use crate::session::{LaunchSpec, Session, SessionFailure, SessionLimits};
 use crate::{AdapterError, AdapterKind, SessionStats};
 
+#[path = "http_session.rs"]
+mod http_session;
+
+pub(crate) use http_session::validate_http_config;
+
 /// Protocol versions this implementation speaks, newest first.
 ///
 /// Supporting another version is adding an entry here; the selection logic
@@ -218,8 +223,20 @@ pub enum McpEra {
     Legacy,
 }
 
+#[derive(Debug, Clone)]
+enum McpTransportConfig {
+    None,
+    Stdio(LaunchSpec),
+    Http(Result<http_session::HttpEndpointConfig, ()>),
+}
+
+enum McpChannel {
+    Stdio(Session),
+    Http(http_session::HttpClient),
+}
+
 pub(crate) struct McpSession {
-    launch: Option<LaunchSpec>,
+    transport_config: McpTransportConfig,
     limits: SessionLimits,
     session_id: u64,
     establishments: u64,
@@ -227,7 +244,7 @@ pub(crate) struct McpSession {
     pid: Option<u32>,
     era: Option<McpEra>,
     protocol_version: Option<String>,
-    session: Option<Session>,
+    channel: Option<McpChannel>,
     pub(crate) log_level: Option<LogLevel>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) log_notifications: Vec<(LogLevel, String)>,
@@ -266,8 +283,29 @@ pub(crate) struct McpSession {
 
 impl McpSession {
     pub(crate) fn new(launch: Option<LaunchSpec>, limits: SessionLimits) -> Self {
+        let transport_config = match launch {
+            Some(spec) => McpTransportConfig::Stdio(spec),
+            None => McpTransportConfig::None,
+        };
+        Self::with_transport_config(transport_config, limits)
+    }
+
+    pub(crate) fn new_http(
+        url: &str,
+        auth: Option<&str>,
+        allow_private: bool,
+        limits: SessionLimits,
+    ) -> Self {
+        let transport_config = match http_session::validate_http_config(url, auth, allow_private) {
+            Ok(cfg) => McpTransportConfig::Http(Ok(cfg)),
+            Err(_) => McpTransportConfig::Http(Err(())),
+        };
+        Self::with_transport_config(transport_config, limits)
+    }
+
+    fn with_transport_config(transport_config: McpTransportConfig, limits: SessionLimits) -> Self {
         Self {
-            launch,
+            transport_config,
             limits,
             session_id: 0,
             establishments: 0,
@@ -275,7 +313,7 @@ impl McpSession {
             pid: None,
             era: None,
             protocol_version: None,
-            session: None,
+            channel: None,
             log_level: None,
             log_notifications: Vec::new(),
             active_progress_token: None,
@@ -286,6 +324,22 @@ impl McpSession {
             cancelled_request_id: None,
             last_request_id: None,
         }
+    }
+
+    pub(crate) fn reconfigure_stdio(&mut self, launch: Option<LaunchSpec>) {
+        self.close();
+        self.transport_config = match launch {
+            Some(spec) => McpTransportConfig::Stdio(spec),
+            None => McpTransportConfig::None,
+        };
+    }
+
+    pub(crate) fn reconfigure_http(&mut self, url: &str, auth: Option<&str>, allow_private: bool) {
+        self.close();
+        self.transport_config = match http_session::validate_http_config(url, auth, allow_private) {
+            Ok(cfg) => McpTransportConfig::Http(Ok(cfg)),
+            Err(_) => McpTransportConfig::Http(Err(())),
+        };
     }
 
     /// Replace the deadlines of a session that the public
@@ -300,7 +354,7 @@ impl McpSession {
             session_id: self.session_id,
             establishments: self.establishments,
             calls: self.calls,
-            warm: self.session.is_some() && self.era.is_some(),
+            warm: self.channel.is_some() && self.era.is_some(),
             output: String::new(),
             pid: self.pid,
             era: self.era,
@@ -315,35 +369,89 @@ impl McpSession {
     /// cold. A peer spawned here but not established is closed again, so no
     /// half-started session is left behind and no counter moves.
     pub(crate) fn ensure(&mut self) {
-        if self.session.is_some() && self.era.is_some() {
-            return;
+        let _ = self.ensure_checked();
+    }
+
+    /// Start or probe the configured MCP transport and return an error for
+    /// Streamable HTTP probe/config failures, while preserving stdio's silent
+    /// unready behavior.
+    pub(crate) fn ensure_checked(&mut self) -> Result<(), AdapterError> {
+        if self.channel.is_some() && self.era.is_some() {
+            return Ok(());
         }
-        let Some(spec) = self.launch.clone() else {
-            return;
-        };
-        let mut session = match Session::spawn(&spec) {
-            Ok(session) => session,
-            Err(_) => return,
-        };
-        match self.probe(&mut session) {
-            Ok((era, version)) => {
-                self.session_id = crate::next_session_id();
-                self.establishments += 1;
-                self.pid = Some(session.pid());
-                self.era = Some(era);
-                self.protocol_version = Some(version);
-                self.session = Some(session);
-                self.log_level = None;
-                self.log_notifications.clear();
-                self.in_flight_request_id = None;
-                self.cancel_requested = false;
-                self.cancelled_request_id = None;
-                self.last_request_id = None;
-                self.active_progress_token = None;
-                self.progress_notifications.clear();
+        match self.transport_config.clone() {
+            McpTransportConfig::None => Ok(()),
+            McpTransportConfig::Stdio(spec) => {
+                let mut session = match Session::spawn(&spec) {
+                    Ok(session) => session,
+                    Err(_) => return Ok(()),
+                };
+                match self.probe(&mut session) {
+                    Ok((era, version)) => {
+                        self.mark_established(
+                            Some(session.pid()),
+                            era,
+                            version,
+                            McpChannel::Stdio(session),
+                        );
+                    }
+                    Err(_) => session.finish(Duration::ZERO),
+                }
+                Ok(())
             }
-            Err(_) => session.finish(Duration::ZERO),
+            McpTransportConfig::Http(Err(())) => Err(AdapterError::McpCold),
+            McpTransportConfig::Http(Ok(cfg)) => {
+                let client = http_session::HttpClient::new(cfg);
+                let id = crate::next_session_id();
+                let ping = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "ping",
+                    "params": {
+                        "_meta": modern_meta(http_session::HTTP_PROTOCOL_VERSION),
+                    },
+                });
+                let mut notes = Vec::new();
+                match client.post_json_rpc(&ping, id, self.limits.call, &mut |frame| {
+                    notes.push(frame.clone());
+                }) {
+                    Ok(_) => {
+                        self.mark_established(
+                            None,
+                            McpEra::Modern,
+                            http_session::HTTP_PROTOCOL_VERSION.to_string(),
+                            McpChannel::Http(client),
+                        );
+                        Ok(())
+                    }
+                    Err(_) => Err(AdapterError::McpCold),
+                }
+            }
         }
+    }
+
+    fn mark_established(
+        &mut self,
+        pid: Option<u32>,
+        era: McpEra,
+        version: String,
+        channel: McpChannel,
+    ) {
+        self.session_id = crate::next_session_id();
+        self.establishments += 1;
+        self.pid = pid;
+        self.era = Some(era);
+        self.protocol_version = Some(version);
+        self.channel = Some(channel);
+        self.log_level = None;
+        self.log_notifications.clear();
+        self.in_flight_request_id = None;
+        self.cancel_requested = false;
+        self.cancelled_request_id = None;
+        self.last_request_id = None;
+        self.active_progress_token = None;
+        self.progress_notifications.clear();
+        self.pending_frames.clear();
     }
 
     /// Send one `tools/list` over the already-negotiated session.
@@ -411,7 +519,7 @@ impl McpSession {
     /// Send `logging/setLevel` to the peer, verify a non-null JSON object `result`,
     /// drain any interleaved notifications, and update `calls` + `log_level`.
     pub(crate) fn send_set_level(&mut self, level: LogLevel) -> Result<(), AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
         let id = crate::next_session_id();
@@ -600,10 +708,9 @@ impl McpSession {
         name: &str,
         arguments: Option<serde_json::Value>,
     ) -> Result<SessionStats, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -624,27 +731,10 @@ impl McpSession {
             "method": "prompts/get",
             "params": params,
         });
-        let reply = match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
-            }
-        };
+        let reply = self.exchange_request(&request, id)?;
         if let Some(result) = reply.get("result") {
             self.calls += 1;
             return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
-        }
-        if let Some(error) = reply.get("error") {
-            let peer_error = serde_json::json!({
-                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
-                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
-                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
-            });
-            return Err(AdapterError::McpToolError(peer_error));
         }
         self.reap();
         Err(AdapterError::McpCold)
@@ -660,10 +750,9 @@ impl McpSession {
     /// session stays usable, the counter does not move, and the peer's own
     /// error goes back to the caller. Transport failure reclaims the session.
     pub(crate) fn read_resource(&mut self, uri: &str) -> Result<SessionStats, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -685,27 +774,10 @@ impl McpSession {
             "method": "resources/read",
             "params": params,
         });
-        let reply = match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
-            }
-        };
+        let reply = self.exchange_request(&request, id)?;
         if let Some(result) = reply.get("result") {
             self.calls += 1;
             return Ok(self.stats(serde_json::to_string(result).unwrap_or_default()));
-        }
-        if let Some(error) = reply.get("error") {
-            let peer_error = serde_json::json!({
-                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
-                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
-                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
-            });
-            return Err(AdapterError::McpToolError(peer_error));
         }
         self.reap();
         Err(AdapterError::McpCold)
@@ -730,7 +802,7 @@ impl McpSession {
         // to leave the buffer empty, and `take_progress_notifications` below
         // clears the token on every path that gets as far as an exchange.
         self.set_active_progress_token(call.progress_token.clone());
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
         let id = crate::next_session_id();
@@ -793,7 +865,7 @@ impl McpSession {
     /// else is left queued for the exchange that owns it. Returns how many
     /// lines were consumed.
     pub(crate) fn drain_late_replies(&mut self) -> usize {
-        let Some(session) = self.session.as_mut() else {
+        let Some(McpChannel::Stdio(session)) = self.channel.as_mut() else {
             return 0;
         };
         session.drain_discardable()
@@ -812,8 +884,12 @@ impl McpSession {
         // Shape has already been validated by the caller. Cold comes before
         // idempotence: a cold session has no in-flight call, so every id is
         // unknown there, and the approved cold arm would otherwise be dead.
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
+        }
+        // Streamable HTTP (`2026-07-28`) never sends `notifications/cancelled`.
+        if matches!(self.channel, Some(McpChannel::Http(_))) {
+            return Ok(false);
         }
         // Idempotent second: an id that is not the one in flight (finished,
         // unknown, or already asked for) is a silent success and sends
@@ -829,7 +905,9 @@ impl McpSession {
                 "reason": "cancelled by caller",
             },
         });
-        let session = self.session.as_mut().expect("warm checked above");
+        let Some(McpChannel::Stdio(session)) = self.channel.as_mut() else {
+            unreachable!("HTTP handled above");
+        };
         session
             .write_message(&notification)
             .map_err(|_| AdapterError::McpCold)?;
@@ -851,16 +929,66 @@ impl McpSession {
         self.cancelled_request_id.take()
     }
 
+    fn exchange_request(
+        &mut self,
+        request: &serde_json::Value,
+        id: u64,
+    ) -> Result<serde_json::Value, AdapterError> {
+        let outcome = match self.channel.as_mut() {
+            None => return Err(AdapterError::McpCold),
+            Some(McpChannel::Stdio(session)) => {
+                match session
+                    .write_message(request)
+                    .and_then(|()| session.read_reply(id, self.limits.call))
+                {
+                    Ok(reply) => {
+                        if let Some(error) = reply.get("error") {
+                            Err(peer_error_from(error))
+                        } else if reply.get("result").is_some() {
+                            Ok(reply)
+                        } else {
+                            Err(AdapterError::McpCold)
+                        }
+                    }
+                    Err(_) => Err(AdapterError::McpCold),
+                }
+            }
+            Some(McpChannel::Http(client)) => {
+                let mut notifications = Vec::new();
+                let res = client.post_json_rpc(request, id, self.limits.call, &mut |frame| {
+                    notifications.push(frame.clone());
+                });
+                for frame in notifications {
+                    let _ = self.handle_incoming_notification(&frame);
+                }
+                res
+            }
+        };
+        match outcome {
+            Ok(reply) => Ok(reply),
+            Err(err @ AdapterError::McpToolError(_)) => Err(err),
+            Err(_) => {
+                self.reap();
+                Err(AdapterError::McpCold)
+            }
+        }
+    }
+
     fn exchange_with_notifications(
         &mut self,
         request: &serde_json::Value,
         id: u64,
     ) -> Result<serde_json::Value, AdapterError> {
+        if matches!(self.channel, Some(McpChannel::Http(_))) {
+            return self.exchange_request(request, id);
+        }
         self.in_flight_request_id = Some(id);
         // Written first so the request is on the wire before any waiting; a
         // failed write is the existing cold path, unchanged.
         {
-            let session = self.session.as_mut().expect("session checked above");
+            let Some(McpChannel::Stdio(session)) = self.channel.as_mut() else {
+                return Err(AdapterError::McpCold);
+            };
             if session.write_message(request).is_err() {
                 return Err(self.reap_cold());
             }
@@ -890,7 +1018,9 @@ impl McpSession {
                 return Err(self.reap_cold());
             }
             let outcome = {
-                let session = self.session.as_mut().expect("session checked above");
+                let Some(McpChannel::Stdio(session)) = self.channel.as_mut() else {
+                    return Err(self.reap_cold());
+                };
                 session.read_reply_step(id, remaining, &mut frames)
             };
             match outcome {
@@ -953,7 +1083,7 @@ impl McpSession {
         // Register the late reply for discarding *before* anything else:
         // the peer's straggler may already be on the wire, and the very next
         // exchange is the one that must not die on it.
-        if let Some(session) = self.session.as_mut() {
+        if let Some(McpChannel::Stdio(session)) = self.channel.as_mut() {
             session.discard_late_reply(id);
         }
         // Frames that arrived before the settle are the call's own: run them
@@ -966,7 +1096,7 @@ impl McpSession {
         self.cancelled_request_id = Some(id);
         self.in_flight_request_id = None;
         self.cancel_requested = false;
-        if let Some(session) = self.session.as_mut() {
+        if let Some(McpChannel::Stdio(session)) = self.channel.as_mut() {
             session.discard_late_reply(id);
         }
         // The frames collected so far belong to this call and are dropped
@@ -998,10 +1128,9 @@ impl McpSession {
         &mut self,
         cursor: Option<&str>,
     ) -> Result<serde_json::Value, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -1014,19 +1143,7 @@ impl McpSession {
             "method": "tools/list",
             "params": params,
         });
-        match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => match reply.get("error") {
-                Some(error) => Err(peer_error_from(error)),
-                None => Ok(reply),
-            },
-            Err(_) => {
-                self.reap();
-                Err(AdapterError::McpCold)
-            }
-        }
+        self.exchange_request(&request, id)
     }
 
     /// The `resources/list` exchange, with no counter movement of its own.
@@ -1034,10 +1151,9 @@ impl McpSession {
         &mut self,
         cursor: Option<&str>,
     ) -> Result<serde_json::Value, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -1050,19 +1166,7 @@ impl McpSession {
             "method": "resources/list",
             "params": params,
         });
-        match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => match reply.get("error") {
-                Some(error) => Err(peer_error_from(error)),
-                None => Ok(reply),
-            },
-            Err(_) => {
-                self.reap();
-                Err(AdapterError::McpCold)
-            }
-        }
+        self.exchange_request(&request, id)
     }
 
     /// The `prompts/list` exchange, with no counter movement of its own.
@@ -1071,10 +1175,9 @@ impl McpSession {
         &mut self,
         cursor: Option<&str>,
     ) -> Result<serde_json::Value, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -1087,27 +1190,14 @@ impl McpSession {
             "method": "prompts/list",
             "params": params,
         });
-        match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => match reply.get("error") {
-                Some(error) => Err(peer_error_from(error)),
-                None => Ok(reply),
-            },
-            Err(_) => {
-                self.reap();
-                Err(AdapterError::McpCold)
-            }
-        }
+        self.exchange_request(&request, id)
     }
 
     /// The `roots/list` exchange, with no counter movement of its own.
     fn roots_list_reply(&mut self) -> Result<serde_json::Value, AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
-        let session = self.session.as_mut().expect("session checked above");
         let id = crate::next_session_id();
         let negotiated_version = self
             .protocol_version
@@ -1125,26 +1215,7 @@ impl McpSession {
             "method": "roots/list",
             "params": params,
         });
-        let reply = match session
-            .write_message(&request)
-            .and_then(|()| session.read_reply(id, self.limits.call))
-        {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.reap();
-                return Err(AdapterError::McpCold);
-            }
-        };
-        // Check for peer error (protocol error) - same pattern as invoke()
-        if let Some(error) = reply.get("error") {
-            let peer_error = serde_json::json!({
-                "code": error.get("code").cloned().unwrap_or(serde_json::Value::Null),
-                "message": error.get("message").cloned().unwrap_or(serde_json::Value::Null),
-                "data": error.get("data").cloned().unwrap_or(serde_json::Value::Null),
-            });
-            return Err(AdapterError::McpToolError(peer_error));
-        }
-        Ok(reply)
+        self.exchange_request(&request, id)
     }
 
     /// The stats of one answered request on this warm session.
@@ -1164,7 +1235,7 @@ impl McpSession {
 
     /// Close the session the same way every other path does.
     pub(crate) fn close(&mut self) {
-        if let Some(mut session) = self.session.take() {
+        if let Some(McpChannel::Stdio(mut session)) = self.channel.take() {
             session.finish(self.limits.shutdown);
         }
         self.pid = None;
@@ -1173,10 +1244,13 @@ impl McpSession {
         self.in_flight_request_id = None;
         self.cancel_requested = false;
         self.cancelled_request_id = None;
+        self.active_progress_token = None;
+        self.progress_notifications.clear();
+        self.pending_frames.clear();
     }
 
     fn reap(&mut self) {
-        if let Some(mut session) = self.session.take() {
+        if let Some(McpChannel::Stdio(mut session)) = self.channel.take() {
             session.finish(Duration::ZERO);
         }
         self.pid = None;
@@ -1188,6 +1262,16 @@ impl McpSession {
         self.in_flight_request_id = None;
         self.cancel_requested = false;
         self.cancelled_request_id = None;
+        self.active_progress_token = None;
+        self.progress_notifications.clear();
+        self.pending_frames.clear();
+    }
+
+    #[cfg(test)]
+    fn write_stdio_message_for_test(&mut self, msg: &serde_json::Value) {
+        if let Some(McpChannel::Stdio(session)) = self.channel.as_mut() {
+            let _ = session.write_message(msg);
+        }
     }
 
     fn probe(&self, session: &mut Session) -> Result<(McpEra, String), SessionFailure> {
@@ -2156,7 +2240,7 @@ impl McpSession {
         advertise_elicitation: bool,
         progress_token: Option<&serde_json::Value>,
     ) -> Result<(u64, serde_json::Value), AdapterError> {
-        if self.session.is_none() || self.era.is_none() {
+        if self.channel.is_none() || self.era.is_none() {
             return Err(AdapterError::McpCold);
         }
         let id = crate::next_session_id();
@@ -2258,7 +2342,7 @@ impl McpSession {
         advertise_sampling: bool,
         progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
-        let (Some(_), Some(era)) = (&self.session, self.era) else {
+        let (Some(_), Some(era)) = (&self.channel, self.era) else {
             return Err(AdapterError::McpCold);
         };
         let mut calls = self.calls;
@@ -2303,7 +2387,7 @@ impl McpSession {
         advertise_elicitation: bool,
         progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
-        let (Some(_), Some(era)) = (&self.session, self.era) else {
+        let (Some(_), Some(era)) = (&self.channel, self.era) else {
             return Err(AdapterError::McpCold);
         };
         let mut calls = self.calls;
@@ -2351,7 +2435,7 @@ impl McpSession {
         advertise_elicitation: bool,
         progress_token: Option<&serde_json::Value>,
     ) -> Result<String, AdapterError> {
-        let (Some(_), Some(era)) = (&self.session, self.era) else {
+        let (Some(_), Some(era)) = (&self.channel, self.era) else {
             return Err(AdapterError::McpCold);
         };
         let mut calls = self.calls;
@@ -5486,9 +5570,7 @@ mod tests {
                 "method": "notifications/cancelled",
                 "params": { "requestId": rid, "reason": "cancelled by caller" },
             });
-            if let Some(session) = mcp.session.as_mut() {
-                let _ = session.write_message(&note);
-            }
+            mcp.write_stdio_message_for_test(&note);
         }
         assert_eq!(
             mcp.drain_late_replies(),
@@ -5524,9 +5606,7 @@ mod tests {
                 "method": "notifications/cancelled",
                 "params": { "requestId": rid2, "reason": "cancelled by caller" },
             });
-            if let Some(session) = mcp.session.as_mut() {
-                let _ = session.write_message(&note);
-            }
+            mcp.write_stdio_message_for_test(&note);
         }
         assert_eq!(
             mcp.drain_late_replies(),

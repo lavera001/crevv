@@ -25,23 +25,96 @@ const CLI_ARGS_VAR: &str = "CREVV_ADAPTER_CLI_ARGS";
 /// Where the MCP adapter's program is configured.
 const MCP_PROGRAM_VAR: &str = "CREVV_ADAPTER_MCP_PROGRAM";
 const MCP_ARGS_VAR: &str = "CREVV_ADAPTER_MCP_ARGS";
+/// Where the MCP Streamable HTTP endpoint and optional credential/private-IP
+/// policy are configured.
+const MCP_URL_VAR: &str = "CREVV_ADAPTER_MCP_URL";
+const MCP_AUTH_VAR: &str = "CREVV_ADAPTER_MCP_AUTH";
+const MCP_ALLOW_PRIVATE_VAR: &str = "CREVV_ADAPTER_MCP_ALLOW_PRIVATE";
 
 pub struct Core {
     adapters: AdapterSupervisor,
+    mcp_config_error: Option<String>,
 }
 
 impl Core {
     /// Build a core with the adapters configured from the environment.
     ///
-    /// The four `CREVV_ADAPTER_*` variables are read once, here. Anything
-    /// missing, blank, not a file, or not executable counts as "not
-    /// configured": nothing is spawned and no substitute program is picked.
-    /// Later ensures never re-read the environment.
+    /// The `CREVV_ADAPTER_*` variables are read once, here. Anything missing
+    /// or unusable for stdio counts as "not configured"; invalid HTTP URLs,
+    /// malformed HTTP credentials, or dual stdio+HTTP configurations are kept
+    /// and surfaced as `-32602` on `adapter.mcp.ensure` with zero outbound
+    /// traffic. Later ensures never re-read the environment.
     pub fn new() -> Self {
-        let cli = launch_spec_from_env(CLI_PROGRAM_VAR, CLI_ARGS_VAR);
-        let mcp = launch_spec_from_env(MCP_PROGRAM_VAR, MCP_ARGS_VAR);
-        Self {
-            adapters: AdapterSupervisor::new_with_launchers(cli, mcp),
+        Self::from_env_values(
+            std::env::var_os(CLI_PROGRAM_VAR)
+                .map(|v| v.to_string_lossy().into_owned())
+                .as_deref(),
+            std::env::var(CLI_ARGS_VAR).ok().as_deref(),
+            std::env::var_os(MCP_PROGRAM_VAR)
+                .map(|v| v.to_string_lossy().into_owned())
+                .as_deref(),
+            std::env::var(MCP_ARGS_VAR).ok().as_deref(),
+            std::env::var(MCP_URL_VAR).ok().as_deref(),
+            std::env::var(MCP_AUTH_VAR).ok().as_deref(),
+            std::env::var(MCP_ALLOW_PRIVATE_VAR).ok().as_deref(),
+        )
+    }
+
+    fn from_env_values(
+        cli_program: Option<&str>,
+        cli_args: Option<&str>,
+        mcp_program: Option<&str>,
+        mcp_args: Option<&str>,
+        mcp_url: Option<&str>,
+        mcp_auth: Option<&str>,
+        mcp_allow_private: Option<&str>,
+    ) -> Self {
+        let cli = launch_spec_from_values(cli_program, cli_args);
+        let has_stdio_program = mcp_program.is_some_and(|s| !s.trim().is_empty());
+        let http_url = mcp_url.filter(|s| !s.is_empty());
+        let http_auth = mcp_auth.filter(|s| !s.is_empty());
+
+        if has_stdio_program && http_url.is_some() {
+            return Self {
+                adapters: AdapterSupervisor::new_with_launchers(cli, None),
+                mcp_config_error: Some(
+                    "conflicting MCP adapter configuration: cannot set both stdio program and HTTP URL"
+                        .to_string(),
+                ),
+            };
+        }
+
+        if let Some(url) = http_url {
+            let allow_private = match parse_allow_private_flag(mcp_allow_private) {
+                Ok(flag) => flag,
+                Err(message) => {
+                    return Self {
+                        adapters: AdapterSupervisor::new_with_launchers(cli, None),
+                        mcp_config_error: Some(message),
+                    };
+                }
+            };
+            match AdapterSupervisor::validate_http_config(url, http_auth) {
+                Ok(()) => Self {
+                    adapters: AdapterSupervisor::new_with_mcp_http(
+                        cli,
+                        url,
+                        http_auth,
+                        allow_private,
+                    ),
+                    mcp_config_error: None,
+                },
+                Err(message) => Self {
+                    adapters: AdapterSupervisor::new_with_launchers(cli, None),
+                    mcp_config_error: Some(message),
+                },
+            }
+        } else {
+            let mcp = launch_spec_from_values(mcp_program, mcp_args);
+            Self {
+                adapters: AdapterSupervisor::new_with_launchers(cli, mcp),
+                mcp_config_error: None,
+            }
         }
     }
 
@@ -89,7 +162,15 @@ impl Core {
     }
 
     fn ensure_mcp(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        self.adapters.ensure_mcp();
+        if let Some(message) = &self.mcp_config_error {
+            return (
+                error(request.id, -32602, message.clone()),
+                AfterResponse::Continue,
+            );
+        }
+        if let Err(err) = self.adapters.ensure_mcp_checked() {
+            return (adapter_error(request.id, err), AfterResponse::Continue);
+        }
         (
             ok(request.id, snapshot_body(&self.adapters.mcp_snapshot())),
             AfterResponse::Continue,
@@ -440,10 +521,19 @@ impl Default for Core {
     }
 }
 
-/// Turn one program/args variable pair into a launch spec, if usable.
-fn launch_spec_from_env(program_var: &str, args_var: &str) -> Option<LaunchSpec> {
-    let program = std::env::var_os(program_var)?;
-    let program = program.to_string_lossy().trim().to_string();
+fn parse_allow_private_flag(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") | Some("false") => Ok(false),
+        Some("1") | Some("true") => Ok(true),
+        Some(_) => Err(format!(
+            "invalid {MCP_ALLOW_PRIVATE_VAR} value (expected 0/1/true/false)"
+        )),
+    }
+}
+
+/// Turn one program/args value pair into a launch spec, if usable.
+fn launch_spec_from_values(program: Option<&str>, args: Option<&str>) -> Option<LaunchSpec> {
+    let program = program?.trim().to_string();
     if program.is_empty() {
         return None;
     }
@@ -455,7 +545,7 @@ fn launch_spec_from_env(program_var: &str, args_var: &str) -> Option<LaunchSpec>
     if metadata.permissions().mode() & 0o111 == 0 {
         return None;
     }
-    let args = std::env::var(args_var)
+    let args = args
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_string)
@@ -2896,5 +2986,365 @@ mod tests {
         assert_eq!(status["mcp"]["warm"], false);
         assert_eq!(status["mcp"]["calls"], 0);
         assert_eq!(status["mcp"]["establishments"], 1);
+    }
+
+    // --- CV-23: Streamable HTTP configuration & RPC edge (AC-HTTP-1..15) ---
+
+    fn spawn_dispatch_http_server(
+        responses: Vec<Box<dyn FnOnce(String) -> Vec<u8> + Send>>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_bg = std::sync::Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for make_resp in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).expect("read header");
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((name, val)) = line.split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).expect("read body");
+                }
+                let raw_req = format!("{head}\r\n{}", String::from_utf8_lossy(&body));
+                let out = make_resp(raw_req);
+                let _ = stream.write_all(&out);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/mcp"), hits, handle)
+    }
+
+    fn http_json_ok_response(req: &str, result: serde_json::Value) -> Vec<u8> {
+        let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+        let parsed: serde_json::Value =
+            serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+        let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+        let json = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        })
+        .to_string();
+        format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}",
+            json.len()
+        )
+        .into_bytes()
+    }
+
+    /// AC-HTTP-1: `http://` on a non-literal-IP host (`localhost`) fails
+    /// `adapter.mcp.ensure` with `-32602` and makes zero connections.
+    #[test]
+    fn http_ensure_rejects_non_loopback_http_with_32602_and_zero_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://localhost:{port}/mcp");
+
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(resp.error.expect("config error").code, -32602);
+        assert!(listener.accept().is_err(), "zero TCP connections made");
+    }
+
+    /// AC-HTTP-5: userinfo password is rejected with `-32602` at `ensure`,
+    /// never echoed, and never dials the bound socket.
+    #[test]
+    fn http_ensure_rejects_userinfo_with_32602_and_redacts_secret() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://user:supersecret@{}:{port}/mcp", "127.0.0.1");
+
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let err = resp.error.expect("userinfo refused");
+        assert_eq!(err.code, -32602);
+        assert!(!err.message.contains("supersecret"));
+        assert!(listener.accept().is_err(), "zero TCP connections made");
+    }
+
+    /// AC-HTTP-4 (D5/dual-env): setting both stdio program and HTTP URL, or
+    /// setting an invalid `CREVV_ADAPTER_MCP_ALLOW_PRIVATE`, returns `-32602`
+    /// with zero spawns/network; `ALLOW_PRIVATE="1"` passes config validation.
+    #[test]
+    fn dual_env_and_invalid_allow_private_return_32602() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let fixture = crate::test_support::mcp_spec("modern");
+        let prog = fixture.program.to_string_lossy().into_owned();
+
+        let mut dual = Core::from_env_values(None, None, Some(&prog), None, Some(&url), None, None);
+        let (resp, _) = dual.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(resp.error.expect("dual config error").code, -32602);
+        assert!(listener.accept().is_err(), "zero connections on conflict");
+
+        let mut bad_flag =
+            Core::from_env_values(None, None, None, None, Some(&url), None, Some("maybe"));
+        let (resp2, _) = bad_flag.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(resp2.error.expect("invalid flag error").code, -32602);
+        assert!(listener.accept().is_err(), "zero connections on bad flag");
+
+        let ok_flag = Core::from_env_values(None, None, None, None, Some(&url), None, Some("1"));
+        assert!(ok_flag.mcp_config_error.is_none());
+    }
+
+    /// AC-HTTP-12: calling `adapter.mcp.tools` before `ensure` returns `-32002`
+    /// with zero outbound connections.
+    #[test]
+    fn cold_http_call_returns_32002_with_zero_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://127.0.0.1:{port}/mcp");
+
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let err = resp.error.expect("cold refusal");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+        assert!(listener.accept().is_err(), "zero TCP connections made");
+    }
+
+    /// AC-HTTP-2, AC-HTTP-11, AC-HTTP-13: loopback `ensure` sends `ping`
+    /// (delayed so `core_overhead_ns` proves ensure time is excluded), tracks
+    /// `establishments`/`calls`/`pid == null`/`requestId`, and keeps warm on
+    /// `400 -32020` / `404 -32601`.
+    #[test]
+    fn http_loopback_ensure_pings_once_and_call_tracks_counts_overhead_and_request_id() {
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| {
+                assert!(req.to_ascii_lowercase().contains("mcp-method: ping"));
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                http_json_ok_response(&req, serde_json::json!({}))
+            }),
+            Box::new(|req| {
+                http_json_ok_response(
+                    &req,
+                    serde_json::json!({
+                        "content": [{ "type": "text", "text": "echo" }],
+                        "isError": false
+                    }),
+                )
+            }),
+            Box::new(|_req| {
+                let body = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32020,"message":"HeaderMismatch"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes()
+            }),
+            Box::new(|req| {
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(null));
+                let body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (ensure_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let ensure_body = ensure_resp.result.expect("http ensure succeeds");
+        assert_eq!(ensure_body["warm"], true);
+        assert_eq!(ensure_body["establishments"], 1);
+        assert_eq!(ensure_body["calls"], 0);
+        assert_eq!(ensure_body["pid"], serde_json::Value::Null);
+
+        let (call_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "{\"name\":\"echo\",\"arguments\":{}}" }),
+        ));
+        let call_body = call_resp.result.expect("http call succeeds");
+        assert!(call_body["requestId"].is_i64());
+        assert_eq!(call_body["calls"], 1);
+        assert_eq!(call_body["establishments"], 1);
+        assert_eq!(call_body["pid"], serde_json::Value::Null);
+        assert!(
+            call_body["core_overhead_ns"].as_u64().unwrap() < 40_000_000,
+            "ensure 60ms delay must not enter call core_overhead_ns: {call_body}"
+        );
+
+        let (err400, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let e400 = err400.error.expect("400 -32020 peer error");
+        assert_eq!(e400.code, -32003);
+        assert_eq!(e400.data.unwrap()["peer_error"]["code"], -32020);
+
+        let (err404, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let e404 = err404.error.expect("404 -32601 peer error");
+        assert_eq!(e404.code, -32003);
+        assert_eq!(e404.data.unwrap()["peer_error"]["code"], -32601);
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let st = status.result.unwrap();
+        assert_eq!(st["mcp"]["warm"], true);
+        assert_eq!(st["mcp"]["calls"], 1);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+        handle.join().unwrap();
+    }
+
+    /// AC-HTTP-10 / CV-22: `adapter.mcp.cancel` returns `-32002` when cold and
+    /// succeeds idempotently when warm without sending `notifications/cancelled`.
+    #[test]
+    fn http_cancel_never_sends_cancelled_notification() {
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![Box::new(|req| {
+            http_json_ok_response(&req, serde_json::json!({}))
+        })]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+
+        let (cold_cancel, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": 9 }),
+        ));
+        assert_eq!(cold_cancel.error.expect("cold cancel").code, -32002);
+
+        ensure_mcp(&mut core, 2);
+        let (warm_cancel, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": 9 }),
+        ));
+        let body = warm_cancel.result.expect("warm cancel idempotent");
+        assert_eq!(body["cancelled"], true);
+        assert_eq!(body["requestId"], 9);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        handle.join().unwrap();
+    }
+
+    /// AC-HTTP-6 & AC-HTTP-7: 401 and 500 responses return `-32002`, close
+    /// the warm session without incrementing `calls`, and never leak the
+    /// configured authorization secret even when the peer echoes it.
+    #[test]
+    fn http_401_and_500_return_32002_cold_and_never_echo_auth_token() {
+        let secret = "dispatch_http_secret_token_987";
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| {
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{req}",
+                    req.len()
+                )
+                .into_bytes()
+            }),
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| {
+                format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{req}",
+                    req.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+        let mut core =
+            Core::from_env_values(None, None, None, None, Some(&url), Some(secret), None);
+
+        for (step, expected_est) in [(0, 1), (1, 2)] {
+            ensure_mcp(&mut core, (step * 10 + 1) as u64);
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                (step * 10 + 2) as u64,
+                "adapter.mcp.call",
+                serde_json::json!({ "input": "{\"name\":\"echo\",\"arguments\":{}}" }),
+            ));
+            assert!(resp.result.is_none(), "no output on HTTP failure");
+            let err = resp.error.expect("channel error");
+            assert_eq!(err.code, -32002);
+            assert_eq!(
+                err.data,
+                Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+            );
+            assert!(!err.message.contains(secret));
+            assert!(!serde_json::to_string(&err.data).unwrap().contains(secret));
+
+            let (status, _) = core.dispatch(&JsonRpcRequest::new(
+                (step * 10 + 3) as u64,
+                "adapter.status",
+                serde_json::json!({}),
+            ));
+            let st = status.result.unwrap();
+            assert_eq!(st["mcp"]["warm"], false);
+            assert_eq!(st["mcp"]["calls"], 0);
+            assert_eq!(st["mcp"]["establishments"], expected_est);
+            assert!(!serde_json::to_string(&st).unwrap().contains(secret));
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+        handle.join().unwrap();
     }
 }

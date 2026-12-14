@@ -3139,3 +3139,325 @@ fn mcp_cancel_mid_mrtr_first_round() {
         "no cancel notification for a finished round: {entries:?}"
     );
 }
+
+// --- CV-23: Streamable HTTP through the public supervisor API (real loopback) ---
+
+fn read_loopback_http_request(stream: &mut std::net::TcpStream) -> String {
+    use std::io::{BufRead, BufReader, Read};
+
+    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    let mut head = String::new();
+    let mut content_len = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read header");
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_len = val.trim().parse().unwrap_or(0);
+            }
+        }
+        head.push_str(&line);
+    }
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        reader.read_exact(&mut body).expect("read body");
+    }
+    format!("{head}\r\n{}", String::from_utf8_lossy(&body))
+}
+
+fn spawn_loopback_mcp_http(
+    responses: Vec<Box<dyn FnOnce(String) -> Vec<u8> + Send>>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits_bg = std::sync::Arc::clone(&hits);
+    let handle = std::thread::spawn(move || {
+        for make_resp in responses {
+            let (mut stream, _) = listener.accept().expect("accept");
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let req = read_loopback_http_request(&mut stream);
+            let bytes = make_resp(req);
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+        }
+    });
+    (format!("http://127.0.0.1:{port}/mcp"), hits, handle)
+}
+
+fn loopback_json_ok(req: &str, result: serde_json::Value) -> Vec<u8> {
+    let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+    let parsed: serde_json::Value =
+        serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+    let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+    let json = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+    .to_string();
+    format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}",
+        json.len()
+    )
+    .into_bytes()
+}
+
+/// AC-HTTP-2 / AC-HTTP-13: end-to-end Streamable HTTP over loopback covers
+/// `ping`, `tools/list`, `tools/call`, `resources/read`, `prompts/get`, and
+/// `logging/setLevel`, verifying `Mcp-Name` and call counters.
+#[test]
+fn http_loopback_end_to_end_ping_list_and_call_across_methods() {
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_bg = std::sync::Arc::clone(&seen);
+    let push_req = |seen: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, req: &str| {
+        seen.lock().unwrap().push(req.to_string());
+    };
+    let (url, hits, handle) = spawn_loopback_mcp_http(vec![
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(&req, serde_json::json!({}))
+            })
+        },
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(
+                    &req,
+                    serde_json::json!({ "tools": [{ "name": "echo" }], "nextCursor": null }),
+                )
+            })
+        },
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(
+                    &req,
+                    serde_json::json!({ "content": [{ "type": "text", "text": "echo" }], "isError": false }),
+                )
+            })
+        },
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(
+                    &req,
+                    serde_json::json!({ "contents": [{ "uri": "file:///doc.md", "text": "hi" }] }),
+                )
+            })
+        },
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(
+                    &req,
+                    serde_json::json!({ "messages": [{ "role": "assistant", "content": { "type": "text", "text": "ok" } }] }),
+                )
+            })
+        },
+        {
+            let s = std::sync::Arc::clone(&seen_bg);
+            Box::new(move |req| {
+                push_req(&s, &req);
+                loopback_json_ok(&req, serde_json::json!({}))
+            })
+        },
+    ]);
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+    supervisor.ensure_mcp_checked().expect("ping succeeds");
+
+    let list_stats = supervisor.list_mcp(None).expect("tools/list");
+    assert_eq!(list_stats.calls, 0);
+    assert_eq!(list_stats.pid, None);
+
+    let call_stats = supervisor.invoke_mcp(ECHO_CALL).expect("tools/call");
+    assert_eq!(call_stats.calls, 1);
+    assert!(supervisor.take_request_id().is_some());
+
+    let read_stats = supervisor
+        .resources_read("file:///doc.md")
+        .expect("resources/read");
+    assert_eq!(read_stats.calls, 2);
+
+    let prompt_stats = supervisor
+        .prompts_get("summarize", None)
+        .expect("prompts/get");
+    assert_eq!(prompt_stats.calls, 3);
+
+    supervisor
+        .set_log_level(LogLevel::Warning)
+        .expect("logging/setLevel");
+    assert_eq!(supervisor.mcp_snapshot().calls, 4);
+
+    let reqs = seen.lock().unwrap();
+    assert!(reqs[0].to_ascii_lowercase().contains("mcp-method: ping"));
+    assert!(reqs[1]
+        .to_ascii_lowercase()
+        .contains("mcp-method: tools/list"));
+    assert!(reqs[2].to_ascii_lowercase().contains("mcp-name: echo"));
+    assert!(reqs[3]
+        .to_ascii_lowercase()
+        .contains("mcp-name: file:///doc.md"));
+    assert!(reqs[4].to_ascii_lowercase().contains("mcp-name: summarize"));
+    assert!(reqs[5]
+        .to_ascii_lowercase()
+        .contains("mcp-method: logging/setlevel"));
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 6);
+    handle.join().unwrap();
+}
+
+/// AC-HTTP-10: SSE `notifications/progress` frames arrive in order on the
+/// call, drain through `take_progress`, and never leak into the next call.
+#[test]
+fn http_sse_streams_progress_notifications_and_drains_on_finish() {
+    let (url, _hits, handle) = spawn_loopback_mcp_http(vec![
+        Box::new(|req| loopback_json_ok(&req, serde_json::json!({}))),
+        Box::new(|req| {
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let parsed: serde_json::Value =
+                serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+            let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+            let sse = format!(
+                "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":\"t1\",\"progress\":10}}}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":\"other\",\"progress\":99}}}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}],\"isError\":false}}}}\n\n"
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                sse.len()
+            )
+            .into_bytes()
+        }),
+        Box::new(|req| {
+            loopback_json_ok(
+                &req,
+                serde_json::json!({ "content": [{ "type": "text", "text": "echo" }], "isError": false }),
+            )
+        }),
+    ]);
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+    supervisor.ensure_mcp_checked().expect("ping");
+
+    let stats = supervisor
+        .invoke_mcp(r#"{"name":"work","arguments":{},"progressToken":"t1"}"#)
+        .expect("sse call");
+    assert_eq!(stats.calls, 1);
+    let progress = supervisor.take_progress();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0]["progress"], 10);
+    assert!(supervisor.take_progress().is_empty());
+
+    let next = supervisor.invoke_mcp(ECHO_CALL).expect("follow-up echo");
+    assert_eq!(next.calls, 2);
+    assert!(supervisor.take_progress().is_empty());
+    handle.join().unwrap();
+}
+
+/// AC-HTTP-10: MRTR sampling round-trip over Streamable HTTP preserves single
+/// logical `calls` counting and `client_policy:` enforcement.
+#[test]
+fn http_mrtr_sampling_round_trip_preserves_policy_rules() {
+    let (url, hits, handle) = spawn_loopback_mcp_http(vec![
+        Box::new(|req| loopback_json_ok(&req, serde_json::json!({}))),
+        Box::new(|req| {
+            loopback_json_ok(
+                &req,
+                serde_json::json!({
+                    "resultType": "input_required",
+                    "requestState": "state-http",
+                    "inputRequests": {
+                        "s1": {
+                            "method": "sampling/createMessage",
+                            "params": {
+                                "messages": [{ "role": "user", "content": { "type": "text", "text": "hi" } }],
+                                "maxTokens": 16
+                            }
+                        }
+                    }
+                }),
+            )
+        }),
+        Box::new(|req| {
+            assert!(req.contains("\"requestState\":\"state-http\""));
+            assert!(req.contains("\"inputResponses\""));
+            loopback_json_ok(
+                &req,
+                serde_json::json!({ "content": [{ "type": "text", "text": "sampled" }], "isError": false }),
+            )
+        }),
+    ]);
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+    supervisor.ensure_mcp_checked().expect("ping");
+
+    let handler = FixedSamplingHandler::fixed_test();
+    let stats = supervisor
+        .invoke_mcp_with_sampling(
+            "mrtr-tool",
+            serde_json::json!({}),
+            SamplingMode::Auto,
+            Some(&handler),
+            None,
+        )
+        .expect("mrtr over http");
+    assert_eq!(stats.calls, 1);
+    assert!(stats.output.contains("sampled"));
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    handle.join().unwrap();
+}
+
+/// AC-HTTP-6 & AC-HTTP-7: 401 reaps the warm session, preserves `calls`,
+/// never echoes credentials, and lets a subsequent `ensure` rebuild cleanly.
+#[test]
+fn http_401_reaps_session_and_never_leaks_auth_token() {
+    let secret = "integ_secret_bearer_token";
+    let (url, hits, handle) = spawn_loopback_mcp_http(vec![
+        Box::new(|req| loopback_json_ok(&req, serde_json::json!({}))),
+        Box::new(|req| {
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{req}",
+                req.len()
+            )
+            .into_bytes()
+        }),
+        Box::new(|req| loopback_json_ok(&req, serde_json::json!({}))),
+    ]);
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, Some(secret), false);
+    supervisor.ensure_mcp_checked().expect("initial ping");
+    let err = supervisor.invoke_mcp(ECHO_CALL).unwrap_err();
+    assert_eq!(err, AdapterError::McpCold);
+    assert!(!err.to_string().contains(secret));
+
+    let snap = supervisor.mcp_snapshot();
+    assert!(!snap.warm);
+    assert_eq!(snap.calls, 0);
+    assert_eq!(snap.establishments, 1);
+
+    supervisor.ensure_mcp_checked().expect("rebuild after 401");
+    let rebuilt = supervisor.mcp_snapshot();
+    assert!(rebuilt.warm);
+    assert_eq!(rebuilt.establishments, 2);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    handle.join().unwrap();
+}

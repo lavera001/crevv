@@ -9,6 +9,9 @@ publish.workspace = true
 thiserror = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+url = { workspace = true }
+ureq = { workspace = true }
+rustls = { workspace = true }
 
 # Test-only peers for the adapter sessions. Not product entry points.
 [[bin]]
