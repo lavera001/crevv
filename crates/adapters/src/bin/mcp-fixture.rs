@@ -802,24 +802,15 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
             .and_then(|args| args.get("failResult"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let reply = if name == "progress-input-required" && !fail_result {
-            result_reply(
-                id,
-                serde_json::json!({
-                    "resultType": "input_required",
-                    "inputRequests": {
-                        "probing": {
-                            "method": "sampling/createMessage",
-                            "params": {
-                                "messages": [ { "role": "user", "content": { "type": "text", "text": "say something" } } ],
-                                "modelPreferences": { "hints": [ { "name": "test-model" } ] },
-                                "includeContext": "none",
-                            },
-                        }
-                    },
-                    "requestState": "state-1",
-                }),
-            )
+        let is_retry =
+            params.get("inputResponses").is_some() || params.get("requestState").is_some();
+        let reply = if name == "progress-input-required" && !fail_result && !is_retry {
+            // The same shape as `input_required_reply`: the keyed request is
+            // `s1`, which is what a sampling retry answers. A retry completes
+            // instead, so this tool answers a whole round trip in any mode.
+            input_required_reply(id, false, "state-1")
+        } else if name == "progress-input-required" && !fail_result {
+            sampling_complete_reply(id, None)
         } else if fail_result {
             result_reply(
                 id,

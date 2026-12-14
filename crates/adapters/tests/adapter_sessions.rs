@@ -2964,7 +2964,7 @@ fn mcp_progress_is_collected_across_an_mrtr_retry_without_repeating_the_token() 
         Some(spec(
             "mcp-fixture",
             &[
-                ("MCP_FIXTURE_MODE", "input-required"),
+                ("MCP_FIXTURE_MODE", "progress"),
                 ("MCP_FIXTURE_LOG", log.to_str().unwrap()),
             ],
         )),
