@@ -128,7 +128,8 @@ impl LogLevel {
     }
 }
 
-/// A tool call as it arrives from a caller: a tool name and its arguments.
+/// A tool call as it arrives from a caller: a tool name, its arguments, and
+/// the progress token the caller wants notifications for.
 ///
 /// `arguments` is always a JSON object here; the shape rules live in
 /// [`parse_mcp_call_input`] so they can be tested without a session.
@@ -136,9 +137,14 @@ impl LogLevel {
 pub struct McpCallRequest {
     pub name: String,
     pub arguments: serde_json::Value,
+    /// The caller's `progressToken`, kept exactly as supplied: a string or an
+    /// integer. `None` — absent or explicit `null` — asks for no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_token: Option<serde_json::Value>,
 }
 
-/// Read a `{"name": …, "arguments": …}` object out of the caller's `input`.
+/// Read a `{"name": …, "arguments": …, "progressToken": …}` object out of the
+/// caller's `input`.
 ///
 /// The caller's `input` is one JSON object as text. A missing `arguments` means
 /// `{}`; an explicit `null` is a mistake and is refused rather than silently
@@ -166,7 +172,26 @@ pub fn parse_mcp_call_input(input: &str) -> Result<McpCallRequest, String> {
         }
         Some(other) => return Err(format!("arguments must be a JSON object, got {other}")),
     };
-    Ok(McpCallRequest { name, arguments })
+    // `null` is the one value accepted besides a string or an integer, and it
+    // means no progress: it has to be asked about before "is it a string", or
+    // the default that every generated client emits would be refused.
+    let progress_token = match fields.get("progressToken") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(serde_json::Value::String(text.clone())),
+        Some(serde_json::Value::Number(number)) if number.is_i64() || number.is_u64() => {
+            Some(serde_json::Value::Number(number.clone()))
+        }
+        Some(other) => {
+            return Err(format!(
+                "progressToken must be a string or integer, got {other}"
+            ))
+        }
+    };
+    Ok(McpCallRequest {
+        name,
+        arguments,
+        progress_token,
+    })
 }
 
 /// Which protocol era a session settled on.
