@@ -11,9 +11,9 @@ use crevv_adapters::{
     AdapterError, AdapterSupervisor, DecliningElicitationHandler, DecliningSamplingHandler,
     ElicitAction, ElicitRequestParams, ElicitResult, ElicitationHandler, ElicitationHandlerError,
     ElicitationMode, FailingElicitationHandler, FailingSamplingHandler, FixedElicitationHandler,
-    FixedSamplingHandler, LaunchSpec, LogLevel, SamplingContent, SamplingCreateMessageRequest,
-    SamplingCreateMessageResponse, SamplingHandler, SamplingHandlerError, SamplingMessageContent,
-    SamplingMode, SessionLimits,
+    FixedSamplingHandler, LaunchSpec, LogLevel, LogNotification, SamplingContent,
+    SamplingCreateMessageRequest, SamplingCreateMessageResponse, SamplingHandler,
+    SamplingHandlerError, SamplingMessageContent, SamplingMode, SessionLimits,
 };
 
 /// What `adapter.mcp.call` takes as `input`: one call, as JSON text.
@@ -3708,4 +3708,77 @@ fn stdio_fixture_subscribe_updates_dedup_and_clear_on_re_ensure() {
         .expect("re-ensure fresh session");
     assert_eq!(supervisor.mcp_snapshot().establishments, 2);
     assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
+}
+
+/// AC-LOGD-2/3/5: a real stdio peer's `notifications/message` frames are
+/// filtered by the negotiated level, drained once in arrival order, and never
+/// survive a close + fresh establishment. `logs_mcp` moves no counter.
+#[test]
+fn stdio_fixture_logs_filter_and_drain_once_across_re_ensure() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec(
+            "mcp-fixture",
+            &[("MCP_FIXTURE_MODE", "logging-notification-on-call")],
+        )),
+    );
+    supervisor.set_mcp_limits(steady_limits());
+    supervisor.ensure_mcp();
+
+    supervisor
+        .set_log_level(LogLevel::Warning)
+        .expect("set Warning");
+    supervisor
+        .invoke_mcp(
+            r#"{"name":"emit","arguments":{"levels":["debug","info","notice","warning","error","critical","alert","emergency"]}}"#,
+        )
+        .expect("emit all levels");
+    // `logging/setLevel` and the emit are the only two counted calls.
+    assert_eq!(supervisor.mcp_snapshot().calls, 2);
+
+    let drained = supervisor.logs_mcp().expect("drain logs");
+    assert_eq!(
+        drained,
+        vec![
+            LogNotification {
+                level: LogLevel::Warning,
+                data: "emitted:warning".to_string(),
+            },
+            LogNotification {
+                level: LogLevel::Error,
+                data: "emitted:error".to_string(),
+            },
+            LogNotification {
+                level: LogLevel::Critical,
+                data: "emitted:critical".to_string(),
+            },
+            LogNotification {
+                level: LogLevel::Alert,
+                data: "emitted:alert".to_string(),
+            },
+            LogNotification {
+                level: LogLevel::Emergency,
+                data: "emitted:emergency".to_string(),
+            },
+        ]
+    );
+    assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
+    let after_drain = supervisor.mcp_snapshot();
+    assert_eq!(after_drain.calls, 2);
+    assert_eq!(after_drain.establishments, 1);
+
+    // A log left unread must not survive a close + fresh establishment.
+    supervisor
+        .invoke_mcp(r#"{"name":"emit","arguments":{"levels":["error"]}}"#)
+        .expect("emit error");
+    supervisor.reconfigure_mcp_stdio(Some(spec(
+        "mcp-fixture",
+        &[("MCP_FIXTURE_MODE", "logging-notification-on-call")],
+    )));
+    assert_eq!(supervisor.logs_mcp(), Err(AdapterError::McpCold));
+    supervisor
+        .ensure_mcp_checked()
+        .expect("re-ensure fresh session");
+    assert_eq!(supervisor.mcp_snapshot().establishments, 2);
+    assert_eq!(supervisor.logs_mcp(), Ok(Vec::new()));
 }
