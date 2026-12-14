@@ -28,7 +28,7 @@ pub use mcp_session::{
     ModelPreferences, Root, RootNotification, RootsListChangedParams, RootsListParams,
     RootsListResult, SamplingContent, SamplingCreateMessageParams, SamplingCreateMessageRequest,
     SamplingCreateMessageResponse, SamplingHandler, SamplingHandlerError, SamplingMessage,
-    SamplingMessageContent, SUPPORTED_MCP_VERSIONS,
+    SamplingMessageContent, CANCELLED_PEER_CODE, SUPPORTED_MCP_VERSIONS,
 };
 pub use session::{LaunchSpec, SessionLimits};
 pub use supervisor::{AdapterSupervisor, ElicitationMode, SamplingMode};

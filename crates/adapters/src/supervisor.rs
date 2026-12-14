@@ -37,6 +37,11 @@ pub enum ElicitationMode {
 pub struct AdapterSupervisor {
     cli: CliSession,
     mcp: McpSession,
+    /// The peer request id of the most recent call, awaiting the core.
+    last_request_id: Option<u64>,
+    /// The request id of the most recent call that settled by cancellation,
+    /// awaiting the core. `None` when the last call ended any other way.
+    last_cancelled: Option<u64>,
     /// Progress frames collected by the last call, awaiting the core.
     ///
     /// This is a side channel rather than part of `SessionStats` on purpose:
@@ -58,6 +63,8 @@ impl AdapterSupervisor {
             cli: CliSession::new(cli, SessionLimits::default()),
             mcp: McpSession::new(mcp, SessionLimits::default()),
             last_progress: Vec::new(),
+            last_request_id: None,
+            last_cancelled: None,
         }
     }
 
@@ -76,7 +83,28 @@ impl AdapterSupervisor {
     pub fn invoke_mcp(&mut self, input: &str) -> Result<SessionStats, AdapterError> {
         let result = self.mcp.invoke(input);
         self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
         result
+    }
+
+    /// Ask for the in-flight call carrying `request_id` to be cancelled.
+    ///
+    /// `Ok(true)` means the notification went out; `Ok(false)` means there
+    /// was nothing to cancel (finished or unknown id) and nothing was sent.
+    /// A cold session is the one refusal, as everywhere else.
+    pub fn cancel_mcp(&mut self, request_id: u64) -> Result<bool, AdapterError> {
+        self.mcp.request_cancel(request_id)
+    }
+
+    /// Hand the most recent call's request id to the caller, once (CV-22).
+    pub fn take_request_id(&mut self) -> Option<u64> {
+        self.last_request_id.take()
+    }
+
+    /// Hand the most recent cancelled call's request id to the caller, once.
+    pub fn take_cancelled(&mut self) -> Option<u64> {
+        self.last_cancelled.take()
     }
 
     /// Hand the progress frames collected by the last call to the caller, once.
@@ -115,6 +143,8 @@ impl AdapterSupervisor {
         // Drain before `?`: frames for a call that failed are left with the
         // caller, not carried into the next one.
         self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
         let output = result?;
         Ok(self.mcp.stats(output))
     }
@@ -147,6 +177,8 @@ impl AdapterSupervisor {
         // Drain before `?`: frames for a call that failed are left with the
         // caller, not carried into the next one.
         self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
         let output = result?;
         Ok(self.mcp.stats(output))
     }
@@ -182,6 +214,8 @@ impl AdapterSupervisor {
         // Drain before `?`: frames for a call that failed are left with the
         // caller, not carried into the next one.
         self.last_progress = self.mcp.take_progress();
+        self.last_request_id = self.mcp.take_request_id();
+        self.last_cancelled = self.mcp.take_cancelled();
         let output = result?;
         Ok(self.mcp.stats(output))
     }

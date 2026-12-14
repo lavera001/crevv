@@ -70,6 +70,7 @@ impl Core {
             "adapter.mcp.logging_set_level" => self.timed_mcp_logging_set_level(request),
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
+            "adapter.mcp.cancel" => self.timed_mcp_cancel(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
                 AfterResponse::Continue,
@@ -377,12 +378,69 @@ impl Core {
             Ok(stats) => {
                 let overhead_ns = started.elapsed().as_nanos();
                 let mut body = stats_body(&stats, overhead_ns);
+                if let Some(request_id) = self.adapters.take_request_id() {
+                    body["requestId"] = serde_json::json!(request_id);
+                }
                 let progress = self.adapters.take_progress();
                 if !progress.is_empty() {
                     body["progress"] = serde_json::Value::Array(progress);
                 }
                 (ok(request.id, body), AfterResponse::Continue)
             }
+            Err(err) => {
+                // A call settled by cancellation arrives here as the session's
+                // synthetic peer-error payload (no new error variant may be
+                // added). Recognize exactly that shape and answer with the
+                // cancelled body instead of `-32003`; anything else keeps the
+                // existing mapping untouched.
+                if let AdapterError::McpToolError(peer_error) = &err {
+                    if peer_error.get("code").and_then(|c| c.as_i64())
+                        == Some(crevv_adapters::CANCELLED_PEER_CODE)
+                    {
+                        let overhead_ns = started.elapsed().as_nanos();
+                        let cancelled_id = self.adapters.take_cancelled();
+                        let mut body = serde_json::json!({
+                            "cancelled": true,
+                            "core_overhead_ns": ns_u64(overhead_ns),
+                        });
+                        if let Some(request_id) = cancelled_id {
+                            body["requestId"] = serde_json::json!(request_id);
+                        }
+                        return (ok(request.id, body), AfterResponse::Continue);
+                    }
+                }
+                (adapter_error(request.id, err), AfterResponse::Continue)
+            }
+        }
+    }
+
+    /// `adapter.mcp.cancel`: ask for the in-flight call to be cancelled.
+    ///
+    /// `params` takes exactly one key, `requestId`, an integer. Anything else
+    /// is a local shape error decided before the session is consulted (same
+    /// ordering as every other RPC here); a well-formed id that matches no
+    /// in-flight call is a silent success, because cancelling is
+    /// fire-and-forget and the caller need not tell whether it landed.
+    fn timed_mcp_cancel(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let request_id = match cancel_request_id(&request.params) {
+            Ok(id) => id,
+            Err(message) => return (error(request.id, -32602, message), AfterResponse::Continue),
+        };
+        match self.adapters.cancel_mcp(request_id) {
+            Ok(sent) => (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "cancelled": true,
+                        "sent": sent,
+                        "requestId": request_id,
+                    }),
+                ),
+                AfterResponse::Continue,
+            ),
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
@@ -492,6 +550,37 @@ fn mcp_list_cursor(request: &JsonRpcRequest, method: &str) -> Result<Option<Stri
 ///
 /// Two checks, both local: the outer `params` must carry a text `input`, and
 /// that text must parse into a well-formed `McpCallRequest`.
+/// Read the one argument `adapter.mcp.cancel` takes: `{"requestId": <id>}`.
+///
+/// Exactly one key, an integer value. Anything else — a missing key, a string
+/// id, a float, an extra key — is refused here, before any session is
+/// consulted, so a malformed cancel can never look like a cold one.
+fn cancel_request_id(params: &serde_json::Value) -> Result<u64, String> {
+    let fields = match params {
+        serde_json::Value::Object(fields) => fields,
+        other => {
+            return Err(format!(
+                "invalid params for adapter.mcp.cancel: {other}, expected {{\"requestId\": <id>}}"
+            ))
+        }
+    };
+    if fields.len() != 1 {
+        return Err(format!(
+            "invalid params for adapter.mcp.cancel: {params}, expected exactly one key \"requestId\""
+        ));
+    }
+    match fields.get("requestId") {
+        Some(serde_json::Value::Number(number)) => match number.as_u64() {
+            Some(id) => Ok(id),
+            None => {
+                Err(format!("requestId must be a non-negative integer, got {number}"))
+            }
+        },
+        Some(other) => Err(format!("requestId must be an integer, got {other}")),
+        None => Err("requestId is missing".to_string()),
+    }
+}
+
 fn mcp_call_input(request: &JsonRpcRequest) -> Result<McpCallRequest, String> {
     let input = request
         .params
