@@ -67,11 +67,12 @@
 //!   replies: normal result for `progress`, the default four malformed frames for
 //!   `progress-malformed`, and a protocol `error` for `progress-error`.
 //! - `slow` behaves like `modern` but `tools/call` on the names `slow`,
-//!   `slow-quiet` and `slow-noreply` holds its reply until the matching
-//!   `notifications/cancelled` (or a `test/release` control frame) arrives:
-//!   `slow` then still sends the late reply, `slow-quiet` sends nothing, and
-//!   `slow-noreply` never replies at all. The hold is the main loop's blocked
-//!   read on the next line, so there is no timer and no thread to race.
+//!   `slow-quiet`, `slow-error` and `slow-noreply` holds its reply until the
+//!   matching `notifications/cancelled` (or a `test/release` control frame)
+//!   arrives: `slow` then still sends the late reply, `slow-error` sends a
+//!   late protocol `error` frame, `slow-quiet` sends nothing, and `slow-noreply`
+//!   never replies at all. The hold is the main loop's blocked read on the
+//!   next line, so there is no timer and no thread to race.
 //!
 //! `tools/call` is dispatched on `params.name`: `echo` (a success result with
 //! `isError: false`), `fail` (`isError: true`), `structured` (a result with
@@ -872,19 +873,24 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
         };
         return progress_then_reply(params, reply);
     }
-    if name == "slow" || name == "slow-quiet" {
+    if name == "slow" || name == "slow-quiet" || name == "slow-error" {
         let frames = params
             .get("arguments")
             .and_then(|args| args.get("frames"))
             .and_then(|frames| frames.as_array())
             .cloned()
             .unwrap_or_default();
+        let reply = if name == "slow-error" {
+            error_reply(id.clone(), -32603, "late peer protocol error", None)
+        } else {
+            progress_ok_reply(id.clone())
+        };
         return Action::Hold {
             frames,
-            reply: progress_ok_reply(id.clone()),
+            reply,
             tool: name.to_string(),
             request_id: id.clone(),
-            send_late: name == "slow",
+            send_late: name == "slow" || name == "slow-error",
         };
     }
     if name == "slow-noreply" {

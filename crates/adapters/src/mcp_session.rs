@@ -5303,13 +5303,17 @@ mod tests {
     /// The `input` text of one `slow` call carrying one progress frame.
     /// The held `slow` tool call as `input` text (one progress frame asked
     /// for). Only the settle cases use it: the reply hangs until cancelled.
-    fn slow_call_input(token: &str) -> String {
+    fn slow_call_input_named(name: &str, token: &str) -> String {
         serde_json::json!({
-            "name": "slow",
+            "name": name,
             "arguments": { "frames": [ { "progressToken": token, "progress": 10 } ] },
             "progressToken": token,
         })
         .to_string()
+    }
+
+    fn slow_call_input(token: &str) -> String {
+        slow_call_input_named("slow", token)
     }
 
     #[allow(dead_code)]
@@ -5486,7 +5490,11 @@ mod tests {
                 let _ = session.write_message(&note);
             }
         }
-        let _ = mcp.drain_late_replies();
+        assert_eq!(
+            mcp.drain_late_replies(),
+            1,
+            "the late result frame was consumed and dropped"
+        );
         let echo = mcp.invoke(ECHO_CALL).expect("the next call still works");
         assert!(echo.output.contains("echo"));
     }
@@ -5499,13 +5507,15 @@ mod tests {
         let mut mcp = McpSession::new(Some(launch), steady_limits());
         mcp.ensure();
         mcp.cancel_requested = true;
-        let err = mcp.invoke(&slow_call_input("t1")).unwrap_err();
+        let err = mcp
+            .invoke(&slow_call_input_named("slow-error", "t1"))
+            .unwrap_err();
         assert!(
             matches!(&err, AdapterError::McpToolError(_)),
             "still the cancelled settle, not a peer error: {err:?}"
         );
         assert!(mcp.snapshot().warm);
-        // Release the peer the same way, so its late reply is on the wire
+        // Release the peer the same way, so its late error frame is on the wire
         // before the drain below.
         {
             let rid2 = mcp.take_cancelled().unwrap_or(0);
@@ -5518,7 +5528,11 @@ mod tests {
                 let _ = session.write_message(&note);
             }
         }
-        let _ = mcp.drain_late_replies();
+        assert_eq!(
+            mcp.drain_late_replies(),
+            1,
+            "the late error frame was consumed and dropped"
+        );
         let echo = mcp.invoke(ECHO_CALL).expect("the next call still works");
         assert!(echo.output.contains("echo"));
     }

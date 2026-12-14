@@ -384,6 +384,7 @@ impl Core {
                 // public signal — the cancelled request id — and renders the
                 // cancelled body; it never inspects a peer payload.
                 if let Some(request_id) = self.adapters.take_cancelled() {
+                    let _ = self.adapters.take_progress();
                     let body = serde_json::json!({
                         "cancelled": true,
                         "requestId": request_id,
@@ -2851,5 +2852,49 @@ mod tests {
         ));
         let status = status.result.unwrap();
         assert_eq!(status["mcp"]["calls"], 0);
+    }
+
+    /// AC-CAN-9: once a warm session loses its peer and is reaped, cancelling
+    /// returns `-32002 mcp_not_ready` with no side effect.
+    #[test]
+    fn mcp_cancel_after_peer_reap_is_cold() {
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(crate::test_support::mcp_spec("die-on-call")),
+        );
+        ensure_mcp(&mut core, 1);
+
+        let (call_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": "{\"name\":\"echo\",\"arguments\":{}}" }),
+        ));
+        assert_eq!(
+            call_resp.error.expect("peer exited and reaped").code,
+            -32002
+        );
+
+        let (cancel_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.cancel",
+            serde_json::json!({ "requestId": 12 }),
+        ));
+        let err = cancel_resp.error.expect("reaped session refuses cancel");
+        assert_eq!(err.code, -32002);
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["warm"], false);
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 1);
     }
 }
