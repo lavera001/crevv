@@ -765,7 +765,27 @@ fn tool_call(id: Option<serde_json::Value>, params: &serde_json::Value) -> Actio
     // The progress tools need the frames-before-reply shape, which the plain
     // `reply` value below cannot express, so they answer on their own first.
     if name == "progress" {
-        return progress_then_reply(params, progress_ok_reply(id));
+        // `arguments.failResult: true` answers an ordinary `isError: true`
+        // result instead: the same frames, the other reply shape. That is the
+        // control case for "a protocol error drops progress, but a tool that
+        // reports its own failure does not".
+        let fail_result = params
+            .get("arguments")
+            .and_then(|args| args.get("failResult"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let reply = if fail_result {
+            result_reply(
+                id,
+                serde_json::json!({
+                    "content": [ { "type": "text", "text": "progressed" } ],
+                    "isError": true,
+                }),
+            )
+        } else {
+            progress_ok_reply(id)
+        };
+        return progress_then_reply(params, reply);
     }
     if name == "progress-malformed" {
         // The caller passes no frames here: the fixture emits its own fixed

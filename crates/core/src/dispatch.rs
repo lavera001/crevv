@@ -2397,4 +2397,223 @@ mod tests {
             Some(serde_json::json!({ "reason": "mcp_not_ready" }))
         );
     }
+
+    // --- CV-21: progress at the RPC edge (AC-PROG-1, 3, 5, 6, 12) ---
+
+    /// A core on the `progress` fixture, for the progress cases below.
+    fn core_with_progress_fixture() -> Core {
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(crate::test_support::mcp_spec("progress")),
+        );
+        core
+    }
+
+    /// A call to the `progress` tool with the given frames asked for.
+    fn progress_call_input(frames: serde_json::Value) -> String {
+        serde_json::json!({
+            "name": "progress",
+            "arguments": { "frames": frames },
+            "progressToken": "t1",
+        })
+        .to_string()
+    }
+
+    /// AC-PROG-6 / AC-PROG-12: frames come back on the side channel, and the
+    /// peer's result is still exactly what the tool answered.
+    #[test]
+    fn mcp_call_with_progress_token_returns_progress() {
+        let mut core = core_with_progress_fixture();
+        ensure_mcp(&mut core, 1);
+        let frames = serde_json::json!([
+            { "progressToken": "t1", "progress": 25, "total": 100, "message": "quarter" },
+            { "progressToken": "t1", "progress": 50 },
+            { "progressToken": "t1", "progress": 75, "total": 100 },
+        ]);
+        let input = progress_call_input(frames.clone());
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": input }),
+        ));
+        let body = resp.result.expect("a progressing call result");
+        assert_eq!(
+            body["progress"], frames,
+            "the frames come back verbatim, in arrival order"
+        );
+        assert_eq!(
+            body["output"],
+            r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#
+        );
+        assert_eq!(body["calls"], 1);
+        assert!(body["warm"].as_bool().unwrap());
+    }
+
+    /// AC-PROG-3 / AC-PROG-12: without a token there is no `progress` key at all.
+    #[test]
+    fn mcp_call_without_a_token_skips_the_key() {
+        let mut core = core_with_progress_fixture();
+        ensure_mcp(&mut core, 1);
+        let frames = serde_json::json!([
+            { "progressToken": "t1", "progress": 25 }
+        ]);
+        // No progressToken, and the explicit-null form of the same request.
+        for input in [
+            format!(r#"{{"name":"progress","arguments":{{"frames":{frames}}}}}"#),
+            format!(
+                r#"{{"name":"progress","arguments":{{"frames":{frames}}},"progressToken":null}}"#
+            ),
+        ] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.call",
+                serde_json::json!({ "input": input }),
+            ));
+            let body = resp.result.expect("a call result");
+            assert!(
+                body.get("progress").is_none(),
+                "no token, no progress key: {body}"
+            );
+            assert_eq!(
+                body["output"],
+                r#"{"content":[{"text":"progressed","type":"text"}],"isError":false}"#
+            );
+            assert_eq!(body["era"], "modern");
+        }
+    }
+
+    /// AC-PROG-5: a token of the wrong kind is refused before any session is
+    /// consulted, and `null` (which is "no token") reaches the cold check.
+    #[test]
+    fn mcp_call_with_a_bad_progress_token_is_refused_locally() {
+        let mut core = Core::new();
+        for bad in [
+            r#"{"name":"echo","arguments":{},"progressToken":true}"#,
+            r#"{"name":"echo","arguments":{},"progressToken":1.5}"#,
+            r#"{"name":"echo","arguments":{},"progressToken":[]}"#,
+            r#"{"name":"echo","arguments":{},"progressToken":{}}"#,
+        ] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                1,
+                "adapter.mcp.call",
+                serde_json::json!({ "input": bad }),
+            ));
+            assert_eq!(
+                resp.error.expect("a shape error").code,
+                -32602,
+                "a token of the wrong kind is -32602, not cold: {bad}"
+            );
+        }
+
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({
+                "input": r#"{"name":"echo","arguments":{},"progressToken":null}"#
+            }),
+        ));
+        assert_eq!(
+            resp.error.expect("a cold error").code,
+            -32002,
+            "a null token is well formed and reaches the cold check"
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let status = status.result.unwrap();
+        assert_eq!(status["mcp"]["calls"], 0);
+        assert_eq!(status["mcp"]["establishments"], 0);
+    }
+
+    /// AC-PROG-13 (D5): a protocol error carries no progress, and an `isError`
+    /// result — the same tool, the same frames — still does.
+    #[test]
+    fn mcp_call_peer_error_carries_no_progress() {
+        let mut core = core_with_progress_fixture();
+        ensure_mcp(&mut core, 1);
+        let frame = serde_json::json!([{ "progressToken": "t1", "progress": 10 }]);
+
+        // Protocol error: collected first, then the peer refuses.
+        let input = serde_json::json!({
+            "name": "progress-error",
+            "arguments": { "frames": frame },
+            "progressToken": "t1",
+        })
+        .to_string();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": input }),
+        ));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("a peer error");
+        assert_eq!(err.code, -32003);
+        let data = err.data.expect("peer error data");
+        assert_eq!(
+            data.as_object().map(|fields| fields.len()),
+            Some(1),
+            "only the existing peer_error key: {data}"
+        );
+        assert_eq!(data["peer_error"]["code"], -32602);
+
+        let status_before = {
+            let (status, _) = core.dispatch(&JsonRpcRequest::new(
+                3,
+                "adapter.status",
+                serde_json::json!({}),
+            ));
+            status.result.unwrap()["mcp"]["calls"].as_u64().unwrap()
+        };
+
+        // Same tool, same frame, but the answer is an ordinary isError result.
+        let input = serde_json::json!({
+            "name": "progress",
+            "arguments": { "frames": frame, "failResult": true },
+            "progressToken": "t1",
+        })
+        .to_string();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": input }),
+        ));
+        let body = resp.result.expect("an isError result is still a result");
+        assert_eq!(
+            body["output"], r#"{"content":[{"text":"progressed","type":"text"}],"isError":true}"#,
+            "the tool ran and reported itself failed"
+        );
+        assert!(
+            body.get("progress").is_some(),
+            "an isError result does not lose its progress: {body}"
+        );
+        assert_eq!(body["calls"], status_before + 1);
+    }
+
+    /// AC-PROG-7: frames for somebody else's token never reach the caller.
+    #[test]
+    fn mcp_call_unknown_token_frames_are_dropped_before_the_caller() {
+        let mut core = core_with_progress_fixture();
+        ensure_mcp(&mut core, 1);
+        let frames = serde_json::json!([
+            { "progressToken": "t1", "progress": 10 },
+            { "progressToken": "other", "progress": 20 },
+            { "progressToken": "t1", "progress": 30 },
+        ]);
+        let input = progress_call_input(frames);
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.call",
+            serde_json::json!({ "input": input }),
+        ));
+        let body = resp.result.expect("a progressing call");
+        let progress = body["progress"].as_array().expect("a progress array");
+        assert_eq!(progress.len(), 2, "only the matching frames: {body}");
+        assert_eq!(progress[0]["progress"], 10);
+        assert_eq!(progress[1]["progress"], 30);
+        assert_eq!(body["calls"], 1);
+    }
 }
