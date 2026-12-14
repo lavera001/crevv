@@ -13,7 +13,7 @@
 use crate::cli_session::CliSession;
 use crate::mcp_session::{
     validate_http_config, DecliningElicitationHandler, DecliningSamplingHandler,
-    ElicitationHandler, LogLevel, McpSession, SamplingHandler,
+    ElicitationHandler, ListChangedKind, LogLevel, McpSession, SamplingHandler,
 };
 use crate::session::{LaunchSpec, SessionLimits};
 use crate::{AdapterError, SessionStats};
@@ -146,6 +146,16 @@ impl AdapterSupervisor {
     /// A cold session is the one refusal, as everywhere else.
     pub fn cancel_mcp(&mut self, request_id: u64) -> Result<bool, AdapterError> {
         self.mcp.request_cancel(request_id)
+    }
+
+    /// Drain all deduplicated `notifications/*/list_changed` kinds accumulated
+    /// for the warm MCP session (CV-25).
+    ///
+    /// Performs a non-blocking drain of already-buffered frames over stdio, and
+    /// zero network I/O over Streamable HTTP. Rejects a cold session with
+    /// `AdapterError::McpCold`.
+    pub fn list_changed_mcp(&mut self) -> Result<Vec<ListChangedKind>, AdapterError> {
+        self.mcp.take_list_changed()
     }
 
     /// Hand the most recent call's request id to the caller, once (CV-22).
@@ -1102,6 +1112,87 @@ mod tests {
             1,
             "only the initial ping went over the wire"
         );
+        handle.join().unwrap();
+    }
+
+    // --- CV-25: supervisor list_changed routing tests ---
+
+    #[test]
+    fn mcp_list_changed_rejects_cold_session() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(mcp_spec("modern")));
+        assert_eq!(supervisor.list_changed_mcp(), Err(AdapterError::McpCold));
+    }
+
+    #[test]
+    fn mcp_list_changed_stdio_collects_during_call_and_lists_and_drains_once() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[]}}), flush=True)
+    elif m == "tools/call":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"content":[],"isError":False}}), flush=True)
+"#;
+        let spec = LaunchSpec {
+            program: std::path::PathBuf::from("python3"),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: Vec::new(),
+        };
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.mcp.set_limits(steady_limits());
+        supervisor.ensure_mcp_checked().expect("ensure");
+
+        let list_stats = supervisor.list_mcp(None).expect("tools/list");
+        assert_eq!(list_stats.calls, 0);
+        let call_stats = supervisor.invoke_mcp(ECHO_CALL).expect("tools/call");
+        assert_eq!(call_stats.calls, 1);
+
+        assert_eq!(
+            supervisor.list_changed_mcp(),
+            Ok(vec![ListChangedKind::Tools, ListChangedKind::Prompts])
+        );
+        assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+        assert_eq!(supervisor.mcp_snapshot().calls, 1);
+        assert_eq!(supervisor.mcp_snapshot().establishments, 1);
+    }
+
+    #[test]
+    fn mcp_list_changed_clears_when_reconfigured_between_stdio_and_http() {
+        let (url, hits, handle) = spawn_http_ping_server(vec![200, 200]);
+        let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+        supervisor.ensure_mcp_checked().expect("http ensure");
+        let _ = supervisor
+            .mcp
+            .handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/list_changed"
+            }));
+
+        supervisor.reconfigure_mcp_stdio(Some(mcp_spec("modern")));
+        supervisor.mcp.set_limits(steady_limits());
+        assert_eq!(supervisor.list_changed_mcp(), Err(AdapterError::McpCold));
+        supervisor.ensure_mcp_checked().expect("stdio ensure");
+        assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+
+        let _ = supervisor
+            .mcp
+            .handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/roots/list_changed"
+            }));
+        supervisor.reconfigure_mcp_http(&url, None, false);
+        assert_eq!(supervisor.list_changed_mcp(), Err(AdapterError::McpCold));
+        supervisor.ensure_mcp_checked().expect("http re-ensure");
+        assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         handle.join().unwrap();
     }
 }

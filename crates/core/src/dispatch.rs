@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crevv_adapters::{
-    AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode, LaunchSpec, LogLevel,
-    McpCallRequest, McpEra, SamplingMode, SessionStats,
+    AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode, LaunchSpec, ListChangedKind,
+    LogLevel, McpCallRequest, McpEra, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 
@@ -144,6 +144,7 @@ impl Core {
             "adapter.cli.call" => self.timed_cli(request),
             "adapter.mcp.call" => self.timed_mcp(request),
             "adapter.mcp.cancel" => self.timed_mcp_cancel(request),
+            "adapter.mcp.list_changed" => self.timed_mcp_list_changed(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
                 AfterResponse::Continue,
@@ -510,6 +511,38 @@ impl Core {
                 ),
                 AfterResponse::Continue,
             ),
+            Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `adapter.mcp.list_changed`: drain accumulated `notifications/*/list_changed`
+    /// notifications for the warm MCP session without incrementing `calls`.
+    fn timed_mcp_list_changed(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if !accepts_no_params(&request.params) {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    format!(
+                        "invalid params for adapter.mcp.list_changed: {}, expected {{}} or none",
+                        request.params
+                    ),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        match self.adapters.list_changed_mcp() {
+            Ok(kinds) => {
+                let changed: Vec<&'static str> =
+                    kinds.into_iter().map(ListChangedKind::as_str).collect();
+                (
+                    ok(request.id, serde_json::json!({ "changed": changed })),
+                    AfterResponse::Continue,
+                )
+            }
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
@@ -3346,5 +3379,223 @@ mod tests {
         }
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
         handle.join().unwrap();
+    }
+
+    // --- CV-25: adapter.mcp.list_changed dispatch tests ---
+
+    #[test]
+    fn mcp_list_changed_rejects_invalid_params_before_cold_session() {
+        let mut core = Core::new();
+        for bad in [
+            serde_json::json!({ "extra": 1 }),
+            serde_json::json!([]),
+            serde_json::json!("tools"),
+        ] {
+            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
+                1,
+                "adapter.mcp.list_changed",
+                bad,
+            ));
+            assert_eq!(keep, AfterResponse::Continue);
+            let err = resp.error.expect("must fail with -32602 on bad shape");
+            assert_eq!(err.code, -32602);
+        }
+    }
+
+    #[test]
+    fn mcp_list_changed_rejects_cold_session_with_32002() {
+        let mut core = core_with_fixtures();
+        for valid_params in [serde_json::json!({}), serde_json::Value::Null] {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "adapter.mcp.list_changed",
+                valid_params,
+            ));
+            let err = resp.error.expect("cold session must fail");
+            assert_eq!(err.code, -32002);
+            assert_eq!(
+                err.data,
+                Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_list_changed_returns_changed_once_without_moving_calls_or_establishments() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[]}}), flush=True)
+"#;
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(LaunchSpec {
+                program: std::path::PathBuf::from("python3"),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+        );
+        core.adapters.set_mcp_limits(crevv_adapters::SessionLimits {
+            probe: std::time::Duration::from_secs(5),
+            call: std::time::Duration::from_secs(5),
+            shutdown: std::time::Duration::from_secs(2),
+        });
+        ensure_mcp(&mut core, 1);
+
+        let (list_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert!(list_resp.error.is_none());
+
+        let (drained, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.list_changed",
+            serde_json::json!({}),
+        ));
+        let body = drained.result.expect("list_changed result");
+        assert_eq!(body, serde_json::json!({ "changed": ["tools"] }));
+
+        let (second, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.list_changed",
+            serde_json::Value::Null,
+        ));
+        assert_eq!(second.result, Some(serde_json::json!({ "changed": [] })));
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        let st = status.result.unwrap();
+        assert_eq!(st["mcp"]["calls"], 0);
+        assert_eq!(st["mcp"]["establishments"], 1);
+    }
+
+    #[test]
+    fn mcp_list_changed_http_sse_buffers_without_outbound_http_on_drain() {
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| {
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let sse = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/prompts/list_changed\",\"params\":{{}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\",\"params\":{{\"_meta\":{{}}}}}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}}\n\n\
+                     data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[]}}}}\n\n"
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .into_bytes()
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        ensure_mcp(&mut core, 1);
+        let (tools_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert!(tools_resp.error.is_none());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (drained, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.mcp.list_changed",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            drained.result,
+            Some(serde_json::json!({
+                "changed": ["tools", "prompts", "resources", "roots"]
+            }))
+        );
+        // Zero outbound HTTP requests occurred during list_changed drain.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let (again, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.mcp.list_changed",
+            serde_json::json!({}),
+        ));
+        assert_eq!(again.result, Some(serde_json::json!({ "changed": [] })));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_list_changed_stdio_eof_reaps_and_reports_32002() {
+        let script = r#"
+import sys, json
+raw = sys.stdin.readline()
+req = json.loads(raw)
+print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+raw2 = sys.stdin.readline()
+req2 = json.loads(raw2)
+print(json.dumps({"jsonrpc":"2.0","id":req2["id"],"result":{"tools":[]}}), flush=True)
+sys.exit(0)
+"#;
+        let mut core = Core::new();
+        core.adapters = AdapterSupervisor::new_with_launchers(
+            None,
+            Some(LaunchSpec {
+                program: std::path::PathBuf::from("python3"),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+        );
+        core.adapters.set_mcp_limits(crevv_adapters::SessionLimits {
+            probe: std::time::Duration::from_secs(5),
+            call: std::time::Duration::from_secs(5),
+            shutdown: std::time::Duration::from_secs(2),
+        });
+        ensure_mcp(&mut core, 1);
+        let (tools_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        assert!(tools_resp.error.is_none());
+
+        // Wait until child exits and stdout EOF reaches the reader channel cleanly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let err = loop {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                3,
+                "adapter.mcp.list_changed",
+                serde_json::json!({}),
+            ));
+            if let Some(err) = resp.error {
+                break err;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child EOF did not arrive in time"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(err.code, -32002);
+        assert_eq!(err.data, Some(serde_json::json!({ "reason": "mcp_not_ready" })));
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(status.result.unwrap()["mcp"]["warm"], false);
     }
 }
