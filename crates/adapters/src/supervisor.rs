@@ -158,6 +158,22 @@ impl AdapterSupervisor {
         self.mcp.take_list_changed()
     }
 
+    /// Subscribe the warm MCP session to resource-update notifications for `uri`.
+    pub fn subscribe_resource_mcp(&mut self, uri: &str) -> Result<(), AdapterError> {
+        self.mcp.subscribe_resource(uri)
+    }
+
+    /// Unsubscribe the warm MCP session from resource-update notifications for `uri`.
+    pub fn unsubscribe_resource_mcp(&mut self, uri: &str) -> Result<(), AdapterError> {
+        self.mcp.unsubscribe_resource(uri)
+    }
+
+    /// Drain all deduplicated `notifications/resources/updated` URIs queued
+    /// for the warm MCP session (stdio non-blocking drain / HTTP zero I/O).
+    pub fn resource_updates_mcp(&mut self) -> Result<Vec<String>, AdapterError> {
+        self.mcp.take_resource_updates()
+    }
+
     /// Hand the most recent call's request id to the caller, once (CV-22).
     pub fn take_request_id(&mut self) -> Option<u64> {
         self.last_request_id.take()
@@ -1193,6 +1209,93 @@ for raw in sys.stdin:
         assert_eq!(supervisor.list_changed_mcp(), Err(AdapterError::McpCold));
         supervisor.ensure_mcp_checked().expect("http re-ensure");
         assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn subscribe_unsubscribe_and_resource_updates_reject_when_mcp_cold() {
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, None);
+        assert_eq!(
+            supervisor.subscribe_resource_mcp("file:///one"),
+            Err(AdapterError::McpCold)
+        );
+        assert_eq!(
+            supervisor.unsubscribe_resource_mcp("file:///one"),
+            Err(AdapterError::McpCold)
+        );
+        assert_eq!(
+            supervisor.resource_updates_mcp(),
+            Err(AdapterError::McpCold)
+        );
+    }
+
+    #[test]
+    fn supervisor_subscribe_unsubscribe_and_updates_roundtrip_without_moving_calls() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "server/discover":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocol" + "Version":"2026-07-28","capabilities":{}}}), flush=True)
+    elif m == "resources/subscribe":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":req["params"]["uri"]}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+    elif m == "resources/unsubscribe":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+"#;
+        let spec = LaunchSpec {
+            program: std::path::PathBuf::from("python3"),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: Vec::new(),
+        };
+        let mut supervisor = AdapterSupervisor::new_with_launchers(None, Some(spec));
+        supervisor.mcp.set_limits(steady_limits());
+        supervisor.ensure_mcp_checked().expect("ensure");
+
+        supervisor
+            .subscribe_resource_mcp("file:///doc/a")
+            .expect("subscribe a");
+        supervisor
+            .subscribe_resource_mcp("file:///doc/b")
+            .expect("subscribe b");
+        supervisor
+            .subscribe_resource_mcp("file:///doc/a")
+            .expect("subscribe a again");
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+        assert_eq!(
+            supervisor.resource_updates_mcp(),
+            Ok(vec!["file:///doc/a".into(), "file:///doc/b".into()])
+        );
+        assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
+        supervisor
+            .unsubscribe_resource_mcp("file:///doc/a")
+            .expect("unsubscribe a");
+        assert_eq!(supervisor.mcp_snapshot().calls, 0);
+        assert_eq!(supervisor.mcp_snapshot().establishments, 1);
+    }
+
+    #[test]
+    fn supervisor_reap_clears_buffered_resource_updates() {
+        let (url, hits, handle) = spawn_http_ping_server(vec![200, 200]);
+        let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+        supervisor.ensure_mcp_checked().expect("http ensure");
+        let _ = supervisor
+            .mcp
+            .handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": "file:///stale" }
+            }));
+        supervisor.reconfigure_mcp_http(&url, None, false);
+        assert_eq!(
+            supervisor.resource_updates_mcp(),
+            Err(AdapterError::McpCold)
+        );
+        supervisor.ensure_mcp_checked().expect("http re-ensure");
+        assert_eq!(supervisor.resource_updates_mcp(), Ok(Vec::new()));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         handle.join().unwrap();
     }
