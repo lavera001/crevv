@@ -17,7 +17,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -71,7 +71,7 @@ pub(crate) enum SessionFailure {
     Protocol,
 }
 
-enum LineEvent {
+pub(crate) enum LineEvent {
     Line(String),
     Eof,
 }
@@ -102,6 +102,28 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn for_test_channel(
+        pid: u32,
+        holdback: std::collections::VecDeque<String>,
+        discard_reply_ids: std::collections::HashSet<u64>,
+    ) -> (mpsc::Sender<LineEvent>, Self) {
+        let (tx, lines) = mpsc::channel();
+        (
+            tx,
+            Self {
+                child: None,
+                pid,
+                stdin: None,
+                lines,
+                stdout_join: None,
+                stderr_join: None,
+                discard_reply_ids,
+                holdback,
+            },
+        )
+    }
+
     pub(crate) fn spawn(spec: &LaunchSpec) -> Result<Self, SessionFailure> {
         let mut command = Command::new(&spec.program);
         command
@@ -236,6 +258,35 @@ impl Session {
     /// removes the registration; reclaiming the session clears the whole set.
     pub(crate) fn discard_late_reply(&mut self, id: u64) {
         self.discard_reply_ids.insert(id);
+    }
+
+    /// Non-blockingly drain any notification frames already sitting in
+    /// `holdback` or the stdout receiver (CV-25).
+    ///
+    /// Unlike `drain_discardable`, malformed JSON or unexpected `id`-carrying
+    /// frames are never skipped: they return `SessionFailure::Protocol` (and
+    /// closed pipes return `SessionFailure::Eof`) so the caller reaps the broken
+    /// session immediately. Registered late replies in `discard_reply_ids` are
+    /// consumed and removed as elsewhere.
+    pub(crate) fn drain_buffered_notifications(
+        &mut self,
+    ) -> Result<Vec<serde_json::Value>, SessionFailure> {
+        let mut notifications = Vec::new();
+        while let Some(line) = self.holdback.pop_front() {
+            classify_buffered_line(&line, &mut self.discard_reply_ids, &mut notifications)?;
+        }
+        loop {
+            match self.lines.try_recv() {
+                Ok(LineEvent::Line(line)) => {
+                    classify_buffered_line(&line, &mut self.discard_reply_ids, &mut notifications)?;
+                }
+                Ok(LineEvent::Eof) | Err(TryRecvError::Disconnected) => {
+                    return Err(SessionFailure::Eof);
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        Ok(notifications)
     }
 
     /// Write one message as a single line followed by `\n`, then flush.
@@ -381,6 +432,25 @@ impl Drop for Session {
     }
 }
 
+fn classify_buffered_line(
+    line: &str,
+    discard_reply_ids: &mut std::collections::HashSet<u64>,
+    notifications: &mut Vec<serde_json::Value>,
+) -> Result<(), SessionFailure> {
+    let value = serde_json::from_str::<serde_json::Value>(line.trim())
+        .map_err(|_| SessionFailure::Protocol)?;
+    let Some(id) = value.get("id") else {
+        notifications.push(value);
+        return Ok(());
+    };
+    if let Some(wanted) = id.as_u64() {
+        if discard_reply_ids.remove(&wanted) {
+            return Ok(());
+        }
+    }
+    Err(SessionFailure::Protocol)
+}
+
 /// Wait up to `grace` for the child to exit. Returns true when it exited.
 fn wait_until_exit(child: &mut Child, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
@@ -511,5 +581,96 @@ mod tests {
             session.pid()
         };
         assert!(wait_until_dead(pid), "pid {pid} survived drop");
+    }
+
+    #[test]
+    fn drain_buffered_notifications_collects_holdback_and_lines_and_drops_discard_id() {
+        let (tx, lines) = mpsc::channel();
+        let mut session = Session {
+            child: None,
+            pid: 0,
+            stdin: None,
+            lines,
+            stdout_join: None,
+            stderr_join: None,
+            discard_reply_ids: std::collections::HashSet::from([42]),
+            holdback: std::collections::VecDeque::from([
+                r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.to_string(),
+                r#"{"jsonrpc":"2.0","id":42,"result":{}}"#.to_string(),
+            ]),
+        };
+        tx.send(LineEvent::Line(
+            r#"{"jsonrpc":"2.0","method":"notifications/prompts/list_changed","params":{}}"#
+                .to_string(),
+        ))
+        .unwrap();
+
+        let drained = session
+            .drain_buffered_notifications()
+            .expect("valid buffered notifications");
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0]["method"], "notifications/tools/list_changed");
+        assert_eq!(drained[1]["method"], "notifications/prompts/list_changed");
+        assert!(!session.discard_reply_ids.contains(&42));
+        assert!(session.holdback.is_empty());
+    }
+
+    #[test]
+    fn drain_buffered_notifications_reports_eof_and_protocol_errors_without_skipping() {
+        // 1. Malformed JSON in holdback or lines is a protocol break (not skipped).
+        let (_tx1, lines1) = mpsc::channel();
+        let mut bad_json = Session {
+            child: None,
+            pid: 0,
+            stdin: None,
+            lines: lines1,
+            stdout_join: None,
+            stderr_join: None,
+            discard_reply_ids: std::collections::HashSet::new(),
+            holdback: std::collections::VecDeque::from(["not-json".to_string()]),
+        };
+        assert_eq!(
+            bad_json.drain_buffered_notifications(),
+            Err(SessionFailure::Protocol)
+        );
+
+        // 2. Unregistered id-carrying frame is also a protocol break.
+        let (tx2, lines2) = mpsc::channel();
+        let mut unexpected_id = Session {
+            child: None,
+            pid: 0,
+            stdin: None,
+            lines: lines2,
+            stdout_join: None,
+            stderr_join: None,
+            discard_reply_ids: std::collections::HashSet::new(),
+            holdback: std::collections::VecDeque::new(),
+        };
+        tx2.send(LineEvent::Line(
+            r#"{"jsonrpc":"2.0","id":99,"result":{}}"#.to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            unexpected_id.drain_buffered_notifications(),
+            Err(SessionFailure::Protocol)
+        );
+
+        // 3. Eof on channel surfaces as SessionFailure::Eof.
+        let (tx3, lines3) = mpsc::channel();
+        let mut eof_session = Session {
+            child: None,
+            pid: 0,
+            stdin: None,
+            lines: lines3,
+            stdout_join: None,
+            stderr_join: None,
+            discard_reply_ids: std::collections::HashSet::new(),
+            holdback: std::collections::VecDeque::new(),
+        };
+        tx3.send(LineEvent::Eof).unwrap();
+        assert_eq!(
+            eof_session.drain_buffered_notifications(),
+            Err(SessionFailure::Eof)
+        );
     }
 }

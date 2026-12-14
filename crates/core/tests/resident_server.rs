@@ -1222,3 +1222,141 @@ fn mcp_progress_over_the_socket_is_passed_through() {
     let exit = wait_exit(&mut guard.0);
     assert!(exit.success(), "core exit status {exit}");
 }
+
+/// AC-LCHG-1..10: end-to-end UDS `adapter.mcp.list_changed` captures all four
+/// `list_changed` kinds deterministically in `list-changed` mode and captures
+/// post-reply `notifications/roots/list_changed` in `roots-changed` mode.
+#[test]
+fn mcp_list_changed_routes_all_kinds_and_roots_changed_over_uds() {
+    let socket1 = std::env::temp_dir().join(format!(
+        "crevv-it-list-changed-1-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket1);
+
+    let child1 = core_command()
+        .env("MCP_FIXTURE_MODE", "list-changed")
+        .arg("--socket")
+        .arg(&socket1)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core list-changed");
+    let mut guard1 = ChildGuard(child1);
+    wait_until_ping(&socket1);
+
+    // Cold session rejects bad params with -32602 first, valid params with -32002.
+    let bad = rpc(
+        &socket1,
+        1,
+        "adapter.mcp.list_changed",
+        serde_json::json!({ "unexpected": true }),
+    );
+    assert_eq!(bad.error.expect("bad params").code, -32602);
+    let cold = rpc(
+        &socket1,
+        2,
+        "adapter.mcp.list_changed",
+        serde_json::json!({}),
+    );
+    assert_eq!(cold.error.expect("cold session").code, -32002);
+
+    let _ = ensure(&socket1, 3, "adapter.mcp.ensure");
+    let call_input = r#"{"name":"emit_list_changed","arguments":{"methods":["notifications/resources/list_changed","notifications/tools/list_changed","notifications/resources/updated","notifications/resources/list_changed"]}}"#;
+    let call_res = call_tool_response(&socket1, 4, "adapter.mcp.call", call_input)
+        .result
+        .expect("call emit_list_changed");
+    assert_eq!(call_res["calls"], 1);
+
+    let list_res = rpc(
+        &socket1,
+        5,
+        "adapter.mcp.tools",
+        serde_json::json!({ "cursor": "emit-changed" }),
+    )
+    .result
+    .expect("tools/list emit-changed");
+    assert_eq!(list_res["calls"], 1);
+
+    let drained = rpc(
+        &socket1,
+        6,
+        "adapter.mcp.list_changed",
+        serde_json::json!({}),
+    )
+    .result
+    .expect("list_changed drain");
+    assert_eq!(
+        drained,
+        serde_json::json!({ "changed": ["resources", "tools", "prompts"] })
+    );
+    let second = rpc(
+        &socket1,
+        7,
+        "adapter.mcp.list_changed",
+        serde_json::json!({}),
+    )
+    .result
+    .expect("second list_changed drain");
+    assert_eq!(second, serde_json::json!({ "changed": [] }));
+
+    let status = rpc(&socket1, 8, "adapter.status", serde_json::json!({}))
+        .result
+        .expect("status");
+    assert_eq!(status["mcp"]["calls"], 1);
+    assert_eq!(status["mcp"]["establishments"], 1);
+
+    let shutdown1 = rpc(&socket1, 9, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown1.result, Some(serde_json::json!({ "ok": true })));
+    assert!(wait_exit(&mut guard1.0).success());
+
+    // Part 2: `roots-changed` writes `notifications/roots/list_changed` after replying
+    // to `roots/list`; bounded retry catches it as soon as the pipe reader delivers it.
+    let socket2 = std::env::temp_dir().join(format!(
+        "crevv-it-list-changed-2-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket2);
+    let child2 = core_command()
+        .env("MCP_FIXTURE_MODE", "roots-changed")
+        .arg("--socket")
+        .arg(&socket2)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crevv-core roots-changed");
+    let mut guard2 = ChildGuard(child2);
+    wait_until_ping(&socket2);
+
+    let _ = ensure(&socket2, 10, "adapter.mcp.ensure");
+    let _ = list_roots(&socket2, 11);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut seq = 12u64;
+    let roots_changed = loop {
+        let resp = rpc(
+            &socket2,
+            seq,
+            "adapter.mcp.list_changed",
+            serde_json::json!({}),
+        )
+        .result
+        .expect("poll list_changed");
+        if resp["changed"] == serde_json::json!(["roots"]) {
+            break resp;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "roots/list_changed never arrived before deadline: {resp}"
+        );
+        seq += 1;
+        std::thread::yield_now();
+    };
+    assert_eq!(roots_changed, serde_json::json!({ "changed": ["roots"] }));
+
+    let shutdown2 = rpc(&socket2, seq + 1, "shutdown", serde_json::json!({}));
+    assert_eq!(shutdown2.result, Some(serde_json::json!({ "ok": true })));
+    assert!(wait_exit(&mut guard2.0).success());
+}

@@ -66,6 +66,11 @@
 //!   frames taken from `arguments.frames` (an array of `params` objects), then
 //!   replies: normal result for `progress`, the default four malformed frames for
 //!   `progress-malformed`, and a protocol `error` for `progress-error`.
+//! - `list-changed` behaves like `modern`, emits `notifications/*/list_changed`
+//!   (and optional non-target notifications) from `arguments.methods` before
+//!   replying to `tools/call` `"emit_list_changed"`, and emits
+//!   `list_changed` frames before replying to `tools/list`, `resources/list`,
+//!   or `prompts/list` when `params.cursor == "emit-changed"`.
 //! - `slow` behaves like `modern` but `tools/call` on the names `slow`,
 //!   `slow-quiet`, `slow-error` and `slow-noreply` holds its reply until the
 //!   matching `notifications/cancelled` (or a `test/release` control frame)
@@ -481,6 +486,23 @@ fn respond(
         )),
         "notifications/initialized" => Action::Nothing,
         "tools/list" if mode == "paged" => paged_list_reply("tools", id, params),
+        "tools/list"
+            if mode == "list-changed"
+                && params.get("cursor").and_then(|v| v.as_str()) == Some("emit-changed") =>
+        {
+            Action::NotifyThenReply {
+                notifications: vec![
+                    serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {} }),
+                    serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/prompts/list_changed", "params": {} }),
+                ],
+                reply: result_reply(
+                    id,
+                    serde_json::json!({
+                        "tools": [ { "name": "echo", "description": "echo input" } ]
+                    }),
+                ),
+            }
+        }
         "tools/list" => Action::Reply(result_reply(
             id,
             serde_json::json!({
@@ -488,6 +510,30 @@ fn respond(
             }),
         )),
         "resources/list" if mode == "paged" => paged_list_reply("resources", id, params),
+        "resources/list"
+            if mode == "list-changed"
+                && params.get("cursor").and_then(|v| v.as_str()) == Some("emit-changed") =>
+        {
+            Action::NotifyThenReply {
+                notifications: vec![
+                    serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/list_changed", "params": {} }),
+                ],
+                reply: result_reply(
+                    id,
+                    serde_json::json!({
+                        "resources": [
+                            {
+                                "uri": "file:///test/resource",
+                                "name": "Test Resource",
+                                "mimeType": "text/plain",
+                                "description": "A test resource"
+                            }
+                        ],
+                        "nextCursor": null
+                    }),
+                ),
+            }
+        }
         "resources/list" => Action::Reply(result_reply(
             id,
             serde_json::json!({
@@ -503,6 +549,29 @@ fn respond(
             }),
         )),
         "prompts/list" if mode == "paged" => paged_list_reply("prompts", id, params),
+        "prompts/list"
+            if mode == "list-changed"
+                && params.get("cursor").and_then(|v| v.as_str()) == Some("emit-changed") =>
+        {
+            Action::NotifyThenReply {
+                notifications: vec![
+                    serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/prompts/list_changed", "params": {} }),
+                ],
+                reply: result_reply(
+                    id,
+                    serde_json::json!({
+                        "prompts": [
+                            {
+                                "name": "test_prompt",
+                                "description": "A test prompt",
+                                "arguments": []
+                            }
+                        ],
+                        "nextCursor": null
+                    }),
+                ),
+            }
+        }
         "prompts/list" => {
             // die-on-call answers prompts/list normally, only dies on prompts/get
             // All modes answer prompts/list normally
@@ -696,6 +765,39 @@ fn respond(
                     id,
                     serde_json::json!({
                         "content": [ { "type": "text", "text": "emitted" } ],
+                        "isError": false,
+                    }),
+                );
+                Action::NotifyThenReply {
+                    notifications,
+                    reply,
+                }
+            }
+            "list-changed"
+                if params.get("name").and_then(|v| v.as_str()) == Some("emit_list_changed") =>
+            {
+                let notifications = params
+                    .get("arguments")
+                    .and_then(|a| a.get("methods"))
+                    .and_then(|m| m.as_array())
+                    .map(|methods| {
+                        methods
+                            .iter()
+                            .filter_map(|entry| entry.as_str())
+                            .map(|method| {
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": method,
+                                    "params": {},
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let reply = result_reply(
+                    id,
+                    serde_json::json!({
+                        "content": [ { "type": "text", "text": "list-changed-emitted" } ],
                         "isError": false,
                     }),
                 );

@@ -102,6 +102,27 @@ pub enum RootNotification {
     ListChanged,
 }
 
+/// Resource categories reported by MCP `notifications/*/list_changed` (CV-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListChangedKind {
+    Tools,
+    Resources,
+    Prompts,
+    Roots,
+}
+
+impl ListChangedKind {
+    /// Wire category name returned to UDS callers under `adapter.mcp.list_changed`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Resources => "resources",
+            Self::Prompts => "prompts",
+            Self::Roots => "roots",
+        }
+    }
+}
+
 /// RFC-5424 8-level logging scale; declaration order encodes severity.
 ///
 /// Anchored to MCP `2025-11-25` (`logging/setLevel`, legacy compatibility;
@@ -279,6 +300,10 @@ pub(crate) struct McpSession {
     /// supervisor reads it. Only `tools/call` registers here; listings and
     /// reads do not (they are not cancellable, spec §3.1).
     last_request_id: Option<u64>,
+    /// Deduplicated `notifications/*/list_changed` kinds queued for this
+    /// session in first-seen arrival order (max 4 entries, cleared on drain /
+    /// establish / close / reap, preserved across call cancellation).
+    pending_list_changed: Vec<ListChangedKind>,
 }
 
 impl McpSession {
@@ -323,6 +348,7 @@ impl McpSession {
             cancel_requested: false,
             cancelled_request_id: None,
             last_request_id: None,
+            pending_list_changed: Vec::new(),
         }
     }
 
@@ -452,6 +478,7 @@ impl McpSession {
         self.active_progress_token = None;
         self.progress_notifications.clear();
         self.pending_frames.clear();
+        self.pending_list_changed.clear();
     }
 
     /// Send one `tools/list` over the already-negotiated session.
@@ -552,8 +579,8 @@ impl McpSession {
         Err(AdapterError::McpCold)
     }
 
-    /// Handle an incoming notification (`notifications/roots/list_changed` or
-    /// `notifications/message`).
+    /// Handle an incoming notification (`notifications/*/list_changed`,
+    /// `notifications/progress`, or `notifications/message`).
     ///
     /// Returns `Some(RootNotification::ListChanged)` for
     /// `notifications/roots/list_changed`, otherwise `None`.
@@ -563,7 +590,22 @@ impl McpSession {
     ) -> Option<RootNotification> {
         let method = notification.get("method").and_then(|v| v.as_str());
         match method {
-            Some("notifications/roots/list_changed") => Some(RootNotification::ListChanged),
+            Some("notifications/roots/list_changed") => {
+                self.record_list_changed(ListChangedKind::Roots);
+                Some(RootNotification::ListChanged)
+            }
+            Some("notifications/tools/list_changed") => {
+                self.record_list_changed(ListChangedKind::Tools);
+                None
+            }
+            Some("notifications/resources/list_changed") => {
+                self.record_list_changed(ListChangedKind::Resources);
+                None
+            }
+            Some("notifications/prompts/list_changed") => {
+                self.record_list_changed(ListChangedKind::Prompts);
+                None
+            }
             Some("notifications/progress") => {
                 let params = notification.get("params");
                 let token = params.and_then(|p| p.get("progressToken"));
@@ -689,6 +731,43 @@ impl McpSession {
         if self.log_notifications.len() > LOG_NOTIFICATION_CAPACITY {
             let excess = self.log_notifications.len() - LOG_NOTIFICATION_CAPACITY;
             self.log_notifications.drain(..excess).for_each(drop);
+        }
+    }
+
+    /// Record one `list_changed` category once per drain window, keeping
+    /// first-seen order (max 4 entries).
+    fn record_list_changed(&mut self, kind: ListChangedKind) {
+        if !self.pending_list_changed.contains(&kind) {
+            self.pending_list_changed.push(kind);
+        }
+    }
+
+    /// Drain all accumulated `list_changed` notifications for this session.
+    ///
+    /// Returns `McpCold` when unready. Over stdio, performs a non-blocking
+    /// drain of buffered lines/holdback first and reaps on EOF or protocol
+    /// error; over Streamable HTTP, performs zero network I/O and returns what
+    /// prior POST SSE responses already buffered.
+    pub(crate) fn take_list_changed(&mut self) -> Result<Vec<ListChangedKind>, AdapterError> {
+        if self.channel.is_none() || self.era.is_none() {
+            return Err(AdapterError::McpCold);
+        }
+        match self.channel.as_mut() {
+            Some(McpChannel::Stdio(session)) => {
+                let drained = match session.drain_buffered_notifications() {
+                    Ok(frames) => frames,
+                    Err(_) => {
+                        self.reap();
+                        return Err(AdapterError::McpCold);
+                    }
+                };
+                for frame in drained {
+                    let _ = self.handle_incoming_notification(&frame);
+                }
+                Ok(std::mem::take(&mut self.pending_list_changed))
+            }
+            Some(McpChannel::Http(_)) => Ok(std::mem::take(&mut self.pending_list_changed)),
+            None => Err(AdapterError::McpCold),
         }
     }
 
@@ -937,10 +1016,10 @@ impl McpSession {
         let outcome = match self.channel.as_mut() {
             None => return Err(AdapterError::McpCold),
             Some(McpChannel::Stdio(session)) => {
-                match session
-                    .write_message(request)
-                    .and_then(|()| session.read_reply(id, self.limits.call))
-                {
+                let mut notifications = Vec::new();
+                let res = match session.write_message(request).and_then(|()| {
+                    session.read_reply_with_notifications(id, self.limits.call, &mut notifications)
+                }) {
                     Ok(reply) => {
                         if let Some(error) = reply.get("error") {
                             Err(peer_error_from(error))
@@ -951,7 +1030,11 @@ impl McpSession {
                         }
                     }
                     Err(_) => Err(AdapterError::McpCold),
+                };
+                for frame in notifications {
+                    let _ = self.handle_incoming_notification(&frame);
                 }
+                res
             }
             Some(McpChannel::Http(client)) => {
                 let mut notifications = Vec::new();
@@ -1247,6 +1330,7 @@ impl McpSession {
         self.active_progress_token = None;
         self.progress_notifications.clear();
         self.pending_frames.clear();
+        self.pending_list_changed.clear();
     }
 
     fn reap(&mut self) {
@@ -1265,6 +1349,7 @@ impl McpSession {
         self.active_progress_token = None;
         self.progress_notifications.clear();
         self.pending_frames.clear();
+        self.pending_list_changed.clear();
     }
 
     #[cfg(test)]
@@ -5737,5 +5822,303 @@ mod tests {
             true,
             Some(&serde_json::json!("t1")),
         )
+    }
+
+    // --- CV-25: list_changed notification routing unit tests ---
+
+    #[test]
+    fn list_changed_kind_routes_all_four_methods_and_ignores_non_target_notifications() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed"
+            })),
+            None
+        );
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/list_changed",
+                "params": {}
+            })),
+            None
+        );
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/prompts/list_changed",
+                "params": { "_meta": { "io.modelcontextprotocol/subscriptionId": "s1" } }
+            })),
+            None
+        );
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/roots/list_changed",
+                "params": null
+            })),
+            Some(RootNotification::ListChanged)
+        );
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": "file:///a" }
+            })),
+            None
+        );
+        assert_eq!(
+            mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/unknown"
+            })),
+            None
+        );
+        assert_eq!(
+            mcp.pending_list_changed,
+            vec![
+                ListChangedKind::Tools,
+                ListChangedKind::Resources,
+                ListChangedKind::Prompts,
+                ListChangedKind::Roots,
+            ]
+        );
+    }
+
+    #[test]
+    fn list_changed_coalesces_duplicates_in_first_seen_order() {
+        let mut mcp = McpSession::new(None, steady_limits());
+        for method in [
+            "notifications/tools/list_changed",
+            "notifications/tools/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/tools/list_changed",
+            "notifications/roots/list_changed",
+            "notifications/prompts/list_changed",
+        ] {
+            let _ = mcp.handle_incoming_notification(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": method,
+            }));
+        }
+        assert_eq!(
+            mcp.pending_list_changed,
+            vec![
+                ListChangedKind::Tools,
+                ListChangedKind::Prompts,
+                ListChangedKind::Roots,
+            ]
+        );
+    }
+
+    #[test]
+    fn take_list_changed_is_cold_before_ensure_and_after_reap_or_close() {
+        let mut mcp = McpSession::new(Some(mcp_spec("modern")), steady_limits());
+        assert_eq!(mcp.take_list_changed(), Err(AdapterError::McpCold));
+
+        mcp.ensure();
+        assert!(mcp.snapshot().warm);
+        assert_eq!(mcp.take_list_changed(), Ok(Vec::new()));
+
+        let _ = mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }));
+        mcp.close();
+        assert_eq!(mcp.take_list_changed(), Err(AdapterError::McpCold));
+        assert!(mcp.pending_list_changed.is_empty());
+
+        mcp.ensure();
+        assert_eq!(mcp.take_list_changed(), Ok(Vec::new()));
+        let _ = mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/list_changed"
+        }));
+        mcp.reap();
+        assert_eq!(mcp.take_list_changed(), Err(AdapterError::McpCold));
+        assert!(mcp.pending_list_changed.is_empty());
+    }
+
+    #[test]
+    fn take_list_changed_stdio_drains_buffered_frames_and_consumes_discard_id() {
+        let (tx, session) = Session::for_test_channel(
+            1234,
+            std::collections::VecDeque::from([
+                r#"{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}"#.to_string(),
+            ]),
+            std::collections::HashSet::from([77]),
+        );
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            Some(1234),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session),
+        );
+        tx.send(crate::session::LineEvent::Line(
+            r#"{"jsonrpc":"2.0","id":77,"result":{}}"#.to_string(),
+        ))
+        .unwrap();
+        tx.send(crate::session::LineEvent::Line(
+            r#"{"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}"#.to_string(),
+        ))
+        .unwrap();
+
+        let changed = mcp.take_list_changed().expect("drained successfully");
+        assert_eq!(
+            changed,
+            vec![ListChangedKind::Resources, ListChangedKind::Prompts]
+        );
+        assert_eq!(mcp.take_list_changed(), Ok(Vec::new()));
+        assert!(mcp.snapshot().warm);
+    }
+
+    #[test]
+    fn take_list_changed_stdio_reaps_on_eof_malformed_or_unexpected_id() {
+        let (tx_eof, session_eof) = Session::for_test_channel(
+            1,
+            std::collections::VecDeque::new(),
+            std::collections::HashSet::new(),
+        );
+        let mut mcp_eof = McpSession::new(None, steady_limits());
+        mcp_eof.mark_established(
+            Some(1),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session_eof),
+        );
+        tx_eof.send(crate::session::LineEvent::Eof).unwrap();
+        assert_eq!(mcp_eof.take_list_changed(), Err(AdapterError::McpCold));
+        assert!(!mcp_eof.snapshot().warm);
+
+        let (tx_bad, session_bad) = Session::for_test_channel(
+            2,
+            std::collections::VecDeque::new(),
+            std::collections::HashSet::new(),
+        );
+        let mut mcp_bad = McpSession::new(None, steady_limits());
+        mcp_bad.mark_established(
+            Some(2),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session_bad),
+        );
+        tx_bad
+            .send(crate::session::LineEvent::Line("{broken".to_string()))
+            .unwrap();
+        assert_eq!(mcp_bad.take_list_changed(), Err(AdapterError::McpCold));
+        assert!(!mcp_bad.snapshot().warm);
+
+        let (tx_id, session_id) = Session::for_test_channel(
+            3,
+            std::collections::VecDeque::new(),
+            std::collections::HashSet::new(),
+        );
+        let mut mcp_id = McpSession::new(None, steady_limits());
+        mcp_id.mark_established(
+            Some(3),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session_id),
+        );
+        tx_id
+            .send(crate::session::LineEvent::Line(
+                r#"{"jsonrpc":"2.0","id":999,"result":{}}"#.to_string(),
+            ))
+            .unwrap();
+        assert_eq!(mcp_id.take_list_changed(), Err(AdapterError::McpCold));
+        assert!(!mcp_id.snapshot().warm);
+    }
+
+    #[test]
+    fn list_changed_survives_call_cancellation_and_resets_on_re_ensure() {
+        let (_tx, session) = Session::for_test_channel(
+            55,
+            std::collections::VecDeque::new(),
+            std::collections::HashSet::new(),
+        );
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            Some(55),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session),
+        );
+        mcp.set_active_progress_token(Some(serde_json::json!("p1")));
+        mcp.pending_frames.push(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }));
+        mcp.pending_frames.push(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": "p1", "progress": 10 }
+        }));
+        let _err = mcp.settle_cancelled(10);
+        assert!(mcp.take_progress().is_empty());
+        assert_eq!(mcp.take_list_changed(), Ok(vec![ListChangedKind::Tools]));
+
+        // Buffer left unread is cleared on reconfigure/close followed by a fresh ensure.
+        let _ = mcp.handle_incoming_notification(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/prompts/list_changed"
+        }));
+        mcp.reconfigure_stdio(Some(mcp_spec("modern")));
+        mcp.ensure();
+        assert_eq!(mcp.take_list_changed(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn stdio_list_read_get_exchanges_preserve_list_changed_and_log_notifications() {
+        let script = r#"
+import sys, json
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req["id"]
+    m = req["method"]
+    if m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"from-list"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[]}}), flush=True)
+    elif m == "resources/read":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/resources/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"contents":[]}}), flush=True)
+    elif m == "prompts/get":
+        print(json.dumps({"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"error":{"code":-32601,"message":"not found"}}), flush=True)
+"#;
+        let session = Session::spawn(&LaunchSpec {
+            program: std::path::PathBuf::from("python3"),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: Vec::new(),
+        })
+        .expect("spawn python3 stdio helper");
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            Some(session.pid()),
+            McpEra::Modern,
+            SUPPORTED_MCP_VERSIONS[0].to_string(),
+            McpChannel::Stdio(session),
+        );
+
+        let _ = mcp.list(None).expect("tools/list");
+        let _ = mcp.read_resource("file:///a").expect("resources/read");
+        // Even a peer error (-32003 / McpToolError) on prompts/get keeps list_changed and session warm.
+        assert!(matches!(
+            mcp.get_prompt("missing", None),
+            Err(AdapterError::McpToolError(_))
+        ));
+        assert_eq!(
+            mcp.take_list_changed(),
+            Ok(vec![
+                ListChangedKind::Tools,
+                ListChangedKind::Resources,
+                ListChangedKind::Prompts,
+            ])
+        );
+        assert_eq!(mcp.log_notifications.len(), 1);
+        assert_eq!(mcp.log_notifications[0].1, "from-list");
+        mcp.close();
     }
 }
