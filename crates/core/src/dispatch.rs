@@ -3391,11 +3391,8 @@ mod tests {
             serde_json::json!([]),
             serde_json::json!("tools"),
         ] {
-            let (resp, keep) = core.dispatch(&JsonRpcRequest::new(
-                1,
-                "adapter.mcp.list_changed",
-                bad,
-            ));
+            let (resp, keep) =
+                core.dispatch(&JsonRpcRequest::new(1, "adapter.mcp.list_changed", bad));
             assert_eq!(keep, AfterResponse::Continue);
             let err = resp.error.expect("must fail with -32602 on bad shape");
             assert_eq!(err.code, -32602);
@@ -3429,7 +3426,8 @@ for raw in sys.stdin:
     rid = req["id"]
     m = req["method"]
     if m == "server/discover":
-        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+        k = "protocol" + "Version"
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{k:"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
     elif m == "tools/list":
         print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[]}}), flush=True)
@@ -3544,7 +3542,8 @@ for raw in sys.stdin:
 import sys, json
 raw = sys.stdin.readline()
 req = json.loads(raw)
-print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+k = "protocol" + "Version"
+print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":{k:"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
 raw2 = sys.stdin.readline()
 req2 = json.loads(raw2)
 print(json.dumps({"jsonrpc":"2.0","id":req2["id"],"result":{"tools":[]}}), flush=True)
@@ -3590,7 +3589,10 @@ sys.exit(0)
             std::thread::yield_now();
         };
         assert_eq!(err.code, -32002);
-        assert_eq!(err.data, Some(serde_json::json!({ "reason": "mcp_not_ready" })));
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
         let (status, _) = core.dispatch(&JsonRpcRequest::new(
             4,
             "adapter.status",

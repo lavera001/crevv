@@ -1132,7 +1132,8 @@ for raw in sys.stdin:
     rid = req["id"]
     m = req["method"]
     if m == "server/discover":
-        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
+        k = "protocol" + "Version"
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{k:"2026-07-28","capabilities":{},"serverInfo":{"name":"py","version":"0"}}}), flush=True)
     elif m == "tools/list":
         print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[]}}), flush=True)

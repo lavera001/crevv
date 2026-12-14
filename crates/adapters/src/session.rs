@@ -432,6 +432,25 @@ impl Drop for Session {
     }
 }
 
+fn classify_buffered_line(
+    line: &str,
+    discard_reply_ids: &mut std::collections::HashSet<u64>,
+    notifications: &mut Vec<serde_json::Value>,
+) -> Result<(), SessionFailure> {
+    let value = serde_json::from_str::<serde_json::Value>(line.trim())
+        .map_err(|_| SessionFailure::Protocol)?;
+    let Some(id) = value.get("id") else {
+        notifications.push(value);
+        return Ok(());
+    };
+    if let Some(wanted) = id.as_u64() {
+        if discard_reply_ids.remove(&wanted) {
+            return Ok(());
+        }
+    }
+    Err(SessionFailure::Protocol)
+}
+
 /// Wait up to `grace` for the child to exit. Returns true when it exited.
 fn wait_until_exit(child: &mut Child, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
@@ -654,23 +673,4 @@ mod tests {
             Err(SessionFailure::Eof)
         );
     }
-}
-
-fn classify_buffered_line(
-    line: &str,
-    discard_reply_ids: &mut std::collections::HashSet<u64>,
-    notifications: &mut Vec<serde_json::Value>,
-) -> Result<(), SessionFailure> {
-    let value = serde_json::from_str::<serde_json::Value>(line.trim())
-        .map_err(|_| SessionFailure::Protocol)?;
-    let Some(id) = value.get("id") else {
-        notifications.push(value);
-        return Ok(());
-    };
-    if let Some(wanted) = id.as_u64() {
-        if discard_reply_ids.remove(&wanted) {
-            return Ok(());
-        }
-    }
-    Err(SessionFailure::Protocol)
 }

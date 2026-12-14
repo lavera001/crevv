@@ -3461,3 +3461,102 @@ fn http_401_reaps_session_and_never_leaks_auth_token() {
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
     handle.join().unwrap();
 }
+
+// --- CV-25: list_changed integration tests ---
+
+#[test]
+fn http_sse_streams_all_four_list_changed_kinds_and_drains_without_network() {
+    let (url, hits, handle) = spawn_loopback_mcp_http(vec![
+        Box::new(|req| loopback_json_ok(&req, serde_json::json!({}))),
+        Box::new(|req| {
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let parsed: serde_json::Value =
+                serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+            let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+            let sse = format!(
+                "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{{}}}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/prompts/list_changed\",\"params\":{{\"_meta\":{{}}}}}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{{\"uri\":\"file:///ignored\"}}}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}}\n\n\
+                 data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}],\"isError\":false}}}}\n\n"
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+                sse.len()
+            )
+            .into_bytes()
+        }),
+    ]);
+
+    let mut supervisor = AdapterSupervisor::new_with_mcp_http(None, &url, None, false);
+    supervisor.ensure_mcp_checked().expect("http ping");
+    let stats = supervisor.invoke_mcp(ECHO_CALL).expect("sse call");
+    assert_eq!(stats.calls, 1);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let drained = supervisor.list_changed_mcp().expect("drain buffered SSE");
+    assert_eq!(
+        drained,
+        vec![
+            crevv_adapters::ListChangedKind::Tools,
+            crevv_adapters::ListChangedKind::Prompts,
+            crevv_adapters::ListChangedKind::Resources,
+            crevv_adapters::ListChangedKind::Roots,
+        ]
+    );
+    assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "list_changed_mcp performs zero HTTP requests"
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn stdio_fixture_list_and_call_deliver_all_list_changed_kinds_and_clear_on_re_ensure() {
+    let mut supervisor = AdapterSupervisor::new_with_launchers(
+        None,
+        Some(spec("mcp-fixture", &[("MCP_FIXTURE_MODE", "list-changed")])),
+    );
+    supervisor
+        .ensure_mcp_checked()
+        .expect("ensure list-changed");
+
+    let call_input = r#"{"name":"emit_list_changed","arguments":{"methods":["notifications/resources/list_changed","notifications/resources/updated","notifications/tools/list_changed","notifications/resources/list_changed"]}}"#;
+    let call_stats = supervisor.invoke_mcp(call_input).expect("call emit");
+    assert_eq!(call_stats.calls, 1);
+
+    let list_stats = supervisor
+        .list_mcp(Some("emit-changed"))
+        .expect("list emit-changed");
+    assert_eq!(list_stats.calls, 1, "listing does not increment calls");
+
+    let changed = supervisor.list_changed_mcp().expect("drain stdio");
+    assert_eq!(
+        changed,
+        vec![
+            crevv_adapters::ListChangedKind::Resources,
+            crevv_adapters::ListChangedKind::Tools,
+            crevv_adapters::ListChangedKind::Prompts,
+        ]
+    );
+    assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+
+    // Leave one notification unread, then force a fresh establishment and verify reset.
+    supervisor
+        .resources_list(Some("emit-changed"))
+        .expect("resources list emits resources/list_changed");
+    supervisor.reconfigure_mcp_stdio(Some(spec(
+        "mcp-fixture",
+        &[("MCP_FIXTURE_MODE", "list-changed")],
+    )));
+    assert_eq!(supervisor.list_changed_mcp(), Err(AdapterError::McpCold));
+    supervisor
+        .ensure_mcp_checked()
+        .expect("re-ensure fresh session");
+    assert_eq!(supervisor.mcp_snapshot().establishments, 2);
+    assert_eq!(supervisor.list_changed_mcp(), Ok(Vec::new()));
+}
