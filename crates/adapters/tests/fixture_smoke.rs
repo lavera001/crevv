@@ -1102,3 +1102,106 @@ fn mcp_fixture_paged_mode_tells_an_empty_cursor_from_an_unknown_one() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// --- CV-21: the progress frames the fixture emits (AC-PROG-8) ---
+
+/// AC-PROG-6 (fixture side): in `progress` mode the frames the caller passed in
+/// `arguments.frames` go out verbatim, before the result.
+#[test]
+fn mcp_fixture_progress_mode_echoes_the_token() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "progress")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{},"progressToken":"t1"}"#;
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"progress","arguments":{{"frames":[{{"progressToken":"t1","progress":42,"total":100}}]}},"_meta":{meta}}}}}"#
+    )
+    .expect("write progress call");
+    stdin.flush().expect("flush request");
+
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read the notification");
+    let note: serde_json::Value = serde_json::from_str(line.trim()).expect("frame is json");
+    assert_eq!(note["method"], "notifications/progress");
+    assert_eq!(
+        note["params"],
+        serde_json::json!({ "progressToken": "t1", "progress": 42, "total": 100 })
+    );
+
+    line.clear();
+    stdout.read_line(&mut line).expect("read the result");
+    let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("reply is json");
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["result"]["isError"], false);
+    assert_eq!(reply["result"]["content"][0]["text"], "progressed");
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}
+
+/// AC-PROG-8 (fixture side): `progress-malformed` emits its five fixed frames
+/// unfiltered — it is the peer's job to be ill-formed, the caller's to filter.
+#[test]
+fn mcp_fixture_progress_malformed_mode_emits_the_bad_frames() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-fixture"))
+        .env("MCP_FIXTURE_MODE", "progress")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp-fixture");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"crevv","version":"0.0.0"},"io.modelcontextprotocol/clientCapabilities":{},"progressToken":"t1"}"#;
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"progress-malformed","arguments":{{}},"_meta":{meta}}}}}"#
+    )
+    .expect("write malformed progress call");
+    stdin.flush().expect("flush request");
+
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..5 {
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read a frame");
+        let parsed: serde_json::Value = serde_json::from_str(line.trim()).expect("frame is json");
+        assert_eq!(parsed["method"], "notifications/progress");
+        frames.push(parsed["params"].clone());
+    }
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read the result");
+    let reply: serde_json::Value = serde_json::from_str(line.trim()).expect("reply is json");
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["result"]["isError"], false);
+
+    assert_eq!(frames.len(), 5);
+    assert!(
+        frames[0].get("progressToken").is_none(),
+        "no token: {frames:?}"
+    );
+    assert_eq!(frames[1]["progressToken"], "other");
+    assert_eq!(
+        frames[2]["progress"], "half",
+        "a non-numeric progress goes out as-is"
+    );
+    assert_eq!(
+        frames[3]["total"], true,
+        "a non-numeric total goes out as-is"
+    );
+    assert_eq!(
+        frames[4]["progress"], 50,
+        "the last frame is the well-formed one"
+    );
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp-fixture");
+    assert!(status.code().is_some(), "mcp-fixture exited on stdin EOF");
+}

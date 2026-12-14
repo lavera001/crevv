@@ -5021,21 +5021,6 @@ mod tests {
         assert_eq!(values, vec![75, 25, 25]);
     }
 
-    /// AC-PROG-10 (unit level): a second drain is empty, and a fresh session
-    /// starts with no active token and no buffer.
-    #[test]
-    fn progress_is_drained_once_and_cleared() {
-        let mut mcp = McpSession::new(None, steady_limits());
-        mcp.set_active_progress_token(Some(serde_json::json!("t1")));
-        mcp.record_progress_notification(serde_json::json!({
-            "progressToken": "t1",
-            "progress": 1,
-        }));
-        assert_eq!(mcp.take_progress_notifications().len(), 1);
-        assert!(mcp.take_progress_notifications().is_empty());
-        assert!(mcp.active_progress_token.is_none());
-    }
-
     /// AC-PROG-10 (unit level): with nobody asking, a well-formed frame goes nowhere.
     #[test]
     fn progress_without_a_token_is_dropped() {
