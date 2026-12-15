@@ -166,6 +166,21 @@ const PLATFORM_SHORT: Record<string, string> = {
   farcaster: "FC",
 };
 
+/// Prototype PLATFORMS[].name for the ids the mock personas carry accounts for.
+export const PLATFORM_NAME: Record<string, string> = {
+  instagram: "Instagram",
+  rednote: "RedNote",
+  x: "X (Twitter)",
+  youtube: "YouTube",
+  tiktok: "TikTok",
+  douyin: "Douyin",
+  wechat: "WeChat",
+  linkedin: "LinkedIn",
+  threads: "Threads",
+  spotify: "Spotify",
+  podcast: "Podcast",
+};
+
 export type MarkSize = 10 | 11 | 12 | 14;
 
 /// Prototype renderPlatformIcon: a neutral square tile with the brand glyph, or a

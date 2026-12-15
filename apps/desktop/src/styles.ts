@@ -3,8 +3,9 @@
 // verbatim); this function is the single place that mounts them, so nothing is
 // fetched from the network and nothing depends on import order side effects.
 import { shellCss } from "./components/shell.css";
+import { homeCss } from "./components/views/home.css";
 
-const pageCss = [shellCss];
+const pageCss = [shellCss, homeCss];
 
 export function installGlobalStyles(): void {
   const style = document.createElement("style");

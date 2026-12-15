@@ -170,6 +170,8 @@ export interface SettingsState {
   mcpServers: McpServerEntry[];
   privacyLocalFirst: boolean;
   privacyRedactPii: boolean;
+  /** m1-ui-visual-b1 只增：Home "Your tools" 的已安装 CLI 计数。 */
+  installedClis?: Array<{ id: string; name: string; badge: string; ver: string; model: string; status: string; cmd: string }>;
 }
 
 export interface Workspace {
@@ -620,6 +622,19 @@ export const MOCK_SETTINGS: SettingsState = {
       status: "Available",
       note: "Empty slot — user supplies their own credentials",
     },
+    // m1-ui-visual-b1 只增：原型里已就绪的 douyin 适配器（Home 账号计数）。
+    {
+      id: "pcli-douyin",
+      name: "douyin-open-cli",
+      destination: "douyin",
+      ver: "0.9.1",
+      status: "Ready",
+      note: "A CLI you installed here, authorized with your Douyin account",
+    },
+  ],
+  installedClis: [
+    { id: "cli-antigravity", name: "Antigravity", badge: "CLI agent", ver: "1.5.25", model: "CLI default", status: "Ready", cmd: "antigravity" },
+    { id: "cli-crevv", name: "Crevv CLI", badge: "Workbench runner", ver: "3.0.0", model: "deepseek-v4.1-flash", status: "Ready", cmd: "crevv" },
   ],
   general: MOCK_GENERAL_SETTINGS,
   instructions: "Keep story continuity aligned with locked Memory Bible rules.",
@@ -940,6 +955,21 @@ export const MOCK_PERSONA: Persona = {
   // m1-ui-visual-b1 只增：顶栏 persona pill 圆点 / Home persona 切换。
   initial: "M",
   tagline: "Visual storytelling, calm analog tech & city field notes",
+  tone: "Observational, tactile, warm minimalism — concrete sensory details first",
+  // m1-ui-visual-b1 只增：原型 per-maya 的目的地账号（Home Destinations 计数）。
+  accounts: {
+    instagram: { connected: true, handle: "@mayacreates.studio", followers: "42.8K", isDefault: true },
+    rednote: { connected: true, handle: "@Maya日常胶片", followers: "68.2K", isDefault: true },
+    x: { connected: true, handle: "@mayalin_craft", followers: "19.4K", isDefault: true },
+    youtube: { connected: true, handle: "Maya Creates", followers: "31.0K", isDefault: false },
+    tiktok: { connected: false, handle: "", followers: "", isDefault: false },
+    douyin: { connected: true, handle: "Maya 日常胶片", followers: "54.1K", isDefault: false },
+    wechat: { connected: false, handle: "", followers: "", isDefault: false },
+    linkedin: { connected: true, handle: "Maya Lin", followers: "8.7K", isDefault: false },
+    threads: { connected: true, handle: "@mayacreates", followers: "14.1K", isDefault: false },
+    spotify: { connected: true, handle: "Morning Pour Audio", followers: "4.2K", isDefault: false },
+    podcast: { connected: false, handle: "", followers: "", isDefault: false },
+  },
   voice: "Warm observational minimalism",
   audience: "Creators using one-lens workflows",
   lockedRules: ["No hype superlatives", "70% central safe crop"],
