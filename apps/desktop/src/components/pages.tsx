@@ -14,7 +14,17 @@ export function HomePage() {
     let cancelled = false;
     (async () => {
       try {
-        await callBridge("bridge_ping");
+        // The host ensures the core on a background thread at startup;
+        // first launch may need a few seconds for the spawn to answer.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await callBridge("bridge_ping");
+            break;
+          } catch (error) {
+            if (attempt >= 20 || cancelled) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
         if (cancelled) return;
         setStatusLine("本地核心已连接");
         // F2 wiring (AC-DSK-5): warm the MCP session, then read status,
