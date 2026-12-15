@@ -193,6 +193,55 @@ describe("m1 visual — home and project structure", () => {
     expect(getByTestId("prjQuickScheduleBtn")).toBeTruthy();
   });
 
+  it("fix1 — home composer carries the linked-tool attachment row and the prototype placeholder", () => {
+    const { getByTestId } = render(<HomeView />);
+    const row = getByTestId("home-attach-row");
+    expect(row.textContent).toContain("Crevv Local Workspace MCP");
+    expect(row.querySelectorAll(".attach-chip.home-linked-tool").length).toBe(1);
+    expect(row.querySelector('button[aria-label="Unlink tool"]')?.textContent).toBe("×");
+    // The attachment row sits between the intent bar and the textarea, as in the prototype.
+    const card = getByTestId("composer-card");
+    const order = Array.from(card.children).map((el) => el.className.split(" ")[0]);
+    expect(order.slice(0, 3)).toEqual(["home-intent-bar", "od-cluster", "composer-textarea"]);
+    expect((getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe("Draft a quick post idea (e.g. ");
+  });
+
+  it("fix1 — home quick chips and destination footnote follow the prototype default state", () => {
+    const { getByTestId } = render(<HomeView />);
+    const chips = Array.from(document.querySelectorAll(".home-studio-quick .pill-btn")).map((b) => b.textContent?.trim());
+    expect(chips).toEqual(["Draft", "Images", "Video", "Audio"]);
+    expect(getByTestId("home-step-destinations").querySelectorAll(".home-path-chips .plat-mark").length).toBe(3);
+    expect(getByTestId("home-step-destinations").textContent).toContain("3 chosen · 8 connected");
+    expect(getByTestId("home-step-destinations").textContent).toContain("29 more coming soon");
+    expect(getByTestId("home-step-finalise").textContent).toContain("2 workflows");
+  });
+
+  it("fix1 — project carousel button sits directly under the card title; readiness follows the mock", () => {
+    const { getByTestId } = render(<ProjectView />);
+    const carousel = Array.from(getByTestId("project-bundle-grid").querySelectorAll(".card")).find((c) => c.textContent?.includes("Image carousel"))!;
+    const order = Array.from(carousel.children).map((el) => el.className.split(" ")[0]);
+    expect(order).toEqual(["od-row", "pill-btn", "prj-carousel-img"]);
+    expect(carousel.textContent).toContain("2 frame(s)");
+    expect(document.querySelector(".project-head-card")?.textContent).toContain("5 Canvas nodes · 2 locked");
+    expect(document.querySelector(".prj-readiness-label")?.textContent).toContain("3/6 milestones");
+  });
+
+  it("fix1 — canvas default state selects the draft node and opens its attached composer with removable lock tags", () => {
+    const { getByTestId } = render(<CanvasView />);
+    expect(getByTestId("canvas-node-cn-write").className).toContain("selected");
+    const composer = document.querySelector(".node-attached-composer")!;
+    expect(composer.textContent).toContain('Craft "35mm Morning Essay v1"');
+    expect(composer.querySelectorAll(".node-preset-pill").length).toBe(3);
+    expect(composer.querySelector(".composer-prompt")).toBeTruthy();
+    expect(composer.textContent).toContain("Upload");
+    expect(composer.textContent).toContain("+ Lib");
+    expect(composer.textContent).toContain("Refine");
+    const pills = document.querySelectorAll('[data-testid="canvas-lock-pill"]');
+    expect(pills.length).toBe(1);
+    expect(pills[0].textContent).toContain("Storyline Arc");
+    expect(pills[0].querySelector('button[aria-label="Remove lock"]')?.textContent).toBe("×");
+  });
+
   it("project page buttons navigate inside the frozen shell", async () => {
     const { getByTestId } = render(<App />);
     await click(getByTestId("nav-project"));
