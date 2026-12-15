@@ -45,6 +45,24 @@ describe("batch 2c — workflows", () => {
     expect(getByTestId("wf-steps")).toBeTruthy();
   });
 
+  // m1-ui-visual-b3：populated 照搬原型后的关键默认态文案。
+  it("matches the prototype default-state copy (b3)", () => {
+    const { getByTestId } = render(<WorkflowsView />);
+    expect(getByTestId("page-subtitle").textContent).toBe("01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve");
+    expect(getByTestId("workflow-chips").textContent).toContain("New Closed-Loop Workflow");
+    expect(getByTestId("workflow-cards-2col").textContent).toContain("94/100");
+    expect(getByTestId("workflow-cards-2col").textContent).toContain("Applied to Memory");
+    expect(getByTestId("workflow-head").textContent).toContain("Last run · Today 08:42");
+    // locked rules badge / Step n/m 在头卡 Targets 行（原型同布局），整页断言。
+    expect(getByTestId("page-workflows").textContent).toContain("3 locked rules");
+    expect(getByTestId("page-workflows").textContent).toContain("Step 1/7");
+    expect(getByTestId("page-workflows").textContent).toContain("Not yet approved");
+    expect(getByTestId("wf-stepper").textContent).toContain("You approve first");
+    expect(getByTestId("wf-steps").children.length).toBe(7);
+    expect(getByTestId("wf-steps").textContent).toContain("Creator Trend & Signal · tool");
+    expect(getByTestId("wf-steps").textContent).toContain("Claim & continuity check");
+  });
+
   it("is reachable by clicking nav-workflows", async () => {
     const { getByTestId } = render(<App />);
     await click(getByTestId("nav-workflows"));

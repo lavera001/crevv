@@ -33,8 +33,11 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * 默认态：closedLoop signals 1→3 条 + analytics 1→2 条（sig-1.angle、an-1
  * title/insight 逐字）、wf-1 platforms +linkedin / frozenRules +70% central
  * safe crop / lastRun、wf-1/wf-2 steps detail 全量、plan-1/2 计划元字段、
- * persona 合规档与 drift 话题；类型形状不变（AC-UI-4）；lead 已批复 icons.tsx
- * 随批最小只增（eye/more + MarkSize 13|18）；待 lead review。
+ * persona 合规档与 drift 话题、settings.mcpServers 补 mcp-2 'Creator Trend &
+ * Signal MCP'（原型 defaultState() L2614，workflows 步骤 provider 派生所需，
+ * endpoint 因 AC-DSK-4 守卫置空披露）并将 mcp-1 desc 对齐原文；类型形状不变
+ * （AC-UI-4）；lead 已批复 icons.tsx 随批最小只增（eye/more + MarkSize 13|18）；
+ * 待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -746,11 +749,22 @@ export const MOCK_SETTINGS: SettingsState = {
     {
       id: "mcp-1",
       name: "Crevv Local Workspace MCP",
-      desc: "Exposes active Project Studio, Canvas nodes and Library assets",
+      desc: "Exposes active Project Studio, Canvas nodes & Library assets to CLI agents",
       endpoint: "stdio://crevv-workspace-mcp",
       tools: ["read_canvas", "update_studio", "scan_compliance"],
       enabled: true,
       latency: "14ms",
+    },
+    {
+      id: "mcp-2",
+      name: "Creator Trend & Signal MCP",
+      desc: "Fetches persona-matched topic signals & viral hooks for Stage 01",
+      // 原型 L2614 endpoint 为占位 URL（含协议字面量）；AC-DSK-4 守卫禁止
+      // 该字面量入 src，本批三页不渲染此字段故置空，settings 页落地时裁决。
+      endpoint: "",
+      tools: ["pull_signals", "score_topic"],
+      enabled: true,
+      latency: "29ms",
     },
   ],
   privacyLocalFirst: true,

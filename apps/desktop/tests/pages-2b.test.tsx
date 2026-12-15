@@ -88,6 +88,20 @@ describe("batch 2b — campaigns", () => {
     expect(getByTestId("plan-day-row-4")).toBeTruthy();
   });
 
+  // m1-ui-visual-b3：populated 照搬原型后的关键默认态文案。
+  it("matches the prototype default-state copy (b3)", () => {
+    const { getByTestId } = render(<CampaignsView />);
+    expect(getByTestId("page-subtitle").textContent).toBe("Batch plans · prepare weeks or months of slots, then finalise once");
+    const headInput = getByTestId("campaign-head").querySelector("input") as HTMLInputElement;
+    expect(headInput.value).toBe("Autumn 35mm Essay Run");
+    expect(getByTestId("campaign-head").textContent).toContain("Draft plan");
+    expect(getByTestId("campaign-head").textContent).toContain("Manual approval");
+    expect(getByTestId("camp-grid").textContent).toContain("90 items");
+    expect(getByTestId("camp-grid").textContent).toContain("Show all 15 days");
+    expect(getByTestId("camp-grid").textContent).toContain("3/3 confirmed");
+    expect(getByTestId("plan-day-row-0").textContent).toContain("12·17");
+  });
+
   it("is reachable by clicking nav-campaigns", async () => {
     const { getByTestId } = render(<App />);
     await click(getByTestId("nav-campaigns"));
@@ -107,6 +121,22 @@ describe("batch 2b — persona", () => {
     expect(getByTestId("persona-profile")).toBeTruthy();
     expect(getByTestId("persona-info-blocks")).toBeTruthy();
     expect(getByTestId("persona-group-3")).toBeTruthy();
+  });
+
+  // m1-ui-visual-b3：populated 照搬原型后的关键默认态文案与分组计数。
+  it("matches the prototype default-state copy and group counts (b3)", () => {
+    const { getByTestId } = render(<PersonaView />);
+    expect(getByTestId("page-subtitle").textContent).toBe("Creator voices and the destination accounts each persona posts to");
+    expect(getByTestId("persona-profile").textContent).toContain("8 connected channels");
+    expect(getByTestId("persona-info-blocks").textContent).toContain("RedNote / Xiaohongshu");
+    expect(getByTestId("persona-info-blocks").textContent).toContain("Blocks: crypto, get rich quick, drop-shipping");
+    // Connected 8 / Ready 4 / Coming soon · Global 21 / Coming soon · Chinese 8。
+    expect(getByTestId("persona-group-0").children.length).toBe(8);
+    expect(getByTestId("persona-group-1").children.length).toBe(4);
+    expect(getByTestId("persona-group-2").children.length).toBe(21);
+    expect(getByTestId("persona-group-3").children.length).toBe(8);
+    expect(getByTestId("persona-group-0").textContent).toContain("@mayacreates.studio · 42.8K");
+    expect(getByTestId("persona-group-1").textContent).toContain("You supply the webhook or token");
   });
 
   it("is reachable by clicking nav-persona", async () => {
