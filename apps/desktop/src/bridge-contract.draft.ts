@@ -197,6 +197,8 @@ export interface SettingsState {
   memoryEntries?: Array<{ id: string; scope: string; title: string; text: string; locked: boolean }>;
   /** m1-ui-visual-b3 只增：Campaigns 01 Sources 卡 "Runs on …"（原型默认 cli-antigravity）。 */
   activeCliId?: string;
+  /** m1-ui-visual-b3 只增：Workflows 步骤 "Runs on" 下拉的 BYOK 选项（原型 apiKeys）。 */
+  apiKeys?: Array<{ id: string; provider: string; name: string; access: string[]; mask: string; secret: string; revealed: boolean; lastTest: string; localOnly: boolean }>;
 }
 
 export interface Workspace {
@@ -573,6 +575,8 @@ export interface WorkbenchState {
   homeEngines?: HomeEngine[];
   /** m1-ui-visual-b1-fix1 只增：Home composer 上方的已关联工具标签行。 */
   homeLinkedTools?: Array<{ kind: string; id: string; name: string }>;
+  /** m1-ui-visual-b3 只增：Workflows 步进运行指针（原型默认 0，Step n/m 与当前步高亮）。 */
+  workflowRunStep?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -727,6 +731,13 @@ export const MOCK_SETTINGS: SettingsState = {
   installedClis: [
     { id: "cli-antigravity", name: "Antigravity", badge: "CLI agent", ver: "1.5.25", model: "CLI default", status: "Ready", cmd: "antigravity" },
     { id: "cli-crevv", name: "Crevv CLI", badge: "Workbench runner", ver: "3.0.0", model: "deepseek-v4.1-flash", status: "Ready", cmd: "crevv" },
+  ],
+  // m1-ui-visual-b3 只增：原型 defaultState().apiKeys（Workflows 步骤 provider 下拉
+  // 的 'your API key' 三项；masked 只读——原始 key 从不渲染）。
+  apiKeys: [
+    { id: "key-1", provider: "anthropic", name: "Your Anthropic key", access: ["text", "vision"], mask: "sk-ant-••••91f4", secret: "sk-ant-local-only-91f4", revealed: false, lastTest: "OK · 19ms", localOnly: true },
+    { id: "key-2", provider: "openai", name: "Your OpenAI key", access: ["text", "image"], mask: "sk-proj-••••40d8", secret: "sk-proj-local-only-40d8", revealed: false, lastTest: "OK · 27ms", localOnly: true },
+    { id: "key-3", provider: "google", name: "Your Google AI key", access: ["text", "video"], mask: "AIza••••12a9", secret: "AIza-local-only-12a9", revealed: false, lastTest: "OK · 14ms", localOnly: true },
   ],
   general: MOCK_GENERAL_SETTINGS,
   instructions: "Keep story continuity aligned with locked Memory Bible rules.",
@@ -1658,6 +1669,8 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   homeEngineId: "cli-crevv",
   homeEngines: MOCK_HOME_ENGINES,
   homeLinkedTools: [{ kind: "mcp", id: "mcp-1", name: "Crevv Local Workspace MCP" }],
+  // m1-ui-visual-b3 只增：原型默认 workflowRunStep（Step 1/7、首步高亮）。
+  workflowRunStep: 0,
 };
 
 export const MOCK_PROBE_RESULT: ProbeResult = {
