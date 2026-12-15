@@ -1,0 +1,338 @@
+//! Local UDS bridge for the Crevv desktop shell.
+//!
+//! Responsible for reaching the resident `crevv-core` over a Unix domain
+//! socket with newline-delimited JSON-RPC: computing the data root and socket
+//! path, reusing an already-running core, spawning one with an explicit
+//! `--socket` when none answers, forwarding the shell's fixed method set, and
+//! shutting the core down on window close.
+//!
+//! Not responsible for windows, UI state, or adapter session internals. It
+//! opens no network listener: the only wire it touches is a local UDS.
+//!
+//! Exists so the Tauri host stays a thin forwarder and so all bridge behavior
+//! stays testable in headless environments.
+
+mod uds_client;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
+
+/// The one JSON-RPC method set the desktop shell speaks to the core.
+pub const BRIDGE_METHODS: [&str; 6] = [
+    "ping",
+    "adapter.status",
+    "adapter.mcp.ensure",
+    "adapter.mcp.tools",
+    "adapter.mcp.list_changed",
+    "shutdown",
+];
+
+/// One forwarded result for the UI: either the core's `result` value or a
+/// structured error the host serializes verbatim.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(untagged)]
+pub enum BridgeResponse {
+    Ok {
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+    },
+    Err {
+        ok: bool,
+        code: i64,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<serde_json::Value>,
+    },
+}
+
+impl BridgeResponse {
+    fn from_response(response: &crevv_ipc::JsonRpcResponse) -> Self {
+        if let Some(error) = &response.error {
+            BridgeResponse::Err {
+                ok: false,
+                code: error.code,
+                message: error.message.clone(),
+                data: error.data.clone(),
+            }
+        } else {
+            BridgeResponse::Ok {
+                ok: true,
+                result: response.result.clone(),
+            }
+        }
+    }
+
+    fn from_error(error: &BridgeError) -> Self {
+        BridgeResponse::Err {
+            ok: false,
+            code: error.code(),
+            message: error.to_string(),
+            data: None,
+        }
+    }
+}
+
+/// Where desktop-shell data lives. D7: the base is always `$HOME/.crevv`;
+/// the build's `dev-data` feature picks `crevv` (everyday use) or `crevv-dev`
+/// (development) underneath it, exactly like a core build of the same
+/// configuration.
+fn data_roots() -> crevv_store::DataRoots {
+    let base = match std::env::var_os("HOME") {
+        Some(home) => PathBuf::from(home).join(".crevv"),
+        None => PathBuf::from(".crevv"),
+    };
+    crevv_store::DataRoots::under(base)
+}
+
+/// Socket path for this build's data layout, via the core's own exported
+/// `socket_path` so the shell can never drift from the core's convention.
+pub fn bridge_socket_path() -> PathBuf {
+    let layout = crevv_core::open_layout(&data_roots());
+    crevv_core::socket_path(&layout)
+}
+
+/// How a core binary is located when the shell must spawn one.
+pub trait CoreBinaryLocator: Send + Sync {
+    fn core_binary_path(&self) -> Option<PathBuf>;
+}
+
+/// Looks next to the running shell executable, then in `$PATH`.
+pub struct DefaultCoreLocator;
+
+impl CoreBinaryLocator for DefaultCoreLocator {
+    fn core_binary_path(&self) -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let candidate = dir.join("crevv-core");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        which_crevv_core()
+    }
+}
+
+fn which_crevv_core() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("crevv-core"))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Ensure a resident core is reachable at this build's socket path.
+///
+/// Probes with `ping` first: an existing instance answers and is reused, and
+/// nothing is spawned. Only when no instance answers does the bridge spawn
+/// `crevv-core --socket <path>`. This ordering exists because binding the
+/// socket silently removes a stale file, which would otherwise clobber a
+/// running core's socket.
+pub fn ensure_core_responding() -> Result<SpawnReport, BridgeError> {
+    ensure_core_responding_with(&DefaultCoreLocator)
+}
+
+/// Same behavior with an injectable core-binary locator (used by tests).
+pub fn ensure_core_responding_with(
+    locator: &dyn CoreBinaryLocator,
+) -> Result<SpawnReport, BridgeError> {
+    let socket = bridge_socket_path();
+    let mut client = BridgeClient::connect(&socket)?;
+    if client.call("ping", serde_json::json!({})).is_ok() {
+        return Ok(SpawnReport::reused_existing(socket));
+    }
+    let binary = locator
+        .core_binary_path()
+        .ok_or(BridgeError::CoreBinaryNotFound)?;
+    spawn_core(&binary, &socket)?;
+    wait_for_core(&socket)?;
+    Ok(SpawnReport::spawned(socket, binary))
+}
+
+/// Whether the last `ensure_core_responding` spawned a core or reused one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnReport {
+    pub socket_path: PathBuf,
+    pub spawned: bool,
+    pub binary_path: Option<PathBuf>,
+}
+
+impl SpawnReport {
+    fn reused_existing(socket_path: PathBuf) -> Self {
+        Self {
+            socket_path,
+            spawned: false,
+            binary_path: None,
+        }
+    }
+
+    fn spawned(socket_path: PathBuf, binary_path: PathBuf) -> Self {
+        Self {
+            socket_path,
+            spawned: true,
+            binary_path: Some(binary_path),
+        }
+    }
+}
+
+/// Spawn `crevv-core` with an explicit `--socket`. The core binary's
+/// `temp_dir()` default is never relied on.
+fn spawn_core(binary: &std::path::Path, socket: &std::path::Path) -> Result<(), BridgeError> {
+    Command::new(binary)
+        .arg("--socket")
+        .arg(socket)
+        .spawn()
+        .map(|_| ())
+        .map_err(|source| BridgeError::SpawnFailed {
+            binary: binary.to_path_buf(),
+            source,
+        })
+}
+
+/// Poll until the freshly spawned core answers `ping`.
+fn wait_for_core(socket: &std::path::Path) -> Result<(), BridgeError> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut last_err = None;
+    while std::time::Instant::now() < deadline {
+        match BridgeClient::connect(socket) {
+            Ok(mut client) => {
+                if client.call("ping", serde_json::json!({})).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(err) => last_err = Some(err),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(BridgeError::CoreDidNotStart {
+        detail: last_err
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "no answer before deadline".into()),
+    })
+}
+
+/// Forward one shell method to the resident core.
+fn forward(method: &str, params: serde_json::Value) -> BridgeResponse {
+    let socket = bridge_socket_path();
+    let response =
+        BridgeClient::connect(&socket).and_then(|mut client| client.call(method, params));
+    match response {
+        Ok(response) => BridgeResponse::from_response(&response),
+        Err(error) => BridgeResponse::from_error(&error),
+    }
+}
+
+/// UI entry points. Each is a fixed method forward; the Tauri host commands
+/// call exactly these.
+pub fn ping() -> BridgeResponse {
+    forward("ping", serde_json::json!({}))
+}
+
+pub fn adapter_status() -> BridgeResponse {
+    forward("adapter.status", serde_json::json!({}))
+}
+
+pub fn adapter_mcp_ensure() -> BridgeResponse {
+    forward("adapter.mcp.ensure", serde_json::json!({}))
+}
+
+pub fn adapter_mcp_tools(cursor: Option<String>) -> BridgeResponse {
+    let params = match cursor {
+        Some(cursor) => serde_json::json!({ "cursor": cursor }),
+        None => serde_json::json!({}),
+    };
+    forward("adapter.mcp.tools", params)
+}
+
+pub fn adapter_mcp_list_changed() -> BridgeResponse {
+    forward("adapter.mcp.list_changed", serde_json::json!({}))
+}
+
+/// Ask the resident core to exit so closing the window leaves no orphan.
+pub fn shutdown() -> BridgeResponse {
+    forward("shutdown", serde_json::json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_set_is_the_fixed_shell_surface() {
+        assert_eq!(
+            BRIDGE_METHODS,
+            [
+                "ping",
+                "adapter.status",
+                "adapter.mcp.ensure",
+                "adapter.mcp.tools",
+                "adapter.mcp.list_changed",
+                "shutdown"
+            ]
+        );
+    }
+
+    #[test]
+    fn data_roots_base_is_home_dot_crevv() {
+        // Not touching the real directory: this only inspects the computed
+        // base string shape.
+        let base = match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home).join(".crevv"),
+            None => PathBuf::from(".crevv"),
+        };
+        assert!(base.ends_with(".crevv"));
+        let roots = crevv_store::DataRoots::under(base);
+        let layout = crevv_core::open_layout(&roots);
+        assert!(layout
+            .root()
+            .ends_with(crevv_core::build_data_profile().dir_name()));
+    }
+
+    #[test]
+    fn bridge_response_maps_error_objects_with_code_and_data() {
+        let response = crevv_ipc::JsonRpcResponse {
+            jsonrpc: "2.0".into(),
+            id: 1,
+            result: None,
+            error: Some(crevv_ipc::JsonRpcErrorObject::with_data(
+                -32002,
+                "mcp session has not completed handshake",
+                serde_json::json!({ "reason": "mcp_not_ready" }),
+            )),
+        };
+        match BridgeResponse::from_response(&response) {
+            BridgeResponse::Err {
+                ok,
+                code,
+                message,
+                data,
+            } => {
+                assert!(!ok);
+                assert_eq!(code, -32002);
+                assert_eq!(message, "mcp session has not completed handshake");
+                assert_eq!(data, Some(serde_json::json!({ "reason": "mcp_not_ready" })));
+            }
+            _ => panic!("expected Err variant"),
+        }
+    }
+
+    #[test]
+    fn bridge_response_maps_success_results() {
+        let response = crevv_ipc::JsonRpcResponse {
+            jsonrpc: "2.0".into(),
+            id: 1,
+            result: Some(serde_json::json!({ "ok": true })),
+            error: None,
+        };
+        match BridgeResponse::from_response(&response) {
+            BridgeResponse::Ok { ok, result } => {
+                assert!(ok);
+                assert_eq!(result, Some(serde_json::json!({ "ok": true })));
+            }
+            _ => panic!("expected Ok variant"),
+        }
+    }
+}

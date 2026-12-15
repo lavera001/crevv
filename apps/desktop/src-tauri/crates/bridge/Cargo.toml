@@ -1,0 +1,23 @@
+[package]
+name = "crevv-desktop-bridge"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Forwarded so the bridge computes the same data directory and socket path as
+# a development build of the core. Everyday-use builds compile without it.
+dev-data = ["crevv-store/dev-data"]
+
+[dependencies]
+crevv-core = { path = "../../../../../crates/core" }
+crevv-ipc = { path = "../../../../../crates/ipc" }
+crevv-store = { path = "../../../../../crates/store" }
+serde = "1.0.219"
+serde_json = "1.0.140"
+thiserror = "2.0.12"
+
+[dev-dependencies]
+tempfile = "3.19.1"
