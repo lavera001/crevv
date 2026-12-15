@@ -21,7 +21,10 @@
 import { createElement, type ReactElement } from "react";
 import type { PageId } from "../nav";
 import { colors, fonts } from "../tokens";
-import { HomePage } from "./pages";
+import { HomeView } from "./views/home";
+import { ProjectView } from "./views/project";
+import { CanvasView } from "./views/canvas";
+import { StudioView } from "./views/studio";
 
 /// Port-pending page body. Every view is `implemented: true` after T0, so
 /// this is an intentionally empty container — not a "Coming soon" gate.
@@ -47,10 +50,10 @@ export function EmptyPage({ page }: { page: PageId }): ReactElement {
 }
 
 export const PAGE_RENDERERS: Record<PageId, () => ReactElement> = {
-  home: () => createElement(HomePage),
-  project: () => createElement(EmptyPage, { page: "project" }),
-  canvas: () => createElement(EmptyPage, { page: "canvas" }),
-  studio: () => createElement(EmptyPage, { page: "studio" }),
+  home: () => createElement(HomeView),
+  project: () => createElement(ProjectView),
+  canvas: () => createElement(CanvasView),
+  studio: () => createElement(StudioView),
   library: () => createElement(EmptyPage, { page: "library" }),
   calendar: () => createElement(EmptyPage, { page: "calendar" }),
   campaigns: () => createElement(EmptyPage, { page: "campaigns" }),

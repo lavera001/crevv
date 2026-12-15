@@ -33,6 +33,10 @@ export interface PageStatesProps {
   onRetry?: () => void;
   /// populated 态内容（页面真实结构）。
   children?: ReactNode;
+  /// 各页 §2 的特化骨架结构；不传则用通用灰条 Skeleton。
+  skeleton?: ReactNode;
+  /// 空态按钮（开始创作 / 清除筛选等）。
+  emptyActions?: ReactNode;
 }
 
 export function Skeleton({ count = 3 }: { count?: number }) {
@@ -54,11 +58,20 @@ export function Skeleton({ count = 3 }: { count?: number }) {
   );
 }
 
-export function EmptyState({ title, body }: { title: string; body?: string }) {
+export function EmptyState({
+  title,
+  body,
+  actions,
+}: {
+  title: string;
+  body?: string;
+  actions?: ReactNode;
+}) {
   return (
-    <div data-testid="state-empty" style={{ display: "grid", gap: spacing.xs }}>
+    <div data-testid="state-empty" style={{ display: "grid", gap: spacing.sm }}>
       <div style={{ color: colors.inkUi, fontSize: type.sectionTitle }}>{title}</div>
       {body ? <div style={{ color: colors.inkMuted, fontSize: type.caption }}>{body}</div> : null}
+      {actions ? <div style={{ display: "flex", gap: spacing.sm }}>{actions}</div> : null}
     </div>
   );
 }
@@ -100,6 +113,8 @@ export function PageStates({
   emptyBody,
   onRetry,
   children,
+  skeleton,
+  emptyActions,
 }: PageStatesProps) {
   const [showSkeleton, setShowSkeleton] = useState(false);
 
@@ -116,13 +131,13 @@ export function PageStates({
     return <ErrorState message={error} onRetry={onRetry} />;
   }
   if (loading && showSkeleton) {
-    return <Skeleton />;
+    return <>{skeleton ?? <Skeleton />}</>;
   }
   if (loading) {
     return null;
   }
   if (empty) {
-    return <EmptyState title={emptyTitle} body={emptyBody} />;
+    return <EmptyState title={emptyTitle} body={emptyBody} actions={emptyActions} />;
   }
   return <div data-testid="state-populated">{children}</div>;
 }

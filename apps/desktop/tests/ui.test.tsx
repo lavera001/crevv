@@ -46,15 +46,13 @@ describe("v4 sidebar navigation (AC-DSK-3)", () => {
     expect(getByTestId("nav-workspace").textContent).toBe(NAV_BOTTOM.workspace);
   });
 
-  it("navigates on click and renders an empty placeholder for a port-pending page", async () => {
+  it("navigates on click to the ported canvas page", async () => {
     const { getByTestId } = render(<App />);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
-    // All views are implemented after T0: the empty body is a placeholder,
-    // not a "Coming soon" gate. Assert the route AND that the body is empty.
-    const placeholder = getByTestId("page-placeholder");
-    expect(placeholder.textContent).toBe("");
-    expect(placeholder.getAttribute("data-pageid")).toBe("canvas");
+    // Canvas is ported in batch 2a: assert the real stage instead of the
+    // T0 empty placeholder that used to occupy this route.
+    expect(getByTestId("canvas-stage")).toBeTruthy();
     // Back home.
     await click(getByTestId("nav-home"));
     expect(getByTestId("page-home")).toBeTruthy();
