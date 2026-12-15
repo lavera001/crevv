@@ -26,14 +26,15 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data:",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost",
-        "devUrl-src": null
+        "connect-src": "'self' ipc: http://ipc.localhost"
       }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": []
+    "icon": [
+      "icons/icon.png"
+    ]
   }
 }

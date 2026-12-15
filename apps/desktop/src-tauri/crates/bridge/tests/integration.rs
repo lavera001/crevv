@@ -72,8 +72,24 @@ fn skip_reason() -> String {
         .to_string()
 }
 
+/// The distinctive tools payload the stub answers `adapter.mcp.tools` with.
+/// A bridge that short-circuits with a fixed empty list can never return it.
+fn stub_tools_payload() -> serde_json::Value {
+    serde_json::json!({ "output": [ { "name": "stub-tool" } ] })
+}
+
+fn stub_ok(id: u64, result: serde_json::Value) -> crevv_ipc::JsonRpcResponse {
+    crevv_ipc::JsonRpcResponse {
+        jsonrpc: "2.0".into(),
+        id,
+        result: Some(result),
+        error: None,
+    }
+}
+
 /// A stub newline JSON-RPC server that records the methods it receives and
-/// answers `ping` with `{ "ok": true }`. Everything else gets -32601.
+/// answers `ping`/`adapter.mcp.tools`/`shutdown`. Everything else gets
+/// -32601.
 struct StubCore {
     socket: PathBuf,
     methods: mpsc::Receiver<String>,
@@ -91,13 +107,22 @@ impl StubCore {
             let _ = crevv_ipc::serve(listener, |req| {
                 let _ = tx.send(req.method.clone());
                 if req.method == "ping" {
-                    let response = crevv_ipc::JsonRpcResponse {
-                        jsonrpc: "2.0".into(),
-                        id: req.id,
-                        result: Some(serde_json::json!({ "ok": true })),
-                        error: None,
-                    };
-                    return (response, crevv_ipc::AfterResponse::Continue);
+                    return (
+                        stub_ok(req.id, serde_json::json!({ "ok": true })),
+                        crevv_ipc::AfterResponse::Continue,
+                    );
+                }
+                if req.method == "adapter.mcp.tools" {
+                    return (
+                        stub_ok(req.id, stub_tools_payload()),
+                        crevv_ipc::AfterResponse::Continue,
+                    );
+                }
+                if req.method == "shutdown" {
+                    return (
+                        stub_ok(req.id, serde_json::json!({ "ok": true })),
+                        crevv_ipc::AfterResponse::Continue,
+                    );
                 }
                 (
                     crevv_ipc::JsonRpcResponse {
@@ -120,15 +145,25 @@ impl StubCore {
         }
     }
 
-    fn received_ping(&self, within: Duration) -> bool {
+    fn received_method(&self, method: &str, within: Duration) -> bool {
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
-            if self.methods.try_recv().is_ok() {
-                return true;
+            match self.methods.try_recv() {
+                Ok(received) => {
+                    if received == method {
+                        return true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return false,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    fn received_ping(&self, within: Duration) -> bool {
+        self.received_method("ping", within)
     }
 }
 
@@ -195,6 +230,52 @@ fn wait_for_exit(child: &mut std::process::Child, within: Duration) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// M1/M3 guards: the bridge must forward, not fabricate
+// ---------------------------------------------------------------------------
+
+/// The UI entry points must reach the resident core over the wire instead of
+/// inventing answers. A bridge that returns a fixed empty tools list (M1) or
+/// drops the `shutdown` send (M3) fails these — they call the bridge's own
+/// entry points against a stub that gives distinctive answers.
+#[test]
+fn bridge_entry_points_forward_tools_and_shutdown_to_the_core() {
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+    let stub = StubCore::start(socket.clone());
+
+    // M1: the tools query must be forwarded; the stub's distinctive payload
+    // proves the answer came over the wire, not from a hardcoded empty list.
+    let tools = crevv_desktop_bridge::adapter_mcp_tools(None);
+    match tools {
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
+            assert!(ok);
+            assert_eq!(result, Some(stub_tools_payload()));
+        }
+        crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
+            panic!("tools must be forwarded, got Err ok={ok} code={code}");
+        }
+    }
+    assert!(
+        stub.received_method("adapter.mcp.tools", Duration::from_secs(5)),
+        "stub must have received the forwarded tools query"
+    );
+
+    // M3: the shutdown entry point must reach the core over the wire.
+    let shutdown = crevv_desktop_bridge::shutdown();
+    match shutdown {
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, .. } => assert!(ok),
+        crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
+            panic!("shutdown must be forwarded, got Err ok={ok} code={code}");
+        }
+    }
+    assert!(
+        stub.received_method("shutdown", Duration::from_secs(5)),
+        "stub must have received the forwarded shutdown"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // U1: ping first, never clobber a running core
 // ---------------------------------------------------------------------------
 
@@ -254,15 +335,39 @@ fn real_core_answers_full_surface_then_shuts_down() {
 
     // Spawn through the bridge's own spawn path (explicit --socket).
     let locator = FixedLocator(binary);
-    let report = crevv_desktop_bridge::ensure_core_responding_with(&locator)
-        .expect("bridge must spawn and reach the real core");
+    let report = match crevv_desktop_bridge::ensure_core_responding_with(&locator) {
+        Ok(report) => report,
+        Err(err) => panic!("bridge must spawn and reach the real core: {err}"),
+    };
     assert!(
         report.spawned,
         "no core was listening; bridge must have spawned one"
     );
     assert_eq!(report.socket_path, socket);
 
-    // Full fixed method surface against the real core.
+    // If any assertion below fails, the spawned core must still be stopped —
+    // a leftover core holds the parent's pipes open (it inherits stdout) and
+    // hangs the whole `cargo test` pipeline. Best-effort shutdown + wait.
+    struct OrphanGuard<'a>(&'a Path);
+    impl Drop for OrphanGuard<'_> {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                return;
+            }
+            if let Ok(mut client) = BridgeClient::connect(self.0) {
+                let _ = client.call("shutdown", serde_json::json!({}));
+            }
+            let _ = wait_for_socket_gone(self.0, Duration::from_secs(5));
+        }
+    }
+    let _guard = OrphanGuard(&socket);
+
+    // Full fixed method surface against the real core. A fresh core has a
+    // cold MCP session: the frozen core contract (baseline test
+    // `mcp_list_changed_rejects_cold_session_with_32002`) answers
+    // `-32002 { reason: "mcp_not_ready" }` for the MCP queries until the
+    // UI completes the ensure/handshake flow. The bridge must relay that
+    // structured error verbatim, not swallow or rewrap it.
     let mut client = BridgeClient::connect(&socket).expect("connect");
     let ping = client.call("ping", serde_json::json!({})).expect("ping");
     assert!(ping.error.is_none(), "ping must succeed");
@@ -270,10 +375,20 @@ fn real_core_answers_full_surface_then_shuts_down() {
         .call("adapter.status", serde_json::json!({}))
         .expect("adapter.status");
     assert!(status.error.is_none(), "adapter.status must succeed");
-    let list_changed = client
-        .call("adapter.mcp.list_changed", serde_json::json!({}))
-        .expect("adapter.mcp.list_changed");
-    assert!(list_changed.error.is_none(), "list_changed must succeed");
+    for method in ["adapter.mcp.tools", "adapter.mcp.list_changed"] {
+        let response = client
+            .call(method, serde_json::json!({}))
+            .unwrap_or_else(|err| panic!("{method} must round-trip: {err}"));
+        let error = response
+            .error
+            .unwrap_or_else(|| panic!("{method} must report the cold-session error"));
+        assert_eq!(error.code, -32002, "{method} cold-session code");
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" })),
+            "{method} cold-session data"
+        );
+    }
     // `shutdown` answers, and the process exits afterwards (no orphan).
     let shutdown = client
         .call("shutdown", serde_json::json!({}))
