@@ -13,6 +13,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use std::collections::HashMap;
+
 use ureq::config::Config;
 use ureq::http::HeaderValue;
 use ureq::http::Uri;
@@ -32,6 +34,141 @@ pub(crate) const DEFAULT_HTTP_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Supported protocol version carried by `MCP-Protocol-Version` and `_meta`.
 pub(crate) const HTTP_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Legacy protocol version for the `2025-11-25` HTTP session handshake.
+pub(crate) const LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Reserved header names that must never appear in `x-mcp-header` (case-insensitive).
+/// Per SPEC-MCP-HTTP-EXT-001 v0.4 §2.3 and D1.
+pub(crate) const RESERVED_HEADERS: &[&str] = &[
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "accept",
+    "accept-encoding",
+    "content-type",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "user-agent",
+    "cookie",
+    "set-cookie",
+    "referer",
+    "origin",
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+    "x-real-ip",
+    "mcp-protocol-version",
+    "mcp-session-id",
+    "mcp-method",
+    "mcp-name",
+    "last-event-id",
+    "x-mcp-header",
+];
+
+/// Maximum number of custom headers allowed in `x-mcp-header`.
+pub(crate) const MAX_CUSTOM_HEADERS: usize = 16;
+/// Maximum length of a single header name (RFC 9110 token).
+pub(crate) const MAX_HEADER_NAME_LEN: usize = 128;
+/// Maximum length of a single header value.
+pub(crate) const MAX_HEADER_VALUE_LEN: usize = 4096;
+
+/// Validate `x-mcp-header` params object.
+///
+/// Returns `Ok(Vec<(String, String)>)` of validated (name, value) pairs on success,
+/// or `Err(String)` with a redacted error message (never echoes header values).
+pub fn validate_mcp_headers(params: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| "invalid x-mcp-header: must be a JSON object".to_string())?;
+
+    if obj.len() > MAX_CUSTOM_HEADERS {
+        return Err(format!(
+            "invalid x-mcp-header: too many headers (max {})",
+            MAX_CUSTOM_HEADERS
+        ));
+    }
+
+    let mut seen = HashMap::new();
+    let mut result = Vec::with_capacity(obj.len());
+
+    for (k, v) in obj {
+        let key_lower = k.to_ascii_lowercase();
+
+        // Check reserved headers (case-insensitive)
+        if RESERVED_HEADERS.iter().any(|r| r.eq_ignore_ascii_case(k)) {
+            return Err(format!(
+                "invalid x-mcp-header: reserved header name '{}'",
+                k
+            ));
+        }
+
+        // RFC 9110 token validation for header name
+        if k.is_empty() || k.len() > MAX_HEADER_NAME_LEN {
+            return Err(format!(
+                "invalid x-mcp-header: header name length must be 1..{}",
+                MAX_HEADER_NAME_LEN
+            ));
+        }
+        if !k
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"()<>@,;:\\\"/[]?={}".contains(c))
+        {
+            return Err(format!(
+                "invalid x-mcp-header: header name '{}' is not a valid token",
+                k
+            ));
+        }
+
+        // Case-insensitive duplicate detection
+        if seen.contains_key(&key_lower) {
+            return Err(format!(
+                "invalid x-mcp-header: duplicate header name '{}' (case-insensitive)",
+                k
+            ));
+        }
+        seen.insert(key_lower, ());
+
+        // Value must be a string
+        let value = v
+            .as_str()
+            .ok_or_else(|| format!("invalid x-mcp-header: value for '{}' must be a string", k))?;
+
+        // No control characters except horizontal tab/space (but we trim later)
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(format!(
+                "invalid x-mcp-header: value for '{}' contains control characters",
+                k
+            ));
+        }
+
+        // No CR/LF/NUL
+        if value.contains('\r') || value.contains('\n') || value.contains('\0') {
+            return Err(format!(
+                "invalid x-mcp-header: value for '{}' contains CR/LF/NUL",
+                k
+            ));
+        }
+
+        // Length limit
+        if value.len() > MAX_HEADER_VALUE_LEN {
+            return Err(format!(
+                "invalid x-mcp-header: value for '{}' too long (max {})",
+                k, MAX_HEADER_VALUE_LEN
+            ));
+        }
+
+        // Trim leading/trailing whitespace (per HTTP field value semantics)
+        let trimmed = value.trim().to_string();
+        result.push((k.clone(), trimmed));
+    }
+
+    Ok(result)
+}
 
 /// Validated remote MCP Streamable HTTP endpoint configuration.
 #[derive(Debug, Clone)]
@@ -299,6 +436,10 @@ pub(crate) struct HttpClient {
     config: HttpEndpointConfig,
     agent: Agent,
     max_body_bytes: usize,
+    /// Negotiated protocol version for this session (default: 2026-07-28).
+    protocol_version: String,
+    /// Session ID from `Mcp-Session-Id` header (None for stateless 2026-07-28 mode).
+    session_id: Option<String>,
 }
 
 impl HttpClient {
@@ -333,12 +474,45 @@ impl HttpClient {
             config,
             agent,
             max_body_bytes: DEFAULT_HTTP_MAX_BODY_BYTES,
+            protocol_version: HTTP_PROTOCOL_VERSION.to_string(),
+            session_id: None,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn set_max_body_bytes(&mut self, max_body_bytes: usize) {
         self.max_body_bytes = max_body_bytes;
+    }
+
+    /// Get the current protocol version.
+    #[allow(dead_code)]
+    pub(crate) fn protocol_version(&self) -> &str {
+        &self.protocol_version
+    }
+
+    /// Get the current session ID.
+    #[allow(dead_code)]
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// Set the session ID (called after successful legacy handshake).
+    #[allow(dead_code)]
+    pub(crate) fn set_session_id(&mut self, session_id: String) {
+        self.session_id = Some(session_id);
+    }
+
+    /// Set the protocol version (called after successful legacy handshake).
+    #[allow(dead_code)]
+    pub(crate) fn set_protocol_version(&mut self, version: String) {
+        self.protocol_version = version;
+    }
+
+    /// Clear session state (called on close/reap).
+    #[allow(dead_code)]
+    pub(crate) fn clear_session(&mut self) {
+        self.session_id = None;
+        self.protocol_version = HTTP_PROTOCOL_VERSION.to_string();
     }
 
     /// Perform one synchronous JSON-RPC exchange over Streamable HTTP POST.
@@ -435,6 +609,269 @@ impl HttpClient {
             }
             _ => Err(AdapterError::McpCold),
         }
+    }
+
+    /// Perform a JSON-RPC exchange with additional custom headers.
+    ///
+    /// Used for `x-mcp-header` passthrough and legacy handshake requests.
+    pub(crate) fn post_json_rpc_with_headers(
+        &self,
+        request: &serde_json::Value,
+        expected_id: u64,
+        timeout: Duration,
+        on_notification: &mut dyn FnMut(&serde_json::Value),
+        custom_headers: &[(String, String)],
+    ) -> Result<serde_json::Value, AdapterError> {
+        let body_bytes = serde_json::to_vec(request).map_err(|_| AdapterError::McpCold)?;
+        let method = request
+            .get("method")
+            .and_then(|v| v.as_str())
+            .ok_or(AdapterError::McpCold)?;
+
+        let mut builder = self
+            .agent
+            .post(&self.config.url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", self.protocol_version.as_str())
+            .header("Mcp-Method", method);
+
+        if let Some(mcp_name) = mcp_name_for(method, request.get("params")) {
+            builder = builder.header("Mcp-Name", mcp_name);
+        }
+        if let Some(session_id) = &self.session_id {
+            builder = builder.header("Mcp-Session-Id", session_id.as_str());
+        }
+        if let Some(auth) = &self.config.authorization {
+            builder = builder.header("Authorization", auth.as_str());
+        }
+        for (name, value) in custom_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+
+        let mut response = builder
+            .send(body_bytes.as_slice())
+            .map_err(|_| AdapterError::McpCold)?;
+
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|ct| ct.split(';').next())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if let Some(len) = response.body().content_length() {
+            if len > self.max_body_bytes as u64 {
+                return Err(AdapterError::McpCold);
+            }
+        }
+
+        if status == 400 || status == 404 {
+            let text = read_capped_string(response.body_mut(), self.max_body_bytes)?;
+            let value: serde_json::Value =
+                serde_json::from_str(&text).map_err(|_| AdapterError::McpCold)?;
+            if !id_matches_or_null(&value, expected_id) {
+                return Err(AdapterError::McpCold);
+            }
+            let error = value.get("error").ok_or(AdapterError::McpCold)?;
+            if !is_valid_json_rpc_error(error) {
+                return Err(AdapterError::McpCold);
+            }
+            return Err(peer_error_from(error));
+        }
+
+        // Session-bound 404: if we have a session_id, treat any 404 as session expiry (McpCold)
+        if status == 404 && self.session_id.is_some() {
+            return Err(AdapterError::McpCold);
+        }
+
+        if status != 200 {
+            return Err(AdapterError::McpCold);
+        }
+
+        match content_type.as_str() {
+            "application/json" => {
+                let text = read_capped_string(response.body_mut(), self.max_body_bytes)?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|_| AdapterError::McpCold)?;
+                classify_response_frame(value, expected_id)
+            }
+            "text/event-stream" => {
+                let deadline = Instant::now() + timeout;
+                let reader = response
+                    .body_mut()
+                    .with_config()
+                    .limit(self.max_body_bytes as u64)
+                    .reader();
+                read_sse_response(reader, expected_id, deadline, on_notification)
+            }
+            _ => Err(AdapterError::McpCold),
+        }
+    }
+
+    /// Perform the `2025-11-25` legacy handshake: POST `initialize` -> POST `notifications/initialized`.
+    ///
+    /// Returns `Ok(())` on success with `session_id` and `protocol_version` updated internally.
+    /// Returns `Err(AdapterError::McpCold)` on any failure (transport, validation, peer error).
+    pub(crate) fn handshake_legacy_2025_11_25(
+        &mut self,
+        timeout: Duration,
+        custom_headers: &[(String, String)],
+    ) -> Result<(), AdapterError> {
+        let id = crate::next_session_id();
+        let initialize_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LEGACY_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "crevv", "version": "0.0.0" },
+            },
+        });
+
+        let mut notes = Vec::new();
+        let _initialize_resp = self.post_json_rpc_with_headers(
+            &initialize_req,
+            id,
+            timeout,
+            &mut |frame| notes.push(frame.clone()),
+            custom_headers,
+        )?;
+
+        // Extract Mcp-Session-Id from response headers (ureq doesn't expose response headers easily here).
+        // The handshake is performed via post_json_rpc_with_headers which sends the request
+        // but we need to capture the response headers. Since ureq's response is consumed,
+        // we need a different approach. For now, we'll do a direct request to capture headers.
+        // This is a limitation - we'll need to re-implement the handshake with header capture.
+
+        // For the handshake, we need to capture the Mcp-Session-Id from the initialize response.
+        // Let's do a raw request for the initialize step to get headers.
+        let body_bytes = serde_json::to_vec(&initialize_req).map_err(|_| AdapterError::McpCold)?;
+        let mut builder = self
+            .agent
+            .post(&self.config.url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", LEGACY_PROTOCOL_VERSION)
+            .header("Mcp-Method", "initialize");
+        if let Some(auth) = &self.config.authorization {
+            builder = builder.header("Authorization", auth.as_str());
+        }
+        for (name, value) in custom_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+
+        let mut response = builder
+            .send(body_bytes.as_slice())
+            .map_err(|_| AdapterError::McpCold)?;
+
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(AdapterError::McpCold);
+        }
+
+        // Capture Mcp-Session-Id from response headers
+        let session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+
+        // Validate session_id if present
+        if let Some(ref sid) = session_id {
+            if sid.is_empty() || sid.len() > 256 || !sid.bytes().all(|b| (0x21..=0x7E).contains(&b))
+            {
+                return Err(AdapterError::McpCold);
+            }
+        }
+
+        // Consume response body
+        let _ = read_capped_string(response.body_mut(), self.max_body_bytes)?;
+
+        // Step 2: POST notifications/initialized
+        let _init_id = crate::next_session_id();
+        let initialized_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        });
+
+        let mut builder2 = self
+            .agent
+            .post(&self.config.url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", LEGACY_PROTOCOL_VERSION)
+            .header("Mcp-Method", "notifications/initialized");
+        if let Some(sid) = &session_id {
+            builder2 = builder2.header("Mcp-Session-Id", sid.as_str());
+        }
+        if let Some(auth) = &self.config.authorization {
+            builder2 = builder2.header("Authorization", auth.as_str());
+        }
+
+        let response2 = builder2
+            .send(
+                serde_json::to_vec(&initialized_req)
+                    .map_err(|_| AdapterError::McpCold)?
+                    .as_slice(),
+            )
+            .map_err(|_| AdapterError::McpCold)?;
+
+        let status2 = response2.status().as_u16();
+        if ![200, 202, 204].contains(&status2) {
+            return Err(AdapterError::McpCold);
+        }
+
+        // Success: update internal state
+        if let Some(sid) = session_id {
+            self.session_id = Some(sid);
+        }
+        self.protocol_version = LEGACY_PROTOCOL_VERSION.to_string();
+
+        Ok(())
+    }
+
+    /// Send `HTTP DELETE` to close the session (bounded by timeout, ignores non-2xx).
+    #[allow(dead_code)]
+    pub(crate) fn close_session(&mut self, timeout: Duration) -> Result<(), AdapterError> {
+        if self.session_id.is_none() {
+            return Ok(());
+        }
+
+        let session_id = self.session_id.clone().unwrap();
+        let mut builder = self
+            .agent
+            .delete(&self.config.url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("MCP-Protocol-Version", self.protocol_version.as_str())
+            .header("Mcp-Session-Id", session_id.as_str());
+        if let Some(auth) = &self.config.authorization {
+            builder = builder.header("Authorization", auth.as_str());
+        }
+
+        let response = builder.call().map_err(|_| AdapterError::McpCold)?;
+
+        // Ignore all non-2xx responses (including 405, 404, 500, etc.)
+        let _ = response.status().as_u16();
+
+        // Clear session state regardless of response
+        self.clear_session();
+        Ok(())
     }
 }
 
@@ -1163,5 +1600,165 @@ mod tests {
             None
         );
         assert_eq!(mcp_name_for("resources/subscribe", None), None);
+    }
+
+    // ========================================================================
+    // T1: validate_mcp_headers tests (AC-HXT-1 traceability)
+    // ========================================================================
+
+    /// validate_mcp_headers: accepts empty object
+    #[test]
+    fn validate_mcp_headers_empty_object() {
+        let params = serde_json::json!({});
+        let result = validate_mcp_headers(&params).unwrap();
+        assert!(result.is_empty());
+    }
+
+    /// validate_mcp_headers: accepts valid custom headers
+    #[test]
+    fn validate_mcp_headers_accepts_valid_headers() {
+        let params = serde_json::json!({
+            "X-Custom-Header": "value1",
+            "X-Another": "value2"
+        });
+        let result = validate_mcp_headers(&params).unwrap();
+        assert_eq!(result.len(), 2);
+        // Header order is not semantically significant; check presence
+        assert!(result.contains(&("X-Custom-Header".to_string(), "value1".to_string())));
+        assert!(result.contains(&("X-Another".to_string(), "value2".to_string())));
+    }
+
+    /// validate_mcp_headers: rejects reserved header names (case-insensitive)
+    #[test]
+    fn validate_mcp_headers_rejects_reserved_names() {
+        for reserved in [
+            "host",
+            "authorization",
+            "proxy-authorization",
+            "accept",
+            "accept-encoding",
+            "content-type",
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "upgrade",
+            "cookie",
+            "set-cookie",
+            "referer",
+            "origin",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+            "x-forwarded-host",
+            "x-real-ip",
+            "x-mcp-header",
+        ] {
+            let params = serde_json::json!({ reserved: "value" });
+            let err = validate_mcp_headers(&params).unwrap_err();
+            assert!(
+                err.contains("reserved header name"),
+                "failed for {reserved}: {err}"
+            );
+        }
+    }
+
+    /// validate_mcp_headers: rejects reserved header names case-insensitively
+    #[test]
+    fn validate_mcp_headers_rejects_reserved_names_case_insensitive() {
+        let params = serde_json::json!({ "Host": "example.com" });
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("reserved header name"));
+    }
+
+    /// validate_mcp_headers: rejects header name not a valid RFC 9110 token
+    #[test]
+    fn validate_mcp_headers_rejects_invalid_token() {
+        for invalid in ["", "a b", "a\tb", "a\nb", "a(b)", "a[b]", "a@b", "a:b"] {
+            let params = serde_json::json!({ invalid: "value" });
+            let err = validate_mcp_headers(&params).unwrap_err();
+            assert!(
+                err.contains("not a valid token") || err.contains("length must be"),
+                "failed for {invalid:?}: {err}"
+            );
+        }
+    }
+
+    /// validate_mcp_headers: rejects header name too long (>128)
+    #[test]
+    fn validate_mcp_headers_rejects_long_name() {
+        let long_name = "x".repeat(129);
+        let params = serde_json::json!({ long_name: "value" });
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("length must be 1..128"));
+    }
+
+    /// validate_mcp_headers: rejects header value too long (>4096)
+    #[test]
+    fn validate_mcp_headers_rejects_long_value() {
+        let long_value = "x".repeat(4097);
+        let params = serde_json::json!({ "X-Custom": long_value });
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("too long (max 4096)"));
+    }
+
+    /// validate_mcp_headers: rejects control characters in value
+    #[test]
+    fn validate_mcp_headers_rejects_control_chars() {
+        for ctrl in ["\x00", "\x01", "\x1f", "\x7f", "\r", "\n"] {
+            let params = serde_json::json!({ "X-Custom": format!("value{}", ctrl) });
+            let err = validate_mcp_headers(&params).unwrap_err();
+            assert!(
+                err.contains("control characters") || err.contains("CR/LF/NUL"),
+                "failed for {:?}: {}",
+                ctrl,
+                err
+            );
+        }
+    }
+
+    /// validate_mcp_headers: trims whitespace from header values
+    #[test]
+    fn validate_mcp_headers_trims_whitespace() {
+        let params = serde_json::json!({ "X-Custom": "  value  " });
+        let result = validate_mcp_headers(&params).unwrap();
+        assert_eq!(result[0].1, "value");
+    }
+
+    /// validate_mcp_headers: rejects non-string values
+    #[test]
+    fn validate_mcp_headers_rejects_non_string_value() {
+        let params = serde_json::json!({ "X-Custom": 123 });
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("must be a string"));
+    }
+
+    /// validate_mcp_headers: rejects duplicate header names (case-insensitive)
+    #[test]
+    fn validate_mcp_headers_rejects_duplicates_case_insensitive() {
+        let params = serde_json::json!({ "X-Custom": "v1", "x-custom": "v2" });
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("duplicate header name"));
+    }
+
+    /// validate_mcp_headers: rejects too many headers (>16)
+    #[test]
+    fn validate_mcp_headers_rejects_too_many() {
+        let mut obj = serde_json::Map::new();
+        for i in 0..17 {
+            obj.insert(
+                format!("X-H{}", i),
+                serde_json::Value::String("v".to_string()),
+            );
+        }
+        let params = serde_json::Value::Object(obj);
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("too many headers (max 16)"));
+    }
+
+    /// validate_mcp_headers: must be a JSON object
+    #[test]
+    fn validate_mcp_headers_rejects_non_object() {
+        let params = serde_json::json!("not an object");
+        let err = validate_mcp_headers(&params).unwrap_err();
+        assert!(err.contains("must be a JSON object"));
     }
 }

@@ -21,11 +21,11 @@ mod supervisor;
 mod test_support;
 
 pub use mcp_session::{
-    parse_mcp_call_input, DecliningElicitationHandler, DecliningSamplingHandler, ElicitAction,
-    ElicitRequestParams, ElicitResult, ElicitationHandler, ElicitationHandlerError,
-    FailingElicitationHandler, FailingSamplingHandler, FixedElicitationHandler,
-    FixedSamplingHandler, InputRequiredResult, ListChangedKind, LogLevel, LogNotification,
-    McpCallRequest, McpEra, ModelHint, ModelPreferences, Root, RootNotification,
+    parse_mcp_call_input, validate_mcp_headers, DecliningElicitationHandler,
+    DecliningSamplingHandler, ElicitAction, ElicitRequestParams, ElicitResult, ElicitationHandler,
+    ElicitationHandlerError, FailingElicitationHandler, FailingSamplingHandler,
+    FixedElicitationHandler, FixedSamplingHandler, InputRequiredResult, ListChangedKind, LogLevel,
+    LogNotification, McpCallRequest, McpEra, ModelHint, ModelPreferences, Root, RootNotification,
     RootsListChangedParams, RootsListParams, RootsListResult, SamplingContent,
     SamplingCreateMessageParams, SamplingCreateMessageRequest, SamplingCreateMessageResponse,
     SamplingHandler, SamplingHandlerError, SamplingMessage, SamplingMessageContent,
