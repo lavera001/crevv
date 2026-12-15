@@ -2,8 +2,9 @@
  * AppWithAuth.tsx — 登录态闸门（施工图 §4.2 的 shell/gate 切换）
  *
  * 负责：启动时读 localStorage 判 signedIn；未登录挂载 AuthGate、已登录挂载
- * <App/>；接住 AuthGate 的写入结果，存储失败时给 toast 而不卡在 gate；提供
- * 退出按钮回到 gate；登录后把焦点交给外壳容器。
+ * <App/>；接住 AuthGate 的写入结果，存储失败时给 toast 而不卡在 gate；把
+ * signOut 回调交给 DialogHost（退出动作在 account dialog 的 #accSignOutBtn）；
+ * 登录后把焦点交给外壳容器。
  *
  * 不负责：gate 的视觉与字段（AuthGate.tsx）；应用外壳/路由（App.tsx 永久
  * 冻结）；存储格式本身（AuthGate 的 readAuthState / persistAuth / signOut）。
@@ -22,6 +23,7 @@ import {
   type AuthSnapshot,
 } from "./AuthGate";
 import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../tokens";
+import { DialogHost } from "./dialogs/DialogHost";
 
 export function AppWithAuth() {
   const [auth, setAuth] = useState<AuthSnapshot>(() => readAuthState());
@@ -48,27 +50,6 @@ export function AppWithAuth() {
 
   return (
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
-      <button
-        type="button"
-        data-testid="auth-sign-out"
-        onClick={handleSignOut}
-        style={{
-          position: "fixed",
-          right: spacing.md,
-          top: spacing.md,
-          zIndex: 10,
-          border: `1px solid ${colors.ruleLight}`,
-          borderRadius: radius.chip,
-          background: colors.surfaceChrome,
-          color: colors.inkMuted,
-          fontFamily: fonts.ui,
-          fontSize: typeTokens.label,
-          padding: `${spacing.xs} ${spacing.md}`,
-          cursor: "pointer",
-        }}
-      >
-        退出
-      </button>
       {toast ? (
         <div
           role="status"
@@ -91,7 +72,9 @@ export function AppWithAuth() {
           {toast}
         </div>
       ) : null}
-      <App />
+      <DialogHost onSignOut={handleSignOut}>
+        <App />
+      </DialogHost>
     </div>
   );
 }

@@ -1,13 +1,19 @@
 // Batch 3: 15 dialogs — each opens from its registered trigger and shows the
 // prototype id/title. Offline mocks only; no bridge, no network.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
+import { AppWithAuth } from "../src/components/AppWithAuth";
+import { STORAGE_KEY } from "../src/components/AuthGate";
 import { DialogHost, useOpenDialog } from "../src/components/dialogs/DialogHost";
 import type { DialogId } from "../src/components/dialogs/ids";
 import { PickerDialog } from "../src/components/dialogs/pickerDialog";
 import { CmdkDialog } from "../src/components/dialogs/cmdkDialog";
 import { WorkspaceDialog } from "../src/components/dialogs/workspaceDialog";
+
+beforeEach(() => {
+  localStorage.clear();
+});
 
 afterEach(() => {
   cleanup();
@@ -82,5 +88,25 @@ describe("dialog internals and global shortcuts", () => {
   it("workspace shows the empty-projects note", () => {
     const { getByTestId } = render(<WorkspaceDialog onClose={() => {}} empty />);
     expect(getByTestId("workspace-empty-projects").textContent).toContain("该空间还没有项目");
+  });
+
+  it("a wired view trigger opens its dialog inside the signed-in shell", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ auth: { signedIn: true, user: { name: "Maya Lin", email: "maya@crevv.studio", initial: "M" } } }),
+    );
+    const { getByTestId } = render(<AppWithAuth />);
+    await click(getByTestId("openCmdkBtn"));
+    expect(getByTestId("dialog-cmdkDialog")).toBeTruthy();
+  });
+
+  it("the sidebar trigger opens the workspace dialog", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ auth: { signedIn: true, user: { name: "Maya Lin", email: "maya@crevv.studio", initial: "M" } } }),
+    );
+    const { getByTestId } = render(<AppWithAuth />);
+    await click(getByTestId("nav-projects"));
+    expect(getByTestId("dialog-workspaceDialog")).toBeTruthy();
   });
 });

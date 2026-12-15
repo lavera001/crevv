@@ -11,7 +11,7 @@
 import { MOCK_PLUGIN } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "插件列表加载失败：请重试或重启核心";
 const CATEGORIES = ["All", "CLI", "MCP", "Social", "Storage"];
@@ -61,6 +61,9 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="plugins" title="Plugins" subtitle="CLI · MCP · Social · Storage">
+      <TriggerBar
+        items={[["pluginConfigDialog", "configurePlugin", "Configure"]]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="没有匹配的插件。"

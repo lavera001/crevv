@@ -11,7 +11,7 @@
 import { MOCK_CALENDAR } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "日历数据加载失败：请确认 crevv-core 正在运行";
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -75,6 +75,12 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="calendar" title="Calendar" subtitle="Plan · Schedule · Publish">
+      <TriggerBar
+        items={[
+          ["calendarDialog", "calNewPostBtn", "New post"],
+          ["calendarDialog", "openCalEvent", "Open event"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="当前筛选下没有排期。"

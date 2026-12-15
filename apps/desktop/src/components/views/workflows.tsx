@@ -11,7 +11,7 @@
 import { MOCK_CLOSED_LOOP, MOCK_WORKFLOW } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "工作流数据加载失败：请重试或重启核心";
 const STAGES = ["Collect", "Analyze", "Craft", "Approve", "Distribute"];
@@ -75,6 +75,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="workflows" title="Workflows" subtitle="Signals · Steps · Approval · Distribution">
+      <TriggerBar
+        items={[["workflowDialog", "openNewWfDialogBtn", "New workflow"]]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有闭环工作流：新建一条，或把画布节点锁定后提升为工作流。"

@@ -13,7 +13,7 @@ import { HOME_STEPS } from "../../nav";
 import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
 import { colors, fonts, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "会话加载失败：请确认 crevv-core 正在运行";
 
@@ -87,6 +87,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="home" title="Home" subtitle="Tools · Draft · Destinations · Finalise">
+      <TriggerBar
+        items={[
+          ["cmdkDialog", "openCmdkBtn", "Command palette"],
+          ["pickerDialog", "homePickLibraryBtn", "Pick asset"],
+          ["promoteWorkflowDialog", "homePathWorkflowBtn", "Promote workflow"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有对话"

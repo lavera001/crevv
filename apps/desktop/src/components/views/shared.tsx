@@ -14,6 +14,7 @@
 
 import type { ReactNode } from "react";
 import { colors, fonts, layout, radius, shadow, spacing, type as typeTokens } from "../../tokens";
+import { DialogTrigger } from "../dialogs/Trigger";
 
 export type ViewState = "populated" | "loading" | "empty" | "error";
 
@@ -157,6 +158,19 @@ export function ActionButton({
     >
       {children}
     </button>
+  );
+}
+
+/// 页面级 dialog 触发条：每项为 [dialogId, 原型入口 testid, 文案]。
+export function TriggerBar({ items }: { items: Array<[string, string, string]> }) {
+  return (
+    <div data-testid="dialog-triggers" style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm }}>
+      {items.map(([dialogId, testid, label]) => (
+        <DialogTrigger key={testid} id={dialogId} testid={testid}>
+          {label}
+        </DialogTrigger>
+      ))}
+    </div>
   );
 }
 

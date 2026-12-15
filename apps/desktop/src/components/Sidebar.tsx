@@ -1,6 +1,8 @@
 import { NAV_BOTTOM, NAV_GROUPS, type PageId } from "../nav";
 import { colors, fonts, layout } from "../tokens";
 import { Logo, Mascot } from "./Logo";
+import { DialogTrigger } from "./dialogs/Trigger";
+import { useOpenDialog } from "./dialogs/DialogHost";
 
 type Props = {
   active: PageId;
@@ -8,6 +10,7 @@ type Props = {
 };
 
 export function Sidebar({ active, onNavigate }: Props) {
+  const open = useOpenDialog();
   return (
     <aside
       data-testid="sidebar"
@@ -71,12 +74,30 @@ export function Sidebar({ active, onNavigate }: Props) {
         ))}
       </nav>
       <div style={{ marginTop: "auto", textAlign: "center", width: "100%" }}>
-        <button type="button" data-testid="nav-projects" style={bottomButtonStyle()}>
+        <button
+          type="button"
+          id="sidebarSpaceBtn"
+          data-testid="nav-projects"
+          onClick={() => open("workspaceDialog")}
+          style={bottomButtonStyle()}
+        >
           {NAV_BOTTOM.projects}
         </button>
-        <button type="button" data-testid="nav-workspace" style={bottomButtonStyle()}>
+        <button
+          type="button"
+          id="sidebarInviteBtn"
+          data-testid="nav-workspace"
+          onClick={() => open("inviteDialog")}
+          style={bottomButtonStyle()}
+        >
           {NAV_BOTTOM.workspace}
         </button>
+        <DialogTrigger id="accountDialog" testid="flyoutProfileBtn" htmlId="flyoutProfileBtn" style={bottomButtonStyle()}>
+          账号
+        </DialogTrigger>
+        <DialogTrigger id="notifyDialog" testid="notifyBtn" htmlId="notifyBtn" style={bottomButtonStyle()}>
+          通知
+        </DialogTrigger>
         <Mascot />
       </div>
     </aside>

@@ -12,7 +12,7 @@
 import { MOCK_STUDIO } from "../../bridge-contract.draft";
 import { colors, fonts, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "工作台草稿加载失败：请重试或重启核心";
 
@@ -84,6 +84,13 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="studio" title="Studio" subtitle="Write · Picture · Video · Audio · Music">
+      <TriggerBar
+        items={[
+          ["calendarDialog", "studioScheduleBtn", "Schedule"],
+          ["pickerDialog", "studioPickPicBtn", "Pick picture"],
+          ["promoteWorkflowDialog", "studioPromoteWorkflowBtn", "Promote workflow"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="这里还没有创作层：选一个模式开始写稿、生成图片或分镜。"

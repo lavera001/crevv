@@ -11,7 +11,7 @@
 import { MOCK_LIBRARY_ASSET, MOCK_WORKFLOW } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "素材库加载失败：请重试或重启核心";
 const CATEGORIES = ["All", "Write", "Picture", "Video", "Audio", "Music"];
@@ -71,6 +71,13 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="library" title="Library" subtitle="Assets · Workflows · Adapters">
+      <TriggerBar
+        items={[
+          ["assetDialog", "libNewAssetBtn", "New asset"],
+          ["assetDetailDialog", "inspectAsset", "Inspect"],
+          ["calendarDialog", "libSchedule", "Schedule"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="素材库还是空的，上传文件或新建素材即可开始。"

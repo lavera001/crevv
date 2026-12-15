@@ -11,7 +11,7 @@
 import { MOCK_COMMUNITY_TEMPLATE } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "社区列表加载失败：请重试或重启核心";
 const CATEGORIES = ["All", "Write", "Picture", "Video", "Audio", "Music"];
@@ -68,6 +68,9 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="community" title="Community" subtitle="Shared workflows · Remix · Publish">
+      <TriggerBar
+        items={[["communityDialog", "openCommunityDetail", "Workflow details"]]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="当前筛选下没有匹配的社区工作流。"

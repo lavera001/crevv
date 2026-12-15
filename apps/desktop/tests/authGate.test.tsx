@@ -89,10 +89,12 @@ describe("authGate visual and fake sign-in (§4)", () => {
     expect(() => getByTestId("auth-gate")).toThrow();
   });
 
-  it("signs out back to the gate and persists the signed-out state", async () => {
+  it("signs out from the account dialog back to the gate and persists it", async () => {
     const { getByTestId } = render(<AppWithAuth />);
     await click(getByTestId("auth-demo-alex"));
-    await click(getByTestId("auth-sign-out"));
+    await click(getByTestId("flyoutProfileBtn"));
+    expect(getByTestId("dialog-accountDialog")).toBeTruthy();
+    await click(getByTestId("accSignOutBtn"));
     expect(getByTestId("auth-gate")).toBeTruthy();
     expect(storedAuth()?.signedIn).toBe(false);
   });

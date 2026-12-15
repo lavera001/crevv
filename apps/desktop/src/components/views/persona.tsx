@@ -11,7 +11,7 @@
 import { MOCK_PERSONA } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Persona 加载失败：请重试或重启核心";
 const GROUPS = ["Connected", "Ready to connect", "Coming soon · Global", "Coming soon · Chinese"];
@@ -82,6 +82,13 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="persona" title="Persona" subtitle="Profile · Channels · Memory locks">
+      <TriggerBar
+        items={[
+          ["personaDialog", "newPersonaBtn", "New persona"],
+          ["personaDialog", "editCurrentPersonaBtn", "Edit persona"],
+          ["socialAuthDialog", "manageSocial", "Manage channels"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有 Persona：先新建一个创作人格，再为其连接渠道。"

@@ -11,7 +11,7 @@
 import { MOCK_CANVAS } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "画布加载失败：请重试或重启核心";
 
@@ -77,6 +77,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="canvas" title="Canvas" subtitle="Spatial board · Nodes · Skills">
+      <TriggerBar
+        items={[
+          ["pickerDialog", "canvasDropLibBtn", "Drop asset"],
+          ["promoteWorkflowDialog", "canvasPromoteBtn", "Promote workflow"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="在画布任意位置双击即可创建节点"

@@ -11,7 +11,7 @@
 import { MOCK_CALENDAR, MOCK_LIBRARY_ASSET, MOCK_PROJECT } from "../../bridge-contract.draft";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "项目工作台加载失败：请重试或重启核心";
 
@@ -84,6 +84,13 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="project" title="Project" subtitle="Brief · Bundles · Assets · Schedule">
+      <TriggerBar
+        items={[
+          ["pickerDialog", "prjOpenLibraryBtn", "Open library"],
+          ["calendarDialog", "prjQuickScheduleBtn", "Quick schedule"],
+          ["promoteWorkflowDialog", "prjPromoteWorkflowBtn", "Promote workflow"],
+        ]}
+      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="这个项目还没有简报"
