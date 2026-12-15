@@ -1,10 +1,28 @@
 {
   "name": "crevv-desktop",
   "private": true,
-  "version": "0.0.0",
-  "description": "Crevv desktop shell placeholder (Tauri 2 + TypeScript). Not packaged yet.",
+  "version": "0.1.0",
+  "description": "Crevv desktop shell (Tauri 2 + TypeScript). UI talks to the local core only over a local Unix domain socket.",
+  "type": "module",
   "scripts": {
-    "dev": "echo \"Desktop shell not wired yet. Use the Rust core skeleton from the repo root.\"",
-    "build": "echo \"Desktop packaging comes after the core IPC path is stable.\""
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
+    "@vitejs/plugin-react": "^6.1.0",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.2.2",
+    "vitest": "^4.1.11"
   }
 }
