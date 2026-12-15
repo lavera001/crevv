@@ -25,6 +25,10 @@ import { HomeView } from "./views/home";
 import { ProjectView } from "./views/project";
 import { CanvasView } from "./views/canvas";
 import { StudioView } from "./views/studio";
+import { LibraryView } from "./views/library";
+import { CalendarView } from "./views/calendar";
+import { CampaignsView } from "./views/campaigns";
+import { PersonaView } from "./views/persona";
 
 /// Port-pending page body. Every view is `implemented: true` after T0, so
 /// this is an intentionally empty container — not a "Coming soon" gate.
@@ -54,10 +58,10 @@ export const PAGE_RENDERERS: Record<PageId, () => ReactElement> = {
   project: () => createElement(ProjectView),
   canvas: () => createElement(CanvasView),
   studio: () => createElement(StudioView),
-  library: () => createElement(EmptyPage, { page: "library" }),
-  calendar: () => createElement(EmptyPage, { page: "calendar" }),
-  campaigns: () => createElement(EmptyPage, { page: "campaigns" }),
-  persona: () => createElement(EmptyPage, { page: "persona" }),
+  library: () => createElement(LibraryView),
+  calendar: () => createElement(CalendarView),
+  campaigns: () => createElement(CampaignsView),
+  persona: () => createElement(PersonaView),
   workflows: () => createElement(EmptyPage, { page: "workflows" }),
   community: () => createElement(EmptyPage, { page: "community" }),
   plugins: () => createElement(EmptyPage, { page: "plugins" }),
