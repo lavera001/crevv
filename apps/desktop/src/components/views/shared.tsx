@@ -33,7 +33,8 @@ export function stateFlags(state: ViewState, errorText: string) {
 /**
  * 原型 `#mainTopbar` + `#mainViewWrap` 的原样移植。App.tsx 冻结后 `<main>` 只是
  * 一个 flex 容器，所以顶栏由每页自己渲染（.main-area > .topbar + .view-wrap）。
- * `badge`：项目页 / Canvas 的项目名徽标；`canvasMode`：去掉 1380px 宽度约束。
+ * `badge`：项目页 / Studio / Canvas 的项目名徽标（原型 nav ∈ project|studio|canvas 时
+ * 在标题行渲染 `button.badge-pill.badge-sky`）；`canvasMode`：去掉 1380px 宽度约束。
  */
 export function PageFrame({
   id,
@@ -58,10 +59,9 @@ export function PageFrame({
           <div className="od-cluster topbar-title-row">
             <h1 className="page-title" data-testid="page-title">{title}</h1>
             {badge ? (
-              <span className="badge-pill badge-sky topbar-project-badge">
-                <UiIcon name="image" size={11} />
-                {badge}
-              </span>
+              <button type="button" className="badge-pill badge-sky topbar-project-badge" onClick={() => navigateTo("project")}>
+                <UiIcon name="image" size={11} /> {badge}
+              </button>
             ) : null}
           </div>
           {subtitle ? <p className="page-sub" data-testid="page-subtitle">{subtitle}</p> : null}

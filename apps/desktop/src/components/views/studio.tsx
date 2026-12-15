@@ -457,7 +457,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   );
 
   return (
-    <PageFrame id="studio" title="Studio" subtitle="Write · Picture · Video · Audio · Music">
+    <PageFrame
+      id="studio"
+      title="Studio"
+      subtitle="Draft and preview per destination · nothing goes live until you confirm"
+      badge={MOCK_WORKBENCH.projects.find((p) => p.id === MOCK_WORKBENCH.activeProjectId)?.name}
+    >
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="这里还没有创作层：选一个模式开始写稿、生成图片或分镜。"
