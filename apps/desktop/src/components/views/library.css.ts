@@ -68,6 +68,12 @@ export const libraryCss = `
 
 .lib-toolbar-tools .select { width: auto; padding: 7px 10px; font-size: 12.5px; }
 
+/* fix2 B2-F7 只增：原型 L1398-1399 逐字。缺了它们 seg-tab 走基础规则
+   （padding:6px 12px），网格/列表切换按钮 37x28 vs 原型 29x26，
+   工具条卡被撑高 2px，右侧两个视图图标左移 12/4px。 */
+.lib-view-toggle .seg-tab { padding: 5px 8px; font-size: 11.5px; }
+.lib-view-toggle .od-icon { margin: 0; }
+
 .lib-filter-btn .lib-filter-count {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 17px; height: 17px; padding: 0 5px; margin-left: 1px;
