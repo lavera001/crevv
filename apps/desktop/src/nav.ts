@@ -1,7 +1,9 @@
 // v4 information architecture (AC-DSK-3).
 //
-// Three sidebar groups plus the bottom block. `implemented: false` pages
-// render "Coming soon" until their own card lands.
+// Three sidebar groups plus the bottom block. T0 opened all 12 views at once:
+// every item is `implemented: true`, so navigation reaches every page. The
+// `implemented` field is kept for the established NavItem contract; page
+// content is filled in later under components/ only (nav.ts is frozen).
 
 export type NavItem = {
   id: string;
@@ -21,27 +23,29 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Create",
     items: [
       { id: "home", label: "Home", implemented: true },
-      { id: "canvas", label: "Canvas", implemented: false },
-      { id: "studio", label: "Studio", implemented: false },
+      { id: "project", label: "Project", implemented: true },
+      { id: "canvas", label: "Canvas", implemented: true },
+      { id: "studio", label: "Studio", implemented: true },
     ],
   },
   {
     id: "assets",
     label: "Assets & schedule",
     items: [
-      { id: "library", label: "Library", implemented: false },
-      { id: "calendar", label: "Calendar", implemented: false },
-      { id: "campaigns", label: "Campaigns", implemented: false },
-      { id: "persona", label: "Persona", implemented: false },
+      { id: "library", label: "Library", implemented: true },
+      { id: "calendar", label: "Calendar", implemented: true },
+      { id: "campaigns", label: "Campaigns", implemented: true },
+      { id: "persona", label: "Persona", implemented: true },
     ],
   },
   {
     id: "automation",
     label: "Automation & ecosystem",
     items: [
-      { id: "workflows", label: "Workflows", implemented: false },
-      { id: "community", label: "Community", implemented: false },
-      { id: "plugins", label: "Plugins", implemented: false },
+      { id: "workflows", label: "Workflows", implemented: true },
+      { id: "community", label: "Community", implemented: true },
+      { id: "plugins", label: "Plugins", implemented: true },
+      { id: "settings", label: "Settings", implemented: true },
     ],
   },
 ];
