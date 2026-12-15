@@ -1,0 +1,382 @@
+//! Headless integration tests for the desktop-shell bridge.
+//!
+//! Three behaviors that unit tests cannot prove:
+//! 1. U1 — an already-running core is probed with `ping` first and reused;
+//!    the bridge must not spawn a second core (a stale-socket rebinding
+//!    would silently clobber the live one, because `bind_local` removes an
+//!    existing socket file).
+//! 2. The real `crevv-core` binary answers the full shell method set over
+//!    the bridge client, and the spawned process is shut down on request
+//!    (no orphan).
+//! 3. The data layout ends in the profile directory this build was compiled
+//!    for (`crevv` vs `crevv-dev`), matching a core build of the same
+//!    feature configuration.
+//!
+//! The real binary is located via `CREVV_CORE_BIN`; when it is absent the
+//! real-core tests skip with a printed reason instead of silently passing.
+//! Everything runs under a temporary HOME and temporary sockets; the real
+//! `~/.crevv` is never touched.
+
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crevv_desktop_bridge::{bridge_socket_path, BridgeClient, SpawnReport, DEFAULT_READ_TIMEOUT};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// HOME is process-global and `bridge_socket_path()` reads it, so tests that
+/// redirect HOME must not run concurrently. Every test takes this lock.
+static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+/// Isolate this test process from the real `$HOME/.crevv`: point HOME at a
+/// temp dir so `bridge_socket_path()` lands somewhere disposable. Holds the
+/// global lock for the test's lifetime.
+struct TempHome {
+    _guard: MutexGuard<'static, ()>,
+    _dir: tempfile::TempDir,
+}
+
+impl TempHome {
+    fn new() -> Self {
+        let guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().expect("temp home");
+        std::env::set_var("HOME", dir.path());
+        Self {
+            _guard: guard,
+            _dir: dir,
+        }
+    }
+}
+
+/// Path to the real `crevv-core` binary, injected via `CREVV_CORE_BIN`.
+fn core_binary() -> Option<PathBuf> {
+    let path = std::env::var_os("CREVV_CORE_BIN")?;
+    let path = PathBuf::from(path);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn skip_reason() -> String {
+    "skipping real-core test: CREVV_CORE_BIN is not set to an existing \
+     binary (set it to e.g. apps/desktop/src-tauri/target/debug/crevv-core; \
+     build with `cargo build -p crevv-core --bin crevv-core` in \
+     apps/desktop/src-tauri)"
+        .to_string()
+}
+
+/// A stub newline JSON-RPC server that records the methods it receives and
+/// answers `ping` with `{ "ok": true }`. Everything else gets -32601.
+struct StubCore {
+    socket: PathBuf,
+    methods: mpsc::Receiver<String>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl StubCore {
+    /// Bind the socket and start serving on a background thread. Binding
+    /// first is what makes the U1 scenario real: the stub occupies the path
+    /// the bridge would want to hand to a spawned core.
+    fn start(socket: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let listener = crevv_ipc::bind_local(&socket).expect("stub bind");
+        let handle = std::thread::spawn(move || {
+            let _ = crevv_ipc::serve(listener, |req| {
+                let _ = tx.send(req.method.clone());
+                if req.method == "ping" {
+                    let response = crevv_ipc::JsonRpcResponse {
+                        jsonrpc: "2.0".into(),
+                        id: req.id,
+                        result: Some(serde_json::json!({ "ok": true })),
+                        error: None,
+                    };
+                    return (response, crevv_ipc::AfterResponse::Continue);
+                }
+                (
+                    crevv_ipc::JsonRpcResponse {
+                        jsonrpc: "2.0".into(),
+                        id: req.id,
+                        result: None,
+                        error: Some(crevv_ipc::JsonRpcErrorObject::new(
+                            -32601,
+                            format!("method not found: {}", req.method),
+                        )),
+                    },
+                    crevv_ipc::AfterResponse::Continue,
+                )
+            });
+        });
+        Self {
+            socket,
+            methods: rx,
+            handle,
+        }
+    }
+
+    fn received_ping(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if self.methods.try_recv().is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+impl Drop for StubCore {
+    fn drop(&mut self) {
+        // Close the listener by removing the socket file; the serve loop
+        // ends when the accept errors out after unlink (best effort).
+        let _ = std::fs::remove_file(&self.socket);
+        // Connect once to wake accept, then give the thread a moment.
+        if let Ok(_stream) = std::os::unix::net::UnixStream::connect(&self.socket) {
+            // Socket file already removed; connect may fail, which is fine.
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !self.handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Locator that never finds a binary — proves the bridge did not spawn.
+struct NoBinaryLocator;
+
+impl crevv_desktop_bridge::CoreBinaryLocator for NoBinaryLocator {
+    fn core_binary_path(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// Locator returning the injected real binary path.
+struct FixedLocator(PathBuf);
+
+impl crevv_desktop_bridge::CoreBinaryLocator for FixedLocator {
+    fn core_binary_path(&self) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// Wait until the socket file exists (the spawned core binds it quickly).
+fn wait_for_socket(socket: &Path, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if socket.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Poll until the core process exits (or the deadline passes).
+fn wait_for_exit(child: &mut std::process::Child, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        match child.try_wait().expect("try_wait") {
+            Some(_status) => return true,
+            None => {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// U1: ping first, never clobber a running core
+// ---------------------------------------------------------------------------
+
+#[test]
+fn u1_existing_core_answers_ping_and_nothing_is_spawned() {
+    let _home = TempHome::new();
+    // Compute the exact socket path the bridge would use.
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+
+    // A stub occupies the socket before the bridge runs.
+    let stub = StubCore::start(socket.clone());
+
+    // ensure with a locator that cannot spawn: if the bridge tried to
+    // spawn, this returns CoreBinaryNotFound and the test fails.
+    let report = crevv_desktop_bridge::ensure_core_responding_with(&NoBinaryLocator)
+        .expect("existing core must be reused, not spawned");
+
+    assert_eq!(
+        report,
+        SpawnReport {
+            socket_path: socket.clone(),
+            spawned: false,
+            binary_path: None
+        }
+    );
+    assert!(
+        stub.received_ping(Duration::from_secs(5)),
+        "stub must have received the probe ping"
+    );
+    // The stub is still the listener; a fresh client talks to it, not to a
+    // second process.
+    let mut client = BridgeClient::connect(&socket).expect("connect to stub");
+    let response = client
+        .call("ping", serde_json::json!({}))
+        .expect("stub ping");
+    assert_eq!(response.result, Some(serde_json::json!({ "ok": true })));
+    assert!(!stub.handle.is_finished());
+}
+
+// ---------------------------------------------------------------------------
+// Real core: full method surface + shutdown (no orphan)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn real_core_answers_full_surface_then_shuts_down() {
+    let binary = match core_binary() {
+        Some(binary) => binary,
+        None => {
+            println!("{}", skip_reason());
+            return;
+        }
+    };
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+
+    // Spawn through the bridge's own spawn path (explicit --socket).
+    let locator = FixedLocator(binary);
+    let report = crevv_desktop_bridge::ensure_core_responding_with(&locator)
+        .expect("bridge must spawn and reach the real core");
+    assert!(
+        report.spawned,
+        "no core was listening; bridge must have spawned one"
+    );
+    assert_eq!(report.socket_path, socket);
+
+    // Full fixed method surface against the real core.
+    let mut client = BridgeClient::connect(&socket).expect("connect");
+    let ping = client.call("ping", serde_json::json!({})).expect("ping");
+    assert!(ping.error.is_none(), "ping must succeed");
+    let status = client
+        .call("adapter.status", serde_json::json!({}))
+        .expect("adapter.status");
+    assert!(status.error.is_none(), "adapter.status must succeed");
+    let list_changed = client
+        .call("adapter.mcp.list_changed", serde_json::json!({}))
+        .expect("adapter.mcp.list_changed");
+    assert!(list_changed.error.is_none(), "list_changed must succeed");
+    // `shutdown` answers, and the process exits afterwards (no orphan).
+    let shutdown = client
+        .call("shutdown", serde_json::json!({}))
+        .expect("shutdown");
+    assert!(shutdown.error.is_none(), "shutdown must succeed");
+
+    // The process must now exit. We spawned it through the bridge, so find
+    // the child handle via the report: instead of holding it, poll the
+    // socket file disappearing (the core removes it on clean exit).
+    let gone = wait_for_socket_gone(&socket, Duration::from_secs(10));
+    assert!(
+        gone,
+        "core did not remove its socket after shutdown (orphan?)"
+    );
+}
+
+fn wait_for_socket_gone(socket: &Path, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if !socket.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn shutdown_stops_a_spawned_core_process() {
+    let binary = match core_binary() {
+        Some(binary) => binary,
+        None => {
+            println!("{}", skip_reason());
+            return;
+        }
+    };
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+
+    // Spawn the real core directly (the same command the bridge uses) so we
+    // hold the Child handle for exit polling.
+    let mut child = std::process::Command::new(&binary)
+        .arg("--socket")
+        .arg(&socket)
+        .spawn()
+        .expect("spawn real core");
+    assert!(
+        wait_for_socket(&socket, Duration::from_secs(15)),
+        "core did not bind its socket in time"
+    );
+
+    // Bridge client reaches it, then shutdown stops it.
+    let mut client = BridgeClient::connect(&socket).expect("connect");
+    let pong = client.call("ping", serde_json::json!({})).expect("ping");
+    assert!(pong.error.is_none());
+    let ack = client
+        .call("shutdown", serde_json::json!({}))
+        .expect("shutdown");
+    assert!(ack.error.is_none());
+
+    let exited = wait_for_exit(&mut child, Duration::from_secs(10));
+    let _ = child.kill(); // teardown: never leave an orphan even on failure
+    let _ = child.wait();
+    assert!(
+        exited,
+        "core ignored shutdown and had to be killed (orphan)"
+    );
+
+    // The socket file is gone after a clean exit.
+    let _ = std::fs::remove_file(&socket);
+}
+
+// ---------------------------------------------------------------------------
+// Data profile: layout root follows the compiled feature
+// ---------------------------------------------------------------------------
+
+#[test]
+fn layout_root_ends_with_this_builds_profile_dir() {
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    let root = socket
+        .ancestors()
+        .find(|ancestor| ancestor.ends_with("crevv") || ancestor.ends_with("crevv-dev"))
+        .expect("socket must live under a profile data root")
+        .to_path_buf();
+    if cfg!(feature = "dev-data") {
+        assert!(
+            root.ends_with("crevv-dev"),
+            "dev-data build must end in crevv-dev, got {}",
+            root.display()
+        );
+    } else {
+        assert!(
+            root.ends_with("crevv") && !root.ends_with("crevv-dev"),
+            "user build must end in crevv, got {}",
+            root.display()
+        );
+    }
+    // And the client default timeout stays on the >=60s contract.
+    assert!(DEFAULT_READ_TIMEOUT >= Duration::from_secs(60));
+}
+
+// Keep unused-import warnings away on non-unix test runs of shared helpers.
+#[allow(unused_imports)]
+use std::os::unix::net::UnixStream as _UnusedUnixStream;
