@@ -290,7 +290,7 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
   it("library default state: mode counts, category tabs, schedule badges and card faces mirror the prototype", () => {
     render(<LibraryView />);
     expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Assets (8)");
-    expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Workflow & adapter setups (4)");
+    expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Workflow & adapter setups (5)");
     const toolbar = document.querySelector('[data-testid="lib-toolbar"]')?.textContent ?? "";
     expect(toolbar).toContain("All (8)");
     expect(toolbar).toContain("Draft (1)");

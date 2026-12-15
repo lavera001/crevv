@@ -676,6 +676,16 @@ export const MOCK_SETTINGS: SettingsState = {
       status: "Ready",
       note: "A CLI you installed here, authorized with your Douyin account",
     },
+    // m1-ui-visual-b2 只增：原型 settings 的第三个适配器槽位（Available 不计入 Ready 集合，
+    // 仅让 Library 模式卡的 "Workflow & adapter setups" 计数与原型一致 4 -> 5）。
+    {
+      id: "pcli-youtube",
+      name: "YouTube adapter slot",
+      destination: "youtube",
+      ver: "",
+      status: "Available",
+      note: "Empty slot — point it at the CLI you install, with your own OAuth client",
+    },
   ],
   memoryEntries: [
     { id: "mem-1", scope: "Persona Tone", title: "Warm Observational Minimalism", text: "Start every article or caption with one concrete sensory detail before abstract takeaways.", locked: true },
