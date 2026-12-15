@@ -102,8 +102,7 @@ fn resident_core_serves_many_requests_and_reuses_sessions() {
     let core_pid = child.id();
     let mut guard = ChildGuard(child);
 
-    wait_until_ping(&socket);
-    let first = roundtrip(&socket, &JsonRpcRequest::ping(1)).expect("first ping");
+    let first = wait_until_ping(&socket);
     let second = roundtrip(&socket, &JsonRpcRequest::ping(2)).expect("second ping");
     assert_eq!(first.result, Some(serde_json::json!({ "ok": true })));
     assert_eq!(second.id, 2);
@@ -1007,20 +1006,28 @@ fn wait_until_dead(pid: u32) -> bool {
     !alive(pid)
 }
 
-/// The wait is for a freshly spawned `crevv-core` to reach `bind`. Measured
-/// spawn-to-first-ping is 8-16 ms for a binary already in the page cache (16 ms
-/// is with sixteen CPU burners running) and 300 ms idle / 660 ms under
-/// thirty-two burners for the very first exec after a build, so five seconds
-/// keeps at least seven times the worst measured case while still failing a
-/// core that never listens.
-fn wait_until_ping(socket: &std::path::Path) {
+/// The wait is for a freshly spawned `crevv-core` to reach `bind`. The bind
+/// happens in the child after it starts, so the first attempts can lose the
+/// race and are retried until the budget runs out. Measured spawn-to-first-ping
+/// is 8-16 ms for a binary already in the page cache (16 ms with sixteen CPU
+/// burners) and 300 ms idle / 660 ms under thirty-two burners for the very
+/// first exec after a build, so five seconds keeps at least seven times the
+/// worst measured case while still failing a core that never listens.
+///
+/// Returns the ping that succeeded. Callers must use that response instead of
+/// issuing a second ping: a fresh connection between the probe and its first
+/// assertion is a race the test would otherwise lose regardless of the
+/// readiness budget (it is the `first ping: Io(NotConnected)` flake).
+fn wait_until_ping(socket: &std::path::Path) -> JsonRpcResponse {
     let started = Instant::now();
     loop {
-        if roundtrip(socket, &JsonRpcRequest::ping(1)).is_ok() {
-            return;
-        }
-        if started.elapsed() > Duration::from_secs(5) {
-            panic!("crevv-core did not accept a ping on {}", socket.display());
+        match roundtrip(socket, &JsonRpcRequest::ping(1)) {
+            Ok(response) => return response,
+            Err(err) if started.elapsed() > Duration::from_secs(5) => panic!(
+                "crevv-core did not accept a ping on {}: {err}",
+                socket.display()
+            ),
+            Err(_) => {}
         }
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -2803,10 +2803,14 @@ mod tests {
     /// Deadlines for the cases that assert a timeout.
     ///
     /// The probe still has to outlast a slow child start, because a peer that
-    /// is spawned but not yet scheduled looks exactly like a silent peer; three
-    /// seconds is a hundred times the measured start on this machine and it
-    /// keeps `probe + call + one second of slack` at the five second
-    /// "does not hang" bound.
+    /// is spawned but not yet scheduled looks exactly like a silent peer. The
+    /// window has to follow the suite convention (`steady_limits`): measured
+    /// under a full-suite run with the CPU saturated, spawn-to-discover-answer
+    /// crossed the three seconds this helper used to allow, the probe fell
+    /// back to `initialize` on the call budget, and a zero call budget made
+    /// that fallback fail instantly — the session went cold and the zero-budget
+    /// ordering under test never ran (CV-35). The probe only has to outlast
+    /// the child start; it is not the variable these cases assert on.
     fn limits(probe: Duration, call: Duration) -> SessionLimits {
         SessionLimits {
             probe,
@@ -5825,12 +5829,20 @@ mod tests {
     /// AC-CAN-10: with a zero call budget the loop's first cancel check still
     /// wins over the deadline re-read; the same seeded cancel on a generous
     /// budget settles identically. Total budget is not extended by stepping.
+    ///
+    /// The probe budget is deliberately far wider than the call budget. The
+    /// probe only establishes the era and answers immediately once the peer is
+    /// up, so a tight probe window conflates "session cold" with "call budget
+    /// zero" — on a loaded host the spawn+probe alone can outrun a short
+    /// window, and the session goes cold (`McpCold`, cleared warm) instead of
+    /// exercising the ordering this test pins. Only the call budget is the
+    /// variable under test.
     #[test]
     fn cancel_vs_zero_budget_timeout_is_first_observer_wins() {
         let (launch, _pid_file, _log) = spec("slow-noreply", "cancel-timeout");
         let mut zero = McpSession::new(
             Some(launch.clone()),
-            limits(Duration::from_secs(3), Duration::ZERO),
+            limits(Duration::from_secs(30), Duration::ZERO),
         );
         zero.ensure();
         zero.cancel_requested = true;
