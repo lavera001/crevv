@@ -303,7 +303,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   );
 
   return (
-    <PageFrame id="calendar" title="Calendar" subtitle="Schedule, preview & confirm everything before it ships">
+    <PageFrame id="calendar" title="Calendar" subtitle="Month, dynamic Week & Agenda queue · publishes need your confirmation">
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="当前筛选下没有排期。"
