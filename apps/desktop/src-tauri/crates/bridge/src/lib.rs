@@ -363,7 +363,10 @@ mod tests {
             assert_eq!(mapped, hint);
         }
         assert_eq!(error_hint(-32000), Some("核心请求失败：请重试或重启核心"));
-        assert_eq!(error_hint(-32004), Some("核心不可达：请确认 crevv-core 正在运行"));
+        assert_eq!(
+            error_hint(-32004),
+            Some("核心不可达：请确认 crevv-core 正在运行")
+        );
         assert_eq!(error_hint(-32601), None, "unknown codes fall through");
     }
 
