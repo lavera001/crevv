@@ -26,9 +26,12 @@ jobs:
       - name: cargo test --workspace --features dev-data
         run: cargo test --workspace --features dev-data
 
-      - name: cargo test desktop bridge (headless, no GUI deps)
+      - name: cargo test desktop bridge (headless, no GUI deps, real core)
         working-directory: apps/desktop/src-tauri
+        env:
+          CREVV_CORE_BIN: ${{ github.workspace }}/target/debug/crevv-core
         run: |
+          cargo build --manifest-path ${{ github.workspace }}/Cargo.toml -p crevv-core
           cargo test -p crevv-desktop-bridge
           cargo test -p crevv-desktop-bridge --features dev-data
 

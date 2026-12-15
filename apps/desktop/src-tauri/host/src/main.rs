@@ -3,7 +3,9 @@
 //! Responsible for owning the window and forwarding UI invoke calls to the
 //! bridge. All desktop-shell business logic lives in `crevv-desktop-bridge`.
 //!
-//! Not responsible for UDS framing, socket paths, or core process lifecycle.
+//! On startup it asks the bridge to ensure a core is responding (reusing a
+//! running one, spawning one otherwise) so the packaged shell never opens
+//! onto a dead core. Not responsible for UDS framing or socket paths.
 //!
 //! Built only at packaging time; headless CI never compiles this crate.
 
@@ -12,6 +14,12 @@
 mod commands;
 
 fn main() {
+    // F1 wiring: ensure the core is up before the UI starts calling it.
+    // Runs off the main thread so a slow spawn never blocks window creation;
+    // failures surface through the UI's normal -32004 hint path.
+    std::thread::spawn(|| {
+        let _ = crevv_desktop_bridge::ensure_core_responding();
+    });
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::bridge_ping,

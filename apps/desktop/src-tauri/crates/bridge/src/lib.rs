@@ -16,6 +16,7 @@ mod uds_client;
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
@@ -152,12 +153,23 @@ pub fn ensure_core_responding() -> Result<SpawnReport, BridgeError> {
 }
 
 /// Same behavior with an injectable core-binary locator (used by tests).
+/// Whether this shell process spawned the core it is talking to. Only a
+/// self-spawned core may be shut down on window close; a pre-existing core
+/// belongs to whoever started it and must survive the shell.
+static SPAWNED_BY_SHELL: AtomicBool = AtomicBool::new(false);
+
 pub fn ensure_core_responding_with(
     locator: &dyn CoreBinaryLocator,
 ) -> Result<SpawnReport, BridgeError> {
     let socket = bridge_socket_path();
-    let mut client = BridgeClient::connect(&socket)?;
-    if client.call("ping", serde_json::json!({})).is_ok() {
+    // A failed connect (no socket file, stale socket, refused) means no
+    // core is answering: fall through to spawning instead of giving up.
+    let reused = match BridgeClient::connect(&socket) {
+        Ok(mut client) => client.call("ping", serde_json::json!({})).is_ok(),
+        Err(_) => false,
+    };
+    if reused {
+        SPAWNED_BY_SHELL.store(false, Ordering::SeqCst);
         return Ok(SpawnReport::reused_existing(socket));
     }
     let binary = locator
@@ -165,6 +177,7 @@ pub fn ensure_core_responding_with(
         .ok_or(BridgeError::CoreBinaryNotFound)?;
     spawn_core(&binary, &socket)?;
     wait_for_core(&socket)?;
+    SPAWNED_BY_SHELL.store(true, Ordering::SeqCst);
     Ok(SpawnReport::spawned(socket, binary))
 }
 
@@ -268,7 +281,15 @@ pub fn adapter_mcp_list_changed() -> BridgeResponse {
 }
 
 /// Ask the resident core to exit so closing the window leaves no orphan.
+/// Only a core this shell spawned is shut down; a reused pre-existing core
+/// is left running for its owner.
 pub fn shutdown() -> BridgeResponse {
+    if !SPAWNED_BY_SHELL.swap(false, Ordering::SeqCst) {
+        return BridgeResponse::Ok {
+            ok: true,
+            result: Some(serde_json::json!({ "shutdown": "skipped-reused-core" })),
+        };
+    }
     forward("shutdown", serde_json::json!({}))
 }
 

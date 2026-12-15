@@ -17,6 +17,15 @@ export function HomePage() {
         await callBridge("bridge_ping");
         if (cancelled) return;
         setStatusLine("本地核心已连接");
+        // F2 wiring (AC-DSK-5): warm the MCP session, then read status,
+        // tools, and pending list_changed notifications. ensure failing
+        // (no adapter configured yet) must not hide the connected core.
+        try {
+          await callBridge("bridge_adapter_mcp_ensure");
+        } catch {
+          // Cold MCP session: status line below still reports the core.
+        }
+        if (cancelled) return;
         const status = (await callBridge("bridge_adapter_status")) as
           | { cli?: { warm?: boolean }; mcp?: { warm?: boolean } }
           | undefined;
@@ -27,6 +36,7 @@ export function HomePage() {
             | undefined;
           if (cancelled) return;
           setToolsCount(Array.isArray(tools?.output) ? tools.output.length : null);
+          await callBridge("bridge_adapter_mcp_list_changed");
         }
       } catch (error) {
         if (!cancelled) setStatusLine(error instanceof Error ? error.message : String(error));

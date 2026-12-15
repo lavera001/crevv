@@ -74,6 +74,26 @@ describe("Home four steps (AC-DSK-3)", () => {
     expect(getByTestId("home-status").textContent).toContain("本地核心已连接");
   });
 
+  it("warms MCP via ensure, then tools and list_changed (AC-DSK-5 F2)", async () => {
+    const calls: string[] = [];
+    setInvoke(async (command) => {
+      calls.push(command);
+      if (command === "bridge_adapter_status") return ok({ cli: { warm: true }, mcp: { warm: true } });
+      if (command === "bridge_adapter_mcp_tools") return ok({ output: [{}, {}] });
+      return ok({});
+    });
+    const { getByTestId } = render(<HomePage />);
+    await flushEffects();
+    expect(calls).toEqual([
+      "bridge_ping",
+      "bridge_adapter_mcp_ensure",
+      "bridge_adapter_status",
+      "bridge_adapter_mcp_tools",
+      "bridge_adapter_mcp_list_changed",
+    ]);
+    expect(getByTestId("home-status").textContent).toContain("MCP 工具 2 个");
+  });
+
   it("maps a bridge failure to its readable Chinese hint", async () => {
     setInvoke(async () => ({ ok: false, code: -32002, message: "raw" }));
     const { getByTestId } = render(<HomePage />);

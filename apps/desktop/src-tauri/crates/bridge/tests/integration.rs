@@ -261,17 +261,26 @@ fn bridge_entry_points_forward_tools_and_shutdown_to_the_core() {
         "stub must have received the forwarded tools query"
     );
 
-    // M3: the shutdown entry point must reach the core over the wire.
+    // Ownership (F1): this stub core pre-existed the shell (never spawned
+    // by ensure), so shutdown must NOT reach it — closing the shell leaves
+    // someone else's core running. Self-spawned shutdown is covered by
+    // shutdown_stops_a_spawned_core_process.
     let shutdown = crevv_desktop_bridge::shutdown();
     match shutdown {
-        crevv_desktop_bridge::BridgeResponse::Ok { ok, .. } => assert!(ok),
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
+            assert!(ok);
+            assert_eq!(
+                result,
+                Some(serde_json::json!({ "shutdown": "skipped-reused-core" }))
+            );
+        }
         crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
-            panic!("shutdown must be forwarded, got Err ok={ok} code={code}");
+            panic!("shutdown skip must be ok, got Err ok={ok} code={code}");
         }
     }
     assert!(
-        stub.received_method("shutdown", Duration::from_secs(5)),
-        "stub must have received the forwarded shutdown"
+        !stub.received_method("shutdown", Duration::from_millis(300)),
+        "pre-existing core must not receive shutdown from the shell"
     );
 }
 
@@ -314,6 +323,20 @@ fn u1_existing_core_answers_ping_and_nothing_is_spawned() {
         .expect("stub ping");
     assert_eq!(response.result, Some(serde_json::json!({ "ok": true })));
     assert!(!stub.handle.is_finished());
+}
+
+#[test]
+fn ensure_falls_through_to_spawn_when_no_core_answers() {
+    let _home = TempHome::new();
+    // No stub, no socket file: connect fails. ensure must fall through to
+    // the spawn path (here: locator finds nothing) instead of returning
+    // the connect error — the packaged shell's first-launch path (F1).
+    let err = crevv_desktop_bridge::ensure_core_responding_with(&NoBinaryLocator)
+        .expect_err("no core and no binary must error");
+    assert!(
+        matches!(err, crevv_desktop_bridge::BridgeError::CoreBinaryNotFound),
+        "expected CoreBinaryNotFound fallthrough, got {err:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
