@@ -193,7 +193,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
           </button>
         </div>
       </div>
-      <div className="card lib-toolbar" data-testid="lib-toolbar">
+      <div className="card lib-toolbar lib-assets-only" data-testid="lib-toolbar">
         <div className="lib-toolbar-row">
           <div className="seg-tabs">
             {cats.map((c) => (
@@ -252,11 +252,11 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
-      <div className="lib-hint-row" data-testid="lib-hint-row">
+      <div className="lib-hint-row lib-assets-only" data-testid="lib-hint-row">
         <span>Drop images, audio, video or text anywhere here to import.</span>
         <button type="button" className="pill-btn pill-light pill-sm">Select visible</button>
       </div>
-      <div className="cards-3col" id="libCardsGrid" data-testid="libCardsGrid">
+      <div className="cards-3col lib-assets-only" id="libCardsGrid" data-testid="libCardsGrid">
         {library.map((item, idx) => {
           const prj = item.projectId ? wb.projects.find((p) => p.id === item.projectId) : null;
           const sched = assetSchedule(item.id, cal.events, cal.todayIso);
