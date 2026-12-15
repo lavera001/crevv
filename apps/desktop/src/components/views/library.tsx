@@ -13,6 +13,7 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock（wb.library 8 项 + 日历事件）。
  */
 
+import { useState } from "react";
 import { MOCK_CALENDAR, MOCK_WORKBENCH, type LibraryAsset } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
@@ -86,12 +87,22 @@ function ScheduleChip({ sched }: { sched: ReturnType<typeof assetSchedule> }) {
   );
 }
 
-/// 原型 buildLibraryCardsHtml() 的三种卡面。
+/// 原型 buildLibraryCardsHtml() 的三种卡面。媒体加载失败回退贴原型脚本行为
+/// （L2972 全局 error → img.img-missing + 宿主 media-missing）：stock 相对路径
+/// 在本应用内天然 404，落点即原型回退后的空炭底画布形态。
 function CardStage({ item, playing = false }: { item: LibraryAsset; playing?: boolean }) {
+  const [missing, setMissing] = useState(false);
   if (item.imageSrc) {
     return (
-      <div className="lib-media-box">
-        <img src={item.imageSrc} width={item.w || 900} height={item.h || 600} alt={item.alt || item.title} />
+      <div className={`lib-media-box${missing ? " media-missing" : ""}`}>
+        <img
+          src={item.imageSrc}
+          width={item.w || 900}
+          height={item.h || 600}
+          alt={item.alt || item.title}
+          className={missing ? "img-missing" : undefined}
+          onError={() => setMissing(true)}
+        />
         {item.type === "video" ? (
           <span className="lib-video-badge">
             <UiIcon name="play" size={10} /> {item.duration || "0:28"}

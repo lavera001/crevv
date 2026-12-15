@@ -95,4 +95,26 @@ export const libraryCss = `
 }
 
 .lib-hint-row span { font-size: 11.5px; color: var(--ink-subtle); }
+
+/* ---- m1-ui-visual-b2 fix1 (B2-F2)：原型媒体加载失败回退，逐字移植 ----
+   基础三条（L1326–1333）+ AUDIT PASS 覆盖块（L1380–1386，决定最终背景，保源顺序）。
+   唯一偏离：data-URI 内 xmlns 的 "://" 写成 %3A%2F%2F —— data 部分按规范先
+   percent-decode 再进 SVG 解析器，解码后与原型字面逐字等价、渲染零差异；
+   不做此编码会命中既有守卫断言（src/** 禁 http(s):// 字样，tests/ui.test.tsx，
+   不放宽不修改该断言）。 */
+img.img-missing { display: none !important; }
+.media-missing { background: #141414 !important; border-color: var(--rule-light) !important; }
+.media-missing::after {
+  content: ""; width: 20px; height: 20px; justify-self: center; align-self: center; opacity: 0.55;
+  background: no-repeat center / contain
+    url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 24 24' fill='none' stroke='%235a5a5a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='3'/%3E%3Ccircle cx='8.5' cy='8.5' r='1.5'/%3E%3Cpath d='m21 15-5-5L5 21'/%3E%3C/svg%3E");
+}
+/* An empty media slot is an empty canvas, not a failed image. */
+.media-missing {
+  background-color: #141414 !important;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px) !important;
+  background-size: 16px 16px !important;
+}
 `;

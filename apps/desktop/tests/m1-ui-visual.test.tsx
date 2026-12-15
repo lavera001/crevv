@@ -3,6 +3,7 @@
 // selection, topbar/sidebar chrome and the contract hooks that moved.
 // m1-ui-visual-b2 — studio / library / calendar 默认态移植断言（见文件尾 describe）。
 import { afterEach, describe, expect, it } from "vitest";
+import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
 import { Sidebar } from "../src/components/Sidebar";
@@ -341,5 +342,20 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     expect(ev1.querySelectorAll(".plat-mark").length).toBe(2);
     expect(getByTestId("cal-event-1-publish").textContent).toContain("Publish");
     expect(getByTestId("cal-event-3").textContent).toContain("Live");
+  });
+
+  it("fix1 (B2-F2) — failed library media falls back to the prototype img-missing / media-missing structure", async () => {
+    render(<LibraryView />);
+    const img = document.querySelector('[data-testid="lib-card-0"] img');
+    expect(img).toBeTruthy();
+    expect(img!.className).not.toContain("img-missing");
+    expect(img!.closest(".lib-media-box")?.className).not.toContain("media-missing");
+    // 原型脚本行为：error → img.img-missing（display:none）+ 宿主 .media-missing
+    await act(async () => {
+      img!.dispatchEvent(new Event("error"));
+    });
+    expect(img!.className).toContain("img-missing");
+    const host = img!.closest(".lib-media-box")?.className ?? "";
+    expect(host).toContain("media-missing");
   });
 });
