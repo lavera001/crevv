@@ -456,7 +456,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   <div>
                     <div className="field-label">Consistency Locks</div>
                     <div className="od-cluster side-locks">
-                      {selNode.locks.map((lk) => <span key={lk} className="hashtag-pill">{lk}</span>)}
+                      {/* fix1 B1-F5：原型 Consistency Locks 标签带 ×（写回属 M2，这里只还原外观）。 */}
+                      {selNode.locks.map((lk) => (
+                        <span key={lk} className="hashtag-pill" data-testid="canvas-lock-pill">
+                          {lk} <button type="button" aria-label="Remove lock">×</button>
+                        </span>
+                      ))}
                     </div>
                     <div className="od-row side-lock-row">
                       <input className="input side-lock-input" type="text" placeholder="Add lock (e.g. Scarf Blue)" aria-label="Add lock" />

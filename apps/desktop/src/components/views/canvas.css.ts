@@ -214,6 +214,8 @@ export const canvasCss = `
 .canvas-node-title { font-size: 13.5px; font-weight: 700; cursor: text; }
 /* fix1 B1-F4：原型基线里 stock 图不占位（img 不显示），原先 140px 的占位框会让图片节点
    从附加 composer 下方露出；改为不占位的读屏占位说明（见 canvas.tsx NodeBody）。 */
+.hashtag-pill button { font-size: 13px; line-height: 1; color: var(--sky-ink); opacity: 0.75; }
+.hashtag-pill button:hover { opacity: 1; }
 .node-body-note { font-size: 11.5px; color: var(--ink-muted); }
 .shot-thumb-time { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; }
 .shot-thumb-label { font-weight: 600; }
