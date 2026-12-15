@@ -1089,6 +1089,12 @@ mod tests {
                         Err(err) => panic!("accept: {err}"),
                     }
                 };
+                // macOS: accepted stream inherits O_NONBLOCK from the
+                // listener; restore blocking or read_http_request races
+                // WouldBlock (CV-31 verification NO-GO, Ada/DeepSeek).
+                stream
+                    .set_nonblocking(false)
+                    .expect("restore blocking stream");
                 hits_bg.fetch_add(1, Ordering::SeqCst);
                 let req = read_http_request(&mut stream);
                 let bytes = make_resp(req);
@@ -1413,7 +1419,7 @@ mod tests {
                 b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
             }),
             Box::new(|_req: String| {
-                b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\nnot found"
+                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\nnot found"
                     .to_vec()
             }),
         ]);
@@ -1490,14 +1496,14 @@ mod tests {
         let (url, _hits, handle) = spawn_scripted_http_server(vec![
             Box::new(move |_req| {
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{big_json}",
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{big_json}",
                     big_json.len()
                 )
                 .into_bytes()
             }),
             Box::new(move |_req| {
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: {}\r\n\r\n{big_sse}",
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: {}\r\n\r\n{big_sse}",
                     big_sse.len()
                 )
                 .into_bytes()
@@ -1530,7 +1536,7 @@ mod tests {
             hits_bg.fetch_add(1, Ordering::SeqCst);
             let _ = read_http_request(&mut stream);
             let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: keepalive\n\n",
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n: keepalive\n\n",
             );
             let _ = stream.flush();
             thread::sleep(Duration::from_millis(250));
@@ -1561,7 +1567,7 @@ mod tests {
         );
         let (url, _hits, handle) = spawn_scripted_http_server(vec![Box::new(move |_req| {
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream ; charset=utf-8\r\nContent-Length: {}\r\n\r\n{sse}",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: Text/Event-Stream ; charset=utf-8\r\nContent-Length: {}\r\n\r\n{sse}",
                 sse.len()
             )
             .into_bytes()
@@ -1589,7 +1595,7 @@ mod tests {
         let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(|_req| {
             let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .into_bytes()
