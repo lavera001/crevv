@@ -1,0 +1,19 @@
+[package]
+name = "crevv-desktop"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+crevv-desktop-bridge = { path = "../crates/bridge" }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+tauri = { version = "2", features = [] }
+
+[[bin]]
+name = "crevv-desktop"
+path = "src/main.rs"

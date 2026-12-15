@@ -1,0 +1,17 @@
+# Independent workspace for the Crevv desktop shell.
+#
+# Deliberately separate from the repository-root workspace so a headless
+# environment (no webkit/GUI toolchain) never builds the Tauri host. The root
+# workspace lists its members explicitly, so this nested workspace is not
+# picked up there and the root needs no `exclude`.
+[workspace]
+resolver = "2"
+members = ["crates/bridge", "host"]
+# Headless gates (`cargo check` / `cargo test` with no `-p`) only ever touch
+# the pure UDS bridge. The Tauri host is built at packaging time.
+default-members = ["crates/bridge"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+publish = false

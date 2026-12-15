@@ -25,3 +25,39 @@ jobs:
 
       - name: cargo test --workspace --features dev-data
         run: cargo test --workspace --features dev-data
+
+      - name: cargo test desktop bridge (headless, no GUI deps, real core)
+        working-directory: apps/desktop/src-tauri
+        env:
+          CREVV_CORE_BIN: ${{ github.workspace }}/target/debug/crevv-core
+        run: |
+          cargo build --manifest-path ${{ github.workspace }}/Cargo.toml -p crevv-core
+          cargo test -p crevv-desktop-bridge
+          cargo test -p crevv-desktop-bridge --features dev-data
+
+  frontend:
+    name: desktop frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: npm ci
+        run: npm ci --legacy-peer-deps
+
+      - name: tsc --noEmit
+        run: npx tsc --noEmit
+
+      - name: npm test
+        run: npm test
+
+      - name: npm run build
+        run: npm run build
