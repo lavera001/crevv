@@ -1,6 +1,7 @@
 // M1 UI visual batch 1 — prototype DOM/CSS port of the shell + home/project/canvas.
 // Covers what the visual port added: SVG wires, the inspector following node
 // selection, topbar/sidebar chrome and the contract hooks that moved.
+// m1-ui-visual-b2 — studio / library / calendar 默认态移植断言（见文件尾 describe）。
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
@@ -8,6 +9,9 @@ import { Sidebar } from "../src/components/Sidebar";
 import { CanvasView } from "../src/components/views/canvas";
 import { HomeView } from "../src/components/views/home";
 import { ProjectView } from "../src/components/views/project";
+import { StudioView } from "../src/components/views/studio";
+import { LibraryView } from "../src/components/views/library";
+import { CalendarView } from "../src/components/views/calendar";
 import { NAV_BOTTOM } from "../src/nav";
 
 afterEach(() => {
@@ -248,5 +252,94 @@ describe("m1 visual — home and project structure", () => {
     expect(getByTestId("page-project")).toBeTruthy();
     await click(getByTestId("prjOpenCanvasBtn"));
     expect(getByTestId("page-canvas")).toBeTruthy();
+  });
+});
+
+/// m1-ui-visual-b2 — studio / library / calendar 默认态移植断言。
+/// 取值全部来自原型默认态（renderStudio / renderLibrary / renderCalendar），
+/// 派生值（habit 条、分发摘要、排期徽章、KPI 计数）与 mock 对齐原型取值。
+describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () => {
+  it("studio default state: write pills, habit bar, article stage and distribute panel mirror the prototype", () => {
+    const { getByTestId } = render(<StudioView />);
+    // 顶部模式条：5 枚 pill、write 激活、picture 计数、层数摘要
+    const pills = getByTestId("studio-mode-pills").querySelectorAll("button[data-testid^='studio-mode-']");
+    expect(pills.length).toBe(5);
+    expect(getByTestId("studio-mode-write").className).toContain("active");
+    expect(getByTestId("studio-mode-picture").textContent).toContain("Image (2)");
+    // habit 条：Text + photos 命中项目习惯
+    const habit = getByTestId("studio-habit-bar").textContent ?? "";
+    expect(habit).toContain("Text + photos");
+    expect(habit).toContain("Matches this project's usual format.");
+    // 左舞台：Article / Essay 激活、层数摘要、字数、生成按钮、Persona 行
+    expect(getByTestId("studio-scenario-article").className).toContain("active");
+    const page = document.documentElement.textContent ?? "";
+    expect(page).toContain("2 layers · 3 ch");
+    expect(page).toContain("40 words · 1 min");
+    expect(page).toContain("Generate Article / Essay from Scratch");
+    expect(page).toContain("Persona: Maya Creates");
+    // 右卡：Distribute tab 激活、连接摘要、3 行 Preview only、Coming soon (29)
+    const tabs = getByTestId("studio-seg-tabs");
+    expect(tabs.querySelector(".seg-tab.active")?.textContent).toBe("Distribute");
+    expect(page).toContain("8 connected · 4 ready to connect · 29 coming soon");
+    expect((page.match(/Preview only/g) ?? []).length).toBe(3);
+    expect(page).toContain("Coming soon (29)");
+    expect(page).toContain("Needs your confirmation");
+    expect(page).toContain("Manual approval");
+  });
+
+  it("library default state: mode counts, category tabs, schedule badges and card faces mirror the prototype", () => {
+    render(<LibraryView />);
+    expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Assets (8)");
+    expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Workflow & adapter setups (4)");
+    const toolbar = document.querySelector('[data-testid="lib-toolbar"]')?.textContent ?? "";
+    expect(toolbar).toContain("All (8)");
+    expect(toolbar).toContain("Draft (1)");
+    expect(toolbar).toContain("Image (4)");
+    expect(toolbar).toContain("Video (1)");
+    expect(toolbar).toContain("Audio (1)");
+    expect(toolbar).toContain("Music (1)");
+    // 8 张卡与排期徽章由日历事件推导
+    const grid = document.querySelector('[data-testid="libCardsGrid"]');
+    expect(grid?.querySelectorAll('[data-testid^="lib-card-"]').length).toBe(8);
+    expect(document.querySelector('[data-testid="lib-card-0"]')?.textContent).toContain("Scheduled · Today, 09:30");
+    expect(document.querySelector('[data-testid="lib-card-4"]')?.textContent).toContain("Published · Dec 14");
+    expect(document.querySelector('[data-testid="lib-card-3"]')?.textContent).toContain("Not scheduled");
+    // 卡面：视频时长徽章 / 写作字数 / 语音预设 / 乐谱 stem
+    expect(document.querySelector('[data-testid="lib-card-2"]')?.textContent).toContain("0:28");
+    expect(document.querySelector('[data-testid="lib-card-5"]')?.textContent).toContain("24w · 1m read");
+    expect(document.querySelector('[data-testid="lib-card-6"]')?.textContent).toContain("Warm Studio Host");
+    expect(document.querySelector('[data-testid="lib-card-6"]')?.textContent).toContain("0:45");
+    expect(document.querySelector('[data-testid="lib-card-7"]')?.textContent).toContain("Score Stem");
+    expect(document.querySelector('[data-testid="lib-card-7"]')?.textContent).toContain("1:18");
+  });
+
+  it("calendar default state: plan strip, KPI counts, December grid with today badge and event chips mirror the prototype", () => {
+    const { getByTestId } = render(<CalendarView />);
+    // 计划条：两条 campaign、slot 汇总与渠道确认
+    const plans = document.querySelector('[data-testid="cal-plan-strip"]')?.textContent ?? "";
+    expect(plans).toContain("Autumn 35mm Essay Run");
+    expect(plans).toContain("90 items · 2026-12-17 → 2026-12-31 · 3/3 channels");
+    expect(plans).toContain("no slots written");
+    expect(plans).toContain("Harbor Noir Ch.5 Teaser Week");
+    // KPI：2 scheduled / 1 published / 1 draft
+    const kpiBtns = document.querySelectorAll('[data-testid="cal-kpi-strip"] .cal-kpi-btn');
+    expect(kpiBtns.length).toBe(3);
+    expect(kpiBtns[0].textContent).toContain("Scheduled Queue");
+    expect(kpiBtns[0].textContent).toContain("Upcoming");
+    expect(kpiBtns[1].textContent).toContain("Published Live");
+    expect(kpiBtns[1].textContent).toContain("Analytics Synced");
+    expect(kpiBtns[2].textContent).toContain("Draft Slots");
+    // 月份头与网格：December 2026、2 个 muted 前导格 + 31 天
+    expect(document.querySelector('[data-testid="cal-month-label"]')?.textContent).toBe("December 2026");
+    const grid = document.querySelector('[data-testid="cal-month-grid"]');
+    expect(grid?.querySelectorAll(".cal-cell").length).toBe(33);
+    expect(grid?.querySelectorAll(".cal-cell.muted").length).toBe(2);
+    expect(grid?.querySelector(".cal-today-badge")?.textContent).toBe("Today");
+    // 事件 chips：ev-1 排期态（时间 + 2 平台标 + Publish），ev-3 已发布显示 Live
+    const ev1 = getByTestId("cal-event-1");
+    expect(ev1.textContent).toContain("09:30");
+    expect(ev1.querySelectorAll(".plat-mark").length).toBe(2);
+    expect(getByTestId("cal-event-1-publish").textContent).toContain("Publish");
+    expect(getByTestId("cal-event-3").textContent).toContain("Live");
   });
 });
