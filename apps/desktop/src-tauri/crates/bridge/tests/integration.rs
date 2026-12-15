@@ -264,7 +264,8 @@ fn bridge_entry_points_forward_tools_and_shutdown_to_the_core() {
     // Ownership (F1): this stub core pre-existed the shell (never spawned
     // by ensure), so shutdown must NOT reach it — closing the shell leaves
     // someone else's core running. Self-spawned shutdown is covered by
-    // shutdown_stops_a_spawned_core_process.
+    // real_core_answers_full_surface_then_shuts_down, which shuts down
+    // through the bridge entry point.
     let shutdown = crevv_desktop_bridge::shutdown();
     match shutdown {
         crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
@@ -323,6 +324,23 @@ fn u1_existing_core_answers_ping_and_nothing_is_spawned() {
         .expect("stub ping");
     assert_eq!(response.result, Some(serde_json::json!({ "ok": true })));
     assert!(!stub.handle.is_finished());
+}
+
+#[test]
+fn ping_with_no_core_listening_is_minus_32004_unreachable() {
+    let _home = TempHome::new();
+    // No stub, no socket file: the first-launch state. The UI retries ping
+    // only on -32004 核心不可达 while the shell spawns the core, so a
+    // connect failure must carry that code, not generic -32000.
+    match crevv_desktop_bridge::ping() {
+        crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
+            assert!(!ok);
+            assert_eq!(code, -32004, "connect failure must be unreachable");
+        }
+        crevv_desktop_bridge::BridgeResponse::Ok { .. } => {
+            panic!("ping with no core listening must error");
+        }
+    }
 }
 
 #[test]
@@ -412,11 +430,23 @@ fn real_core_answers_full_surface_then_shuts_down() {
             "{method} cold-session data"
         );
     }
-    // `shutdown` answers, and the process exits afterwards (no orphan).
-    let shutdown = client
-        .call("shutdown", serde_json::json!({}))
-        .expect("shutdown");
-    assert!(shutdown.error.is_none(), "shutdown must succeed");
+    // Shut down through the bridge entry point: this core was spawned by
+    // ensure, so ownership must forward the shutdown (not skip it) and the
+    // process exits afterwards (no orphan). Deleting the ownership
+    // store(true) in ensure makes this fail.
+    match crevv_desktop_bridge::shutdown() {
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
+            assert!(ok);
+            assert_ne!(
+                result,
+                Some(serde_json::json!({ "shutdown": "skipped-reused-core" })),
+                "self-spawned core must receive shutdown, not the skip"
+            );
+        }
+        crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
+            panic!("self-spawned shutdown must be ok, got Err ok={ok} code={code}");
+        }
+    }
 
     // The process must now exit. We spawned it through the bridge, so find
     // the child handle via the report: instead of holding it, poll the

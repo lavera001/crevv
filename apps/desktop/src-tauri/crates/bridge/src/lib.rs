@@ -169,15 +169,18 @@ pub fn ensure_core_responding_with(
         Err(_) => false,
     };
     if reused {
-        SPAWNED_BY_SHELL.store(false, Ordering::SeqCst);
+        // Do not clear ownership here: a second ensure after our own spawn
+        // also lands in this branch, and the core is still ours to stop.
         return Ok(SpawnReport::reused_existing(socket));
     }
     let binary = locator
         .core_binary_path()
         .ok_or(BridgeError::CoreBinaryNotFound)?;
     spawn_core(&binary, &socket)?;
-    wait_for_core(&socket)?;
+    // Claim ownership immediately, before the readiness wait: closing the
+    // window during the wait must still stop the core we just spawned.
     SPAWNED_BY_SHELL.store(true, Ordering::SeqCst);
+    wait_for_core(&socket)?;
     Ok(SpawnReport::spawned(socket, binary))
 }
 

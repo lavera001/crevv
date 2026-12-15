@@ -48,7 +48,11 @@ export function HomePage() {
             | undefined;
           if (cancelled) return;
           setToolsCount(Array.isArray(tools?.output) ? tools.output.length : null);
-          await callBridge("bridge_adapter_mcp_list_changed");
+          try {
+            await callBridge("bridge_adapter_mcp_list_changed");
+          } catch {
+            // A cold MCP session must not overwrite the connected status.
+          }
         }
       } catch (error) {
         if (!cancelled) setStatusLine(error instanceof Error ? error.message : String(error));

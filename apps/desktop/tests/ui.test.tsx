@@ -94,6 +94,34 @@ describe("Home four steps (AC-DSK-3)", () => {
     expect(getByTestId("home-status").textContent).toContain("MCP 工具 2 个");
   });
 
+  it("retries ping while the core is unreachable, then warms MCP (F2 first launch)", async () => {
+    const calls: string[] = [];
+    let pingAttempts = 0;
+    setInvoke(async (command) => {
+      calls.push(command);
+      if (command === "bridge_ping" && ++pingAttempts <= 2) {
+        return { ok: false, code: -32004, message: "raw" };
+      }
+      if (command === "bridge_adapter_status") return ok({ cli: { warm: true }, mcp: { warm: true } });
+      if (command === "bridge_adapter_mcp_tools") return ok({ output: [{}] });
+      return ok({});
+    });
+    const { getByTestId } = render(<HomePage />);
+    // Two retries at 500ms each while the spawned core comes up.
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    await flushEffects();
+    expect(calls).toEqual([
+      "bridge_ping",
+      "bridge_ping",
+      "bridge_ping",
+      "bridge_adapter_mcp_ensure",
+      "bridge_adapter_status",
+      "bridge_adapter_mcp_tools",
+      "bridge_adapter_mcp_list_changed",
+    ]);
+    expect(getByTestId("home-status").textContent).toContain("本地核心已连接");
+  });
+
   it("maps a bridge failure to its readable Chinese hint", async () => {
     setInvoke(async () => ({ ok: false, code: -32002, message: "raw" }));
     const { getByTestId } = render(<HomePage />);

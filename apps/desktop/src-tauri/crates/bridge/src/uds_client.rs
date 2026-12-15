@@ -24,6 +24,11 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum BridgeError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("core unreachable at {socket}: {source}")]
+    Unreachable {
+        socket: PathBuf,
+        source: std::io::Error,
+    },
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("protocol error: {0}")]
@@ -46,7 +51,9 @@ impl BridgeError {
     pub fn code(&self) -> i64 {
         match self {
             BridgeError::ReadTimeout { .. } => -32000,
-            BridgeError::CoreBinaryNotFound | BridgeError::SpawnFailed { .. } => -32004,
+            BridgeError::CoreBinaryNotFound
+            | BridgeError::SpawnFailed { .. }
+            | BridgeError::Unreachable { .. } => -32004,
             BridgeError::CoreDidNotStart { .. } => -32004,
             _ => -32000,
         }
@@ -107,7 +114,16 @@ impl BridgeClient {
         params: serde_json::Value,
     ) -> Result<crevv_ipc::JsonRpcResponse, BridgeError> {
         let request = crevv_ipc::JsonRpcRequest::new(next_id(), method, params);
-        let mut stream = UnixStream::connect(&self.socket_path)?;
+        // A failed connect means no core is listening (first launch, core
+        // still starting, stale socket): that is -32004 核心不可达, the
+        // signal the UI retries on while the shell spawns the core. Other
+        // io failures mid-call stay -32000.
+        let mut stream = UnixStream::connect(&self.socket_path).map_err(|source| {
+            BridgeError::Unreachable {
+                socket: self.socket_path.clone(),
+                source,
+            }
+        })?;
         stream.set_read_timeout(Some(self.read_timeout))?;
         stream.set_write_timeout(Some(self.read_timeout))?;
 
