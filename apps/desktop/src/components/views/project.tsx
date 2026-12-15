@@ -8,7 +8,8 @@
  * 存在理由：项目页是跨 Library / Calendar / Canvas 的枢纽，原型 DOM 与类名照搬
  * 才能让级联皮肤一致。测试契约保留：project-space-grid / project-bundle-grid /
  * project-copilot-panel / project-skeleton / 空、错误文案。
- * 数据全部来自 bridge-contract.draft.ts 的 mock。
+ * 数据全部来自 bridge-contract.draft.ts 的 mock。fix1（B1-F3/F6）：Image carousel
+ * 卡的按钮移到标题下方；里程碑与各项计数随 mock 对齐原型默认态。
  */
 
 import { MOCK_CALENDAR, MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
@@ -147,8 +148,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="image" size={14} /> Image carousel</strong><span className="badge-pill badge-sky">{s.pictureGallery.length} frame(s)</span></div>
-            {activePic ? <div className="prj-carousel-img" role="img" aria-label={activePic.alt || activePic.title}></div> : null}
+            {/* fix1 B1-F3：按钮紧跟卡片标题，图片 / 占位区在按钮之下（与原型基线截图的可见顺序一致）。 */}
             <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Generate / replace photos ›</button>
+            {activePic ? <div className="prj-carousel-img" role="img" aria-label={activePic.alt || activePic.title}></div> : null}
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="film" size={14} /> Video Storyboard</strong><span className="badge-pill badge-neutral">{shots.length} shots</span></div>
