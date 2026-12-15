@@ -1,18 +1,14 @@
-// Global styles injected once at startup (no external CSS files needed and
-// nothing loads from the network).
-import { colors, fonts } from "./tokens";
+// Global styles injected once at startup. Every rule the shell and the pages
+// use lives in a `*.css.ts` module next to its component (prototype CSS moved
+// verbatim); this function is the single place that mounts them, so nothing is
+// fetched from the network and nothing depends on import order side effects.
+import { shellCss } from "./components/shell.css";
+
+const pageCss = [shellCss];
 
 export function installGlobalStyles(): void {
   const style = document.createElement("style");
-  style.textContent = `
-    html, body, #root { height: 100%; margin: 0; }
-    body {
-      background: ${colors.bg};
-      color: ${colors.textPrimary};
-      font-family: ${fonts.ui};
-      -webkit-font-smoothing: antialiased;
-    }
-    button { font-family: inherit; }
-  `;
+  style.setAttribute("data-crevv-styles", "global");
+  style.textContent = pageCss.join("\n");
   document.head.appendChild(style);
 }

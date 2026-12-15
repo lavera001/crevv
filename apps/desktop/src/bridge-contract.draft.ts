@@ -11,6 +11,9 @@
  *
  *   2026-12-16 r1  ai-coding-coach — 初稿：6 个 M1 命令 + 3 个 M2 reserved
  *   槽位 + 12 页数据形状与逐类 mock；待 lead review 后进入 M2 冻结。
+ *   2026-12-16 m1-ui-visual-b1  ai-coding-coach (glm-5.4) — 只增：Canvas 节点/
+ * 连线/frame、聊天线程、通知、Home 引擎、第二个项目/persona/工作区、Persona
+ * 账号与顶栏字段；既有类型字段全部以可选新增，既有 mock 值未改；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -196,6 +199,11 @@ export interface Persona {
   voice: string;
   audience: string;
   lockedRules: string[];
+  /** m1-ui-visual-b1 只增：顶栏 persona pill 的圆点字母与页面副标题文案。 */
+  initial?: string;
+  tagline?: string;
+  tone?: string;
+  accounts?: Record<string, { connected: boolean; handle: string; followers: string; isDefault: boolean }>;
 }
 
 export interface LibraryAsset {
@@ -231,7 +239,86 @@ export interface CanvasBoard {
   zoom: number;
   tool: string;
   snapToGrid: boolean;
+  /** m1-ui-visual-b1 只增：画板内容（节点 / 连线 / 分组框）与选中态。 */
+  nodes?: CanvasNode[];
+  wires?: CanvasWire[];
+  frames?: CanvasFrame[];
+  selectedNodeIds?: string[];
 }
+
+export type CanvasNodeKind = "memory" | "write" | "picture" | "video" | "music";
+
+export interface CanvasShot {
+  id: string;
+  time: string;
+  label: string;
+  stable: boolean;
+}
+
+export interface CanvasNode {
+  id: string;
+  kind: CanvasNodeKind;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  locked: boolean;
+  version: string;
+  body: string;
+  locks: string[];
+  assetId?: string;
+  aspectRatio?: string;
+  shots?: CanvasShot[];
+}
+
+export interface CanvasWire {
+  id: string;
+  from: string;
+  to: string;
+}
+
+export interface CanvasFrame {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  tint: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "ai" | "user";
+  text: string;
+}
+
+export interface ChatThread {
+  id: string;
+  workspaceId: string;
+  title: string;
+  updated: string;
+  messages: ChatMessage[];
+}
+
+export interface NotificationEntry {
+  id: string;
+  text: string;
+  time: string;
+  unread: boolean;
+  nav: string;
+  mode?: string;
+}
+
+/// 原型 getAvailableEngines() 的条目形状（BASE_ENGINES + 已安装 CLI）。
+export interface HomeEngine {
+  id: string;
+  kind: string;
+  name: string;
+  tag: string;
+  desc: string;
+}
+
 
 export interface CanvasState {
   activeBoardId: string;
@@ -271,6 +358,11 @@ export interface StudioState {
   pictureGallery: StudioPictureFrame[];
   selectedPlatforms: string[];
   lastChecks: Record<string, boolean> | null;
+  /** m1-ui-visual-b1 只增：Project 页里程碑与分镜卡所需。 */
+  videoShots?: Array<{ id: string; time: string; label: string; prompt: string; stable: boolean }>;
+  musicBpm?: number;
+  audioTranscript?: string;
+  musicPrompt?: string;
 }
 
 export interface CalendarEvent {
@@ -400,6 +492,11 @@ export interface WorkbenchState {
   closedLoop: ClosedLoopState;
   plugins: PluginEntry[];
   settings: SettingsState;
+  /** m1-ui-visual-b1 只增：侧栏 / Home / Canvas 需要的数据。 */
+  chatThreads?: ChatThread[];
+  notifications?: NotificationEntry[];
+  homeEngineId?: string;
+  homeEngines?: HomeEngine[];
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +639,280 @@ export const MOCK_SETTINGS: SettingsState = {
   privacyRedactPii: true,
 };
 
+// ---------------------------------------------------------------------------
+// 5b. m1-ui-visual-b1 只增 mock（外壳 / home / project / canvas 页面所需数据）
+//     全部取自原型 defaultState()；既有 mock 的值未改。
+// ---------------------------------------------------------------------------
+
+export const MOCK_WORKSPACE_EDITORIAL: Workspace = {
+  id: "ws-editorial",
+  name: "Editorial Lab",
+  initial: "E",
+  kind: "Team",
+  inviteCode: "crevv.studio/invite/lab-21x",
+  members: [
+    { name: "Maya Lin", email: "maya@example.invalid", role: "Lead" },
+    { name: "Alex Chen", email: "alex@example.invalid", role: "Editor" },
+  ],
+};
+
+export const MOCK_PROJECT_HARBOR: Project = {
+  id: "prj-2",
+  workspaceId: "ws-personal",
+  name: "Harbor Noir Ch.4",
+  icon: "film",
+  updated: "1h ago",
+  threadId: "th-2",
+  boardId: "brd-2",
+  habit: "article-media",
+  brief: "Serialized chapter + 3-shot storyboard keeping Lin's olive trench & Chapter 2 timeline consistent.",
+};
+
+export const MOCK_PROJECT_AUDIO: Project = {
+  id: "prj-3",
+  workspaceId: "ws-editorial",
+  name: "Q4 Creator Audio Series",
+  icon: "music",
+  updated: "Yesterday",
+  threadId: "th-3",
+  boardId: "brd-1",
+  habit: "audio-mix",
+  brief: "Podcast intro narration + 88 BPM lo-fi underscore mastered to -16 LUFS.",
+};
+
+export const MOCK_CHAT_THREADS: ChatThread[] = [
+  {
+    id: "th-1",
+    workspaceId: "ws-personal",
+    title: "Morning Pour & 35mm",
+    updated: "2m ago",
+    messages: [
+      {
+        id: "m-1",
+        role: "ai",
+        text: "Workbench ready. Pick a CLI, draft a piece, choose where it goes, then confirm.",
+      },
+    ],
+  },
+  {
+    id: "th-2",
+    workspaceId: "ws-personal",
+    title: "Harbor Noir Ch.4",
+    updated: "1h ago",
+    messages: [
+      {
+        id: "m-2",
+        role: "ai",
+        text: "Harbor Noir Ch.4 Copilot ready. Continuity Memory locks Lin's olive wool trench and Chapter 2 diner cue.",
+      },
+    ],
+  },
+  {
+    id: "th-3",
+    workspaceId: "ws-editorial",
+    title: "Q4 Audio Series",
+    updated: "Yesterday",
+    messages: [
+      { id: "m-3", role: "ai", text: "Editorial Lab Audio Series ready. Target loudness locked to -16 LUFS." },
+    ],
+  },
+];
+
+export const MOCK_NOTIFICATIONS: NotificationEntry[] = [
+  {
+    id: "nt-1",
+    text: "Shot #3 in Morning Pour storyboard flagged for re-roll check",
+    time: "4m ago",
+    unread: true,
+    nav: "studio",
+    mode: "video",
+  },
+  {
+    id: "nt-2",
+    text: "New analytics insight ready to apply to Memory (+29% 3s hold)",
+    time: "22m ago",
+    unread: true,
+    nav: "workflows",
+  },
+  {
+    id: "nt-3",
+    text: "TikTok & Shorts Sync has no OpenAI key bound — pick a provider in Settings",
+    time: "1h ago",
+    unread: false,
+    nav: "plugins",
+  },
+];
+
+/// 原型 getAvailableEngines()：BASE_ENGINES + 已安装 CLI（Antigravity）。
+export const MOCK_HOME_ENGINES: HomeEngine[] = [
+  { id: "cli-crevv", kind: "CLI", name: "Crevv CLI", tag: "Workbench runner", desc: "Runs your workflow steps on this device. Holds no platform credentials of its own" },
+  { id: "cli-claude", kind: "CLI", name: "Claude Code CLI", tag: "Local agent", desc: "Reads repo drafts, character bibles & checks chapter continuity" },
+  { id: "llm-sonnet", kind: "LLM", name: "Claude Sonnet 4.6", tag: "Your key", desc: "Runs on the Anthropic key you add in Settings" },
+  { id: "llm-gpt", kind: "LLM", name: "GPT-5.2", tag: "Your key", desc: "Runs on the OpenAI key you add in Settings" },
+  { id: "llm-gemini", kind: "LLM", name: "Gemini 4 Hydrogen", tag: "Your key", desc: "Runs on the Google AI key you add in Settings" },
+  { id: "cli-antigravity", kind: "CLI", name: "Antigravity", tag: "CLI agent", desc: "v1.5.25 · CLI default" },
+];
+
+/// 画板 1（brd-1）内容：原型 defaultState 的节点 / 连线 / frame，选中节点 cn-write。
+export const MOCK_CANVAS_NODES_1: CanvasNode[] = [
+  {
+    id: "cn-mem",
+    kind: "memory",
+    title: "Maya Persona Bible",
+    x: 40,
+    y: 74,
+    w: 256,
+    locked: true,
+    version: "Bible",
+    body: "Warm observational minimalism. Never use hype superlatives. Keep 35mm morning palette.",
+    locks: ["Tone Lock", "Claim Safe"],
+  },
+  {
+    id: "cn-write",
+    kind: "write",
+    title: "35mm Morning Essay v1",
+    x: 344,
+    y: 74,
+    w: 280,
+    locked: false,
+    version: "v1",
+    body: "Start with the light hitting the ceramic cup before anyone speaks. Commit to one 35mm frame.",
+    locks: ["Storyline Arc"],
+    assetId: "lib-4",
+  },
+  {
+    id: "cn-pic",
+    kind: "picture",
+    title: "Pour-Over Hero Frame",
+    x: 344,
+    y: 294,
+    w: 266,
+    locked: false,
+    version: "v1",
+    assetId: "lib-2",
+    body: "Side window natural light, warm ceramic texture, 4:5 safe crop.",
+    locks: ["4:5 Safe"],
+    aspectRatio: "4:5",
+  },
+  {
+    id: "cn-vid",
+    kind: "video",
+    title: "3-Shot Reel Storyboard",
+    x: 676,
+    y: 74,
+    w: 280,
+    locked: false,
+    version: "v1",
+    assetId: "lib-3",
+    body: "Ceramic pour -> street walk -> color grading desk.",
+    locks: ["Outfit Lock", "Face Lock"],
+    shots: [
+      { id: "s1", time: "0:00", label: "Pour", stable: true },
+      { id: "s2", time: "0:08", label: "Walk", stable: true },
+      { id: "s3", time: "0:18", label: "Grade", stable: false },
+    ],
+  },
+  {
+    id: "cn-mus",
+    kind: "music",
+    title: "88 BPM Lo-Fi Bed",
+    x: 676,
+    y: 312,
+    w: 260,
+    locked: true,
+    version: "Master",
+    assetId: "lib-8",
+    body: "Felt piano + Rhodes · -12 dB dialogue ducking.",
+    locks: ["-16 LUFS"],
+  },
+];
+
+export const MOCK_CANVAS_WIRES_1: CanvasWire[] = [
+  { id: "w-1", from: "cn-mem", to: "cn-write" },
+  { id: "w-2", from: "cn-write", to: "cn-pic" },
+  { id: "w-3", from: "cn-write", to: "cn-vid" },
+  { id: "w-4", from: "cn-mus", to: "cn-vid" },
+];
+
+export const MOCK_CANVAS_FRAME_1: CanvasFrame = {
+  id: "fr-1",
+  title: "Episode 01 · Morning Craft Loop",
+  x: 18,
+  y: 18,
+  w: 960,
+  h: 490,
+  tint: "sky",
+};
+
+/// 画板 2（brd-2）：Harbor Noir。
+export const MOCK_CANVAS_BOARD_2: CanvasBoard = {
+  id: "brd-2",
+  workspaceId: "ws-personal",
+  name: "Harbor Noir Ch.4 Board",
+  panX: 40,
+  panY: 40,
+  zoom: 0.92,
+  tool: "select",
+  snapToGrid: true,
+  selectedNodeIds: ["nb-write"],
+  frames: [{ id: "fr-2", title: "Chapter 4 Continuity Lock", x: 20, y: 20, w: 690, h: 420, tint: "amber" }],
+  nodes: [
+    {
+      id: "nb-mem",
+      kind: "memory",
+      title: "Harbor Noir Character Bible",
+      x: 42,
+      y: 74,
+      w: 256,
+      locked: true,
+      version: "Bible",
+      body: "Protagonist Lin: olive wool trench, scar above left brow, avoids daytime crowds.",
+      locks: ["Outfit Lock", "Timeline Lock"],
+    },
+    {
+      id: "nb-write",
+      kind: "write",
+      title: "Ch.4 Pier Scene",
+      x: 348,
+      y: 74,
+      w: 280,
+      locked: false,
+      version: "v2",
+      body: "Lin kept her olive wool trench buttoned to the collar as the ferry horn cleared the mist.",
+      locks: ["No Drift"],
+    },
+    {
+      id: "nb-pic",
+      kind: "picture",
+      title: "Harbor Dusk Mood",
+      x: 348,
+      y: 268,
+      w: 264,
+      locked: false,
+      version: "v1",
+      assetId: "lib-4",
+      body: "Blue-hour waterfront reflections.",
+      locks: ["16:9 Mood"],
+      aspectRatio: "16:9",
+    },
+  ],
+  wires: [
+    { id: "nw-1", from: "nb-mem", to: "nb-write" },
+    { id: "nw-2", from: "nb-write", to: "nb-pic" },
+  ],
+};
+
+export const MOCK_PERSONA_HARBOR: Persona = {
+  id: "per-noir",
+  name: "Harbor Fiction Desk",
+  voice: "Atmospheric noir, crisp dialogue, tight scene continuity",
+  audience: "Fiction readers, indie animation & audio drama fans",
+  lockedRules: ["Olive wool trench outfit lock", "16:9 dusk palette"],
+  initial: "H",
+  tagline: "Serialized mystery chapters, audio drama & animation animatics",
+  tone: "Atmospheric noir, crisp dialogue, tight scene continuity",
+};
+
 export const MOCK_WORKSPACE: Workspace = {
   id: "ws-personal",
   name: "Maya Space",
@@ -566,6 +937,9 @@ export const MOCK_PROJECT: Project = {
 export const MOCK_PERSONA: Persona = {
   id: "per-maya",
   name: "Maya Lin",
+  // m1-ui-visual-b1 只增：顶栏 persona pill 圆点 / Home persona 切换。
+  initial: "M",
+  tagline: "Visual storytelling, calm analog tech & city field notes",
   voice: "Warm observational minimalism",
   audience: "Creators using one-lens workflows",
   lockedRules: ["No hype superlatives", "70% central safe crop"],
@@ -613,11 +987,25 @@ export const MOCK_CANVAS: CanvasState = {
       zoom: 0.9,
       tool: "select",
       snapToGrid: true,
-    },
+      nodes: MOCK_CANVAS_NODES_1,
+      wires: MOCK_CANVAS_WIRES_1,
+      frames: [MOCK_CANVAS_FRAME_1],
+      selectedNodeIds: ["cn-write"],
+    } as CanvasBoard,
+    MOCK_CANVAS_BOARD_2,
   ],
 };
 
 export const MOCK_STUDIO: StudioState = {
+  // m1-ui-visual-b1 只增：Project 页 "Video Storyboard" / "Audio & Hashtags" 卡片所需。
+  videoShots: [
+    { id: "vs-1", time: "0:00", label: "01 · Ceramic Pour Hook", prompt: "Tight 35mm close-up, warm window side-light, amber linen shirt", stable: true },
+    { id: "vs-2", time: "0:08", label: "02 · Street Walk Cut", prompt: "Tracking shoulder shot, consistent black camera strap & linen texture", stable: true },
+    { id: "vs-3", time: "0:18", label: "03 · Desk Color Grade", prompt: "Over-the-shoulder timeline scrub, matching warm morning palette", stable: false },
+  ],
+  musicBpm: 88,
+  audioTranscript: "Start with the quiet sound of water hitting ground coffee before the city wakes up.",
+  musicPrompt: "Felt piano chords in Fmaj7 with warm tape hiss.",
   mode: "write",
   writeScenario: "blog",
   postHabit: "text-pics",
@@ -758,9 +1146,10 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   activeProjectId: "prj-1",
   activePersonaId: "per-maya",
   auth: MOCK_AUTH,
-  workspaces: [MOCK_WORKSPACE],
-  projects: [MOCK_PROJECT],
-  personas: [MOCK_PERSONA],
+  // m1-ui-visual-b1 只增：第二工作区 / 项目 / persona（见 5b）。
+  workspaces: [MOCK_WORKSPACE, MOCK_WORKSPACE_EDITORIAL],
+  projects: [MOCK_PROJECT, MOCK_PROJECT_HARBOR, MOCK_PROJECT_AUDIO],
+  personas: [MOCK_PERSONA, MOCK_PERSONA_HARBOR],
   studio: MOCK_STUDIO,
   studioByProject: { "prj-1": MOCK_STUDIO },
   canvas: MOCK_CANVAS,
@@ -775,6 +1164,11 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   closedLoop: MOCK_CLOSED_LOOP,
   plugins: [MOCK_PLUGIN],
   settings: MOCK_SETTINGS,
+  // m1-ui-visual-b1 只增：侧栏铃铛 / Home 线程与引擎选择器所需（见 5b）。
+  chatThreads: MOCK_CHAT_THREADS,
+  notifications: MOCK_NOTIFICATIONS,
+  homeEngineId: "cli-crevv",
+  homeEngines: MOCK_HOME_ENGINES,
 };
 
 export const MOCK_PROBE_RESULT: ProbeResult = {

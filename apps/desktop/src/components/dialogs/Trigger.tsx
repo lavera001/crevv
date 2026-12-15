@@ -17,12 +17,14 @@ export function DialogTrigger({
   children,
   style,
   htmlId,
+  className,
 }: {
   id: string;
   testid: string;
   children: ReactNode;
   style?: CSSProperties;
   htmlId?: string;
+  className?: string;
 }) {
   const open = useOpenDialog();
   return (
@@ -30,6 +32,7 @@ export function DialogTrigger({
       type="button"
       id={htmlId}
       data-testid={testid}
+      className={className}
       style={style}
       onClick={() => open(id)}
     >

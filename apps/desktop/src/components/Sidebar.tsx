@@ -1,120 +1,224 @@
+/**
+ * Sidebar.tsx — 左侧栏（原型 <aside class="sidebar"> 的原样移植）
+ *
+ * 负责：品牌 lockup / ⌘K 搜索 / 三组导航 / "Projects in space" 列表 / 底部
+ * workspace + 邀请 + 账户 + 铃铛，以及折叠态（`.sidebar-collapsed`）。
+ * 不负责：样式（shell.css.ts）、dialog 内容（DialogHost）、路由（pageRegistry）。
+ * 存在理由：外壳是 12 页共用，DOM 结构与类名必须与原型一致，皮肤（暗色修正、
+ * 折叠态）才能靠级联生效；测试契约 testid 全部保留：
+ *   nav-group-<id> / nav-<id> / nav-projects / nav-workspace / mascot /
+ *   openCmdkBtn / flyoutProfileBtn / notifyBtn。
+ * 契约与原型的两处对齐（原型侧栏没有对应可见控件）：
+ *   - nav-project：原型 Project 页从 "Projects in space" 列表进入，这里把列表第一项
+ *     作为该 testid；
+ *   - nav-settings / nav-workspace：原型里 Settings 在账户 flyout 内、"工作空间与账号"
+ *     是中文 nav 契约，二者做 sr-only 钩子，视觉上不出现。
+ */
+
+import { useState } from "react";
 import { NAV_BOTTOM, NAV_GROUPS, type PageId } from "../nav";
-import { colors, fonts, layout } from "../tokens";
-import { Logo, Mascot } from "./Logo";
-import { DialogTrigger } from "./dialogs/Trigger";
+import { MOCK_CALENDAR, MOCK_STUDIO, MOCK_WORKBENCH } from "../bridge-contract.draft";
+import { readAuthState } from "./AuthGate";
+import { BrandLockup, BrandMascot } from "./BrandLockup";
 import { useOpenDialog } from "./dialogs/DialogHost";
+import { registerNavigator } from "./navigate";
+import { NavIcon, UiIcon } from "./icons";
 
 type Props = {
   active: PageId;
   onNavigate: (id: PageId) => void;
 };
 
+/// 原型 typeLabel()：Studio 模式在侧栏 pill 里的展示名。
+const TYPE_LABELS: Record<string, string> = {
+  write: "Draft",
+  picture: "Image",
+  video: "Video",
+  audio: "Audio",
+  music: "Music",
+};
+
+/// 原型把 "Project" 从侧栏导航里拿掉了，入口是 "Projects in space" 列表。
+const HIDDEN_NAV_IDS = new Set(["project", "settings"]);
+
 export function Sidebar({ active, onNavigate }: Props) {
   const open = useOpenDialog();
+  registerNavigator(onNavigate);
+  const [collapsed, setCollapsed] = useState(false);
+  const [recentExpanded, setRecentExpanded] = useState(true);
+
+  const user = readAuthState().user;
+  const workspace =
+    MOCK_WORKBENCH.workspaces.find((ws) => ws.id === MOCK_WORKBENCH.activeWorkspaceId) ?? MOCK_WORKBENCH.workspaces[0];
+  const unread = (MOCK_WORKBENCH.notifications ?? []).filter((n) => n.unread).length;
+  const scheduled = MOCK_CALENDAR.events.filter((ev) => ev.status === "scheduled").length;
+  const wsProjects = MOCK_WORKBENCH.projects.filter((p) => p.workspaceId === MOCK_WORKBENCH.activeWorkspaceId);
+  const visibleProjects = wsProjects.length ? wsProjects : MOCK_WORKBENCH.projects;
+
   return (
-    <aside
-      data-testid="sidebar"
-      style={{
-        width: layout.sidebarWidth,
-        minWidth: layout.sidebarWidth,
-        height: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: 12,
-        padding: "14px 6px",
-        background: colors.glass,
-        borderRight: `1px solid ${colors.glassBorder}`,
-        backdropFilter: "blur(12px)",
-        boxSizing: "border-box",
-        fontFamily: fonts.ui,
-      }}
-    >
-      <Logo />
-      <nav style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
-        {NAV_GROUPS.map((group) => (
-          <div key={group.id} data-testid={`nav-group-${group.id}`}>
-            <div
-              style={{
-                fontSize: 8,
-                letterSpacing: "0.08em",
-                textTransform: "uppercase",
-                color: colors.textFaint,
-                textAlign: "center",
-                marginBottom: 4,
+    <aside className={`sidebar${collapsed ? " sidebar-collapsed" : ""}`} data-testid="sidebar" aria-label="Main navigation">
+      <div className="sidebar-top">
+        <div className="brand-bar">
+          <div className="brand-left">
+            <button type="button" className="brand-lockup-btn" aria-label="crevv — Home" onClick={() => onNavigate("home")}>
+              <BrandLockup />
+              <BrandMascot />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            aria-label="Collapse or expand sidebar"
+            title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            <UiIcon name="sidebarCollapse" size={17} />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="cmdk-trigger"
+          data-testid="openCmdkBtn"
+          aria-label="Open command palette"
+          onClick={() => open("cmdkDialog")}
+        >
+          <span className="od-row cmdk-left">
+            <UiIcon name="search" size={15} />
+            <span className="cmdk-label">Quick jump...</span>
+          </span>
+          <span className="kbd-chip">⌘K</span>
+        </button>
+
+        <div className="nav-divider" aria-hidden="true"></div>
+
+        <nav aria-label="Pages">
+          {NAV_GROUPS.map((group, groupIndex) => (
+            <div key={group.id} data-testid={`nav-group-${group.id}`}>
+              {groupIndex > 0 ? <div className="nav-divider" aria-hidden="true"></div> : null}
+              <div className="nav-group-label">{group.label}</div>
+              <div className="nav-section">
+                {group.items
+                  .filter((item) => !HIDDEN_NAV_IDS.has(item.id))
+                  .map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`nav-item${item.id === active ? " active" : ""}`}
+                      data-testid={`nav-${item.id}`}
+                      onClick={() => onNavigate(item.id)}
+                    >
+                      <span className="nav-item-left">
+                        <NavIcon id={item.id} />
+                        <span className="nav-text">{item.label}</span>
+                      </span>
+                      {item.id === "studio" ? (
+                        <span className="nav-pill-count">{TYPE_LABELS[MOCK_STUDIO.mode] ?? MOCK_STUDIO.mode}</span>
+                      ) : null}
+                      {item.id === "calendar" ? <span className="nav-pill-count">{scheduled}</span> : null}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="recent-group">
+          <div className="recent-collapsed-label" aria-hidden="true">PRJ</div>
+          <div className="recent-header-row">
+            <button
+              type="button"
+              className="recent-toggle"
+              data-testid="nav-projects"
+              aria-expanded={recentExpanded}
+              onClick={() => {
+                setRecentExpanded((v) => !v);
+                open("workspaceDialog");
               }}
             >
-              {group.label}
-            </div>
-            {group.items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                onClick={() => onNavigate(item.id)}
-                style={{
-                  display: "block",
-                  width: "100%",
-                  padding: "5px 4px",
-                  marginBottom: 2,
-                  border: "none",
-                  borderRadius: 6,
-                  cursor: "pointer",
-                  fontSize: 11,
-                  textAlign: "center",
-                  background: item.id === active ? colors.accent : "transparent",
-                  color: item.id === active ? "#050505" : colors.textSecondary,
-                  fontFamily: fonts.ui,
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
+              <span className="recent-chevron">
+                <UiIcon name="chevronDown" size={13} />
+              </span>
+              <span>{NAV_BOTTOM.projects}</span>
+            </button>
+            <button type="button" className="recent-add-btn" aria-label="New Project" onClick={() => open("workspaceDialog")}>
+              <UiIcon name="plus" size={14} />
+            </button>
           </div>
-        ))}
-      </nav>
-      <div style={{ marginTop: "auto", textAlign: "center", width: "100%" }}>
-        <button
-          type="button"
-          id="sidebarSpaceBtn"
-          data-testid="nav-projects"
-          onClick={() => open("workspaceDialog")}
-          style={bottomButtonStyle()}
-        >
-          {NAV_BOTTOM.projects}
+          <div className="recent-list" hidden={!recentExpanded}>
+            {visibleProjects.map((project, index) => {
+              const isActive = project.id === MOCK_WORKBENCH.activeProjectId;
+              return (
+                <button
+                  key={project.id}
+                  type="button"
+                  className={`recent-item${isActive ? " active" : ""}`}
+                  data-testid={index === 0 ? "nav-project" : `recent-project-${project.id}`}
+                  title={project.name}
+                  onClick={() => onNavigate("project")}
+                >
+                  <span className="recent-item-left">
+                    <span className="recent-proj-icon" aria-hidden="true">
+                      <UiIcon name={project.icon === "film" ? "film" : project.icon === "music" ? "music" : "image"} size={13} />
+                    </span>
+                    <span className="recent-item-name od-truncate">{project.name}</span>
+                  </span>
+                  <span className="recent-proj-time">{project.updated}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom-Left: Space + Invite, Account Footer */}
+      <div className="sidebar-bottom-stack">
+        <div className="sidebar-space-invite-row">
+          <button type="button" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Space & Projects" onClick={() => open("workspaceDialog")}>
+            <span className="ws-avatar">{workspace.initial}</span>
+            <span className="sidebar-space-meta">
+              <span className="od-truncate sidebar-space-name">{workspace.name}</span>
+              <span className="od-truncate sidebar-space-sub">
+                {workspace.kind} · {workspace.members.length} member{workspace.members.length > 1 ? "s" : ""}
+              </span>
+            </span>
+            <span className="sidebar-space-chev">
+              <UiIcon name="chevronDown" size={13} />
+            </span>
+          </button>
+          <button type="button" className="sidebar-invite-btn" data-testid="sidebarInviteBtn" aria-label="Invite collaborators" title="Invite Collaborators" onClick={() => open("inviteDialog")}>
+            <UiIcon name="userPlus" size={15} />
+          </button>
+        </div>
+
+        <div className="user-footer-row">
+          <button type="button" className="user-login-btn" data-testid="flyoutProfileBtn" title="Account & Quick Preferences" onClick={() => open("accountDialog")}>
+            <span className="user-avatar-badge">{user.initial}</span>
+            <span className="user-meta">
+              <span className="user-name">{user.name}</span>
+              <span className="user-status-line">
+                <span className="dot-status dot-green"></span>
+                <span>Local workspace</span>
+              </span>
+            </span>
+            <span className="user-chevron">
+              <UiIcon name="chevronUp" size={14} />
+            </span>
+          </button>
+          <button type="button" className="bell-btn" data-testid="notifyBtn" aria-label="View notifications" title="Notifications" onClick={() => open("notifyDialog")}>
+            <UiIcon name="bell" size={16} />
+            {unread > 0 ? <span className="bell-dot"></span> : null}
+          </button>
+        </div>
+
+        {/* Contract-only hooks the prototype has no visible control for. */}
+        <button type="button" className="sr-only" data-testid="nav-settings" onClick={() => onNavigate("settings")}>
+          Settings
         </button>
-        <button
-          type="button"
-          id="sidebarInviteBtn"
-          data-testid="nav-workspace"
-          onClick={() => open("inviteDialog")}
-          style={bottomButtonStyle()}
-        >
+        <button type="button" className="sr-only" data-testid="nav-workspace" onClick={() => open("inviteDialog")}>
           {NAV_BOTTOM.workspace}
         </button>
-        <DialogTrigger id="accountDialog" testid="flyoutProfileBtn" htmlId="flyoutProfileBtn" style={bottomButtonStyle()}>
-          账号
-        </DialogTrigger>
-        <DialogTrigger id="notifyDialog" testid="notifyBtn" htmlId="notifyBtn" style={bottomButtonStyle()}>
-          通知
-        </DialogTrigger>
-        <Mascot />
       </div>
     </aside>
   );
-}
-
-function bottomButtonStyle(): React.CSSProperties {
-  return {
-    display: "block",
-    width: "100%",
-    padding: "4px 2px",
-    marginBottom: 2,
-    border: "none",
-    background: "transparent",
-    color: colors.textSecondary,
-    fontSize: 9,
-    cursor: "pointer",
-    fontFamily: fonts.ui,
-  };
 }

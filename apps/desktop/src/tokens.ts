@@ -65,6 +65,8 @@ export const colors = {
   consoleBorder: "rgba(255, 255, 255, 0.16)",
   diffAddInk: "#c6e08a",
   diffAddBg: "rgba(148, 201, 74, 0.18)",
+  // ---- M1 visual batch1 addition (2026-12-16): prototype --active-bg ----
+  activeBg: "rgba(195, 254, 19, 0.13)",
 } as const;
 
 export const fonts = {

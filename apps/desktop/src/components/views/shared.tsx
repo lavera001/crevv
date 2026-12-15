@@ -13,8 +13,11 @@
  */
 
 import type { ReactNode } from "react";
-import { colors, fonts, layout, radius, shadow, spacing, type as typeTokens } from "../../tokens";
+import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../../tokens";
+import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
 import { DialogTrigger } from "../dialogs/Trigger";
+import { UiIcon } from "../icons";
+import { navigateTo } from "../navigate";
 
 export type ViewState = "populated" | "loading" | "empty" | "error";
 
@@ -27,58 +30,53 @@ export function stateFlags(state: ViewState, errorText: string) {
   };
 }
 
+/**
+ * 原型 `#mainTopbar` + `#mainViewWrap` 的原样移植。App.tsx 冻结后 `<main>` 只是
+ * 一个 flex 容器，所以顶栏由每页自己渲染（.main-area > .topbar + .view-wrap）。
+ * `badge`：项目页 / Canvas 的项目名徽标；`canvasMode`：去掉 1380px 宽度约束。
+ */
 export function PageFrame({
   id,
   title,
   subtitle,
+  badge,
+  canvasMode = false,
   children,
 }: {
   id: string;
   title: string;
   subtitle?: string;
+  badge?: string;
+  canvasMode?: boolean;
   children: ReactNode;
 }) {
+  const persona = MOCK_WORKBENCH.personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ?? MOCK_WORKBENCH.personas[0];
   return (
-    <div
-      data-testid={`page-${id}`}
-      style={{
-        flex: 1,
-        minWidth: 0,
-        background: colors.bg,
-        color: colors.textPrimary,
-        fontFamily: fonts.ui,
-      }}
-    >
-      <div
-        className="view-wrap"
-        style={{
-          maxWidth: layout.viewMaxWidth,
-          width: "100%",
-          margin: "0 auto",
-          padding: `${spacing.xl} ${spacing["5xl"]}`,
-          boxSizing: "border-box",
-        }}
-      >
-        <div
-          className="page-header"
-          style={{
-            background: colors.pageHeaderBg,
-            borderBottom: `1px solid ${colors.ruleSoft}`,
-            paddingBottom: spacing.md,
-            marginBottom: spacing.xl,
-          }}
-        >
-          <h1 className="page-title" data-testid="page-title" style={{ fontSize: typeTokens.pageTitle, margin: 0 }}>
-            {title}
-          </h1>
-          {subtitle ? (
-            <p className="page-sub" data-testid="page-subtitle" style={{ color: colors.inkMuted, fontSize: typeTokens.caption, margin: `${spacing.xs} 0 0` }}>
-              {subtitle}
-            </p>
-          ) : null}
+    <div className="main-area" data-testid={`page-${id}`}>
+      <header className="topbar">
+        <div>
+          <div className="od-cluster topbar-title-row">
+            <h1 className="page-title" data-testid="page-title">{title}</h1>
+            {badge ? (
+              <span className="badge-pill badge-sky topbar-project-badge">
+                <UiIcon name="image" size={11} />
+                {badge}
+              </span>
+            ) : null}
+          </div>
+          {subtitle ? <p className="page-sub" data-testid="page-subtitle">{subtitle}</p> : null}
         </div>
-        <div style={{ display: "grid", gap: spacing.xl }}>{children}</div>
-      </div>
+        <div className="od-cluster">
+          <DialogTrigger id="personaDialog" testid="topbarPersonaBtn" className="pill-btn pill-light pill-sm">
+            <span className="persona-chip-dot">{persona.initial ?? persona.name.slice(0, 1)}</span>
+            <span>{persona.name}</span>
+          </DialogTrigger>
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="topbarQuickStudioBtn" onClick={() => navigateTo("studio")}>
+            + Studio
+          </button>
+        </div>
+      </header>
+      <main className={`view-wrap${canvasMode ? " canvas-mode" : ""}`}>{children}</main>
     </div>
   );
 }
