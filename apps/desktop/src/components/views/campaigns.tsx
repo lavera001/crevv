@@ -1,17 +1,29 @@
 /**
- * campaigns.tsx — 施工图 §2.7 的批量计划
+ * campaigns.tsx — 批量计划页（原型 renderCampaigns() 默认态的原样移植）
  *
- * 负责：左侧 286px 计划列表与右侧五段结构（计划头 / 5 步 stepper / 01-05
- * 内容区 / 5 行 slot grid / Finalise），以及无 activePlan 的空态。
- * 不负责：批量计划的真实写入与发布确认、bridge、路由与三态机制。
- * 存在理由：原型对 !activePlan() 有显式空分支，骨架保留左右分栏尺寸，
- * 才能在创建计划后无缝替换为真实内容。
+ * 负责：左 286px 计划列表（plan 卡 + section-sub）与右侧五段（计划头卡：名称
+ * input / 状态与审批徽章 / plan-facts / plan-stepper；camp-grid 四卡 01 Sources /
+ * 02 Planning / 03 Slot grid / 04 Channels；05 Finalise 卡），以及三态。
+ * 不负责：样式（campaigns.css.ts）；批量计划的真实写入与发布确认、bridge、
+ * 路由与三态机制。
+ * 存在理由：原型对 !activePlan() 有显式空分支，骨架保留三态；populated 的 DOM
+ * 与类名照搬原型，皮肤级联才一致。
+ * 测试契约保留：campaign-shell / campaign-list / campaign-head / plan-stepper /
+ * camp-grid / plan-day-row-N / campaigns-skeleton / 空态文案。
+ * 数据全部来自 bridge-contract.draft.ts 的 mock（plans、personas.accounts、
+ * calendar.events、library、settings），派生函数逐字照原型（L2836-2903）。
  */
 
-import { MOCK_CAMPAIGN } from "../../bridge-contract.draft";
-import { colors, layout, radius, spacing, type as typeTokens } from "../../tokens";
+import {
+  MOCK_WORKBENCH,
+  MOCK_DESTINATIONS,
+  type Campaign,
+  type Persona,
+} from "../../bridge-contract.draft";
+import { layout, spacing } from "../../tokens";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, stateFlags, type ViewState } from "./shared";
+import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
+import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "批量计划加载失败：请重试或重启核心";
 const STEPS = ["Sources", "Planning", "Slot grid", "Channels", "Finalise"];
@@ -30,52 +42,348 @@ function SkeletonCampaigns() {
     </div>
   );
 }
+function addDaysIso(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+/// 原型 PLAN_TIMES（L2836）。
+const PLAN_TIMES = ["09:00", "11:30", "14:00", "16:30", "19:00", "21:00"];
+
+/// 原型 planTotal()：perDay × days。
+function planTotal(plan: Campaign): number {
+  return Math.max(0, Number(plan.perDay) || 0) * Math.max(0, Number(plan.days) || 0);
+}
+
+/// 原型 planTimes()。
+function planTimes(plan: Campaign): string[] {
+  return PLAN_TIMES.slice(0, Math.max(1, Math.min(PLAN_TIMES.length, Number(plan.perDay) || 1)));
+}
+
+/// 原型 planDateList()。
+function planDateList(plan: Campaign): string[] {
+  const days = Math.max(1, Number(plan.days) || 1);
+  return Array.from({ length: days }, (_, i) => addDaysIso(plan.startDate, i));
+}
+
+/// 原型 planPersona()。
+function planPersona(plan: Campaign): Persona {
+  return MOCK_WORKBENCH.personas.find((p) => p.id === plan.personaId) ?? MOCK_WORKBENCH.personas[0];
+}
+
+/// 原型 platformCliFor()：destination 匹配且 Ready 的平台 CLI。
+function platformCliFor(platId: string): boolean {
+  return (MOCK_WORKBENCH.settings.platformClis ?? []).some((p) => p.destination === platId && p.status === "Ready");
+}
+
+/// 原型 platformHasAdapter()：自带 adapter（douyin）、BYO（telegram/slack/discord/
+/// whatsapp）或已就绪平台 CLI。MOCK_DESTINATIONS 是原型 PLATFORMS 41 项顺序表。
+function platformHasAdapter(platId: string): boolean {
+  const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
+  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
+}
+
+/// 原型 planChannelState()：渠道就绪徽章。
+function planChannelState(plan: Campaign, pid: string): { label: string; cls: string } {
+  const per = planPersona(plan);
+  const acc = (per.accounts ?? {})[pid] ?? {};
+  if (acc.connected) {
+    if (plan.dryRunAt) return { label: "Dry-run OK", cls: "badge-sky" };
+    return { label: platformHasAdapter(pid) ? "Adapter connected" : "Connected", cls: "badge-active" };
+  }
+  return platformHasAdapter(pid) ? { label: "Ready to connect", cls: "badge-neutral" } : { label: "Coming soon", cls: "badge-soon" };
+}
+
+/// 原型 planSlots()：该计划的日历槽位。
+function planSlots(plan: Campaign) {
+  return MOCK_WORKBENCH.calendar.events.filter((ev) => ev.planId === plan.id);
+}
+
+/// 原型 planSlotCounts()。
+function planSlotCounts(plan: Campaign) {
+  const slots = planSlots(plan);
+  return {
+    draft: slots.filter((s) => s.status === "draft").length,
+    scheduled: slots.filter((s) => s.status === "scheduled").length,
+    published: slots.filter((s) => s.status === "published").length,
+    total: slots.length,
+  };
+}
+
+/// 原型 planChannelSummary()。
+function planChannelSummary(plan: Campaign) {
+  const per = planPersona(plan);
+  const confirmed = (plan.platforms || []).filter((pid) => per.accounts?.[pid]?.connected).length;
+  return { confirmed, total: (plan.platforms || []).length };
+}
+
+/// 原型 planSpanLabel()。
+function planSpanLabel(plan: Campaign): string {
+  const dates = planDateList(plan);
+  const a = dates[0];
+  const b = dates[dates.length - 1];
+  return a === b ? (a ?? "") : `${a} → ${b}`;
+}
+
+/// 原型 approvalBadgeLabel()（L2977）。
+function approvalBadgeLabel(auto: boolean): string {
+  return auto ? "Auto-approve on" : "Manual approval";
+}
 
 export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
-  const plan = MOCK_CAMPAIGN;
+  const plans = MOCK_WORKBENCH.campaigns;
+  const plan = plans.find((p) => p.id === "plan-1") ?? plans[0];
+  const per = planPersona(plan);
+  const total = planTotal(plan);
+  const counts = planSlotCounts(plan);
+  const ch = planChannelSummary(plan);
+  const statusBadge =
+    plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
+  const dates = planDateList(plan);
+  const visibleDays = plan.expanded ? Math.min(dates.length, 31) : Math.min(dates.length, 5);
+  const slotsByDate: Record<string, typeof MOCK_WORKBENCH.calendar.events> = {};
+  planSlots(plan).forEach((sl) => {
+    (slotsByDate[sl.date] = slotsByDate[sl.date] || []).push(sl);
+  });
+  const times = planTimes(plan);
+  const activeCli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === MOCK_WORKBENCH.settings.activeCliId);
+  const runsOnName = activeCli?.name ?? "Crevv CLI";
+  const personaConnectedCount = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected).length;
+  const assetChips = (plan.assetIds || []).map((id) => {
+    const it = MOCK_WORKBENCH.library.find((x) => x.id === id);
+    return it ? (
+      <span key={id} className="attach-chip">
+        <UiIcon name={it.type === "write" ? "edit" : it.type === "picture" ? "image" : "film"} size={11} /> {it.title}
+      </span>
+    ) : null;
+  }).filter((node): node is NonNullable<typeof node> => node !== null);
+
   const populated = (
-    <div data-testid="campaign-shell" style={{ display: "grid", gridTemplateColumns: `${layout.campaignListWidth} 1fr`, gap: spacing.xl }}>
-      <div data-testid="campaign-list" style={{ display: "grid", gap: spacing.sm }}>
-        {[0, 1, 2].map((i) => (
-          <Panel key={i} id={`camp-plan-${i}`}>
-            <div style={{ fontSize: typeTokens.label }}>{i === 0 ? plan.name : `Plan ${i + 1}`}</div>
-            <div style={{ color: colors.inkMuted, fontSize: typeTokens.micro }}>{plan.startDate}</div>
-          </Panel>
+    <div className="campaign-shell" data-testid="campaign-shell">
+      <aside className="campaign-list od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="campaign-list">
+        <div className="od-row" style={{ justifyContent: "space-between" }}>
+          <strong style={{ fontSize: "12.5px" }}>Batch plans</strong>
+          <button type="button" className="pill-btn pill-light pill-sm" id="planNewBtn">
+            <UiIcon name="plus" size={12} />
+          </button>
+        </div>
+        {plans.map((p) => (
+          <button type="button" key={p.id} className={`camp-plan-card${p.id === plan.id ? " active" : ""}`}>
+            <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
+              <strong className="od-truncate" style={{ fontSize: "13px" }}>{p.name}</strong>
+              <span className={`badge-pill ${p.status === "published" ? "badge-active" : p.status === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
+                {p.status === "published" ? "Sent" : p.status === "prepared" ? "Prepared" : "Draft"}
+              </span>
+            </div>
+            <span className="camp-plan-meta">{planTotal(p)} items · {p.days}d · {p.perDay}/day</span>
+            <span className="camp-plan-meta">{planSpanLabel(p)}</span>
+          </button>
         ))}
-      </div>
-      <div style={{ display: "grid", gap: spacing.lg, minWidth: 0 }}>
-        <div data-testid="campaign-head" style={{ display: "flex", gap: spacing.sm, alignItems: "center" }}>
-          <span style={{ fontSize: typeTokens.pageTitle }}>{plan.name}</span>
-          <Chip>{plan.kind}</Chip><Chip>{plan.status}</Chip><Chip>{plan.days} days</Chip><Chip>{plan.platforms.length} channels</Chip>
-        </div>
-        <div data-testid="plan-stepper" style={{ display: "flex", gap: spacing.sm }}>
-          {STEPS.map((step, i) => <Chip key={step} id={`plan-step-${i}`}>0{i + 1} {step}</Chip>)}
-        </div>
-        <div data-testid="camp-grid" style={{ display: "grid", gap: spacing.md }}>
-          <Panel id="camp-sources"><div style={{ fontSize: typeTokens.sectionTitle }}>01 Sources</div></Panel>
-          <Panel id="camp-planning"><div style={{ fontSize: typeTokens.sectionTitle }}>02 Planning</div></Panel>
-          <Panel id="camp-slot-grid">
-            <div style={{ fontSize: typeTokens.sectionTitle }}>03 Slot grid</div>
-            {[0, 1, 2, 3, 4].map((i) => (
-              <div
-                key={i}
-                data-testid={`plan-day-row-${i}`}
-                style={{ display: "flex", justifyContent: "space-between", borderBottom: `1px solid ${colors.ruleSoft}`, padding: spacing.sm, borderRadius: radius.small }}
-              >
-                <span style={{ fontSize: typeTokens.label }}>Day {i + 1}</span>
-                <span style={{ color: colors.inkMuted, fontSize: typeTokens.micro }}>{plan.perDay} slot</span>
-              </div>
+        <span className="section-sub" style={{ fontSize: "11px" }}>Batch a month of slots ahead of time. Single posts still go through Quick.</span>
+      </aside>
+
+      <div className="od-stack" style={{ "--od-gap": "14px", minWidth: 0 } as React.CSSProperties}>
+        <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties} data-testid="campaign-head">
+          <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+              <input className="input" id="planNameInput" type="text" defaultValue={plan.name} aria-label="Plan name" style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", minWidth: "240px" }} />
+              <span className={`badge-pill ${statusBadge[0]}`}>{statusBadge[1]}</span>
+              <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`}>
+                <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
+              </span>
+            </div>
+            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+              <label className="pill-btn pill-light pill-sm" style={{ cursor: "pointer" }}>
+                Auto-approve <input type="checkbox" style={{ marginLeft: "6px" }} defaultChecked={plan.autoApprove} />
+              </label>
+              {plans.length > 1 ? (
+                <button type="button" className="pill-btn pill-danger pill-sm" id="planDeleteBtn" aria-label="Delete plan">
+                  <UiIcon name="trash" size={12} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+          <div className="plan-facts">
+            <span><UiIcon name="calendar" size={11} /> {planSpanLabel(plan)}</span>
+            <span><UiIcon name="film" size={11} /> {total} items</span>
+            <span><UiIcon name="plug" size={11} /> {ch.confirmed}/{ch.total} planned channels confirmed</span>
+            <span><UiIcon name="person" size={11} /> {per.name} · {personaConnectedCount} connected</span>
+          </div>
+          <div className="plan-stepper" data-testid="plan-stepper">
+            {([["01", "Sources"], ["02", "Planning"], ["03", "Slots"], ["04", "Channels"], ["05", "Finalise"]] as const).map(([n, l]) => (
+              <span key={n} className={`plan-step${n === "03" && counts.total ? " done" : ""}`}>
+                <span className="plan-step-num">{n}</span>
+                {l}
+              </span>
             ))}
-          </Panel>
-          <Panel id="camp-channels"><div style={{ fontSize: typeTokens.sectionTitle }}>04 Channels</div></Panel>
-          <Panel id="camp-finalise"><div style={{ fontSize: typeTokens.sectionTitle }}>05 Finalise</div><div style={{ color: colors.inkMuted, fontSize: typeTokens.caption }}>最终发布仍需你确认。</div></Panel>
+          </div>
+        </div>
+
+        <div className="camp-grid" data-testid="camp-grid">
+          <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
+            <div className="od-row" style={{ justifyContent: "space-between" }}>
+              <strong style={{ fontSize: "13px" }}>01 · Sources &amp; assets</strong>
+              <button type="button" className="pill-btn pill-light pill-sm">Library ›</button>
+            </div>
+            <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+              {assetChips.length ? (
+                assetChips
+              ) : (
+                <span className="section-sub" style={{ fontSize: "12px" }}>No assets linked yet — pick from Library.</span>
+              )}
+            </div>
+            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Runs on {runsOnName}.</span>
+          </div>
+
+          <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
+            <strong style={{ fontSize: "13px" }}>02 · Planning</strong>
+            <div className="plan-inputs">
+              <label>
+                Start
+                <input className="input" id="planStartDate" type="date" defaultValue={plan.startDate} />
+              </label>
+              <label>
+                Days
+                <select className="select" id="planDays" defaultValue={String(plan.days)}>
+                  {[3, 7, 15, 30, 60, 90].map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Per day
+                <select className="select" id="planPerDay" defaultValue={String(plan.perDay)}>
+                  {[1, 2, 3, 4, 6].map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="plan-cadence-line">
+              <strong>{plan.perDay}/day × {plan.days} days = {total} items</strong>
+              <span>{planSpanLabel(plan)}</span>
+            </div>
+            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Cadence expands into the slots below.</span>
+          </div>
+
+          <div className="card od-stack plan-grid-card" style={{ "--od-gap": "10px" } as React.CSSProperties}>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+              <strong style={{ fontSize: "13px" }}>03 · Slot grid ({counts.total ? counts.total : total} items)</strong>
+              <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+                <span className="badge-pill badge-neutral">{counts.draft} draft</span>
+                <span className="badge-pill badge-sky">{counts.scheduled} scheduled</span>
+                <span className="badge-pill badge-active">{counts.published} sent</span>
+                {dates.length > 5 ? (
+                  <button type="button" className="pill-btn pill-light pill-sm" id="planExpandBtn">
+                    {plan.expanded ? "Show less" : `Show all ${dates.length} days`}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="plan-day-list">
+              {dates.slice(0, visibleDays).map((iso, di) => {
+                const slots = (slotsByDate[iso] || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
+                const slotCount = slots.length || times.length;
+                return (
+                  <div className="plan-day-row" key={iso} data-testid={`plan-day-row-${di}`}>
+                    <div className="plan-day-label">
+                      <strong>{iso.slice(5).replace("-", "·")}</strong>
+                      <span>{slotCount} slot{slotCount === 1 ? "" : "s"}</span>
+                    </div>
+                    <div className="plan-day-slots">
+                      {slots.length
+                        ? slots.map((sl) => (
+                            <span key={sl.id} className={`plan-slot ${sl.status === "published" ? "sent" : sl.status === "scheduled" ? "sched" : "draft"}`}>
+                              {sl.time}
+                              <em>{sl.status === "published" ? "sent" : sl.status === "scheduled" ? "scheduled" : "draft"}</em>
+                            </span>
+                          ))
+                        : times.map((time) => (
+                            <span key={time} className="plan-slot ghost">{time}</span>
+                          ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {dates.length > visibleDays ? (
+              <span className="section-sub" style={{ fontSize: "11.5px" }}>
+                + {dates.length - visibleDays} more day{dates.length - visibleDays === 1 ? "" : "s"} collapsed — {dates.length > 31 ? "the grid renders in windows to stay responsive" : `use “Show all ${dates.length} days”`}.
+              </span>
+            ) : null}
+          </div>
+
+          <div className="card od-stack" style={{ "--od-gap": "10px", gridColumn: "1 / -1" } as React.CSSProperties}>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+              <strong style={{ fontSize: "13px" }}>04 · Channels</strong>
+              <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+                <span className={`badge-pill ${ch.confirmed === ch.total && ch.total ? "badge-active" : "badge-amber"}`}>{ch.confirmed}/{ch.total} confirmed</span>
+                {plan.status === "prepared" && !plan.autoApprove ? (
+                  <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Needs your confirmation</span>
+                ) : null}
+              </div>
+            </div>
+            <div className="plan-channel-grid">
+              {(plan.platforms || []).map((pid) => {
+                const st = planChannelState(plan, pid);
+                return (
+                  <div className="od-row" key={pid} style={{ justifyContent: "space-between", gap: "8px", padding: "5px 8px", border: "1px solid var(--rule-light)", borderRadius: "8px" }}>
+                    <div className="od-row" style={{ "--od-gap": "7px", minWidth: 0 } as React.CSSProperties}>
+                      <PlatformMark id={pid} size={13} />
+                      <span style={{ fontSize: "12.5px" }} className="od-truncate">{PLATFORM_NAME[pid] ?? pid}</span>
+                    </div>
+                    <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+                      <span className={`badge-pill ${st.cls}`}>{st.label}</span>
+                      <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px" }} aria-label="Remove channel">×</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+              {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && per.accounts?.[p.id]?.connected)
+                .slice(0, 6)
+                .map((p) => (
+                  <button type="button" key={p.id} className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id}>
+                    + <PlatformMark id={p.id} size={10} /> {PLATFORM_SHORT[p.id] ?? p.id}
+                  </button>
+                ))}
+              <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }}>Connect more ›</button>
+            </div>
+            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Connect a CLI or webhook to move these to Ready.</span>
+          </div>
+        </div>
+
+        <div className="card od-stack" style={{ "--od-gap": "9px", borderColor: plan.status === "prepared" ? "var(--sky-selected)" : "var(--rule-light)" } as React.CSSProperties}>
+          <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+            <div>
+              <strong style={{ fontSize: "13px" }}>05 · Finalise</strong>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                {total} items · {plan.days} days · {ch.confirmed}/{ch.total} channels · {plan.lastAction}
+              </div>
+            </div>
+            <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`}>
+              <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
+            </span>
+          </div>
+          <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn">Dry run</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn"><UiIcon name="calendar" size={12} /> Prepare schedule</button>
+            <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn"><UiIcon name="workflow" size={12} /> Save as Workflow</button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn"><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
+          </div>
+          <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
+            Confirm &amp; Publish goes live{plan.autoApprove ? " · Auto-approve on" : ""}. {counts.total ? `${counts.total} draft slot(s) in Calendar.` : ""}
+          </span>
         </div>
       </div>
     </div>
   );
 
   return (
-    <PageFrame id="campaigns" title="Campaigns" subtitle="Batch plans · Slot grid · Finalise">
+    <PageFrame id="campaigns" title="Campaigns" subtitle="Batch plans · prepare weeks or months of slots, then finalise once">
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有批量计划"

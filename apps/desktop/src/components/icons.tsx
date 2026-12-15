@@ -40,6 +40,10 @@ const UI_ICON_PATHS: Record<string, string> = {
   canvas: '<rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M10 6h4a2 2 0 0 1 2 2v5"/>',
   // m1-ui-visual-b2 只增：Studio / Library 工具条 glyph（原型 uiIcon() 表逐字）。
   refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  // m1-ui-visual-b3 只增：Workflows 页 ⋯ 菜单与 Dry Run 项 glyph（原型 L2118/L2101 逐字；
+  // lead 批复：最小只增，BRAND_ICONS 与 PlatformMark 零改动）。
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
   grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
   rows: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
@@ -268,7 +272,9 @@ export const PLATFORM_NAME: Record<string, string> = {
 };
 
 /// m1-ui-visual-b2 只增：8/9 供日历事件 chip 的 0.8x/0.9x 平台图标（原型 size 参数）。
-export type MarkSize = 8 | 9 | 10 | 11 | 12 | 14;
+/// m1-ui-visual-b3 只增：13/18 供 campaigns 渠道行 / persona 目的地卡（原型
+/// renderPlatformIcon(pid, 13|18)；lead 批复最小只增）。
+export type MarkSize = 8 | 9 | 10 | 11 | 12 | 13 | 14 | 18;
 
 /// Prototype renderPlatformIcon: a neutral square tile with the brand glyph, or a
 /// quiet monogram when no glyph is carried. Tile/glyph sizes live in `.pm-<size>`.

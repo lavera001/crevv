@@ -9,8 +9,12 @@ import { canvasCss } from "./components/views/canvas.css";
 import { studioCss } from "./components/views/studio.css";
 import { libraryCss } from "./components/views/library.css";
 import { calendarCss } from "./components/views/calendar.css";
+// m1-ui-visual-b3 只增：campaigns / persona / workflows 三页样式挂载。
+import { campaignsCss } from "./components/views/campaigns.css";
+import { personaCss } from "./components/views/persona.css";
+import { workflowsCss } from "./components/views/workflows.css";
 
-const pageCss = [shellCss, homeCss, projectCss, canvasCss, studioCss, libraryCss, calendarCss];
+const pageCss = [shellCss, homeCss, projectCss, canvasCss, studioCss, libraryCss, calendarCss, campaignsCss, personaCss, workflowsCss];
 
 export function installGlobalStyles(): void {
   const style = document.createElement("style");

@@ -26,6 +26,15 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * searchQuery 可选字段；值修正对齐原型默认态：lib-1 body/alt、studio
  * writeScenario 'blog'→'article'、audioTranscript 全句、日历 ev-1 hashtags/body/
  * assetIds；wb.library 挂 MOCK_LIBRARY；待 lead review。
+ *   2026-12-16 m1-ui-visual-b3  ai-coding-coach (custom-local:z-ai/glm-5.3-flash) —
+ * 只增可选字段：Persona complianceDefault/driftTopics、WorkflowStep detail、
+ * Workflow lastRun/lastRunReceipt/approvedAt/blockedNoGate、Campaign source/
+ * preparedAt/dryRunAt/expanded/lastAction、CalendarEvent planId；值修正对齐原型
+ * 默认态：closedLoop signals 1→3 条 + analytics 1→2 条（sig-1.angle、an-1
+ * title/insight 逐字）、wf-1 platforms +linkedin / frozenRules +70% central
+ * safe crop / lastRun、wf-1/wf-2 steps detail 全量、plan-1/2 计划元字段、
+ * persona 合规档与 drift 话题；类型形状不变（AC-UI-4）；lead 已批复 icons.tsx
+ * 随批最小只增（eye/more + MarkSize 13|18）；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -186,6 +195,8 @@ export interface SettingsState {
   installedClis?: Array<{ id: string; name: string; badge: string; ver: string; model: string; status: string; cmd: string }>;
   /** m1-ui-visual-b1 只增：Project 页 "Active Memory Locks" 徽标。 */
   memoryEntries?: Array<{ id: string; scope: string; title: string; text: string; locked: boolean }>;
+  /** m1-ui-visual-b3 只增：Campaigns 01 Sources 卡 "Runs on …"（原型默认 cli-antigravity）。 */
+  activeCliId?: string;
 }
 
 export interface Workspace {
@@ -220,6 +231,9 @@ export interface Persona {
   tagline?: string;
   tone?: string;
   accounts?: Record<string, { connected: boolean; handle: string; followers: string; isDefault: boolean }>;
+  /** m1-ui-visual-b3 只增：Persona 页合规档与 drift 话题（原型 renderPersona 三卡）。 */
+  complianceDefault?: string;
+  driftTopics?: string[];
 }
 
 export interface LibraryAsset {
@@ -408,6 +422,8 @@ export interface CalendarEvent {
   bundleSummary: string;
   projectId: string;
   assetIds: string[];
+  /** m1-ui-visual-b3 只增：批量计划槽位归属（原型 planSlots 按 planId 过滤，默认无）。 */
+  planId?: string;
 }
 
 export interface CalendarState {
@@ -432,6 +448,8 @@ export interface WorkflowStep {
   tool: string;
   provider: string;
   enabled: boolean;
+  /** m1-ui-visual-b3 只增：步骤详情行（原型 data-wf-edit-detail 的 value）。 */
+  detail?: string;
 }
 
 export interface Workflow {
@@ -445,6 +463,11 @@ export interface Workflow {
   frozenRules: string[];
   awaitingApproval: boolean;
   steps: WorkflowStep[];
+  /** m1-ui-visual-b3 只增：Workflows 页头与 gate 行的默认态字段（原型 wf-1）。 */
+  lastRun?: string;
+  lastRunReceipt?: { assetId: string; eventId: string; title: string; live: boolean; date: string; time: string };
+  approvedAt?: string;
+  blockedNoGate?: boolean;
 }
 
 export interface Campaign {
@@ -459,6 +482,12 @@ export interface Campaign {
   autoApprove: boolean;
   status: string;
   assetIds: string[];
+  /** m1-ui-visual-b3 只增：Campaigns 页 05 Finalise 与渠道态所需（原型 plan-1/2）。 */
+  source?: string;
+  preparedAt?: string;
+  dryRunAt?: string;
+  expanded?: boolean;
+  lastAction?: string;
 }
 
 export interface CommunityTemplate {
@@ -658,6 +687,8 @@ export const MOCK_MEDIA_ENGINES: MediaEngines = {
 
 export const MOCK_SETTINGS: SettingsState = {
   section: "models",
+  // m1-ui-visual-b3 只增：原型默认 activeCliId（Campaigns "Runs on Antigravity."）。
+  activeCliId: "cli-antigravity",
   platformClis: [
     {
       id: "pcli-x",
@@ -1051,6 +1082,9 @@ export const MOCK_PERSONA_HARBOR: Persona = {
     spotify: { connected: true, handle: "Harbor Audio Drama", followers: "9.1K", isDefault: false },
     podcast: { connected: true, handle: "Harbor Noir Pod", followers: "6.4K", isDefault: false },
   },
+  // m1-ui-visual-b3 只增：原型 per-noir 的合规档与 drift 话题。
+  complianceDefault: "cn-wechat",
+  driftTopics: ["modern meme slang", "slapstick comedy"],
 };
 
 export const MOCK_WORKSPACE: Workspace = {
@@ -1098,6 +1132,9 @@ export const MOCK_PERSONA: Persona = {
   voice: "Warm observational minimalism",
   audience: "Creators using one-lens workflows",
   lockedRules: ["No hype superlatives", "70% central safe crop"],
+  // m1-ui-visual-b3 只增：原型 per-maya 的合规档与 drift 话题（Persona 三卡）。
+  complianceDefault: "cn-xhs",
+  driftTopics: ["crypto", "get rich quick", "drop-shipping"],
 };
 
 export const MOCK_LIBRARY_ASSET: LibraryAsset = {
@@ -1422,10 +1459,13 @@ export const MOCK_WORKFLOW: Workflow = {
   schedule: "Every Tue & Fri · 09:00",
   paused: false,
   autoApprove: false,
-  platforms: ["instagram", "rednote", "x"],
+  // m1-ui-visual-b3：platforms/frozenRules/lastRun 对齐原型 wf-1（Targets 行 dark 集合、
+  // '3 locked rules' badge、'Last run · Today 08:42'）。
+  platforms: ["instagram", "rednote", "x", "linkedin"],
   sourceBoardId: "brd-1",
-  frozenRules: ["Warm observational minimalism", "No hype claims"],
+  frozenRules: ["Warm observational minimalism", "70% central safe crop", "No hype claims"],
   awaitingApproval: false,
+  lastRun: "Today 08:42",
   steps: [
     {
       id: "st-1",
@@ -1433,14 +1473,16 @@ export const MOCK_WORKFLOW: Workflow = {
       title: "Collect Persona News & Camera Trends",
       tool: "News Signal MCP",
       provider: "mcp-2",
+      // m1-ui-visual-b3：detail 对齐原型 wf-1.steps（步骤详情行 input value）。
+      detail: "Pull creator gear, cafe visual & minimal workflow signals",
       enabled: true,
     },
-    { id: "st-2", kind: "analyze", title: "Score Topic Value & Angle Fit", tool: "Claude Sonnet 4.6", provider: "llm-sonnet", enabled: true },
-    { id: "st-3", kind: "craft", title: "Draft Copy + Multi-Slide Visuals", tool: "Crevv Studio", provider: "cli-claude", enabled: true },
-    { id: "st-4", kind: "check", title: "Run Continuity & Claim Checks", tool: "Claims Lint", provider: "cli-xhs-lint", enabled: true },
-    { id: "st-5", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", enabled: true },
-    { id: "st-6", kind: "publish", title: "Adapt & Dispatch Multi-Platform", tool: "X CLI + RedNote adapter", provider: "pcli-x", enabled: true },
-    { id: "st-7", kind: "evolve", title: "Collect 48h Saves & Update Memory", tool: "Analytics Loop", provider: "key-3", enabled: true },
+    { id: "st-2", kind: "analyze", title: "Score Topic Value & Angle Fit", tool: "Claude Sonnet 4.6", provider: "llm-sonnet", detail: "Rank novelty vs Persona audience retention history", enabled: true },
+    { id: "st-3", kind: "craft", title: "Draft Copy + Multi-Slide Visuals", tool: "Crevv Studio", provider: "cli-claude", detail: "Optional stage — generate opening scene, 4:5 hero carousel & hooks", enabled: true },
+    { id: "st-4", kind: "check", title: "Run Continuity & Claim Checks", tool: "Claims Lint", provider: "cli-xhs-lint", detail: "Verify banned-claim hits & Memory rule alignment (skippable)", enabled: true },
+    { id: "st-5", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", detail: "Loop stops here — nothing is scheduled or sent until you approve", enabled: true },
+    { id: "st-6", kind: "publish", title: "Adapt & Dispatch Multi-Platform", tool: "X CLI + RedNote adapter", provider: "pcli-x", detail: "Split X thread 1/N, format XHS tags, hand off to your platform CLIs", enabled: true },
+    { id: "st-7", kind: "evolve", title: "Collect 48h Saves & Update Memory", tool: "Analytics Loop", provider: "key-3", detail: "Write winning hooks & retention insights back to Memory", enabled: true },
   ],
 };
 
@@ -1454,12 +1496,14 @@ export const MOCK_WORKFLOW_2: Workflow = {
   sourceBoardId: "brd-2",
   frozenRules: ["Olive wool trench outfit lock", "16:9 dusk palette", "-16 LUFS dialogue"],
   awaitingApproval: false,
+  // m1-ui-visual-b3 只增：lastRun 与 steps detail 对齐原型 wf-2。
+  lastRun: "Yesterday",
   steps: [
-    { id: "wst-1", kind: "collect", title: "Sync Chapter & Character Bible", tool: "Memory", provider: "cli-crevv", enabled: true },
-    { id: "wst-2", kind: "craft", title: "Generate 3-Shot Storyboard + BGM", tool: "Runway + Suno", provider: "cli-flux", enabled: true },
-    { id: "wst-3", kind: "check", title: "Verify Shot Stability & Loudness", tool: "FFmpeg Cut CLI", provider: "cli-ffmpeg", enabled: true },
-    { id: "wst-4", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", enabled: true },
-    { id: "wst-5", kind: "publish", title: "Schedule Reel & YouTube Short", tool: "YouTube CLI", provider: "pcli-youtube", enabled: true },
+    { id: "wst-1", kind: "collect", title: "Sync Chapter & Character Bible", tool: "Memory", provider: "cli-crevv", detail: "Load outfit, scar & timeline invariants", enabled: true },
+    { id: "wst-2", kind: "craft", title: "Generate 3-Shot Storyboard + BGM", tool: "Runway + Suno", provider: "cli-flux", detail: "Optional stage — keep face & wardrobe held across cuts", enabled: true },
+    { id: "wst-3", kind: "check", title: "Verify Shot Stability & Loudness", tool: "FFmpeg Cut CLI", provider: "cli-ffmpeg", detail: "Re-roll unstable shots & lock -12 dB ducking", enabled: true },
+    { id: "wst-4", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", detail: "Loop stops here — nothing is scheduled or sent until you approve", enabled: true },
+    { id: "wst-5", kind: "publish", title: "Schedule Reel & YouTube Short", tool: "YouTube CLI", provider: "pcli-youtube", detail: "Push finalized bundle to the cadence slot you approved", enabled: true },
   ],
 };
 
@@ -1476,6 +1520,13 @@ export const MOCK_CAMPAIGN: Campaign = {
   autoApprove: false,
   status: "draft",
   assetIds: ["lib-2", "lib-6", "lib-1"],
+  // m1-ui-visual-b3 只增：原型 plan-1 的计划元字段（05 Finalise lastAction、
+  // planChannelState 的 dryRunAt、Show all 的 expanded）。
+  source: "Studio drafts",
+  preparedAt: "",
+  dryRunAt: "",
+  expanded: false,
+  lastAction: "Not prepared yet",
 };
 
 // m1-ui-visual-b2 只增：原型 plans 的 plan-2（Calendar 计划条第二行）。
@@ -1491,6 +1542,12 @@ export const MOCK_CAMPAIGN_2: Campaign = {
   autoApprove: false,
   status: "draft",
   assetIds: ["lib-3", "lib-5"],
+  // m1-ui-visual-b3 只增：原型 plan-2 的计划元字段。
+  source: "Storyboard cuts",
+  preparedAt: "",
+  dryRunAt: "",
+  expanded: false,
+  lastAction: "Not prepared yet",
 };
 
 export const MOCK_COMMUNITY_TEMPLATE: CommunityTemplate = {
@@ -1508,23 +1565,47 @@ export const MOCK_COMMUNITY_TEMPLATE: CommunityTemplate = {
 export const MOCK_CLOSED_LOOP: ClosedLoopState = {
   activeStageTab: "all",
   selectedSignalId: "sig-1",
+  // m1-ui-visual-b3：signals/analytics 对齐原型 defaultState().closedLoop（3+2 条，
+  // Workflows 页双卡各按全集渲染；sig-1.angle / an-1 title·insight 取值修正）。
   signals: [
     {
       id: "sig-1",
       score: 94,
       source: "Creator Camera Digest",
       title: "Creators ditching 3-zoom kits for single 35mm prime",
-      angle: "Show a real morning pour-over with fewer decisions",
+      angle: "Show real morning pour-over + street frames with fewer decisions",
+    },
+    {
+      id: "sig-2",
+      score: 89,
+      source: "RedNote Visual Index",
+      title: "Warm-neutral 4:5 photo essays beating loud neon thumbnails",
+      angle: "Use 70% central safe-zone text + tactile ceramic textures",
+    },
+    {
+      id: "sig-3",
+      score: 86,
+      source: "Audio Storytelling Report",
+      title: "Listeners stay 38% longer when BGM ducks -12 dB under voice",
+      angle: "Share 88 BPM lo-fi stem mix breakdown + live A/B",
     },
   ],
   analytics: [
     {
       id: "an-1",
-      title: "One-Lens Morning Essay",
+      title: "One-Lens Morning Essay (IG + XHS)",
       reads: "18.4K views",
       saves: "1,420",
-      insight: "Opening with a tactile object raised 3-second hold by +29%.",
+      insight: "Opening with a tactile object before the thesis raised 3-second hold by +29%.",
       applied: false,
+    },
+    {
+      id: "an-2",
+      title: "Harbor Noir Ch.3 Thread (X)",
+      reads: "9.2K reads",
+      saves: "412",
+      insight: "Posts naming wardrobe details early had zero reader continuity confusion.",
+      applied: true,
     },
   ],
 };

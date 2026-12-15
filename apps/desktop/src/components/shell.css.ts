@@ -559,4 +559,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .recent-toggle { min-height: 24px; }
 button.badge-pill { min-height: 24px; }
 button.od-truncate { min-height: 24px; display: inline-flex; align-items: center; }
+
+/* m1-ui-visual-b3 只增：campaigns 渠道行 / persona 目的地卡的平台图标尺寸
+   （原型 renderPlatformIcon 是 inline style 公式：box=round(size*1.55)、
+   glyph=size、fallback=max(7,round(size*0.62))；13 -> 20/13/8，18 -> 28/18/11。
+   lead 批复：最小只增，仅此两组尺寸类）。 */
+.pm-13 { width: 20px; height: 20px; }
+.pm-13 svg { width: 13px; height: 13px; }
+.plat-mark-fallback.pm-13 { font-size: 8px; }
+.pm-18 { width: 28px; height: 28px; }
+.pm-18 svg { width: 18px; height: 18px; }
+.plat-mark-fallback.pm-18 { font-size: 11px; }
 `;
