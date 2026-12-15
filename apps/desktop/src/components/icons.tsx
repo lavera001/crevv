@@ -38,6 +38,12 @@ const UI_ICON_PATHS: Record<string, string> = {
   hand: '<path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-6.5-3.4L3.2 15a2 2 0 0 1 2.8-2.8L8 14"/>',
   frame: '<line x1="6" y1="3" x2="6" y2="21"/><line x1="18" y1="3" x2="18" y2="21"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/>',
   canvas: '<rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M10 6h4a2 2 0 0 1 2 2v5"/>',
+  // m1-ui-visual-b2 只增：Studio / Library 工具条 glyph（原型 uiIcon() 表逐字）。
+  refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
+  rows: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
+  filter: '<path d="M3 5h18l-7 8.2V20l-4 1.5v-8.3Z"/>',
   // Sidebar / topbar chrome glyphs written inline in the prototype markup.
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   chevronDown: '<polyline points="6 9 12 15 18 9"/>',
@@ -130,7 +136,10 @@ const BRAND_ICONS: Record<string, string> = {
   youtube: "M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z",
 };
 
-const PLATFORM_SHORT: Record<string, string> = {
+/// m1-ui-visual-b2：导出给 Studio/Library 页用（原型 PLATFORMS[].short 逐字），
+/// 并对齐 mastodon/pinterest/medium 三个值 + 补 facebook/ghost/wordpress/nostr/
+/// soundcloud/wechatmp/toutiao/ximalaya 八项（Studio distribute 面板 Coming soon 行）。
+export const PLATFORM_SHORT: Record<string, string> = {
   instagram: "IG",
   rednote: "XHS",
   x: "X",
@@ -143,8 +152,8 @@ const PLATFORM_SHORT: Record<string, string> = {
   spotify: "SP",
   podcast: "PC",
   bluesky: "BS",
-  mastodon: "MS",
-  medium: "MD",
+  mastodon: "MA",
+  medium: "ME",
   substack: "SS",
   bilibili: "BILI",
   zhihu: "ZH",
@@ -157,31 +166,72 @@ const PLATFORM_SHORT: Record<string, string> = {
   whatsapp: "WA",
   twitch: "TW",
   reddit: "RD",
-  pinterest: "PT",
+  pinterest: "PI",
   tumblr: "TU",
   lemmy: "LE",
   dribbble: "DR",
   hashnode: "HN",
   devto: "DV",
   farcaster: "FC",
+  facebook: "FB",
+  ghost: "GH",
+  wordpress: "WP",
+  nostr: "NS",
+  soundcloud: "SC",
+  wechatmp: "MP",
+  toutiao: "TTO",
+  ximalaya: "XY",
 };
 
 /// Prototype PLATFORMS[].name for the ids the mock personas carry accounts for.
+/// m1-ui-visual-b2：对齐原型 PLATFORMS[].name 全表（41 项，Calendar 筛选下拉与
+/// Studio 分发行用；home 弹层随之更贴近原型文案 "RedNote (XHS)"）。
 export const PLATFORM_NAME: Record<string, string> = {
   instagram: "Instagram",
-  rednote: "RedNote",
   x: "X (Twitter)",
   youtube: "YouTube",
   tiktok: "TikTok",
-  douyin: "Douyin",
-  wechat: "WeChat",
+  facebook: "Facebook",
   linkedin: "LinkedIn",
   threads: "Threads",
+  bluesky: "Bluesky",
+  mastodon: "Mastodon",
+  reddit: "Reddit",
+  pinterest: "Pinterest",
+  tumblr: "Tumblr",
+  medium: "Medium",
+  substack: "Substack",
+  ghost: "Ghost",
+  wordpress: "WordPress",
+  hashnode: "Hashnode",
+  devto: "Dev.to",
+  telegram: "Telegram Channel",
+  discord: "Discord Channel",
+  slack: "Slack Channel",
+  whatsapp: "WhatsApp Business",
+  twitch: "Twitch",
+  nostr: "Nostr",
+  farcaster: "Farcaster / Warpcast",
+  vk: "VK",
   spotify: "Spotify",
-  podcast: "Podcast",
+  podcast: "Apple Podcasts",
+  soundcloud: "SoundCloud",
+  dribbble: "Dribbble",
+  lemmy: "Lemmy",
+  rednote: "RedNote (XHS)",
+  douyin: "Douyin",
+  wechat: "WeChat Channels (视频号)",
+  wechatmp: "WeChat Official Account (公众号)",
+  weibo: "Weibo",
+  bilibili: "Bilibili",
+  zhihu: "Zhihu",
+  toutiao: "Toutiao",
+  kuaishou: "Kuaishou",
+  ximalaya: "Ximalaya",
 };
 
-export type MarkSize = 10 | 11 | 12 | 14;
+/// m1-ui-visual-b2 只增：8/9 供日历事件 chip 的 0.8x/0.9x 平台图标（原型 size 参数）。
+export type MarkSize = 8 | 9 | 10 | 11 | 12 | 14;
 
 /// Prototype renderPlatformIcon: a neutral square tile with the brand glyph, or a
 /// quiet monogram when no glyph is carried. Tile/glyph sizes live in `.pm-<size>`.

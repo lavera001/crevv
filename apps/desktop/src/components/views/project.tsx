@@ -33,7 +33,8 @@ function countWords(text: string): number {
 
 const TYPE_ICON: Record<string, UiIconName> = { image: "image", film: "film", music: "music", edit: "edit" };
 
-function projectIcon(project: Project): UiIconName {
+/// m1-ui-visual-b2：导出给 Library 卡的项目徽标用（原型 getProjectIcon）。
+export function projectIcon(project: Project): UiIconName {
   return TYPE_ICON[project.icon] ?? "edit";
 }
 

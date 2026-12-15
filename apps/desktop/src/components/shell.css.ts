@@ -449,6 +449,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .plat-mark { display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--ground-rail); color: var(--ink-strong); flex-shrink: 0; }
 .plat-mark svg { display: block; }
 .plat-mark-fallback { font-weight: 800; letter-spacing: -0.2px; color: var(--ink-muted); }
+/* m1-ui-visual-b2 只增：日历事件 chip 的 0.8x / 0.9x 平台图标（box = size*1.55，glyph = size）。 */
+.pm-8 { width: 12px; height: 12px; }
+.pm-9 { width: 14px; height: 14px; }
+.pm-8 svg { width: 8px; height: 8px; }
+.pm-9 svg { width: 9px; height: 9px; }
+.plat-mark-fallback.pm-8, .plat-mark-fallback.pm-9 { font-size: 7px; }
 .pm-10 { width: 16px; height: 16px; }
 .pm-11 { width: 17px; height: 17px; }
 .pm-12 { width: 19px; height: 19px; }

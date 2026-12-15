@@ -19,6 +19,13 @@
  * 画廊 / 目的地、工作流步骤与第二条工作流、日历 4 条事件；只增 homeLinkedTools 与
 MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * 类型形状不变（AC-UI-4）；待 lead review。
+ *   2026-12-16 m1-ui-visual-b2  ai-coding-coach (glm-5.4) — 只增：Library 资产
+ * lib-1..lib-8（原型 defaultState() 的 8 项，含 voicePreset/waveform/bpm/mood/
+ * keySig/origin 可选字段）、Studio rightTab/genPrompts/formatPinned/formatsOpen/
+ * writeCraftOpen 可选字段、Calendar personaFilter/platformFilter/statusFilter/
+ * searchQuery 可选字段；值修正对齐原型默认态：lib-1 body/alt、studio
+ * writeScenario 'blog'→'article'、audioTranscript 全句、日历 ev-1 hashtags/body/
+ * assetIds；wb.library 挂 MOCK_LIBRARY；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -230,6 +237,14 @@ export interface LibraryAsset {
   h: number;
   alt: string;
   duration?: string;
+  /** m1-ui-visual-b2 只增：audio/music 资产的试听与谱面元数据（原型 lib-7/lib-8）。 */
+  voicePreset?: string;
+  waveform?: number[];
+  bpm?: number;
+  mood?: string;
+  keySig?: string;
+  /** m1-ui-visual-b2 只增：来源（原型 origin 'creator' | 'automation'）。 */
+  origin?: string;
 }
 
 export interface HomeLocalFile {
@@ -372,6 +387,12 @@ export interface StudioState {
   musicBpm?: number;
   audioTranscript?: string;
   musicPrompt?: string;
+  /** m1-ui-visual-b2 只增：Studio 默认态（write 模式 + distribute 右 tab）所需。 */
+  rightTab?: string;
+  genPrompts?: { write: string; picture: string; video: string; audio: string; music: string };
+  formatPinned?: boolean;
+  formatsOpen?: boolean;
+  writeCraftOpen?: boolean;
 }
 
 export interface CalendarEvent {
@@ -397,6 +418,11 @@ export interface CalendarState {
   viewMode: string;
   agendaScope: string;
   events: CalendarEvent[];
+  /** m1-ui-visual-b2 只增：原型日历筛选器默认值（全 'all' / 空搜索）。 */
+  personaFilter?: string;
+  platformFilter?: string;
+  statusFilter?: string;
+  searchQuery?: string;
 }
 
 export interface WorkflowStep {
@@ -493,6 +519,16 @@ export interface WorkbenchState {
   library: LibraryAsset[];
   libraryProjectFilter: string;
   libraryViewMode: "grid" | "list";
+  /** m1-ui-visual-b2 只增：Library 页默认态其余取值（原型 defaultState()）。 */
+  libraryTab?: "assets" | "setups";
+  libraryFilter?: string;
+  librarySort?: string;
+  librarySearch?: string;
+  librarySelectedIds?: string[];
+  libraryPinnedOnly?: boolean;
+  libraryScheduleFilter?: string;
+  libraryOriginFilter?: string;
+  libraryMoreFiltersOpen?: boolean;
   homeLocalFiles: HomeLocalFile[];
   calendar: CalendarState;
   workflows: Workflow[];
@@ -991,6 +1027,20 @@ export const MOCK_PERSONA_HARBOR: Persona = {
   initial: "H",
   tagline: "Serialized mystery chapters, audio drama & animation animatics",
   tone: "Atmospheric noir, crisp dialogue, tight scene continuity",
+  // m1-ui-visual-b2 只增：原型 per-noir 的目的地账号（Calendar 计划条渠道确认数）。
+  accounts: {
+    instagram: { connected: true, handle: "@harbornoir.stories", followers: "18.3K", isDefault: true },
+    rednote: { connected: false, handle: "", followers: "", isDefault: false },
+    x: { connected: true, handle: "@harbornoir", followers: "11.2K", isDefault: true },
+    youtube: { connected: true, handle: "Harbor Animatics", followers: "22.5K", isDefault: true },
+    tiktok: { connected: true, handle: "@harbornoir", followers: "29.4K", isDefault: false },
+    douyin: { connected: true, handle: "Harbor Noir 剧场", followers: "12.8K", isDefault: false },
+    wechat: { connected: true, handle: "Harbor Noir 频道", followers: "7.3K", isDefault: false },
+    linkedin: { connected: false, handle: "", followers: "", isDefault: false },
+    threads: { connected: false, handle: "", followers: "", isDefault: false },
+    spotify: { connected: true, handle: "Harbor Audio Drama", followers: "9.1K", isDefault: false },
+    podcast: { connected: true, handle: "Harbor Noir Pod", followers: "6.4K", isDefault: false },
+  },
 };
 
 export const MOCK_WORKSPACE: Workspace = {
@@ -1045,7 +1095,8 @@ export const MOCK_LIBRARY_ASSET: LibraryAsset = {
   projectId: "prj-1",
   type: "picture",
   title: "Fujifilm X-T100 Product Study",
-  body: "Matte black camera body under dark-key studio rim light.",
+  // m1-ui-visual-b2：body/alt 对齐原型 defaultState() 的 lib-1。
+  body: "Matte black camera body with silver dial under dramatic dark-key studio rim light.",
   tags: ["Camera", "35mm", "Studio"],
   author: "Maya Lin",
   updated: "12m ago",
@@ -1053,8 +1104,136 @@ export const MOCK_LIBRARY_ASSET: LibraryAsset = {
   imageSrc: "assets/stock/studio-picture.jpg",
   w: 1280,
   h: 1280,
-  alt: "Vintage black camera and lens",
+  alt: "Fujifilm X-T100 vintage black camera and lens",
+  origin: "creator",
 };
+
+// m1-ui-visual-b2 只增：原型 defaultState().library 的全部 8 项（lib-1..lib-8），
+// Library 页网格与 Home @ Reference / Studio 联动都从这份取。
+export const MOCK_LIBRARY: LibraryAsset[] = [
+  MOCK_LIBRARY_ASSET,
+  {
+    id: "lib-2",
+    projectId: "prj-1",
+    type: "picture",
+    title: "Pour-Over Morning Ritual",
+    body: "Minimalist ceramic dripper with steady hot water stream in soft café window light.",
+    tags: ["Morning", "Lifestyle", "4:5"],
+    author: "Maya Lin",
+    updated: "35m ago",
+    pinned: true,
+    imageSrc: "assets/stock/community-2.jpg",
+    w: 900,
+    h: 600,
+    alt: "Barista making pour-over coffee in a cafe",
+    origin: "creator",
+  },
+  {
+    id: "lib-3",
+    projectId: "prj-1",
+    type: "video",
+    title: "Color Grading Editing Desk",
+    body: "Over-the-shoulder timeline color pass synced with subtle ambient audio.",
+    tags: ["Video", "Grading", "Workflow"],
+    author: "Maya Lin",
+    updated: "1h ago",
+    pinned: false,
+    duration: "0:28",
+    imageSrc: "assets/stock/studio-video.jpg",
+    w: 1280,
+    h: 914,
+    alt: "Video editing monitor and color grading workstation",
+    origin: "creator",
+  },
+  {
+    id: "lib-4",
+    projectId: "prj-2",
+    type: "picture",
+    title: "Frankfurt Dusk Skyline",
+    body: "Illuminated modern glass skyline reflected across water at blue hour.",
+    tags: ["Architecture", "Dusk", "16:9"],
+    author: "Maya Lin",
+    updated: "3h ago",
+    pinned: false,
+    imageSrc: "assets/stock/community-4.jpg",
+    w: 1280,
+    h: 720,
+    alt: "Modern illuminated city skyline at dusk",
+    origin: "creator",
+  },
+  {
+    id: "lib-5",
+    projectId: "prj-2",
+    type: "picture",
+    title: "Editorial Portrait Lighting",
+    body: "Low-key studio portrait study in dark sweater with soft cheekbone falloff.",
+    tags: ["Portrait", "Lighting", "Character"],
+    author: "Alex Chen",
+    updated: "Yesterday",
+    pinned: false,
+    imageSrc: "assets/stock/community-1.jpg",
+    w: 1280,
+    h: 714,
+    alt: "Moody editorial portrait in dark studio lighting",
+    origin: "creator",
+  },
+  {
+    id: "lib-6",
+    projectId: "prj-1",
+    type: "write",
+    title: "One-Lens Creator Manifesto",
+    body: "Carry one 35mm prime for thirty days. Notice how fewer focal choices force your feet to compose earlier and your captions to stay concrete.",
+    tags: ["Essay", "35mm", "RedNote"],
+    author: "Maya Lin",
+    updated: "2h ago",
+    pinned: true,
+    imageSrc: "",
+    w: 900,
+    h: 600,
+    alt: "",
+    origin: "creator",
+  },
+  {
+    id: "lib-7",
+    projectId: "prj-3",
+    type: "audio",
+    title: "Morning Pour Voiceover v2",
+    body: "Start with the quiet sound of water hitting ground coffee before the city wakes up.",
+    tags: ["Voiceover", "-16 LUFS"],
+    author: "Maya Lin",
+    updated: "4h ago",
+    pinned: false,
+    duration: "0:45",
+    voicePreset: "Warm Studio Host",
+    waveform: [28, 52, 74, 46, 88, 64, 50, 92, 68, 56, 82, 44, 62, 38],
+    imageSrc: "",
+    w: 900,
+    h: 600,
+    alt: "",
+    origin: "creator",
+  },
+  {
+    id: "lib-8",
+    projectId: "prj-3",
+    type: "music",
+    title: "88 BPM Lo-Fi Warmth Underscore",
+    body: "Felt piano chords in Fmaj7 with warm tape hiss and -12 dB vocal sidechain.",
+    tags: ["BGM", "Lo-Fi", "88 BPM"],
+    author: "Maya Lin",
+    updated: "Yesterday",
+    pinned: true,
+    duration: "1:18",
+    bpm: 88,
+    mood: "Lo-Fi Warmth",
+    keySig: "Fmaj7",
+    waveform: [36, 48, 64, 72, 58, 84, 90, 76, 62, 88, 94, 80, 68, 52],
+    imageSrc: "",
+    w: 900,
+    h: 600,
+    alt: "",
+    origin: "creator",
+  },
+];
 
 export const MOCK_HOME_LOCAL_FILE: HomeLocalFile = {
   id: "file-1",
@@ -1099,10 +1278,12 @@ export const MOCK_STUDIO: StudioState = {
     { id: "vs-3", time: "0:18", label: "03 · Desk Color Grade", prompt: "Over-the-shoulder timeline scrub, matching warm morning palette", stable: false },
   ],
   musicBpm: 88,
-  audioTranscript: "Start with the quiet sound of water hitting ground coffee before the city wakes up.",
+  // m1-ui-visual-b2：audioTranscript 对齐原型默认全句（多出结尾一句）。
+  audioTranscript: "Start with the quiet sound of water hitting ground coffee before the city wakes up. One lens removes the excuse to wait.",
   musicPrompt: "Felt piano chords in Fmaj7 with warm tape hiss.",
   mode: "write",
-  writeScenario: "blog",
+  // m1-ui-visual-b2：writeScenario 对齐原型默认 'article'（WRITE_SCENARIOS 的 id）。
+  writeScenario: "article",
   postHabit: "text-pics",
   bundleLayers: { write: true, picture: true, video: false, audio: false, music: false },
   title: "Why One 35mm Prime Sharpens Every Morning Story",
@@ -1143,6 +1324,12 @@ export const MOCK_STUDIO: StudioState = {
     },
   ],
   selectedPlatforms: ["instagram", "rednote", "x"],
+  // m1-ui-visual-b2 只增：Studio 默认态其余取值（原型 defaultStudioTemplate()）。
+  rightTab: "distribute",
+  genPrompts: { write: "", picture: "", video: "", audio: "", music: "" },
+  formatPinned: false,
+  formatsOpen: false,
+  writeCraftOpen: false,
   lastChecks: null,
 };
 
@@ -1153,20 +1340,26 @@ export const MOCK_CALENDAR: CalendarState = {
   focusedDate: "2026-12-16",
   viewMode: "month",
   agendaScope: "all",
+  // m1-ui-visual-b2 只增：原型日历筛选器默认值。
+  personaFilter: "all",
+  platformFilter: "all",
+  statusFilter: "all",
+  searchQuery: "",
   events: [
     {
       id: "ev-1",
       date: "2026-12-16",
       time: "09:30",
       title: "One-Lens 35mm Morning Carousel",
-      body: "3-slide pour-over + camera study.",
+      // m1-ui-visual-b2：body/hashtags/assetIds 对齐原型 ev-1。
+      body: "3-slide pour-over + camera study with calm framing tips.",
       status: "scheduled",
       personaId: "per-maya",
       platforms: ["instagram", "rednote", "x"],
-      hashtags: ["#35mmMinimal"],
+      hashtags: ["#35mmMinimal", "#CreatorStudio"],
       bundleSummary: "Text + Images (2)",
       projectId: "prj-1",
-      assetIds: ["lib-1"],
+      assetIds: ["lib-6", "lib-2", "lib-1"],
     },
     {
       id: "ev-2",
@@ -1261,17 +1454,33 @@ export const MOCK_WORKFLOW_2: Workflow = {
 };
 
 export const MOCK_CAMPAIGN: Campaign = {
+  // m1-ui-visual-b2：对齐原型 defaultState().plans 的 plan-1（Calendar 计划条取值）。
   id: "plan-1",
-  name: "One-Lens 35mm Week",
-  kind: "sequence",
-  startDate: "2026-12-16",
-  days: 7,
-  perDay: 1,
-  platforms: ["instagram", "x"],
+  name: "Autumn 35mm Essay Run",
+  kind: "batch",
+  startDate: "2026-12-17",
+  days: 15,
+  perDay: 6,
+  platforms: ["instagram", "rednote", "x"],
   personaId: "per-maya",
   autoApprove: false,
   status: "draft",
-  assetIds: ["lib-1"],
+  assetIds: ["lib-2", "lib-6", "lib-1"],
+};
+
+// m1-ui-visual-b2 只增：原型 plans 的 plan-2（Calendar 计划条第二行）。
+export const MOCK_CAMPAIGN_2: Campaign = {
+  id: "plan-2",
+  name: "Harbor Noir Ch.5 Teaser Week",
+  kind: "batch",
+  startDate: "2026-12-19",
+  days: 7,
+  perDay: 2,
+  platforms: ["youtube", "tiktok", "douyin"],
+  personaId: "per-noir",
+  autoApprove: false,
+  status: "draft",
+  assetIds: ["lib-3", "lib-5"],
 };
 
 export const MOCK_COMMUNITY_TEMPLATE: CommunityTemplate = {
@@ -1331,13 +1540,23 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   studio: MOCK_STUDIO,
   studioByProject: { "prj-1": MOCK_STUDIO },
   canvas: MOCK_CANVAS,
-  library: [MOCK_LIBRARY_ASSET],
+  library: MOCK_LIBRARY,
   libraryProjectFilter: "all",
   libraryViewMode: "grid",
+  // m1-ui-visual-b2 只增：Library 默认态（assets tab / all / recent / 空搜索）。
+  libraryTab: "assets",
+  libraryFilter: "all",
+  librarySort: "recent",
+  librarySearch: "",
+  librarySelectedIds: [],
+  libraryPinnedOnly: false,
+  libraryScheduleFilter: "any",
+  libraryOriginFilter: "any",
+  libraryMoreFiltersOpen: false,
   homeLocalFiles: [MOCK_HOME_LOCAL_FILE],
   calendar: MOCK_CALENDAR,
   workflows: [MOCK_WORKFLOW, MOCK_WORKFLOW_2],
-  campaigns: [MOCK_CAMPAIGN],
+  campaigns: [MOCK_CAMPAIGN, MOCK_CAMPAIGN_2],
   community: [MOCK_COMMUNITY_TEMPLATE],
   closedLoop: MOCK_CLOSED_LOOP,
   plugins: [MOCK_PLUGIN],
