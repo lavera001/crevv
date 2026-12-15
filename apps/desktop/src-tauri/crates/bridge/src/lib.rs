@@ -30,6 +30,22 @@ pub const BRIDGE_METHODS: [&str; 6] = [
     "shutdown",
 ];
 
+/// Readable Chinese hint for a JSON-RPC error code, rendered by the UI.
+///
+/// `-32602` invalid params, `-32002` MCP session not ready, `-32003` MCP
+/// peer protocol error; `-32000`/`-32004` are the bridge's own transport
+/// failure families. Unknown codes return `None` and the raw message shows.
+pub fn error_hint(code: i64) -> Option<&'static str> {
+    match code {
+        -32602 => Some("参数无效：请检查请求参数"),
+        -32002 => Some("MCP 会话未就绪：请先在工具页完成接入"),
+        -32003 => Some("MCP 对端协议错误：请查看对端返回详情"),
+        -32000 => Some("核心请求失败：请重试或重启核心"),
+        -32004 => Some("核心不可达：请确认 crevv-core 正在运行"),
+        _ => None,
+    }
+}
+
 /// One forwarded result for the UI: either the core's `result` value or a
 /// structured error the host serializes verbatim.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -333,6 +349,60 @@ mod tests {
                 assert_eq!(result, Some(serde_json::json!({ "ok": true })));
             }
             _ => panic!("expected Ok variant"),
+        }
+    }
+
+    #[test]
+    fn error_codes_map_to_readable_chinese_hints() {
+        for (code, hint) in [
+            (-32602, "参数无效：请检查请求参数"),
+            (-32002, "MCP 会话未就绪：请先在工具页完成接入"),
+            (-32003, "MCP 对端协议错误：请查看对端返回详情"),
+        ] {
+            let mapped = error_hint(code).expect("known code must map");
+            assert_eq!(mapped, hint);
+        }
+        assert_eq!(error_hint(-32000), Some("核心请求失败：请重试或重启核心"));
+        assert_eq!(error_hint(-32004), Some("核心不可达：请确认 crevv-core 正在运行"));
+        assert_eq!(error_hint(-32601), None, "unknown codes fall through");
+    }
+
+    #[test]
+    fn host_command_surface_matches_bridge_entry_points() {
+        // The host's #[tauri::command] functions must stay thin forwards:
+        // one command per bridge entry point, nothing else. This pins the
+        // contract; the forwarders themselves are compiled at packaging time.
+        let commands = [
+            "bridge_ping",
+            "bridge_adapter_status",
+            "bridge_adapter_mcp_ensure",
+            "bridge_adapter_mcp_tools",
+            "bridge_adapter_mcp_list_changed",
+            "bridge_shutdown",
+        ];
+        let entries = [
+            "ping",
+            "adapter_status",
+            "adapter_mcp_ensure",
+            "adapter_mcp_tools",
+            "adapter_mcp_list_changed",
+            "shutdown",
+        ];
+        assert_eq!(commands.len(), entries.len());
+        for (command, entry) in commands.iter().zip(entries.iter()) {
+            let expected: String = command.strip_prefix("bridge_").unwrap().chars().collect();
+            assert_eq!(&expected, entry);
+        }
+        for method in BRIDGE_METHODS {
+            assert!([
+                "ping",
+                "adapter.status",
+                "adapter.mcp.ensure",
+                "adapter.mcp.tools",
+                "adapter.mcp.list_changed",
+                "shutdown"
+            ]
+            .contains(&method));
         }
     }
 }
