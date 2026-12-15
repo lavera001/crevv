@@ -1067,9 +1067,28 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_bg = Arc::clone(&hits);
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let handle = thread::spawn(move || {
             for make_resp in responses {
-                let (mut stream, _) = listener.accept().expect("accept");
+                // Bounded accept (CV-31 AC-HTS-2): a client that reuses a
+                // keep-alive connection instead of dialing again must fail
+                // this harness loudly, not hang the whole test run.
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "scripted server: no connection within 10s (client reused keep-alive?)"
+                            );
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("accept: {err}"),
+                    }
+                };
                 hits_bg.fetch_add(1, Ordering::SeqCst);
                 let req = read_http_request(&mut stream);
                 let bytes = make_resp(req);
@@ -1260,11 +1279,11 @@ mod tests {
 
         let (url, hits, handle) = spawn_scripted_http_server(vec![
             Box::new(|_req| {
-                b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\n\r\n"
+                b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     .to_vec()
             }),
             Box::new(move |_req| {
-                format!("HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nContent-Length: 0\r\n\r\n")
+                format!("HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                     .into_bytes()
             }),
         ]);
@@ -1390,7 +1409,9 @@ mod tests {
                 )
                 .into_bytes()
             }),
-            Box::new(|_req: String| b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec()),
+            Box::new(|_req: String| {
+                b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
+            }),
             Box::new(|_req: String| {
                 b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\nnot found"
                     .to_vec()
