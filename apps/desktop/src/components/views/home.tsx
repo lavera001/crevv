@@ -192,7 +192,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           {(["write", "picture", "video", "music"] as const).map((mode) => (
             <button type="button" key={mode} className="pill-btn pill-light pill-sm home-quick-pill" onClick={() => navigateTo("studio")}>
               <UiIcon name={mode === "write" ? "edit" : mode === "picture" ? "image" : mode === "video" ? "film" : "music"} size={12} />
-              {mode === "music" ? "Audio" : typeLabel(mode)}
+              {/* 原型这里手写 Draft / Images / Video / Audio，不走 typeLabel()。 */}
+              {mode === "write" ? "Draft" : mode === "picture" ? "Images" : mode === "video" ? "Video" : "Audio"}
             </button>
           ))}
         </div>
