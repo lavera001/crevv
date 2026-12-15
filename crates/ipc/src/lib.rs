@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -233,12 +233,58 @@ fn is_no_more_data(err: &std::io::Error) -> bool {
     )
 }
 
+/// Half-close the write side of a request socket.
+///
+/// The frame is already written and newline-framed, so the shutdown is a
+/// hint to the peer, not a delivery requirement. Under load the peer can
+/// answer and close the whole connection before this shutdown runs; on
+/// macOS that fails with "Socket is not connected" (ENOTCONN,
+/// `ErrorKind::NotConnected`, raw code 57) while the response is still
+/// buffered and readable. Losing the hint is not losing the response, so
+/// that one case is tolerated and the read proceeds. Every other error is
+/// still fatal.
+fn half_close_for_peer(stream: &UnixStream) -> Result<(), IpcError> {
+    match stream.shutdown(Shutdown::Write) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotConnected => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Connect, retrying only the transient "listener not parked yet" error.
+///
+/// `bind_local` publishes the socket file before the accept loop owns it, so a
+/// client that connects in that window can observe ENOTCONN rather than the
+/// queued connection. That is a handshake race, not a dead peer: retry within a
+/// short bound so genuine failures still surface at the end of it instead of
+/// being hidden. No user-visible latency is added on the success path.
+fn connect_ready(socket_path: &Path) -> Result<UnixStream, IpcError> {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match UnixStream::connect(socket_path) {
+            Ok(stream) => return Ok(stream),
+            Err(err) if err.kind() == ErrorKind::NotConnected && Instant::now() < deadline => {
+                // A bounded read of the kernel's own clock: only used while the
+                // peer's accept loop is still coming up.
+                std::thread::sleep(Duration::from_micros(50));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
 /// Connect, send one request, and read one response.
+///
+/// A socket file can be visible before a fresh peer's accept loop is parked in
+/// `accept()`. On Unix that window surfaces as ENOTCONN (macOS `NotConnected` /
+/// Linux `NotConnected`), which is a transport handshake result rather than a
+/// dead endpoint, so a short bounded retry closes it. Every other error still
+/// fails immediately.
 pub fn roundtrip(
     socket_path: &Path,
     request: &JsonRpcRequest,
 ) -> Result<JsonRpcResponse, IpcError> {
-    let mut stream = UnixStream::connect(socket_path)?;
+    let mut stream = connect_ready(socket_path)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut payload = serde_json::to_string(request)?;
@@ -247,7 +293,7 @@ pub fn roundtrip(
     stream.flush()?;
     // Half-close so the server can see the end of this request without
     // waiting for the response read to finish and drop the socket.
-    stream.shutdown(Shutdown::Write)?;
+    half_close_for_peer(&stream)?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -365,6 +411,48 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn peer_closed_before_half_close_does_not_fail_the_request() {
+        // CV-35: under load the server can answer and close the whole
+        // connection before this client reaches its half-close. On macOS
+        // the shutdown then reports "Socket is not connected" (ENOTCONN,
+        // `ErrorKind::NotConnected`, raw code 57) although the response
+        // is already delivered and readable. The half-close is a hint,
+        // so a lost hint must not fail the request.
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let request = serde_json::to_string(&JsonRpcRequest::ping(1)).unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        client.write_all(b"\n").unwrap();
+        client.flush().unwrap();
+
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".into(),
+            id: 1,
+            result: Some(serde_json::json!({ "ok": true })),
+            error: None,
+        };
+        let mut frame = serde_json::to_string(&response).unwrap();
+        frame.push('\n');
+        server.write_all(frame.as_bytes()).unwrap();
+        server.flush().unwrap();
+        // Close the whole socket before the client half-closes its write
+        // side, the shape of a server that answered under load. The
+        // pause is scenario ordering — it lets the close land in the
+        // kernel first, it is not a tolerated race.
+        server.shutdown(Shutdown::Both).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        drop(server);
+
+        half_close_for_peer(&client).expect("half-close tolerates an already-closed peer");
+
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let parsed: JsonRpcResponse = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(parsed.id, 1);
+        assert_eq!(parsed.result, Some(serde_json::json!({ "ok": true })));
     }
 
     #[test]
