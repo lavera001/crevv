@@ -1,87 +1,213 @@
 /**
- * persona.tsx — 施工图 §2.8 的 Persona 与渠道
+ * persona.tsx — Persona 与渠道页（原型 renderPersona() 默认态的原样移植）
  *
- * 负责：persona chips、profile 卡（42px 头像/名称/tagline/三块信息）、四个
- * 渠道分组的 accounts-grid（空组按原型整组不渲染）与渠道空态。
- * 不负责：真实渠道连接与 probe、bridge、路由与三态机制。
- * 存在理由：分组为空即不渲染是原型明确规则，集中实现可避免空组留下无意义
- * 的边框；头像/卡尺寸固定保证渠道就绪后不抖动。
+ * 负责：persona 切换 pill 行（chip-dot + Edit/New）、profile 卡（42px 头像、
+ * 名称、tagline、8 connected channels 徽章、cards-3col 三块信息）、四个渠道
+ * 分组（Connected / Ready to connect / Coming soon · Global / Coming soon ·
+ * Chinese，组空即整组不渲染）与目的地卡（PlatformMark 18 + 名称/徽章/handle
+ * 行 + Manage/Connect），以及三态。
+ * 不负责：样式（persona.css.ts）；真实渠道连接与 probe、bridge、路由与三态。
+ * 存在理由：分组为空即不渲染是原型明确规则（renderDestSection L6317），
+ * 集中实现可避免空组留下无意义的边框；DOM 与类名照搬原型，皮肤级联才一致。
+ * 测试契约保留：persona-chips / persona-profile / persona-info-blocks /
+ * persona-group-N / persona-skeleton / TriggerBar（newPersonaBtn 等）/ 空态文案。
+ * 数据全部来自 bridge-contract.draft.ts 的 mock（personas、MOCK_DESTINATIONS、
+ * settings.platformClis），platformHasAdapter 逐字照原型（L1851）。
  */
 
-import { MOCK_PERSONA } from "../../bridge-contract.draft";
-import { colors, radius, spacing, type as typeTokens } from "../../tokens";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type Persona } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
+import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
+import { ActionButton, Block, PageFrame, TriggerBar, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Persona 加载失败：请重试或重启核心";
 const GROUPS = ["Connected", "Ready to connect", "Coming soon · Global", "Coming soon · Chinese"];
+const GROUP_SUBS = ["publishing here already", "you bring the credential", "no adapter shipped yet", "no adapter shipped yet"];
+
+/// 原型 BYO_PLATFORMS（L1843）：chat 型目的地自带凭据接入。
+const BYO_PLATFORMS = new Set(["telegram", "slack", "discord", "whatsapp"]);
+
+/// 原型 platformCliFor()（L2825）：destination 匹配且 Ready 的平台 CLI。
+function platformCliFor(platId: string): boolean {
+  return (MOCK_WORKBENCH.settings.platformClis ?? []).some((p) => p.destination === platId && p.status === "Ready");
+}
+
+/// 原型 platformHasAdapter()（L1851）：adapter / BYO / 已就绪平台 CLI。
+function platformHasAdapter(platId: string): boolean {
+  const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
+  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
+}
+
+/// 原型 renderDestCard()（L6293）：单张目的地卡。
+function DestCard({ per, pid }: { per: Persona; pid: string }) {
+  const acc = per.accounts?.[pid] ?? { connected: false, handle: "", followers: "" };
+  const canConnect = platformHasAdapter(pid);
+  const isByo = BYO_PLATFORMS.has(pid);
+  let badgeCls = "badge-soon";
+  let badgeText = "Coming soon";
+  let sub = "No adapter shipped yet";
+  let action: React.ReactNode = null;
+  if (acc.connected) {
+    badgeCls = "badge-active";
+    badgeText = "Connected";
+    sub = `${acc.handle || "connected"}${acc.followers ? ` · ${acc.followers}` : ""}`;
+    action = (
+      <button type="button" className="pill-btn pill-light pill-sm">Manage</button>
+    );
+  } else if (canConnect) {
+    badgeCls = "badge-neutral";
+    badgeText = "Not linked";
+    sub = isByo ? "You supply the webhook or token" : "No handle connected yet";
+    action = (
+      <button type="button" className="pill-btn pill-dark pill-sm">Connect</button>
+    );
+  }
+  return (
+    <div className="card od-row" style={{ justifyContent: "space-between", gap: "12px" }}>
+      <div className="od-row" style={{ "--od-gap": "10px", minWidth: 0 } as React.CSSProperties}>
+        <PlatformMark id={pid} size={18} />
+        <div style={{ minWidth: 0 }}>
+          <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+            <strong>{PLATFORM_NAME[pid] ?? pid}</strong>
+            <span className={`badge-pill ${badgeCls}`}>{badgeText}</span>
+          </div>
+          <div style={{ fontSize: "12px", color: "var(--ink-muted)" }} className="od-truncate">{sub}</div>
+        </div>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/// 原型 renderDestSection()（L6317）：组头 + accounts-grid；组空即不渲染。
+function DestSection({ label, sub, list, per, testid }: { label: string; sub: string; list: string[]; per: Persona; testid: string }) {
+  if (!list.length) return null;
+  return (
+    <>
+      <div className="od-row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: "6px", marginTop: "12px" }}>
+        <div>
+          <strong style={{ fontSize: "13px" }}>{label}</strong>
+          <span style={{ fontSize: "11.5px", color: "var(--ink-subtle)", marginLeft: "7px" }}>{list.length}</span>
+        </div>
+        <span style={{ fontSize: "11.5px", color: "var(--ink-subtle)" }}>{sub}</span>
+      </div>
+      <div className="accounts-grid" data-testid={testid}>
+        {list.map((pid) => (
+          <DestCard key={pid} per={per} pid={pid} />
+        ))}
+      </div>
+    </>
+  );
+}
 
 function SkeletonPersona() {
+  const per = MOCK_WORKBENCH.personas[0];
+  const linked = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected);
+  const connectable = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && platformHasAdapter(p.id));
+  const unbuilt = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && !platformHasAdapter(p.id));
+  const groupSizes = [linked.length, connectable.length, unbuilt.filter((p) => p.id && isGlobal(p.id)).length, unbuilt.filter((p) => !isGlobal(p.id)).length];
   return (
-    <div data-testid="persona-skeleton" style={{ display: "grid", gap: spacing.lg }}>
-      <div style={{ display: "flex", gap: spacing.sm }}>{[0, 1, 2].map((i) => <Block key={i} w={90} h={26} />)}</div>
-      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: spacing.lg }}>
+    <div data-testid="persona-skeleton" style={{ display: "grid", gap: "10px" }}>
+      <div style={{ display: "flex", gap: "6px" }}>{[0, 1].map((i) => <Block key={i} w={90} h={26} />)}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "10px" }}>
         <Block w={42} h={42} id="skeleton-avatar" />
-        <div style={{ display: "grid", gap: spacing.sm }}><Block w="40%" h={20} /><Block w="60%" h={14} /></div>
+        <div style={{ display: "grid", gap: "6px" }}><Block w="40%" h={20} /><Block w="60%" h={14} /></div>
       </div>
-      {GROUPS.map((g) => (
-        <div key={g} data-testid={`persona-skeleton-group-${g}`} style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: spacing.md }}>
-          <Block w="100%" h={72} /><Block w="100%" h={72} />
+      {GROUPS.map((g, gi) => (
+        <div key={g} data-testid={`persona-skeleton-group-${g}`} style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: "8px" }}>
+          {Array.from({ length: Math.max(1, groupSizes[gi]) }).map((_, i) => (
+            <Block key={i} w="100%" h={72} />
+          ))}
         </div>
       ))}
     </div>
   );
 }
 
+/// 原型 PLATFORMS[].group：global 段在前（前 31 项），cn 段在后。
+function isGlobal(pid: string): boolean {
+  const idx = MOCK_DESTINATIONS.findIndex((p) => p.id === pid);
+  return idx < 31;
+}
+
 export function PersonaView({ state = "populated" }: { state?: ViewState }) {
-  const persona = MOCK_PERSONA;
+  const personas = MOCK_WORKBENCH.personas;
+  const per = personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ?? personas[0];
+  const linked = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected);
+  const connectable = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && platformHasAdapter(p.id));
+  const unbuilt = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && !platformHasAdapter(p.id));
+  const unbuiltGlobal = unbuilt.filter((p) => isGlobal(p.id));
+  const unbuiltCn = unbuilt.filter((p) => !isGlobal(p.id));
+  const sections = [
+    { testid: "persona-group-0", list: linked.map((p) => p.id) },
+    { testid: "persona-group-1", list: connectable.map((p) => p.id) },
+    { testid: "persona-group-2", list: unbuiltGlobal.map((p) => p.id) },
+    { testid: "persona-group-3", list: unbuiltCn.map((p) => p.id) },
+  ];
+  const compliance = (
+    {
+      "cn-xhs": "RedNote / Xiaohongshu",
+      "cn-wechat": "WeChat / Channels",
+      "cn-douyin": "Douyin / Short Video",
+      global: "Global (IG / X / YT / LinkedIn)",
+    } as Record<string, string>
+  )[per.complianceDefault ?? "cn-xhs"] ?? "RedNote / Xiaohongshu";
+
   const populated = (
-    <div style={{ display: "grid", gap: spacing.lg }}>
-      <div data-testid="persona-chips" style={{ display: "flex", gap: spacing.sm }}>
-        <Chip id="persona-active">{persona.name}</Chip><Chip>Noir Editor</Chip><Chip>Audio Host</Chip>
-        <ActionButton id="persona-new">新建 Persona</ActionButton>
-        <ActionButton id="persona-edit">编辑当前 Persona</ActionButton>
-      </div>
-      <Panel id="persona-profile">
-        <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: spacing.lg, alignItems: "center" }}>
-          <div data-testid="persona-avatar" style={{ width: 42, height: 42, borderRadius: radius.pill, background: colors.accentSoft, color: colors.accent, display: "grid", placeItems: "center" }}>
-            {persona.name.charAt(0)}
-          </div>
-          <div style={{ display: "grid", gap: spacing.xs }}>
-            <div style={{ fontSize: typeTokens.sectionTitle }}>{persona.name}</div>
-            <div style={{ color: colors.inkMuted, fontSize: typeTokens.caption }}>{persona.voice}</div>
-          </div>
-        </div>
-        <div data-testid="persona-info-blocks" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: spacing.sm }}>
-          {["Audience", "Voice", "Memory rules"].map((label) => (
-            <div key={label} style={{ background: colors.surfaceCard, borderRadius: radius.inner, padding: spacing.md }}>
-              <div style={{ color: colors.inkSubtle, fontSize: typeTokens.micro }}>{label}</div>
-              <div style={{ fontSize: typeTokens.label }}>{label === "Audience" ? persona.audience : persona.lockedRules.length + " locks"}</div>
-            </div>
+    <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
+      <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="persona-chips">
+        <div className="od-cluster">
+          {personas.map((p) => (
+            <button type="button" key={p.id} className={`pill-btn ${p.id === per.id ? "pill-dark" : "pill-outline"}`}>
+              <span className="persona-chip-dot">{p.initial ?? p.name.slice(0, 1)}</span>
+              <span>{p.name}</span>
+            </button>
           ))}
         </div>
-      </Panel>
-      {GROUPS.map((group, gi) => (
-        <div key={group} data-testid={`persona-group-${gi}`} style={{ display: "grid", gap: spacing.sm }}>
-          <div style={{ fontSize: typeTokens.sectionTitle }}>{group}</div>
-          <div className="accounts-grid" data-testid={`persona-accounts-${gi}`} style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: spacing.md }}>
-            {[0, 1].map((i) => (
-              <Panel key={i} id={`persona-account-${gi}-${i}`}>
-                <div style={{ display: "flex", alignItems: "center", gap: spacing.sm }}>
-                  <span data-testid={`persona-platform-icon-${gi}-${i}`} style={{ width: 18, height: 18, borderRadius: radius.small, background: colors.accentTint12 }} />
-                  <span style={{ fontSize: typeTokens.label }}>{group.split(" · ")[0]} channel {i + 1}</span>
-                  <Chip>{gi === 0 ? "Connected" : "Available"}</Chip>
-                </div>
-              </Panel>
-            ))}
+        <div className="od-cluster">
+          <button type="button" className="pill-btn pill-light pill-sm" id="editCurrentPersonaBtn"><UiIcon name="edit" size={13} /> Edit Persona</button>
+          <button type="button" className="pill-btn pill-dark pill-sm" id="newPersonaBtn"><UiIcon name="plus" size={13} /> New Persona</button>
+        </div>
+      </div>
+      <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="persona-profile">
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+          <div className="od-row">
+            <span className="persona-chip-dot" style={{ width: "42px", height: "42px", fontSize: "17px" }} data-testid="persona-avatar">{per.initial ?? per.name.slice(0, 1)}</span>
+            <div>
+              <h2 style={{ fontSize: "18px", fontWeight: 700 }}>{per.name}</h2>
+              <p className="section-sub">{per.tagline}</p>
+            </div>
+          </div>
+          <span className="badge-pill badge-sky">{MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected).length} connected channels</span>
+        </div>
+        <div className="cards-3col" data-testid="persona-info-blocks">
+          <div className="card-subtle">
+            <div className="field-label">Voice &amp; Tone</div>
+            <div style={{ fontSize: "13px" }}>{per.tone}</div>
+          </div>
+          <div className="card-subtle">
+            <div className="field-label">Target Audience</div>
+            <div style={{ fontSize: "13px" }}>{per.audience}</div>
+          </div>
+          <div className="card-subtle">
+            <div className="field-label">Claim checks &amp; drift guard</div>
+            <div style={{ fontSize: "13px" }}>
+              {compliance}
+              {per.driftTopics?.length ? ` · Blocks: ${per.driftTopics.join(", ")}` : ""}
+            </div>
           </div>
         </div>
-      ))}
+      </div>
+      <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
+        {sections.map((s, i) => (
+          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} testid={s.testid} />
+        ))}
+      </div>
     </div>
   );
 
   return (
-    <PageFrame id="persona" title="Persona" subtitle="Profile · Channels · Memory locks">
+    <PageFrame id="persona" title="Persona" subtitle="Creator voices and the destination accounts each persona posts to">
       <TriggerBar
         items={[
           ["personaDialog", "newPersonaBtn", "New persona"],
