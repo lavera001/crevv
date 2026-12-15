@@ -14,6 +14,11 @@
  *   2026-12-16 m1-ui-visual-b1  ai-coding-coach (glm-5.4) — 只增：Canvas 节点/
  * 连线/frame、聊天线程、通知、Home 引擎、第二个项目/persona/工作区、Persona
  * 账号与顶栏字段；既有类型字段全部以可选新增，既有 mock 值未改；待 lead review。
+ *   2026-12-16 m1-ui-visual-b1-fix1  ai-coding-coach (glm-5.4) — 按 lead 返修简报
+ * B1-F6 把 mock 取值对齐原型 defaultState()：persona 名、项目简报、Studio 正文 /
+ * 画廊 / 目的地、工作流步骤与第二条工作流、日历 4 条事件；只增 homeLinkedTools 与
+MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
+ * 类型形状不变（AC-UI-4）；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -501,6 +506,8 @@ export interface WorkbenchState {
   notifications?: NotificationEntry[];
   homeEngineId?: string;
   homeEngines?: HomeEngine[];
+  /** m1-ui-visual-b1-fix1 只增：Home composer 上方的已关联工具标签行。 */
+  homeLinkedTools?: Array<{ kind: string; id: string; name: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -767,6 +774,56 @@ export const MOCK_NOTIFICATIONS: NotificationEntry[] = [
 ];
 
 /// 原型 getAvailableEngines()：BASE_ENGINES + 已安装 CLI（Antigravity）。
+/**
+ * m1-ui-visual-b1-fix1 只增：原型 PLATFORMS[] 目的地总表（41 项，顺序照搬）。
+ * Home「N more coming soon」= 未连接 && 无适配器（自带 / BYO 自带凭据 / 已就绪平台 CLI）。
+ * adapter 对应原型 `adapter: true`（douyin），byo 对应 BYO_PLATFORMS（telegram / slack /
+ * discord / whatsapp）。名称见注释，不进类型形状。
+ */
+export const MOCK_DESTINATIONS: ReadonlyArray<{ id: string; adapter: boolean; byo: boolean }> = [
+  { id: "instagram", adapter: false, byo: false }, // Instagram
+  { id: "x", adapter: false, byo: false }, // X (Twitter)
+  { id: "youtube", adapter: false, byo: false }, // YouTube
+  { id: "tiktok", adapter: false, byo: false }, // TikTok
+  { id: "facebook", adapter: false, byo: false }, // Facebook
+  { id: "linkedin", adapter: false, byo: false }, // LinkedIn
+  { id: "threads", adapter: false, byo: false }, // Threads
+  { id: "bluesky", adapter: false, byo: false }, // Bluesky
+  { id: "mastodon", adapter: false, byo: false }, // Mastodon
+  { id: "reddit", adapter: false, byo: false }, // Reddit
+  { id: "pinterest", adapter: false, byo: false }, // Pinterest
+  { id: "tumblr", adapter: false, byo: false }, // Tumblr
+  { id: "medium", adapter: false, byo: false }, // Medium
+  { id: "substack", adapter: false, byo: false }, // Substack
+  { id: "ghost", adapter: false, byo: false }, // Ghost
+  { id: "wordpress", adapter: false, byo: false }, // WordPress
+  { id: "hashnode", adapter: false, byo: false }, // Hashnode
+  { id: "devto", adapter: false, byo: false }, // Dev.to
+  { id: "telegram", adapter: false, byo: true }, // Telegram Channel
+  { id: "discord", adapter: false, byo: true }, // Discord Channel
+  { id: "slack", adapter: false, byo: true }, // Slack Channel
+  { id: "whatsapp", adapter: false, byo: true }, // WhatsApp Business
+  { id: "twitch", adapter: false, byo: false }, // Twitch
+  { id: "nostr", adapter: false, byo: false }, // Nostr
+  { id: "farcaster", adapter: false, byo: false }, // Farcaster / Warpcast
+  { id: "vk", adapter: false, byo: false }, // VK
+  { id: "spotify", adapter: false, byo: false }, // Spotify
+  { id: "podcast", adapter: false, byo: false }, // Apple Podcasts
+  { id: "soundcloud", adapter: false, byo: false }, // SoundCloud
+  { id: "dribbble", adapter: false, byo: false }, // Dribbble
+  { id: "lemmy", adapter: false, byo: false }, // Lemmy
+  { id: "rednote", adapter: false, byo: false }, // RedNote (XHS)
+  { id: "douyin", adapter: true, byo: false }, // Douyin
+  { id: "wechat", adapter: false, byo: false }, // WeChat Channels (视频号)
+  { id: "wechatmp", adapter: false, byo: false }, // WeChat Official Account (公众号)
+  { id: "weibo", adapter: false, byo: false }, // Weibo
+  { id: "bilibili", adapter: false, byo: false }, // Bilibili
+  { id: "zhihu", adapter: false, byo: false }, // Zhihu
+  { id: "toutiao", adapter: false, byo: false }, // Toutiao
+  { id: "kuaishou", adapter: false, byo: false }, // Kuaishou
+  { id: "ximalaya", adapter: false, byo: false }, // Ximalaya
+];
+
 export const MOCK_HOME_ENGINES: HomeEngine[] = [
   { id: "cli-crevv", kind: "CLI", name: "Crevv CLI", tag: "Workbench runner", desc: "Runs your workflow steps on this device. Holds no platform credentials of its own" },
   { id: "cli-claude", kind: "CLI", name: "Claude Code CLI", tag: "Local agent", desc: "Reads repo drafts, character bibles & checks chapter continuity" },
@@ -954,12 +1011,12 @@ export const MOCK_PROJECT: Project = {
   threadId: "th-1",
   boardId: "brd-1",
   habit: "text-pics",
-  brief: "Weekly calm visual essay + carousel + thread on one 35mm prime.",
+  brief: "Weekly calm visual essay + RedNote carousel + X thread on shooting with one 35mm prime.",
 };
 
 export const MOCK_PERSONA: Persona = {
   id: "per-maya",
-  name: "Maya Lin",
+  name: "Maya Creates",
   // m1-ui-visual-b1 只增：顶栏 persona pill 圆点 / Home persona 切换。
   initial: "M",
   tagline: "Visual storytelling, calm analog tech & city field notes",
@@ -1049,27 +1106,43 @@ export const MOCK_STUDIO: StudioState = {
   postHabit: "text-pics",
   bundleLayers: { write: true, picture: true, video: false, audio: false, music: false },
   title: "Why One 35mm Prime Sharpens Every Morning Story",
-  body: "Start with the light hitting the ceramic cup before anyone speaks.",
-  hashtags: ["#35mmMinimal", "#CreatorStudio"],
+  body: "Start with the light hitting the ceramic cup before anyone speaks.\n\nMost creators carry three lenses and hesitate through the best five minutes of the morning. Commit to one frame, keep character details steady across scenes, and let pacing breathe.",
+  hashtags: ["#CreatorStudio", "#35mmMinimal", "#MorningPour", "#VisualCraft"],
   pictureGallery: [
     {
       id: "pg-1",
+      libId: "lib-2",
+      title: "Pour-Over Morning Ritual",
+      imageSrc: "assets/stock/community-2.jpg",
+      w: 900,
+      h: 600,
+      ratio: "4:5",
+      grade: "none",
+      brightness: 100,
+      contrast: 100,
+      overlayOn: false,
+      overlayText: "",
+      alt: "Barista making pour-over coffee in minimalist cafe",
+      note: "Cover slide",
+    },
+    {
+      id: "pg-2",
       libId: "lib-1",
       title: "Fujifilm X-T100 Product Study",
       imageSrc: "assets/stock/studio-picture.jpg",
       w: 1280,
       h: 1280,
       ratio: "1:1",
-      grade: "dusk",
+      grade: "crisp",
       brightness: 100,
-      contrast: 104,
+      contrast: 100,
       overlayOn: false,
       overlayText: "",
-      alt: "Camera under rim light",
-      note: "Hero frame",
+      alt: "Fujifilm camera and lens in studio lighting",
+      note: "Gear close-up",
     },
   ],
-  selectedPlatforms: ["instagram", "x"],
+  selectedPlatforms: ["instagram", "rednote", "x"],
   lastChecks: null,
 };
 
@@ -1095,6 +1168,48 @@ export const MOCK_CALENDAR: CalendarState = {
       projectId: "prj-1",
       assetIds: ["lib-1"],
     },
+    {
+      id: "ev-2",
+      date: "2026-12-18",
+      time: "18:00",
+      title: "Color Grading Desk 28s Reel",
+      body: "3-cut morning grading workflow synced to 88 BPM lo-fi stem.",
+      status: "scheduled",
+      personaId: "per-maya",
+      platforms: ["instagram", "youtube", "x"],
+      hashtags: ["#ColorGrading", "#Filmmaking"],
+      bundleSummary: "Text + Video",
+      projectId: "prj-1",
+      assetIds: ["lib-3"],
+    },
+    {
+      id: "ev-3",
+      date: "2026-12-14",
+      time: "19:00",
+      title: "Harbor Noir Ch.3 Recap Thread",
+      body: "Recap of the pier signal before Chapter 4 drops.",
+      status: "published",
+      personaId: "per-noir",
+      platforms: ["x", "instagram"],
+      hashtags: ["#HarborNoir", "#SerialFiction"],
+      bundleSummary: "Text + Images (1)",
+      projectId: "prj-2",
+      assetIds: ["lib-5"],
+    },
+    {
+      id: "ev-4",
+      date: "2026-12-20",
+      time: "12:00",
+      title: "88 BPM Underscore Mix Notes",
+      body: "Draft slot for voiceover + music ducking breakdown.",
+      status: "draft",
+      personaId: "per-maya",
+      platforms: ["spotify", "youtube"],
+      hashtags: ["#AudioCraft", "#PodcastMix"],
+      bundleSummary: "Audio / Music",
+      projectId: "prj-3",
+      assetIds: ["lib-8", "lib-7"],
+    },
   ],
 };
 
@@ -1117,6 +1232,31 @@ export const MOCK_WORKFLOW: Workflow = {
       provider: "mcp-2",
       enabled: true,
     },
+    { id: "st-2", kind: "analyze", title: "Score Topic Value & Angle Fit", tool: "Claude Sonnet 4.6", provider: "llm-sonnet", enabled: true },
+    { id: "st-3", kind: "craft", title: "Draft Copy + Multi-Slide Visuals", tool: "Crevv Studio", provider: "cli-claude", enabled: true },
+    { id: "st-4", kind: "check", title: "Run Continuity & Claim Checks", tool: "Claims Lint", provider: "cli-xhs-lint", enabled: true },
+    { id: "st-5", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", enabled: true },
+    { id: "st-6", kind: "publish", title: "Adapt & Dispatch Multi-Platform", tool: "X CLI + RedNote adapter", provider: "pcli-x", enabled: true },
+    { id: "st-7", kind: "evolve", title: "Collect 48h Saves & Update Memory", tool: "Analytics Loop", provider: "key-3", enabled: true },
+  ],
+};
+
+export const MOCK_WORKFLOW_2: Workflow = {
+  id: "wf-2",
+  name: "Storyboard Loop: Bible -> Shots -> Mix -> Distribute",
+  schedule: "Manual / Weekly",
+  paused: false,
+  autoApprove: false,
+  platforms: ["youtube", "instagram", "tiktok"],
+  sourceBoardId: "brd-2",
+  frozenRules: ["Olive wool trench outfit lock", "16:9 dusk palette", "-16 LUFS dialogue"],
+  awaitingApproval: false,
+  steps: [
+    { id: "wst-1", kind: "collect", title: "Sync Chapter & Character Bible", tool: "Memory", provider: "cli-crevv", enabled: true },
+    { id: "wst-2", kind: "craft", title: "Generate 3-Shot Storyboard + BGM", tool: "Runway + Suno", provider: "cli-flux", enabled: true },
+    { id: "wst-3", kind: "check", title: "Verify Shot Stability & Loudness", tool: "FFmpeg Cut CLI", provider: "cli-ffmpeg", enabled: true },
+    { id: "wst-4", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", enabled: true },
+    { id: "wst-5", kind: "publish", title: "Schedule Reel & YouTube Short", tool: "YouTube CLI", provider: "pcli-youtube", enabled: true },
   ],
 };
 
@@ -1196,7 +1336,7 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   libraryViewMode: "grid",
   homeLocalFiles: [MOCK_HOME_LOCAL_FILE],
   calendar: MOCK_CALENDAR,
-  workflows: [MOCK_WORKFLOW],
+  workflows: [MOCK_WORKFLOW, MOCK_WORKFLOW_2],
   campaigns: [MOCK_CAMPAIGN],
   community: [MOCK_COMMUNITY_TEMPLATE],
   closedLoop: MOCK_CLOSED_LOOP,
@@ -1207,6 +1347,7 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   notifications: MOCK_NOTIFICATIONS,
   homeEngineId: "cli-crevv",
   homeEngines: MOCK_HOME_ENGINES,
+  homeLinkedTools: [{ kind: "mcp", id: "mcp-1", name: "Crevv Local Workspace MCP" }],
 };
 
 export const MOCK_PROBE_RESULT: ProbeResult = {

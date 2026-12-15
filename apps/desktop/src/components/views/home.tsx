@@ -13,7 +13,7 @@
 
 import { useState } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_WORKBENCH, type ChatThread, type HomeEngine } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type ChatThread, type HomeEngine } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -67,7 +67,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const personaAccounts = per.accounts ?? {};
   const connectedPlats = Object.keys(personaAccounts).filter((id) => personaAccounts[id]?.connected);
   const homeTargets = studio.selectedPlatforms.filter((id) => personaAccounts[id]?.connected);
-  const homeSoonCount = Object.keys(personaAccounts).length - connectedPlats.length;
+  // 原型 homeSoonCount：目的地总表里「未连接且没有适配器」的数量（不是 persona 账号表的补集）。
+  const readyAdapterIds = new Set(wb.settings.platformClis.filter((c) => c.status === "Ready").map((c) => c.destination));
+  const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && !d.adapter && !d.byo && !readyAdapterIds.has(d.id)).length;
   const homeAdapters = wb.settings.platformClis.filter((c) => c.status === "Ready").length;
   const connectedClis = (wb.settings.installedClis ?? []).filter((c) => c.status);
   const homeLayerCount = Object.values(studio.bundleLayers).filter(Boolean).length;

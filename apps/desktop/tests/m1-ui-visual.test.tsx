@@ -93,7 +93,8 @@ describe("m1 visual — topbar and sidebar chrome", () => {
     expect(getByTestId("page-home").querySelector("header.topbar")).toBeTruthy();
     expect(getByTestId("page-title").textContent).toBe("Home");
     expect(getByTestId("page-subtitle").textContent).toContain("Connect your tools");
-    expect(getByTestId("topbarPersonaBtn").textContent).toContain("Maya Lin");
+    // fix1 B1-F6: mock persona name now matches the prototype default state.
+    expect(getByTestId("topbarPersonaBtn").textContent).toContain("Maya Creates");
     expect(getByTestId("topbarPersonaBtn").querySelector(".persona-chip-dot")?.textContent).toBe("M");
     expect(getByTestId("topbarQuickStudioBtn").textContent).toBe("+ Studio");
     expect(getByTestId("page-home").querySelector("main.view-wrap")).toBeTruthy();
@@ -124,7 +125,8 @@ describe("m1 visual — topbar and sidebar chrome", () => {
       expect(getByTestId(`nav-${id}`).className).toContain("nav-item");
     }
     expect(getByTestId("nav-studio").querySelector(".nav-pill-count")?.textContent).toBe("Draft");
-    expect(getByTestId("nav-calendar").querySelector(".nav-pill-count")?.textContent).toBe("1");
+    // fix1 B1-F6: the mock calendar now carries two scheduled events (prototype default).
+    expect(getByTestId("nav-calendar").querySelector(".nav-pill-count")?.textContent).toBe("2");
     expect(getByTestId("nav-project").className).toContain("recent-item");
     expect(getByTestId("nav-project").textContent).toContain("Morning Pour & 35mm");
     expect(document.querySelectorAll(".recent-item").length).toBe(2);
