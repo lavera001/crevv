@@ -250,7 +250,7 @@ export interface CanvasBoard {
   selectedNodeIds?: string[];
 }
 
-export type CanvasNodeKind = "memory" | "write" | "picture" | "video" | "music";
+export type CanvasNodeKind = "memory" | "write" | "picture" | "video" | "music" | "audio" | "compliance";
 
 export interface CanvasShot {
   id: string;

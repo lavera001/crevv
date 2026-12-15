@@ -5,8 +5,9 @@
 import { shellCss } from "./components/shell.css";
 import { homeCss } from "./components/views/home.css";
 import { projectCss } from "./components/views/project.css";
+import { canvasCss } from "./components/views/canvas.css";
 
-const pageCss = [shellCss, homeCss, projectCss];
+const pageCss = [shellCss, homeCss, projectCss, canvasCss];
 
 export function installGlobalStyles(): void {
   const style = document.createElement("style");
