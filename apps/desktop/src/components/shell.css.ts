@@ -548,4 +548,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+/* fix2 B2-F3 只增：原型 tap-target 段（L1356-1363）移植时漏掉的三条。
+   .pill-btn.pill-sm 的 0-2-0 特异性必须压过页面级 .habit-chip/.habit-layer-chip
+   的 min-height:28px（原型 L812），否则 studio 页头卡比原型高 2px；
+   button.badge-pill 24px 撑起 library 卡标签行（19->24，每卡 -5px 的根）；
+   button.od-truncate 24px + inline-flex 撑起 calendar plan-row 左簇
+   （16->24，每行 -5.7px、strip -11.5px 的根）。全部逐字取自原型。 */
+.pill-btn.pill-sm, .pill-btn[style*="font-size:11px"], .pill-btn[style*="font-size:12px"] { min-height: 26px; }
+.recent-toggle { min-height: 24px; }
+button.badge-pill { min-height: 24px; }
+button.od-truncate { min-height: 24px; display: inline-flex; align-items: center; }
 `;
