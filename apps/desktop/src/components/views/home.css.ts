@@ -73,6 +73,10 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
   border-radius: var(--radius-pill); background: var(--ground-rail);
   border: 1px solid var(--rule-light); font-size: 12px; font-weight: 500;
 }
+/* fix1 B1-F1：原型附件行的内联样式落地（od-cluster --od-gap:6px; margin-bottom:10px；关联工具 chip 的 sky 配色）。 */
+.home-attach-row { --od-gap: 6px; margin-bottom: 10px; }
+.home-linked-tool { background: var(--sky-soft); border-color: var(--sky-selected); color: var(--sky-ink); }
+.home-linked-tool button { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; }
 .hashtag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .hashtag-pill {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;

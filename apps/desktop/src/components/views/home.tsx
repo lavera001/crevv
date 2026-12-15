@@ -6,6 +6,8 @@
  * 不负责：样式（home.css.ts）；真实的发送 / 线程写回 / bridge；核心状态条
  * （components/pages.tsx 的旧 HomePage 保留给 AC 测试）。
  * 存在理由：Home 是默认落地页，DOM 结构与类名照搬原型，皮肤的级联才能一致。
+ * fix1（B1-F1/F2/F6）：composer 附件行、占位文案按原型渲染结果、Studio 快捷 chip 文案、
+ * Destinations 脚注按原型目的地总表计算。
  * 测试契约保留：home-hero / home-path / home-step-<id> / chat-stream /
  * composer-card / home-skeleton / 空态文案 / homePickLibraryBtn / homePathWorkflowBtn。
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
@@ -223,11 +225,24 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           </span>
         </div>
 
+        {/* 原型的附件行：有已关联工具 / 附件时才渲染（默认态带一条 MCP）。 */}
+        {(wb.homeLinkedTools ?? []).length ? (
+          <div className="od-cluster home-attach-row" data-testid="home-attach-row">
+            {(wb.homeLinkedTools ?? []).map((tl) => (
+              <span key={`${tl.kind}:${tl.id}`} className="attach-chip home-linked-tool">
+                <UiIcon name="plug" size={12} /> {tl.name}
+                <button type="button" aria-label="Unlink tool">×</button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
         <textarea
           className="composer-textarea"
           data-testid="composer-input"
           rows={2}
-          placeholder={intent === "project" ? "Describe a campaign, article series, novel chapter, or video to start a new project..." : 'Draft a quick post idea (e.g. "Share 2 tips on shooting with one 35mm prime on X and RedNote")...'}
+          /* 原型用 innerHTML 拼属性，占位文案里的半角引号把 placeholder 属性截断在 "(e.g. "；基线截图即为此截断文案，原样照搬。 */
+          placeholder={intent === "project" ? "Describe a campaign, article series, novel chapter, or video to start a new project..." : "Draft a quick post idea (e.g. "}
         ></textarea>
 
         <div className="composer-toolbar">
