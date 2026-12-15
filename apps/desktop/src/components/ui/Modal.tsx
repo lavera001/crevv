@@ -13,7 +13,7 @@
  * dialog 漏掉 Esc 或遮罩关闭，也让 1:1 视觉验收只核对一份结构。
  */
 
-import { useEffect, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { colors, fonts, layout, radius, shadow, spacing, type } from "../../tokens";
 
 export interface ModalProps {
@@ -28,6 +28,30 @@ export interface ModalProps {
 const backdropRule = `dialog.modal::backdrop { background: ${colors.modalBackdrop}; }`;
 
 export function Modal({ id, title, wide, onClose, children }: ModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // 真模态化：浏览器里用 showModal() 才会出现 ::backdrop 与 top-layer。
+  // jsdom 未实现 showModal（或实现为抛错）时保留 open 属性，三关闭路径
+  // 仍由下面的 click / keydown 处理器覆盖。
+  useEffect(() => {
+    const node = dialogRef.current;
+    if (!node || typeof node.showModal !== "function") return;
+    try {
+      node.removeAttribute("open");
+      node.showModal();
+      return () => {
+        try {
+          node.close();
+        } catch {
+          // closing an already-closed dialog is harmless
+        }
+      };
+    } catch {
+      node.setAttribute("open", "");
+      return;
+    }
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -43,10 +67,15 @@ export function Modal({ id, title, wide, onClose, children }: ModalProps) {
 
   return (
     <dialog
+      ref={dialogRef}
       open
       className={wide ? "modal modal-wide" : "modal"}
       data-testid={`dialog-${id}`}
       onClick={handleClick}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
       style={{
         width: wide ? layout.modalWideWidth : layout.modalWidth,
         maxWidth: "100%",

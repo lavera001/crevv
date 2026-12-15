@@ -108,4 +108,17 @@ describe("Modal (§0.5)", () => {
     });
     expect(closed).toBe(1);
   });
+
+  it("closes via the native cancel event used by real modal dialogs", async () => {
+    let closed = 0;
+    const { getByTestId } = render(
+      <Modal id="assetDialog" title="New Creative Asset" onClose={() => { closed += 1; }} />,
+    );
+    await act(async () => {
+      getByTestId("dialog-assetDialog").dispatchEvent(
+        new Event("cancel", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(closed).toBe(1);
+  });
 });
