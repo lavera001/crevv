@@ -9,8 +9,10 @@
 //! Exists so many local requests can share one process and the warm adapter
 //! sessions that process already holds.
 
+mod adapter_config;
 mod bench;
 mod dispatch;
+mod probe;
 
 #[cfg(test)]
 mod test_support;
@@ -18,12 +20,17 @@ mod test_support;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
+pub use adapter_config::{
+    config_path as adapter_config_path, load as load_adapter_config, save as save_adapter_config,
+    AdapterConfig, CliEngineEntry, ConfigError, McpServerEntry, CONFIG_FILE, CONFIG_VERSION,
+};
 pub use bench::{format_bench_report, measure_external_cold_start_ns, run_bench, BenchReport};
 pub use crevv_ipc::{roundtrip, JsonRpcRequest, JsonRpcResponse};
 pub use crevv_store::{
     build_data_profile, DataLayout, DataProfile, DataRoots, LockedLayout, StoreError,
 };
 use dispatch::Core;
+pub use probe::{ProbeStatus, PROBE_TIMEOUT_SECS};
 
 pub use crevv_ipc::IpcError;
 

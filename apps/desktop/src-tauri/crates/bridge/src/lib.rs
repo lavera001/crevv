@@ -22,12 +22,15 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 6] = [
+pub const BRIDGE_METHODS: [&str; 9] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
     "adapter.mcp.tools",
     "adapter.mcp.list_changed",
+    "adapter.probe",
+    "adapter.config.list",
+    "adapter.config.save",
     "shutdown",
 ];
 
@@ -35,7 +38,8 @@ pub const BRIDGE_METHODS: [&str; 6] = [
 ///
 /// `-32602` invalid params, `-32002` MCP session not ready, `-32003` MCP
 /// peer protocol error; `-32000`/`-32004` are the bridge's own transport
-/// failure families. Unknown codes return `None` and the raw message shows.
+/// failure families; `-32005` probe failed/unauthorized (SPEC-TOOL-ACCESS-001).
+/// Unknown codes return `None` and the raw message shows.
 pub fn error_hint(code: i64) -> Option<&'static str> {
     match code {
         -32602 => Some("参数无效：请检查请求参数"),
@@ -43,6 +47,7 @@ pub fn error_hint(code: i64) -> Option<&'static str> {
         -32003 => Some("MCP 对端协议错误：请查看对端返回详情"),
         -32000 => Some("核心请求失败：请重试或重启核心"),
         -32004 => Some("核心不可达：请确认 crevv-core 正在运行"),
+        -32005 => Some("工具探测失败：请检查配置或先在工具页接入"),
         _ => None,
     }
 }
@@ -283,6 +288,21 @@ pub fn adapter_mcp_list_changed() -> BridgeResponse {
     forward("adapter.mcp.list_changed", serde_json::json!({}))
 }
 
+/// Probe one configured tool: `{ status, checked_at, tool_id }`.
+pub fn adapter_probe(tool_id: &str) -> BridgeResponse {
+    forward("adapter.probe", serde_json::json!({ "tool_id": tool_id }))
+}
+
+/// List configured CLI engines and MCP servers (with warm state).
+pub fn adapter_config_list() -> BridgeResponse {
+    forward("adapter.config.list", serde_json::json!({}))
+}
+
+/// Persist an adapter config document.
+pub fn adapter_config_save(config: serde_json::Value) -> BridgeResponse {
+    forward("adapter.config.save", serde_json::json!({ "config": config }))
+}
+
 /// Ask the resident core to exit so closing the window leaves no orphan.
 /// Only a core this shell spawned is shut down; a reused pre-existing core
 /// is left running for its owner.
@@ -310,6 +330,9 @@ mod tests {
                 "adapter.mcp.ensure",
                 "adapter.mcp.tools",
                 "adapter.mcp.list_changed",
+                "adapter.probe",
+                "adapter.config.list",
+                "adapter.config.save",
                 "shutdown"
             ]
         );
@@ -391,6 +414,10 @@ mod tests {
             error_hint(-32004),
             Some("核心不可达：请确认 crevv-core 正在运行")
         );
+        assert_eq!(
+            error_hint(-32005),
+            Some("工具探测失败：请检查配置或先在工具页接入")
+        );
         assert_eq!(error_hint(-32601), None, "unknown codes fall through");
     }
 
@@ -405,6 +432,9 @@ mod tests {
             "bridge_adapter_mcp_ensure",
             "bridge_adapter_mcp_tools",
             "bridge_adapter_mcp_list_changed",
+            "bridge_adapter_probe",
+            "bridge_adapter_config_list",
+            "bridge_adapter_config_save",
             "bridge_shutdown",
         ];
         let entries = [
@@ -413,6 +443,9 @@ mod tests {
             "adapter_mcp_ensure",
             "adapter_mcp_tools",
             "adapter_mcp_list_changed",
+            "adapter_probe",
+            "adapter_config_list",
+            "adapter_config_save",
             "shutdown",
         ];
         assert_eq!(commands.len(), entries.len());
@@ -427,6 +460,9 @@ mod tests {
                 "adapter.mcp.ensure",
                 "adapter.mcp.tools",
                 "adapter.mcp.list_changed",
+                "adapter.probe",
+                "adapter.config.list",
+                "adapter.config.save",
                 "shutdown"
             ]
             .contains(&method));

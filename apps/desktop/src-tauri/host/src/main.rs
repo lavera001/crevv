@@ -27,6 +27,9 @@ fn main() {
             commands::bridge_adapter_mcp_ensure,
             commands::bridge_adapter_mcp_tools,
             commands::bridge_adapter_mcp_list_changed,
+            commands::bridge_adapter_probe,
+            commands::bridge_adapter_config_list,
+            commands::bridge_adapter_config_save,
             commands::bridge_shutdown,
         ])
         .run(tauri::generate_context!())
