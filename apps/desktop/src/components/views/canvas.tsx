@@ -9,7 +9,8 @@
  * "世界层 transform + 绝对定位节点 + SVG 连线" 表达，只有照搬才能对齐。
  * 测试契约保留：canvas-stage / canvas-hud / canvas-tool-rail / canvas-minimap /
  * canvas-tool-<i> / canvas-skeleton / 空态文案 / canvasDropLibBtn / canvasPromoteBtn。
- * 数据全部来自 bridge-contract.draft.ts 的 mock。
+ * 数据全部来自 bridge-contract.draft.ts 的 mock。fix1（B1-F4/F5）：默认态 = 选中 Draft 节点 +
+ * 打开的附加 composer（与原型一致）；Consistency Locks 标签带 ×；图片节点不占位。
  */
 
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
@@ -83,7 +84,9 @@ function NodeBody({ node }: { node: CanvasNode }) {
   if (node.kind === "picture") {
     return (
       <>
-        <div className="node-picture-frame" role="img" aria-label={node.title}></div>
+        {/* fix1 B1-F4：原型基线里 stock 图不渲染、不占位（img 被隐藏，节点整体收在附加 composer
+            之下）。实现无图片资源，保留一个仅读屏可见的占位说明，不占布局高度。 */}
+        <span className="sr-only" role="img" aria-label={`${node.title} (stock image placeholder)`}></span>
         <div className="od-clamp-2 node-body-note">{node.body}</div>
       </>
     );

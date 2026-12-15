@@ -212,7 +212,8 @@ export const canvasCss = `
 .node-version { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
 .node-lock-btn { padding: 3px 7px; font-size: 11px; }
 .canvas-node-title { font-size: 13.5px; font-weight: 700; cursor: text; }
-.node-picture-frame { border-radius: 10px; overflow: hidden; border: 1px solid var(--rule-light); background: #171717; height: 140px; }
+/* fix1 B1-F4：原型基线里 stock 图不占位（img 不显示），原先 140px 的占位框会让图片节点
+   从附加 composer 下方露出；改为不占位的读屏占位说明（见 canvas.tsx NodeBody）。 */
 .node-body-note { font-size: 11.5px; color: var(--ink-muted); }
 .shot-thumb-time { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; }
 .shot-thumb-label { font-weight: 600; }
