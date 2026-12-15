@@ -7011,14 +7011,6 @@ for raw in sys.stdin:
     // ========================================================================
 
     type ScriptedHttpResponse = Box<dyn FnOnce(String) -> Vec<u8> + Send>;
-    type CapturingHttpServer = (
-        String,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::thread::JoinHandle<()>,
-    );
-
     fn read_scripted_http_request(stream: &mut std::net::TcpStream) -> String {
         use std::io::{BufRead, BufReader, Read};
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
