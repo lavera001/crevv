@@ -172,6 +172,8 @@ export interface SettingsState {
   privacyRedactPii: boolean;
   /** m1-ui-visual-b1 只增：Home "Your tools" 的已安装 CLI 计数。 */
   installedClis?: Array<{ id: string; name: string; badge: string; ver: string; model: string; status: string; cmd: string }>;
+  /** m1-ui-visual-b1 只增：Project 页 "Active Memory Locks" 徽标。 */
+  memoryEntries?: Array<{ id: string; scope: string; title: string; text: string; locked: boolean }>;
 }
 
 export interface Workspace {
@@ -631,6 +633,12 @@ export const MOCK_SETTINGS: SettingsState = {
       status: "Ready",
       note: "A CLI you installed here, authorized with your Douyin account",
     },
+  ],
+  memoryEntries: [
+    { id: "mem-1", scope: "Persona Tone", title: "Warm Observational Minimalism", text: "Start every article or caption with one concrete sensory detail before abstract takeaways.", locked: true },
+    { id: "mem-2", scope: "Visual Consistency", title: "35mm Morning Light Palette", text: "Keep warm ceramic highlights, natural side-window shadows, and 70% central safe zones.", locked: true },
+    { id: "mem-3", scope: "Novel Continuity", title: "Lin — Harbor Noir Bible", text: "Olive wool trench buttoned to collar; scar above left brow; Chapter 2 neon diner signal.", locked: true },
+    { id: "mem-4", scope: "Compliance Guard", title: "Zero Superlative Claims", text: "Never use #1, 100%, guaranteed, miracle, or secret link in RedNote/WeChat drafts.", locked: false },
   ],
   installedClis: [
     { id: "cli-antigravity", name: "Antigravity", badge: "CLI agent", ver: "1.5.25", model: "CLI default", status: "Ready", cmd: "antigravity" },

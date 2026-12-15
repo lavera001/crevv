@@ -4,8 +4,9 @@
 // fetched from the network and nothing depends on import order side effects.
 import { shellCss } from "./components/shell.css";
 import { homeCss } from "./components/views/home.css";
+import { projectCss } from "./components/views/project.css";
 
-const pageCss = [shellCss, homeCss];
+const pageCss = [shellCss, homeCss, projectCss];
 
 export function installGlobalStyles(): void {
   const style = document.createElement("style");
