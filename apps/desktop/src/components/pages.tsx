@@ -21,7 +21,9 @@ export function HomePage() {
             await callBridge("bridge_ping");
             break;
           } catch (error) {
-            if (attempt >= 20 || cancelled) throw error;
+            const unreachable =
+              error instanceof Error && error.message.includes("核心不可达");
+            if (!unreachable || attempt >= 20 || cancelled) throw error;
             await new Promise((resolve) => setTimeout(resolve, 500));
           }
         }
