@@ -416,6 +416,25 @@ fn real_core_answers_full_surface_then_shuts_down() {
         .call("adapter.status", serde_json::json!({}))
         .expect("adapter.status");
     assert!(status.error.is_none(), "adapter.status must succeed");
+
+    // M2 (SPEC-TOOL-ACCESS-001): the fresh core must answer the new config
+    // and probe methods over the real UDS bridge without warming a session.
+    // Under a temp HOME there is no config file, so list is an empty (valid)
+    // config and probing an unconfigured tool is `unreachable`.
+    let config_list = client
+        .call("adapter.config.list", serde_json::json!({}))
+        .expect("adapter.config.list");
+    assert!(config_list.error.is_none(), "adapter.config.list must succeed");
+    let list = config_list.result.expect("config list result");
+    assert_eq!(list["engines"].as_array().map(|a| a.len()), Some(0));
+    assert_eq!(list["servers"].as_array().map(|a| a.len()), Some(0));
+    assert!(list["error"].is_null(), "absent config is not an error");
+    let probe = client
+        .call("adapter.probe", serde_json::json!({ "tool_id": "mcp:absent" }))
+        .expect("adapter.probe");
+    assert!(probe.error.is_none(), "adapter.probe must not raise for a valid id");
+    assert_eq!(probe.result.expect("probe result")["status"], "unreachable");
+
     for method in ["adapter.mcp.tools", "adapter.mcp.list_changed"] {
         let response = client
             .call(method, serde_json::json!({}))
