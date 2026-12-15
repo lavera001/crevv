@@ -1513,8 +1513,10 @@ impl McpSession {
 
     /// Close the session the same way every other path does.
     pub(crate) fn close(&mut self) {
-        if let Some(McpChannel::Stdio(mut session)) = self.channel.take() {
-            session.finish(self.limits.shutdown);
+        match self.channel.take() {
+            Some(McpChannel::Stdio(mut session)) => session.finish(self.limits.shutdown),
+            Some(McpChannel::Http(mut client)) => client.close_session(self.limits.shutdown),
+            None => {}
         }
         self.pid = None;
         self.era = None;
@@ -1531,8 +1533,10 @@ impl McpSession {
     }
 
     fn reap(&mut self) {
-        if let Some(McpChannel::Stdio(mut session)) = self.channel.take() {
-            session.finish(Duration::ZERO);
+        match self.channel.take() {
+            Some(McpChannel::Stdio(mut session)) => session.finish(Duration::ZERO),
+            Some(McpChannel::Http(mut client)) => client.close_session(self.limits.shutdown),
+            None => {}
         }
         self.pid = None;
         self.era = None;
@@ -6999,5 +7003,442 @@ for raw in sys.stdin:
         let params_tab = serde_json::json!({ "X-Custom": "\t\t" });
         let result_tab = crate::validate_mcp_headers(&params_tab).unwrap();
         assert_eq!(result_tab[0].1, "");
+    }
+
+    // ========================================================================
+    // CV-29 mutation survivors: M2 (no legacy fallback on 401/500),
+    // M3 (session-bound 404), M4 (DELETE lifecycle on close/reap/reconfigure)
+    // ========================================================================
+
+    type ScriptedHttpResponse = Box<dyn FnOnce(String) -> Vec<u8> + Send>;
+    type CapturingHttpServer = (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    );
+
+    fn read_scripted_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::{BufRead, BufReader, Read};
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let mut head = String::new();
+        let mut content_len = 0usize;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).expect("read header line");
+            if n == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((name, val)) = line.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    content_len = val.trim().parse().unwrap_or(0);
+                }
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0u8; content_len];
+        if content_len > 0 {
+            reader.read_exact(&mut body).expect("read body");
+        }
+        format!("{head}\r\n{}", String::from_utf8_lossy(&body))
+    }
+
+    /// Scripted loopback HTTP peer (CV-31 discipline: bounded accept so a
+    /// missing request fails loudly instead of hanging the run).
+    fn spawn_scripted_http_server(
+        responses: Vec<ScriptedHttpResponse>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_bg = std::sync::Arc::clone(&hits);
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let handle = std::thread::spawn(move || {
+            for make_resp in responses {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "scripted server: no connection within 10s"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("accept: {err}"),
+                    }
+                };
+                stream
+                    .set_nonblocking(false)
+                    .expect("restore blocking stream");
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let req = read_scripted_http_request(&mut stream);
+                let bytes = make_resp(req);
+                let _ = stream.write_all(&bytes);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/mcp"), hits, handle)
+    }
+
+    /// Live loopback HTTP peer that records every request until `stop` is set.
+    /// Needed where the assertion is about requests that must *not* be sent:
+    /// the listener stays open long enough for a buggy retry to be observed.
+    struct CapturingHttpServer {
+        url: String,
+        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    fn spawn_capturing_http_server(
+        reply: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> CapturingHttpServer {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_bg = Arc::clone(&hits);
+        let seen_bg = Arc::clone(&seen);
+        let stop_bg = Arc::clone(&stop);
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let handle = std::thread::spawn(move || loop {
+            if stop_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("restore blocking stream");
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    let req = read_scripted_http_request(&mut stream);
+                    seen_bg.lock().unwrap().push(req.clone());
+                    let bytes = reply(&req);
+                    let _ = stream.write_all(&bytes);
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("accept: {err}"),
+            }
+        });
+        CapturingHttpServer {
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            hits,
+            seen,
+            stop,
+            handle,
+        }
+    }
+
+    fn request_json_id(req: &str) -> u64 {
+        let body = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
+            .unwrap_or(0)
+    }
+
+    /// 404 carrying a JSON-RPC error for the request's own id.
+    fn http_json_rpc_error_404(req: &str) -> Vec<u8> {
+        let id = request_json_id(req);
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32601,"message":"method not found"}}}}"#
+        );
+        format!(
+            "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// A warm legacy (`2025-11-25`) HTTP session bound to `session_id`.
+    fn warm_session_bound_http_session(url: &str, session_id: &str) -> McpSession {
+        let http_cfg = http_session::validate_http_config(url, None, false).unwrap();
+        let mut client = http_session::HttpClient::new(http_cfg);
+        client.set_session_id(session_id.to_string());
+        client.set_protocol_version(http_session::LEGACY_PROTOCOL_VERSION.to_string());
+        let mut mcp = McpSession::new(None, steady_limits());
+        mcp.mark_established(
+            None,
+            McpEra::Legacy,
+            http_session::LEGACY_PROTOCOL_VERSION.to_string(),
+            McpChannel::Http(client),
+        );
+        mcp
+    }
+
+    /// AC-HXT-2 (M2): `401`/`500` are auth/transport failures, never a
+    /// legacy-fallback signal. The client sends exactly one request (the
+    /// modern `ping`) and never POSTs `initialize`.
+    #[test]
+    fn ensure_checked_does_not_fallback_or_send_initialize_on_401_or_500() {
+        use std::sync::atomic::Ordering;
+
+        for status in [401u16, 500u16] {
+            let reason = if status == 401 {
+                "Unauthorized"
+            } else {
+                "Internal Server Error"
+            };
+            let server = spawn_capturing_http_server(move |_req| {
+                format!(
+                    "HTTP/1.1 {status} {reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+                .into_bytes()
+            });
+            let mut mcp = McpSession::new_http(&server.url, None, false, steady_limits());
+
+            let err = mcp.ensure_checked().unwrap_err();
+
+            assert_eq!(
+                err,
+                AdapterError::McpCold,
+                "HTTP {status} must leave the session cold"
+            );
+            assert!(
+                !mcp.snapshot().warm,
+                "HTTP {status} must not establish a session"
+            );
+            assert_eq!(mcp.snapshot().establishments, 0);
+
+            // Let any incorrect retry reach the still-listening server before
+            // reading the request count.
+            std::thread::sleep(Duration::from_millis(100));
+            server.stop.store(true, Ordering::SeqCst);
+            server.handle.join().unwrap();
+
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(
+                server.hits.load(Ordering::SeqCst),
+                1,
+                "HTTP {status}: only the modern ping may be sent, saw {seen:?}"
+            );
+            assert_eq!(seen.len(), 1);
+            let first = seen[0].to_ascii_lowercase();
+            assert!(
+                first.contains("mcp-method: ping"),
+                "HTTP {status}: first request must be ping: {}",
+                seen[0]
+            );
+            assert!(
+                !first.contains("initialize"),
+                "HTTP {status}: legacy initialize must never be sent: {}",
+                seen[0]
+            );
+        }
+    }
+
+    /// AC-HXT-3 (M3): 404 on a session-bound (`Mcp-Session-Id`) session maps
+    /// to `McpCold` (-32002) and reaps the session; a stateless `2026-07-28`
+    /// 404 JSON-RPC error stays a peer error (-32003) and keeps the session
+    /// warm.
+    #[test]
+    fn session_bound_404_reaps_while_stateless_404_keeps_peer_error() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        let (url, hits, handle) = spawn_scripted_http_server(vec![
+            Box::new(|req| {
+                assert!(req.starts_with("POST "));
+                http_json_rpc_error_404(&req)
+            }),
+            Box::new(move |req| {
+                seen_bg.lock().unwrap().push(req);
+                b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec()
+            }),
+        ]);
+        let mut bound = warm_session_bound_http_session(&url, "sess-bound");
+
+        let err = bound.list(None, &[]).unwrap_err();
+
+        assert_eq!(
+            err,
+            AdapterError::McpCold,
+            "a 404 on a session-bound session must be McpCold (-32002)"
+        );
+        assert!(!bound.snapshot().warm, "the expired session must be reaped");
+        assert!(bound.channel.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "404 + one DELETE");
+        let delete_req = seen.lock().unwrap()[0].clone();
+        assert!(delete_req.starts_with("DELETE "), "got: {delete_req}");
+        assert!(
+            delete_req
+                .to_ascii_lowercase()
+                .contains("mcp-session-id: sess-bound"),
+            "DELETE must carry the session id: {delete_req}"
+        );
+        handle.join().unwrap();
+
+        let (url2, hits2, handle2) =
+            spawn_scripted_http_server(vec![Box::new(|req| http_json_rpc_error_404(&req))]);
+        let cfg2 = http_session::validate_http_config(&url2, None, false).unwrap();
+        let mut stateless = McpSession::new(None, steady_limits());
+        stateless.mark_established(
+            None,
+            McpEra::Modern,
+            http_session::HTTP_PROTOCOL_VERSION.to_string(),
+            McpChannel::Http(http_session::HttpClient::new(cfg2)),
+        );
+
+        let err2 = stateless.list(None, &[]).unwrap_err();
+
+        assert!(
+            matches!(err2, AdapterError::McpToolError(ref v) if v["code"] == -32601),
+            "a stateless 404 JSON-RPC error must stay a peer error (-32003), got {err2:?}"
+        );
+        assert!(stateless.snapshot().warm, "stateless 404 must not reap");
+        assert_eq!(
+            hits2.load(Ordering::SeqCst),
+            1,
+            "no DELETE without a session id"
+        );
+        handle2.join().unwrap();
+    }
+
+    /// AC-HXT-4 (M4): `close()` sends `HTTP DELETE` for a session-bound HTTP
+    /// session, ignores `405 Method Not Allowed`, and clears the session.
+    #[test]
+    fn close_sends_delete_ignores_405_and_clears_session() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(move |req| {
+            seen_bg.lock().unwrap().push(req);
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                .to_vec()
+        })]);
+        let mut mcp = warm_session_bound_http_session(&url, "sess-close");
+
+        mcp.close();
+
+        assert!(!mcp.snapshot().warm);
+        assert!(mcp.channel.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let req = seen.lock().unwrap()[0].clone();
+        assert!(req.starts_with("DELETE "), "expected DELETE, got: {req}");
+        let lower = req.to_ascii_lowercase();
+        assert!(lower.contains("mcp-session-id: sess-close"));
+        assert!(lower.contains("mcp-protocol-version: 2025-11-25"));
+        handle.join().unwrap();
+
+        // A second close has no transport left and must not send anything.
+        mcp.close();
+        assert!(!mcp.snapshot().warm);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// AC-HXT-4 (M4): `reap()` (the fault path, e.g. after a 401 or an
+    /// expired session) also DELETEs the old session.
+    #[test]
+    fn reap_sends_delete_for_session_bound_http_session() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(move |req| {
+            seen_bg.lock().unwrap().push(req);
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
+        })]);
+        let mut mcp = warm_session_bound_http_session(&url, "sess-reap");
+
+        mcp.reap();
+
+        assert!(!mcp.snapshot().warm);
+        assert!(mcp.channel.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let req = seen.lock().unwrap()[0].clone();
+        assert!(req.starts_with("DELETE "), "expected DELETE, got: {req}");
+        assert!(req
+            .to_ascii_lowercase()
+            .contains("mcp-session-id: sess-reap"));
+        handle.join().unwrap();
+    }
+
+    /// AC-HXT-4 (M4): `reconfigure_http` closes the old session first, so a
+    /// session-bound old HTTP session receives its DELETE before the new
+    /// endpoint is installed.
+    #[test]
+    fn reconfigure_http_sends_delete_for_old_session() {
+        use std::sync::atomic::Ordering;
+
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(|req| {
+            assert!(req.starts_with("DELETE "), "expected DELETE, got: {req}");
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                .to_vec()
+        })]);
+        let mut mcp = warm_session_bound_http_session(&url, "sess-reconfigure");
+
+        mcp.reconfigure_http("https://127.0.0.1:9/mcp", None, false);
+
+        assert!(!mcp.snapshot().warm);
+        assert!(mcp.channel.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        handle.join().unwrap();
+    }
+
+    /// AC-HXT-4 (M4): the DELETE uses the session's shutdown grace (≤2s,
+    /// product default 2s), never the 30s call timeout: a peer that accepts
+    /// the DELETE and never answers cannot hold `close()` open.
+    #[test]
+    fn close_delete_is_bounded_by_shutdown_grace() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(move |req| {
+            seen_bg.lock().unwrap().push(req);
+            std::thread::sleep(Duration::from_millis(4000));
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
+        })]);
+        let mut mcp = warm_session_bound_http_session(&url, "sess-bounded");
+
+        let started = std::time::Instant::now();
+        mcp.close();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(2800),
+            "close DELETE must be bounded by the 2s shutdown grace, took {elapsed:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(1500),
+            "the DELETE should have waited out the grace before timing out, took {elapsed:?}"
+        );
+        assert!(!mcp.snapshot().warm);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let req = seen.lock().unwrap()[0].clone();
+        assert!(req.starts_with("DELETE "), "expected DELETE, got: {req}");
+        handle.join().unwrap();
     }
 }

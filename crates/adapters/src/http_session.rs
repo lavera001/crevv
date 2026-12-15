@@ -672,6 +672,15 @@ impl HttpClient {
             }
         }
 
+        // Session-bound 404: with an active `Mcp-Session-Id` (legacy
+        // `2025-11-25` stateful mode) any 404 means the session expired, so
+        // it is checked before the JSON-RPC error branch below. Otherwise a
+        // JSON-RPC error body on 404 would be returned as a live-session peer
+        // error and the expiry would be missed.
+        if status == 404 && self.session_id.is_some() {
+            return Err(AdapterError::McpCold);
+        }
+
         if status == 400 || status == 404 {
             let text = read_capped_string(response.body_mut(), self.max_body_bytes)?;
             let value: serde_json::Value =
@@ -684,11 +693,6 @@ impl HttpClient {
                 return Err(AdapterError::McpCold);
             }
             return Err(peer_error_from(error));
-        }
-
-        // Session-bound 404: if we have a session_id, treat any 404 as session expiry (McpCold)
-        if status == 404 && self.session_id.is_some() {
-            return Err(AdapterError::McpCold);
         }
 
         if status != 200 {
@@ -844,34 +848,31 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Send `HTTP DELETE` to close the session (bounded by timeout, ignores non-2xx).
-    #[allow(dead_code)]
-    pub(crate) fn close_session(&mut self, timeout: Duration) -> Result<(), AdapterError> {
-        if self.session_id.is_none() {
-            return Ok(());
+    /// Send `HTTP DELETE` to close the session (bounded by timeout, ignores 405).
+    ///
+    /// Best-effort: the deadline bounds the call and every outcome (transport
+    /// error, timeout, any HTTP status including `405 Method Not Allowed`) is
+    /// ignored. Session state is always cleared, so a misbehaving peer never
+    /// fails close / reap / reconfigure cleanup.
+    pub(crate) fn close_session(&mut self, timeout: Duration) {
+        if let Some(session_id) = self.session_id.clone() {
+            let mut builder = self
+                .agent
+                .delete(&self.config.url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .header("MCP-Protocol-Version", self.protocol_version.as_str())
+                .header("Mcp-Session-Id", session_id.as_str());
+            if let Some(auth) = &self.config.authorization {
+                builder = builder.header("Authorization", auth.as_str());
+            }
+
+            let _ = builder.call();
         }
 
-        let session_id = self.session_id.clone().unwrap();
-        let mut builder = self
-            .agent
-            .delete(&self.config.url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("MCP-Protocol-Version", self.protocol_version.as_str())
-            .header("Mcp-Session-Id", session_id.as_str());
-        if let Some(auth) = &self.config.authorization {
-            builder = builder.header("Authorization", auth.as_str());
-        }
-
-        let response = builder.call().map_err(|_| AdapterError::McpCold)?;
-
-        // Ignore all non-2xx responses (including 405, 404, 500, etc.)
-        let _ = response.status().as_u16();
-
-        // Clear session state regardless of response
+        // Clear session state regardless of response.
         self.clear_session();
-        Ok(())
     }
 }
 
@@ -1787,5 +1788,149 @@ mod tests {
         let params = serde_json::json!("not an object");
         let err = validate_mcp_headers(&params).unwrap_err();
         assert!(err.contains("must be a JSON object"));
+    }
+
+    /// AC-HXT-3 (M3): a session-bound client (`Mcp-Session-Id` present, legacy
+    /// `2025-11-25` stateful mode) treats any 404 — even a JSON-RPC error body
+    /// — as session expiry (`McpCold`), while the stateless `2026-07-28` mode
+    /// keeps the JSON-RPC error mapping (`McpToolError`, mapped to `-32003`).
+    #[test]
+    fn session_bound_404_is_cold_while_stateless_json_404_stays_peer_error() {
+        let json_404 = |req_id: u64| {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":{req_id},"error":{{"code":-32601,"message":"method not found"}}}}"#
+            );
+            format!(
+                "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        };
+        let (url, hits, handle) = spawn_scripted_http_server(vec![
+            Box::new(move |_req| json_404(1)),
+            Box::new(move |_req| json_404(2)),
+        ]);
+        let cfg = validate_http_config(&url, None, false).unwrap();
+
+        // Bound session: 404 wins over the JSON-RPC error payload.
+        let mut bound = HttpClient::new(cfg.clone());
+        bound.set_session_id("sess-expired".to_string());
+        let err_bound = bound
+            .post_json_rpc_with_headers(
+                &ping_request(1),
+                1,
+                Duration::from_secs(2),
+                &mut |_| {},
+                &[],
+            )
+            .unwrap_err();
+        assert_eq!(
+            err_bound,
+            AdapterError::McpCold,
+            "a 404 on a session-bound client must map to McpCold"
+        );
+
+        // Stateless session: a JSON-RPC error on 404 is still the peer's own
+        // error (AC-HTTP-13, mapped to -32003 by dispatch).
+        let stateless = HttpClient::new(cfg);
+        assert_eq!(stateless.session_id(), None);
+        let err_stateless = stateless
+            .post_json_rpc_with_headers(
+                &ping_request(2),
+                2,
+                Duration::from_secs(2),
+                &mut |_| {},
+                &[],
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err_stateless, AdapterError::McpToolError(ref v) if v["code"] == -32601),
+            "a stateless 404 JSON-RPC error must stay a peer error, got {err_stateless:?}"
+        );
+
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        handle.join().unwrap();
+    }
+
+    /// AC-HXT-4 (M4): `close_session` sends `HTTP DELETE` with the protocol
+    /// version and `Mcp-Session-Id`, ignores `405 Method Not Allowed`, and
+    /// clears the session state afterwards.
+    #[test]
+    fn close_session_sends_delete_ignores_405_and_clears_state() {
+        let seen: Arc<std::sync::Mutex<String>> = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_bg = Arc::clone(&seen);
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(move |req| {
+            *seen_bg.lock().unwrap() = req;
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                .to_vec()
+        })]);
+        let cfg = validate_http_config(&url, None, false).unwrap();
+        let mut client = HttpClient::new(cfg);
+        client.set_session_id("sess-close".to_string());
+        client.set_protocol_version(LEGACY_PROTOCOL_VERSION.to_string());
+
+        client.close_session(Duration::from_secs(2));
+
+        let req = seen.lock().unwrap().clone();
+        assert!(req.starts_with("DELETE "), "expected DELETE, got: {req}");
+        let lower = req.to_ascii_lowercase();
+        assert!(
+            lower.contains("mcp-session-id: sess-close"),
+            "DELETE must carry Mcp-Session-Id: {req}"
+        );
+        assert!(
+            lower.contains("mcp-protocol-version: 2025-11-25"),
+            "DELETE must carry the negotiated protocol version: {req}"
+        );
+        assert_eq!(client.session_id(), None);
+        assert_eq!(client.protocol_version(), HTTP_PROTOCOL_VERSION);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        handle.join().unwrap();
+    }
+
+    /// AC-HXT-4: without a session id there is nothing to DELETE, so no
+    /// connection is made at all.
+    #[test]
+    fn close_session_without_session_id_sends_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let cfg = validate_http_config(&url, None, false).unwrap();
+        let mut client = HttpClient::new(cfg);
+
+        client.close_session(Duration::from_secs(2));
+
+        assert_eq!(client.session_id(), None);
+        assert!(
+            listener.accept().is_err(),
+            "a stateless client must not send DELETE"
+        );
+    }
+
+    /// AC-HXT-4: the DELETE is bounded by the supplied timeout — a peer that
+    /// accepts the request and never answers cannot hold cleanup open.
+    #[test]
+    fn close_session_delete_is_bounded_by_timeout() {
+        let (url, hits, handle) = spawn_scripted_http_server(vec![Box::new(|req| {
+            assert!(req.starts_with("DELETE "));
+            thread::sleep(Duration::from_millis(1200));
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
+        })]);
+        let cfg = validate_http_config(&url, None, false).unwrap();
+        let mut client = HttpClient::new(cfg);
+        client.set_session_id("sess-slow".to_string());
+
+        let started = Instant::now();
+        client.close_session(Duration::from_millis(150));
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "close_session must be bounded by its timeout, took {elapsed:?}"
+        );
+        assert_eq!(client.session_id(), None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        handle.join().unwrap();
     }
 }

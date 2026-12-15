@@ -4366,4 +4366,188 @@ for raw in sys.stdin:
     fn timed_mcp_cancel_strip_first() {
         // Documented for T3 integration tests
     }
+
+    /// AC-HXT-3 (M3) end-to-end: a `404` on a session-bound legacy HTTP
+    /// session maps to `-32002` and reaps the session (DELETE, 405 ignored);
+    /// the same JSON-RPC error body on a stateless `2026-07-28` session
+    /// stays `-32003` and keeps the session warm.
+    #[test]
+    fn session_bound_404_maps_32002_and_reaps_while_stateless_404_stays_32003() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        fn json_rpc_error_404(req: &str) -> Vec<u8> {
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let parsed: serde_json::Value =
+                serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+            let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(null));
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "method not found" }
+            })
+            .to_string();
+            format!(
+                "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        }
+
+        // --- Session-bound legacy session: ping(-32601) -> initialize ->
+        //     initialize(captures Mcp-Session-Id) -> notifications/initialized
+        //     -> tools/list 404 -> reap DELETE(405) ---
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    json_rpc_error_404(&req)
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    http_json_ok_response(&req, serde_json::json!({}))
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                    let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {}
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nMcp-Session-Id: sess-e2e\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .into_bytes()
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req);
+                    b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    json_rpc_error_404(&req)
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req);
+                    b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
+                }
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (ensure_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let ensure = ensure_resp.result.expect("legacy HTTP ensure succeeds");
+        assert_eq!(ensure["warm"], true);
+        assert_eq!(ensure["era"], "legacy");
+        assert_eq!(ensure["protocol_version"], "2025-11-25");
+
+        let (tools_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let err = tools_resp.error.expect("session-bound 404 is cold");
+        assert_eq!(
+            err.code, -32002,
+            "session-bound 404 must map to -32002: {err:?}"
+        );
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            status.result.unwrap()["mcp"]["warm"],
+            false,
+            "the expired session is reaped"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        handle.join().unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        let delete_req = &seen[5];
+        assert!(
+            delete_req.starts_with("DELETE "),
+            "expected DELETE, got: {delete_req}"
+        );
+        let delete_lower = delete_req.to_ascii_lowercase();
+        assert!(delete_lower.contains("mcp-session-id: sess-e2e"));
+        assert!(delete_lower.contains("mcp-protocol-version: 2025-11-25"));
+        let tools_lower = seen[4].to_ascii_lowercase();
+        assert!(tools_lower.contains("mcp-session-id: sess-e2e"));
+        assert!(tools_lower.contains("mcp-protocol-version: 2025-11-25"));
+
+        // --- Stateless 2026-07-28 session: ping 200 -> tools/list 404
+        //     JSON-RPC error -> -32003, session stays warm, no DELETE ---
+        let (url2, hits2, handle2) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| json_rpc_error_404(&req)),
+        ]);
+        let mut core2 = Core::from_env_values(None, None, None, None, Some(&url2), None, None);
+        let (ensure2, _) = core2.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(ensure2.result.expect("stateless ensure")["warm"], true);
+
+        let (tools2, _) = core2.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let err2 = tools2.error.expect("stateless 404 stays peer error");
+        assert_eq!(
+            err2.code, -32003,
+            "stateless 404 JSON-RPC error must stay -32003: {err2:?}"
+        );
+        assert_eq!(err2.data.unwrap()["peer_error"]["code"], -32601);
+
+        let (status2, _) = core2.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            status2.result.unwrap()["mcp"]["warm"],
+            true,
+            "stateless session stays warm"
+        );
+        assert_eq!(hits2.load(Ordering::SeqCst), 2);
+        handle2.join().unwrap();
+    }
 }
