@@ -12,6 +12,7 @@
 mod adapter_config;
 mod bench;
 mod dispatch;
+pub mod keyring;
 mod probe;
 
 #[cfg(test)]
