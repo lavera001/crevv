@@ -48,6 +48,14 @@ const UI_ICON_PATHS: Record<string, string> = {
   grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
   rows: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
   filter: '<path d="M3 5h18l-7 8.2V20l-4 1.5v-8.3Z"/>',
+  // m1-ui-visual-b4 只增：community Save 徽标 / plugins Configure / settings 复制与
+  // Memory 分区 / media View docs glyph（原型 L2099/L2098/L2091/L2097/L2103 逐字；
+  // lead 批复：最小只增，MarkSize、BRAND_ICONS 与 PlatformMark 零改动）。
+  bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  sliders: '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="12" x2="18" y2="6"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   // Sidebar / topbar chrome glyphs written inline in the prototype markup.
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   chevronDown: '<polyline points="6 9 12 15 18 9"/>',
@@ -63,7 +71,7 @@ const UI_ICON_PATHS: Record<string, string> = {
 
 export type UiIconName = keyof typeof UI_ICON_PATHS;
 
-export type IconSize = 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
+export type IconSize = 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 20;
 
 /// Turn a prototype markup string of self-closing SVG tags into React elements.
 function svgChildren(markup: string): ReactNode[] {

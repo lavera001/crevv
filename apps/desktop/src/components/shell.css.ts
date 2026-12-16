@@ -490,6 +490,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .ic-15 { --od-icon-size: 15px; }
 .ic-16 { --od-icon-size: 16px; }
 .ic-17 { --od-icon-size: 17px; }
+/* m1-ui-visual-b4 只增：community thumb 类型图标（原型 uiIcon(icon, 20)，L6613；
+   lead 批复：.ic-<px> 类族同款尾部只增，等价原型 inline --od-icon-size:20px）。 */
+.ic-20 { --od-icon-size: 20px; }
 .rail-grip-svg { width: 14px; height: 6px; }
 
 /* Contract-only hooks: testids the prototype has no visible control for. */

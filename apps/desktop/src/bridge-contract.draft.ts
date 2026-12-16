@@ -215,7 +215,7 @@ export interface SettingsState {
   /** m1-ui-visual-b3 只增：Campaigns 01 Sources 卡 "Runs on …"（原型默认 cli-antigravity）。 */
   activeCliId?: string;
   /** m1-ui-visual-b3 只增：Workflows 步骤 "Runs on" 下拉的 BYOK 选项（原型 apiKeys）。 */
-  apiKeys?: Array<{ id: string; provider: string; name: string; access: string[]; mask: string; secret: string; revealed: boolean; lastTest: string; localOnly: boolean }>;
+  apiKeys?: Array<{ id: string; provider: string; name: string; access: string[]; mask: string; secret: string; revealed: boolean; lastTest: string; localOnly: boolean; model?: string }>;
   /** m1-ui-visual-b4 只增：settings 8 分区切换与四个 pane 的默认态字段（原型 defaultState().settings）。 */
   providerTab?: string;
   selectedProviderId?: string;

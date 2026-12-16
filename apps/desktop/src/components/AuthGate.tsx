@@ -5,6 +5,18 @@
  * 路径；读写 localStorage 键 crevv_v3_workbench 的 auth 片段；存储不可用时
  * 返回失败标记供上层 toast；导出 signOut 供后续飞出层/账户弹窗复用。
  *
+ * 批④（b4）双改造：
+ * 1. 像素对齐 — 渲染结构改为原型 renderAuthGate（原型 L3283-3315）的逐字
+ *    DOM：.auth-gate 容器（authGate.css.ts）+ .auth-card.od-stack（--od-gap:
+ *    16px）+ BrandLockup canvas(106) + badge-sky + .field-label/.input +
+ *    .pill-btn.pill-dark + 下划线 demo 按钮。类样式全部来自 shell.css.ts
+ *    原语（od-stack/od-row/badge-pill/pill-btn/input/field-label/section-sub），
+ *    不再逐属性 inline token。表单仅作提交语义容器（display:contents，
+ *    不产生布局盒，子元素仍是 od-stack 的直接 flex item，视觉与原型一致）。
+ * 2. 三态登录 — 未登录（对齐像素）/ 登录中（signingIn：主按钮 disabled 且
+ *    文案 "Entering…"、demo 按钮 disabled，~600ms 假延迟）/ 已登录（到期后
+ *    onSignIn 进 workbench）。防重入用 ref，定时器在卸载时清理。
+ *
  * 不负责：真实鉴权、密码校验、网络请求、URL 跳转（本卡明令禁止）；不负责
  * 应用外壳与页面内容（App.tsx / pageRegistry.ts）；不负责决定登录后显示什么
  * （AppWithAuth.tsx 负责）。
@@ -14,9 +26,9 @@
  * 回路调 signOut 即可，不必各自拼 JSON。
  */
 
-import { useState, type FormEvent } from "react";
-import { colors, fonts, layout, radius, shadow, spacing, type } from "../tokens";
-import { Logo } from "./Logo";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { colors, shadow } from "../tokens";
+import { BrandLockup } from "./BrandLockup";
 
 export const STORAGE_KEY = "crevv_v3_workbench";
 
@@ -44,6 +56,9 @@ const DEFAULT_USER: AuthUser = {
 };
 
 export const STORAGE_TOAST = "本地存储不可用：本次登录仅在当前会话生效";
+
+/// 假登录延迟（ms）：登录中态的最短停留，测试用 vi.advanceTimersByTime 推进。
+export const SIGN_IN_DELAY_MS = 600;
 
 export function defaultAuth(): AuthSnapshot {
   return { signedIn: false, user: { ...DEFAULT_USER } };
@@ -111,9 +126,29 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
   const user = initial?.user ?? DEFAULT_USER;
   const [email, setEmail] = useState(user.email);
   const [name, setName] = useState(user.name);
+  const [signingIn, setSigningIn] = useState(false);
+  const pendingRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  /// 进入登录中态；600ms 后才真正 onSignIn（上层切 shell）。防重入。
+  const beginSignIn = (next: AuthSnapshot) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setSigningIn(true);
+    timerRef.current = window.setTimeout(() => {
+      onSignIn(next, persistAuth(next));
+    }, SIGN_IN_DELAY_MS);
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (pendingRef.current) return;
     const resolvedName = name.trim() || DEFAULT_USER.name;
     const resolvedEmail = email.trim() || DEFAULT_USER.email;
     const next: AuthSnapshot = {
@@ -125,151 +160,84 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
         initial: resolvedName.charAt(0).toUpperCase(),
       },
     };
-    onSignIn(next, persistAuth(next));
+    beginSignIn(next);
   };
 
   const demoAlex = () => {
+    if (pendingRef.current) return;
     const next: AuthSnapshot = {
       signedIn: true,
       user: { ...user, name: "Alex Chen", email: "alex@crevv.studio", plan: "Editorial Team", initial: "A" },
     };
-    onSignIn(next, persistAuth(next));
+    beginSignIn(next);
   };
 
   return (
-    <div
-      id="authGate"
-      data-testid="auth-gate"
-      style={{
-        minHeight: "100vh",
-        display: "grid",
-        placeItems: "center",
-        padding: spacing["6xl"],
-        background: colors.bg,
-        fontFamily: fonts.ui,
-      }}
-    >
+    <div id="authGate" className="auth-gate" data-testid="auth-gate">
       <style>{focusCss}</style>
       <div
-        className="auth-card"
+        className="auth-card od-stack"
         data-testid="auth-card"
-        style={{
-          width: `min(${layout.authCardWidth}, 100%)`,
-          background: colors.groundWhite,
-          border: `1px solid ${colors.ruleLight}`,
-          borderRadius: radius.card,
-          padding: spacing["7xl"],
-          boxShadow: shadow.elevated,
-          display: "grid",
-          gap: spacing["4xl"],
-        }}
+        style={{ "--od-gap": "16px" } as CSSProperties}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <Logo />
-          <span
-            className="badge-pill badge-sky"
-            data-testid="auth-badge"
-            style={{
-              background: colors.accentSoft,
-              color: colors.accent,
-              borderRadius: radius.pill,
-              padding: `${spacing.xs} ${spacing.md}`,
-              fontSize: type.micro,
-            }}
-          >
-            Creator Studio
-          </span>
+        <div className="od-row" style={{ justifyContent: "space-between" }}>
+          <BrandLockup />
+          <span className="badge-pill badge-sky" data-testid="auth-badge">Creator Studio</span>
         </div>
         <div>
-          <h1 style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.4px", margin: 0, color: colors.inkStrong }}>
+          <h1 style={{ fontSize: "22px", fontWeight: 700, letterSpacing: "-0.4px" }}>
             Sign in to your Creator Space
           </h1>
-          <p style={{ color: colors.inkMuted, fontSize: type.caption, margin: `${spacing.sm} 0 0` }}>
+          <p className="section-sub">
             Resume your isolated Projects, Spatial Canvas, Studio bundles, and closed-loop workflows.
           </p>
         </div>
-        <form data-testid="auth-form" onSubmit={submit} style={{ display: "grid", gap: spacing["4xl"] }}>
+        <form data-testid="auth-form" onSubmit={submit} style={{ display: "contents" }}>
           <div>
-            <label htmlFor="authEmailInput" style={{ display: "block", color: colors.inkUi, fontSize: type.label, marginBottom: spacing.xs }}>
-              Workspace Email
-            </label>
+            <label className="field-label" htmlFor="authEmailInput">Workspace Email</label>
             <input
+              className="input"
               id="authEmailInput"
               data-testid="auth-email-input"
               type="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              style={{
-                width: "100%",
-                boxSizing: "border-box",
-                background: colors.fieldBg,
-                border: `1px solid ${colors.ruleMid}`,
-                borderRadius: radius.control,
-                padding: `${spacing.md} ${spacing.lg}`,
-                color: colors.inkStrong,
-                fontFamily: fonts.ui,
-                fontSize: type.control,
-              }}
             />
           </div>
           <div>
-            <label htmlFor="authNameInput" style={{ display: "block", color: colors.inkUi, fontSize: type.label, marginBottom: spacing.xs }}>
-              Creator Name
-            </label>
+            <label className="field-label" htmlFor="authNameInput">Creator Name</label>
             <input
+              className="input"
               id="authNameInput"
               data-testid="auth-name-input"
               type="text"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              style={{
-                width: "100%",
-                boxSizing: "border-box",
-                background: colors.fieldBg,
-                border: `1px solid ${colors.ruleMid}`,
-                borderRadius: radius.control,
-                padding: `${spacing.md} ${spacing.lg}`,
-                color: colors.inkStrong,
-                fontFamily: fonts.ui,
-                fontSize: type.control,
-              }}
             />
           </div>
           <button
+            type="submit"
+            className="pill-btn pill-dark"
             id="authSignInSubmitBtn"
             data-testid="auth-sign-in"
-            type="submit"
-            style={{
-              width: "100%",
-              padding: `${spacing.md} ${spacing.xl}`,
-              border: "none",
-              borderRadius: radius.pill,
-              background: colors.accent,
-              color: colors.onAccent,
-              fontFamily: fonts.ui,
-              fontSize: type.control,
-              cursor: "pointer",
-            }}
+            style={{ width: "100%" }}
+            disabled={signingIn}
           >
-            Enter Crevv Studio
+            {signingIn ? "Entering…" : "Enter Crevv Studio"}
           </button>
         </form>
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: type.label, color: colors.inkMuted }}>
+        <div
+          className="od-row"
+          style={{ justifyContent: "space-between", fontSize: "12px", color: "var(--ink-muted)" }}
+        >
           <span>Local-first storage active</span>
           <button
+            type="button"
             id="authDemoAlexBtn"
             data-testid="auth-demo-alex"
-            type="button"
             onClick={demoAlex}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: colors.accent,
-              textDecoration: "underline",
-              cursor: "pointer",
-              fontFamily: fonts.ui,
-              fontSize: type.label,
-            }}
+            disabled={signingIn}
+            style={{ textDecoration: "underline", color: "var(--sky-ink)" }}
           >
             Continue as Alex Chen (Editor)
           </button>

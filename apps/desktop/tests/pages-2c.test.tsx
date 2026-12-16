@@ -75,13 +75,17 @@ describe("batch 2c — workflows", () => {
 });
 
 describe("batch 2c — community", () => {
-  it("renders filters and six community cards", () => {
+  it("renders filters and five community cards sorted by remixes", () => {
     const { getByTestId } = render(<CommunityView />);
     expect(getByTestId("page-community")).toBeTruthy();
     expect(getByTestId("community-filters")).toBeTruthy();
     expect(getByTestId("comCardsGrid")).toBeTruthy();
     expect(getByTestId("com-thumb-0")).toBeTruthy();
-    expect(getByTestId("com-card-5")).toBeTruthy();
+    // batch4: prototype mocks exactly 5 templates (remixes descending).
+    expect(getByTestId("com-card-4")).toBeTruthy();
+    expect(() => getByTestId("com-card-5")).toThrow();
+    expect(getByTestId("com-card-0").textContent).toContain("418 remixes");
+    expect(getByTestId("com-card-4").textContent).toContain("174 remixes");
   });
 
   it("is reachable by clicking nav-community", async () => {
@@ -96,12 +100,15 @@ describe("batch 2c — community", () => {
 });
 
 describe("batch 2c — plugins", () => {
-  it("renders category tabs and four plugin cards", () => {
+  it("renders category tabs and six plugin cards", () => {
     const { getByTestId } = render(<PluginsView />);
     expect(getByTestId("page-plugins")).toBeTruthy();
     expect(getByTestId("plugins-filters")).toBeTruthy();
     expect(getByTestId("pluginsGridBox")).toBeTruthy();
-    expect(getByTestId("plugin-card-3")).toBeTruthy();
+    // batch4: prototype mocks 6 plugins (plg-xhs/x/flux/tt/an/whisper).
+    expect(getByTestId("plugin-card-0")).toBeTruthy();
+    expect(getByTestId("plugin-card-5")).toBeTruthy();
+    expect(() => getByTestId("plugin-card-6")).toThrow();
   });
 
   it("is reachable by clicking nav-plugins", async () => {
@@ -116,14 +123,15 @@ describe("batch 2c — plugins", () => {
 });
 
 describe("batch 2c — settings", () => {
-  it("renders the fixed left nav and right form skeleton", () => {
+  it("renders the fixed left nav and the models content card by default", () => {
     const { getByTestId } = render(<SettingsView />);
     expect(getByTestId("page-settings")).toBeTruthy();
     expect(getByTestId("settings-shell")).toBeTruthy();
     expect(getByTestId("settings-nav-pane")).toBeTruthy();
     expect(getByTestId("settings-nav-models")).toBeTruthy();
     expect(getByTestId("settings-content-card")).toBeTruthy();
-    expect(getByTestId("settings-form")).toBeTruthy();
+    // batch4: no monolithic form anymore — sections render real content.
+    expect(getByTestId("settings-content-card").textContent).toContain("Installed CLIs");
   });
 
   it("is reachable by clicking nav-settings", async () => {
@@ -134,5 +142,31 @@ describe("batch 2c — settings", () => {
 
   it("covers empty, skeleton and error states", async () => {
     await expectThreeStates(SettingsView, "settings-skeleton", "这里还没有记录", "设置读取失败");
+  });
+});
+
+describe("batch 4 — settings section switching", () => {
+  it("switches models → mcp → general, migrating the active nav item", async () => {
+    const { getByTestId } = render(<SettingsView />);
+    const navItem = (id: string) => getByTestId(`settings-nav-${id}`) as HTMLButtonElement;
+    // default section: models, active on the nav item.
+    expect(navItem("models").className).toContain("active");
+    expect(navItem("mcp").className).not.toContain("active");
+    expect(getByTestId("settings-content-card").textContent).toContain("Installed CLIs");
+
+    // models → mcp: active migrates, right pane swaps to MCP servers.
+    await click(navItem("mcp"));
+    expect(navItem("mcp").className).toContain("active");
+    expect(navItem("models").className).not.toContain("active");
+    const content = getByTestId("settings-content-card").textContent;
+    expect(content).toContain("Crevv MCP Servers");
+    expect(content).toContain("Creator Trend & Signal MCP");
+    expect(content).not.toContain("Installed CLIs");
+
+    // mcp → general: active migrates again, pane shows general defaults.
+    await click(navItem("general"));
+    expect(navItem("general").className).toContain("active");
+    expect(navItem("mcp").className).not.toContain("active");
+    expect(getByTestId("settings-content-card").textContent).toContain("Manual approval");
   });
 });

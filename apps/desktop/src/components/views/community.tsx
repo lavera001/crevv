@@ -1,31 +1,43 @@
 /**
- * community.tsx — 施工图 §2.10 的社区工作流市场
+ * community.tsx — Community 页（原型 renderCommunity() 默认态的原样移植）
  *
- * 负责：筛选卡（6 分类 chip + 搜索/排序/Saved/Share）、6 张 16:10 thumb 卡
- * （类型/steps badge、标题、作者、stack chips、Inspect/Remix）与筛选空态。
- * 不负责：真实社区请求、Remix 写入、bridge、路由与三态机制。
- * 存在理由：社区列表的卡片尺寸与筛选条固定，筛选无结果时才切空态，避免
- * 与"网络失败"混为一谈。
+ * 负责：筛选卡（seg-tabs 6 分类 + 搜索/排序/Saved/Share）与 5 张社区卡
+ * （badge 行 + lib-media-box 占位 thumb + 标题/作者/remixes + stack kbd-chip +
+ * Inspect/Remix 底行）。不负责：样式（community.css.ts，lib-media-box 复用
+ * library.css.ts）；筛选/排序/Saved 的真交互、Remix 写入、bridge、路由与三态。
+ * 存在理由：populated 的 DOM 与类名照搬原型（L6606-6657），皮肤级联才一致；
+ * 默认态 communitySort='remixes' 的排序逻辑逐字保留（mock 已按降序排列，
+ * 结果顺序不变）。
+ * 测试契约：page-community / community-filters / comCardsGrid / com-thumb-N；
+ * 空态文案与三态骨架保留（§2 施工图）。
+ * 数据全部来自 bridge-contract.draft.ts 的 MOCK_COMMUNITY（原型 defaultState()
+ * com-1..com-5 逐字，b4 随批挂载）。
  */
 
-import { MOCK_COMMUNITY_TEMPLATE } from "../../bridge-contract.draft";
-import { colors, radius, spacing, type as typeTokens } from "../../tokens";
+import { MOCK_COMMUNITY, type CommunityTemplate } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
+import { UiIcon } from "../icons";
+import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "社区列表加载失败：请重试或重启核心";
-const CATEGORIES = ["All", "Write", "Picture", "Video", "Audio", "Music"];
+const CATS = ["all", "write", "picture", "video", "audio", "music"];
+
+/// 原型 formatTypeLabel() = typeLabel()（write→Draft…，L2058 TYPE_LABELS）。
+function typeLabel(kind: string): string {
+  const labels: Record<string, string> = { write: "Draft", picture: "Image", video: "Video", audio: "Audio", music: "Music" };
+  return labels[kind] ?? kind;
+}
 
 function SkeletonCommunity() {
   return (
-    <div data-testid="community-skeleton" style={{ display: "grid", gap: spacing.lg }}>
-      <div style={{ display: "flex", gap: spacing.sm }}>
-        {CATEGORIES.map((c) => <Block key={c} w={64} h={22} />)}<Block w={140} h={22} />
+    <div data-testid="community-skeleton" style={{ display: "grid", gap: "16px" }}>
+      <div style={{ display: "flex", gap: "8px" }}>
+        {CATS.map((c) => <Block key={c} w={64} h={22} />)}<Block w={140} h={22} />
       </div>
-      <div data-testid="community-skeleton-grid" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: spacing.md }}>
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <div key={i} data-testid={`community-skeleton-card-${i}`} style={{ display: "grid", gap: spacing.sm }}>
-            <div style={{ aspectRatio: "16 / 10", background: colors.mediaEmpty, borderRadius: radius.inner }} />
+      <div data-testid="community-skeleton-grid" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "14px" }}>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} data-testid={`community-skeleton-card-${i}`} style={{ display: "grid", gap: "8px" }}>
+            <div style={{ aspectRatio: "16 / 10", background: "var(--ground-subtle)", borderRadius: "10px" }} />
             <Block w="75%" h={14} />
           </div>
         ))}
@@ -34,43 +46,92 @@ function SkeletonCommunity() {
   );
 }
 
+/// 原型 communityThumbHtml()（L6606）：imageSrc 有则 <img>，否则 com-thumb 占位结构
+/// （icon 按 type：write→edit / picture→image / video→film / audio→mic / 其余 music）。
+function communityThumb(c: CommunityTemplate, idx: number) {
+  if (c.imageSrc) {
+    return <img src={c.imageSrc} width={c.w || 900} height={c.h || 600} alt={c.title} />;
+  }
+  const icon = c.type === "write" ? "edit" : c.type === "picture" ? "image" : c.type === "video" ? "film" : c.type === "audio" ? "mic" : "music";
+  return (
+    <div className={`com-thumb com-thumb-${c.type}`} data-testid={`com-thumb-${idx}`}>
+      <span className="com-thumb-icon"><UiIcon name={icon} size={20} /></span>
+      <span className="com-thumb-meta">{(c.steps || []).length}-step workflow</span>
+    </div>
+  );
+}
+
+/// 原型 buildCommunityCardsHtml()（L6619）：filter（all/type + saved + 搜索）→
+/// remixes 降序 → 卡片列表；无结果时空态卡。默认态下全量 5 卡。
+function communityCards() {
+  const list = [...MOCK_COMMUNITY].sort((a, b) => b.remixes - a.remixes);
+  if (!list.length) {
+    return (
+      <div className="card" style={{ gridColumn: "1/-1", textAlign: "center", padding: "30px" }}>
+        <p className="section-sub">No community workflows match this filter.</p>
+      </div>
+    );
+  }
+  return list.map((c, idx) => (
+    <article className="card od-stack" key={c.id} data-testid={`com-card-${idx}`} style={{ "--od-gap": "10px", justifyContent: "space-between" } as React.CSSProperties}>
+      <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+        <div className="od-row" style={{ justifyContent: "space-between" }}>
+          <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+            <span className="badge-pill badge-sky">{typeLabel(c.type)}</span>
+            <span className="badge-pill badge-neutral">{(c.steps || []).length} steps</span>
+          </div>
+          <button type="button" className="pill-btn pill-light pill-sm">
+            <UiIcon name="bookmark" size={12} /> {c.saved ? "Saved" : "Save"}
+          </button>
+        </div>
+        <div className="lib-media-box">{communityThumb(c, idx)}</div>
+        <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer" }}>{c.title}</h3>
+        <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>By {c.author} · {c.remixes} remixes</div>
+        {(c.stack && c.stack.length) ? (
+          <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+            {c.stack.map((s) => <span className="kbd-chip" key={s}>{s}</span>)}
+          </div>
+        ) : null}
+      </div>
+      <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+        <button type="button" className="pill-btn pill-light pill-sm">Inspect workflow</button>
+        <button type="button" className="pill-btn pill-dark pill-sm">Remix</button>
+      </div>
+    </article>
+  ));
+}
+
 export function CommunityView({ state = "populated" }: { state?: ViewState }) {
-  const template = MOCK_COMMUNITY_TEMPLATE;
   const populated = (
-    <div style={{ display: "grid", gap: spacing.lg }}>
-      <div data-testid="community-filters" style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm }}>
-        {CATEGORIES.map((c) => <Chip key={c}>{c}</Chip>)}
-        <Chip id="community-search">Search</Chip><Chip>Sort</Chip><Chip>Saved</Chip><Chip>Share</Chip>
+    <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
+      <div className="card" style={{ padding: "14px 16px" }}>
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+          <div className="seg-tabs" data-testid="community-filters">
+            {CATS.map((c) => (
+              <button type="button" key={c} className={`seg-tab${c === "all" ? " active" : ""}`} data-com-filter={c}>
+                {c === "all" ? "All" : typeLabel(c)}
+              </button>
+            ))}
+          </div>
+          <div className="od-cluster">
+            <input className="input" id="comSearchInput" type="search" placeholder="Search workflows & CLI setups..." style={{ width: "170px", padding: "7px 11px" }} />
+            <select className="select" id="comSortSelect" aria-label="Sort community" style={{ width: "auto", padding: "7px 10px" }} defaultValue="remixes">
+              <option value="remixes">Most Remixed</option>
+              <option value="newest">Newest</option>
+            </select>
+            <button type="button" className="pill-btn pill-light pill-sm" id="comSavedFilterBtn">
+              <UiIcon name="bookmark" size={12} /> Saved
+            </button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="comShareStudioBtn">Share a workflow</button>
+          </div>
+        </div>
       </div>
-      <div data-testid="comCardsGrid" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: spacing.md }}>
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <Panel key={i} id={`com-card-${i}`}>
-            <div
-              data-testid={`com-thumb-${i}`}
-              style={{ aspectRatio: "16 / 10", background: colors.mediaEmpty, borderRadius: radius.inner, border: `1px solid ${colors.hair}` }}
-            />
-            <div style={{ display: "flex", gap: spacing.xs }}>
-              <Chip>{i === 0 ? template.type : "write"}</Chip><Chip>{template.steps.length} steps</Chip>
-            </div>
-            <div style={{ fontSize: typeTokens.label }}>{i === 0 ? template.title : `Community loop ${i + 1}`}</div>
-            <div style={{ color: colors.inkMuted, fontSize: typeTokens.micro }}>{template.author}</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: spacing.xs }}>
-              {template.stack.map((tool) => <Chip key={tool}>{tool}</Chip>)}
-            </div>
-            <div style={{ display: "flex", gap: spacing.sm }}>
-              <Chip id={`com-inspect-${i}`}>Inspect</Chip><Chip>Remix</Chip>
-            </div>
-          </Panel>
-        ))}
-      </div>
+      <div className="cards-3col" id="comCardsGrid" data-testid="comCardsGrid">{communityCards()}</div>
     </div>
   );
 
   return (
-    <PageFrame id="community" title="Community" subtitle="Shared workflows · Remix · Publish">
-      <TriggerBar
-        items={[["communityDialog", "openCommunityDetail", "Workflow details"]]}
-      />
+    <PageFrame id="community" title="Community" subtitle="Workflows & CLI setups you can inspect, remix in Studio, or fork into Workflows">
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="当前筛选下没有匹配的社区工作流。"

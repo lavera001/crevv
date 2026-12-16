@@ -1,30 +1,35 @@
 /**
- * plugins.tsx — 施工图 §2.11 的插件市场
+ * plugins.tsx — Plugins 页（原型 renderPlugins() 默认态的原样移植）
  *
- * 负责：五枚分类 seg-tab + 搜索框、4 张插件卡（分类/状态 badge、名称/描述、
- * key 状态、Install/Configure）与筛选/未安装两种空态。
- * 不负责：真实安装、probe 与 bridge、路由与三态机制。
- * 存在理由：插件卡与筛选条共用一份尺寸，搜索无结果与"尚未安装"是两种不同
- * 语义，必须分别呈现而不是混成一张空卡。
+ * 负责：筛选卡（seg-tabs 5 分类 + 搜索框）与 6 张插件卡（badge 行：分类 +
+ * lastPing + Enabled/Paused/Not Installed；名称/描述；key 绑定行；Configure /
+ * Install / Disable|Enable 按钮组）。不负责：样式（pill/badge/card/od 系/seg-tab/
+ * input 原语在 shell.css.ts）；真安装/probe、筛选搜索交互、bridge、路由与三态。
+ * 存在理由：populated 的 DOM 与类名照搬原型（L6659-6686），皮肤级联才一致；
+ * keyObj 查找与 accessOk 派生逐字（keyId 空串 → 'No key bound — add your own'）。
+ * 测试契约：page-plugins / plugins-filters / pluginsGridBox；空态文案与三态骨架
+ * 保留（§2 施工图）。
+ * 数据全部来自 bridge-contract.draft.ts 的 MOCK_PLUGINS（原型 defaultState()
+ * plg-xhs/x/flux/tt/an/whisper 逐字）与 MOCK_SETTINGS.apiKeys（key-1..3）。
  */
 
-import { MOCK_PLUGIN } from "../../bridge-contract.draft";
-import { colors, radius, spacing, type as typeTokens } from "../../tokens";
+import { MOCK_PLUGINS, MOCK_SETTINGS, type PluginEntry } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
-import { ActionButton, Block, Chip, PageFrame, Panel, TriggerBar, stateFlags, type ViewState } from "./shared";
+import { UiIcon } from "../icons";
+import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "插件列表加载失败：请重试或重启核心";
-const CATEGORIES = ["All", "CLI", "MCP", "Social", "Storage"];
+const CATS = ["all", "Social Publishing", "AI Creation", "Automation", "Analytics"];
 
 function SkeletonPlugins() {
   return (
-    <div data-testid="plugins-skeleton" style={{ display: "grid", gap: spacing.lg }}>
-      <div style={{ display: "flex", gap: spacing.sm }}>
-        {CATEGORIES.map((c) => <Block key={c} w={72} h={24} />)}<Block w={160} h={24} />
+    <div data-testid="plugins-skeleton" style={{ display: "grid", gap: "16px" }}>
+      <div style={{ display: "flex", gap: "8px" }}>
+        {CATS.map((c) => <Block key={c} w={92} h={24} />)}<Block w={200} h={24} />
       </div>
-      <div data-testid="plugins-skeleton-grid" style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: spacing.md }}>
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} data-testid={`plugins-skeleton-card-${i}`} style={{ display: "grid", gap: spacing.sm, background: colors.surfaceCard, borderRadius: radius.card, padding: spacing["4xl"] }}>
+      <div data-testid="plugins-skeleton-grid" style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: "14px" }}>
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <div key={i} data-testid={`plugins-skeleton-card-${i}`} style={{ display: "grid", gap: "10px", background: "var(--ground-white)", border: "1px solid var(--rule-light)", borderRadius: "12px", padding: "16px" }}>
             <Block w={80} h={20} /><Block w="70%" h={16} /><Block w="100%" h={14} />
           </div>
         ))}
@@ -33,37 +38,70 @@ function SkeletonPlugins() {
   );
 }
 
+/// 原型 buildPluginsGridHtml()（L6659）：filter（all/category + 搜索）→ 卡片列表。
+/// keyObj 派生逐字：keyId 空串 find 不到 → 'No key bound — add your own'。
+function pluginsGrid() {
+  const apiKeys = MOCK_SETTINGS.apiKeys ?? [];
+  return MOCK_PLUGINS.map((p: PluginEntry, idx: number) => {
+    const keyObj = apiKeys.find((k) => k.id === p.keyId);
+    const accessOk = !p.requiresAccess || (keyObj && (keyObj.access || []).includes(p.requiresAccess));
+    return (
+      <article className="card od-stack" key={p.id} data-testid={`plugin-card-${idx}`} style={{ "--od-gap": "10px" } as React.CSSProperties}>
+        <div className="od-row" style={{ justifyContent: "space-between" }}>
+          <span className="badge-pill badge-sky">{p.category}</span>
+          <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+            {p.lastPing ? <span className="badge-pill badge-neutral">{p.lastPing}</span> : null}
+            <span className={`badge-pill ${p.enabled ? "badge-active" : "badge-neutral"}`}>{p.enabled ? "Enabled" : p.installed ? "Paused" : "Not Installed"}</span>
+          </div>
+        </div>
+        <div>
+          <h3 style={{ fontSize: "15.5px", fontWeight: 700, marginBottom: "3px" }}>{p.name}</h3>
+          <p style={{ fontSize: "13px", color: "var(--ink-muted)" }}>{p.desc}</p>
+        </div>
+        {!accessOk && p.installed ? (
+          <div className="badge-pill badge-amber">Needs a key with {p.requiresAccess} access — add yours in Settings → Your API keys</div>
+        ) : null}
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", paddingTop: "10px", borderTop: "1px solid var(--rule-soft)" }}>
+          <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>{keyObj ? `Runs on: ${keyObj.name}` : "No key bound — add your own"}</span>
+          <div className="od-cluster">
+            {p.installed ? (
+              <button type="button" className="pill-btn pill-outline pill-sm">
+                <UiIcon name="sliders" size={12} /> Configure
+              </button>
+            ) : null}
+            {!p.installed ? (
+              <button type="button" className="pill-btn pill-dark pill-sm">Install</button>
+            ) : (
+              <button type="button" className={`pill-btn ${p.enabled ? "pill-light" : "pill-dark"} pill-sm`}>{p.enabled ? "Disable" : "Enable"}</button>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  }) || [];
+}
+
 export function PluginsView({ state = "populated" }: { state?: ViewState }) {
-  const plugin = MOCK_PLUGIN;
   const populated = (
-    <div style={{ display: "grid", gap: spacing.lg }}>
-      <div data-testid="plugins-filters" style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm }}>
-        {CATEGORIES.map((c) => <Chip key={c} id={`plugin-cat-${c}`}>{c}</Chip>)}
-        <Chip id="plugin-search">Search plugins</Chip>
+    <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
+      <div className="card" style={{ padding: "14px 16px" }}>
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+          <div className="seg-tabs" data-testid="plugins-filters">
+            {CATS.map((cat) => (
+              <button type="button" key={cat} className={`seg-tab${cat === "all" ? " active" : ""}`} data-plg-filter={cat}>
+                {cat === "all" ? "All Plugins" : cat}
+              </button>
+            ))}
+          </div>
+          <input className="input" id="pluginSearchInput" type="search" placeholder="Search plugins..." style={{ width: "200px", padding: "7px 11px" }} />
+        </div>
       </div>
-      <div data-testid="pluginsGridBox" style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: spacing.md }}>
-        {[0, 1, 2, 3].map((i) => (
-          <Panel key={i} id={`plugin-card-${i}`}>
-            <div style={{ display: "flex", gap: spacing.sm }}>
-              <Chip>{CATEGORIES[i]}</Chip><Chip>{i === 0 ? plugin.status : "Available"}</Chip>
-            </div>
-            <div style={{ fontSize: typeTokens.label }}>{i === 0 ? plugin.name : `Plugin ${i + 1}`}</div>
-            <div style={{ color: colors.inkMuted, fontSize: typeTokens.caption }}>Local-first adapter, no download by Crevv.</div>
-            <div style={{ color: colors.inkSubtle, fontSize: typeTokens.micro }}>Key · not configured</div>
-            <div style={{ display: "flex", gap: spacing.sm }}>
-              <Chip id={`plugin-install-${i}`}>Install</Chip><Chip>Configure</Chip>
-            </div>
-          </Panel>
-        ))}
-      </div>
+      <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid()}</div>
     </div>
   );
 
   return (
-    <PageFrame id="plugins" title="Plugins" subtitle="CLI · MCP · Social · Storage">
-      <TriggerBar
-        items={[["pluginConfigDialog", "configurePlugin", "Configure"]]}
-      />
+    <PageFrame id="plugins" title="Plugins" subtitle="Channel adapters, AI tools & which of your keys each one runs on">
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="没有匹配的插件。"
