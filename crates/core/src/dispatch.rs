@@ -13,6 +13,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::adapter_config::{self as adapter_config, AdapterConfig};
+use crate::probe as probe_logic;
+
 use crevv_adapters::{
     validate_mcp_headers, AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode,
     LaunchSpec, ListChangedKind, LogLevel, McpCallRequest, McpEra, SamplingMode, SessionStats,
@@ -34,6 +37,10 @@ const MCP_ALLOW_PRIVATE_VAR: &str = "CREVV_ADAPTER_MCP_ALLOW_PRIVATE";
 pub struct Core {
     adapters: AdapterSupervisor,
     mcp_config_error: Option<String>,
+    /// Data directory root for persisted adapter config. `None` means derive
+    /// it from `$HOME/.crevv` + the compiled profile on each use, so a test
+    /// can redirect HOME without a constructor. Production never sets it.
+    config_dir: Option<PathBuf>,
 }
 
 impl Core {
@@ -81,6 +88,7 @@ impl Core {
                     "conflicting MCP adapter configuration: cannot set both stdio program and HTTP URL"
                         .to_string(),
                 ),
+                config_dir: None,
             };
         }
 
@@ -91,6 +99,7 @@ impl Core {
                     return Self {
                         adapters: AdapterSupervisor::new_with_launchers(cli, None),
                         mcp_config_error: Some(message),
+                        config_dir: None,
                     };
                 }
             };
@@ -103,10 +112,12 @@ impl Core {
                         allow_private,
                     ),
                     mcp_config_error: None,
+                    config_dir: None,
                 },
                 Err(message) => Self {
                     adapters: AdapterSupervisor::new_with_launchers(cli, None),
                     mcp_config_error: Some(message),
+                    config_dir: None,
                 },
             }
         } else {
@@ -114,6 +125,7 @@ impl Core {
             Self {
                 adapters: AdapterSupervisor::new_with_launchers(cli, mcp),
                 mcp_config_error: None,
+                config_dir: None,
             }
         }
     }
@@ -134,6 +146,9 @@ impl Core {
             ),
             "adapter.cli.ensure" => self.ensure_cli(request),
             "adapter.mcp.ensure" => self.ensure_mcp(request),
+            "adapter.probe" => self.probe(request),
+            "adapter.config.list" => self.config_list(request),
+            "adapter.config.save" => self.config_save(request),
             "adapter.mcp.tools" => self.timed_mcp_tools(request),
             "adapter.mcp.resources" => self.timed_mcp_resources(request),
             "adapter.mcp.resources.read" => self.timed_mcp_resources_read(request),
@@ -182,6 +197,172 @@ impl Core {
         }
         (
             ok(request.id, snapshot_body(&self.adapters.mcp_snapshot())),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// Directory where the adapter config file lives. Derived from the build's
+    /// data profile so the shell's config and core's config agree, matching
+    /// the bridge's own `data_roots()` convention.
+    fn config_root(&self) -> PathBuf {
+        if let Some(dir) = &self.config_dir {
+            return dir.clone();
+        }
+        let base = match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home).join(".crevv"),
+            None => PathBuf::from(".crevv"),
+        };
+        let roots = crevv_store::DataRoots::under(base);
+        crevv_store::DataLayout::open(&roots).root().to_path_buf()
+    }
+
+    /// `adapter.config.list` — return configured engines/servers plus the
+    /// warm state of each session, without warming anything. A damaged config
+    /// file surfaces a readable Chinese `error` field (never a crash).
+    fn config_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let root = self.config_root();
+        let config = match adapter_config::load(&root) {
+            Ok(config) => config,
+            Err(err) => {
+                return (
+                    ok(
+                        request.id,
+                        serde_json::json!({
+                            "engines": [],
+                            "servers": [],
+                            "error": err.message,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let cli_warm = self.adapters.cli_snapshot().warm;
+        let mcp_warm = self.adapters.mcp_snapshot().warm;
+        let mut engines = Vec::new();
+        for engine in &config.cli_engines {
+            engines.push(serde_json::json!({
+                "id": engine.id,
+                "name": engine.name,
+                "command": engine.command,
+                "args": engine.args,
+                "configured": true,
+                "warm": cli_warm && engine.id == "cli",
+            }));
+        }
+        let mut servers = Vec::new();
+        for server in &config.mcp_servers {
+            let mut entry = serde_json::json!({
+                "id": server.id,
+                "name": server.name,
+                "args": server.args,
+                "configured": true,
+                "warm": mcp_warm,
+            });
+            if let Some(command) = &server.command {
+                entry["command"] = serde_json::json!(command);
+            }
+            if let Some(url) = &server.url {
+                entry["url"] = serde_json::json!(url);
+            }
+            servers.push(entry);
+        }
+        (
+            ok(
+                request.id,
+                serde_json::json!({ "engines": engines, "servers": servers }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `adapter.config.save { config }` — validate and persist a config. A
+    /// malformed payload or an invalid config returns `-32602` with a readable
+    /// Chinese message rather than writing a broken file.
+    fn config_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let value = match request.params.get("config") {
+            Some(value) => value,
+            None => {
+                return (
+                    error(request.id, -32602, "缺少 config 参数"),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let config: AdapterConfig = match serde_json::from_value(value.clone()) {
+            Ok(config) => config,
+            Err(err) => {
+                return (
+                    error(request.id, -32602, format!("工具配置格式错误：{err}")),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let root = self.config_root();
+        let path = adapter_config::config_path(&root);
+        match adapter_config::save(&root, &config) {
+            Ok(()) => (
+                ok(
+                    request.id,
+                    serde_json::json!({ "ok": true, "path": path.to_string_lossy() }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                error(request.id, -32602, err.message),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `adapter.probe { tool_id }` — classify one configured tool into
+    /// `logged_in` / `logged_out` / `unreachable` with a `checked_at` stamp.
+    /// Reads config + snapshots only; never touches a session, per the shared
+    /// hot-zone rule. Only malformed params raise `-32602`; probe failures are
+    /// reported as `unreachable` status per the frozen bridge contract.
+    fn probe(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let tool_id = match request.params.get("tool_id").and_then(|v| v.as_str()) {
+            Some(id) if !id.trim().is_empty() => id,
+            _ => {
+                return (
+                    error(request.id, -32602, "缺少或非法的 tool_id 参数"),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let root = self.config_root();
+        // Probe is best-effort: a damaged config is reported as `unreachable`
+        // per tool rather than failing the whole probe request.
+        let config = adapter_config::load(&root).unwrap_or_default();
+        let (configured, config_valid) = probe_logic::configured_state(&config, tool_id);
+        // Map stored MCP config errors onto the three failure families so all
+        // probe paths are observable: an invalid transport is a "protocol"
+        // failure; a stored error mentioning timeout/auth is classified by its
+        // cause; anything else is "rejected". No session is touched.
+        let failure = if configured && !config_valid {
+            Some(probe_logic::ProbeFailure::Protocol)
+        } else if tool_id.starts_with("mcp:") {
+            self.mcp_config_error.as_deref().map(|message| {
+                let lower = message.to_ascii_lowercase();
+                if lower.contains("timeout") || lower.contains("timed out") {
+                    probe_logic::ProbeFailure::Timeout
+                } else if lower.contains("protocol") || lower.contains("version") {
+                    probe_logic::ProbeFailure::Protocol
+                } else {
+                    probe_logic::ProbeFailure::Rejected
+                }
+            })
+        } else {
+            None
+        };
+        let warm = if tool_id == "cli" {
+            self.adapters.cli_snapshot().warm
+        } else {
+            self.adapters.mcp_snapshot().warm
+        };
+        let status = probe_logic::classify(configured, warm, config_valid, failure);
+        (
+            ok(request.id, probe_logic::result_json(tool_id, status)),
             AfterResponse::Continue,
         )
     }
@@ -825,6 +1006,13 @@ fn launch_spec_from_values(program: Option<&str>, args: Option<&str>) -> Option<
 #[cfg(test)]
 pub(crate) fn install_adapters(core: &mut Core, adapters: AdapterSupervisor) {
     core.adapters = adapters;
+}
+
+/// Redirect the persisted-config directory for tests. Test-only: production
+/// always derives it from HOME + the compiled profile.
+#[cfg(test)]
+pub(crate) fn set_config_dir(core: &mut Core, dir: PathBuf) {
+    core.config_dir = Some(dir);
 }
 
 fn input_text(request: &JsonRpcRequest) -> String {
@@ -4365,5 +4553,370 @@ for raw in sys.stdin:
     #[test]
     fn timed_mcp_cancel_strip_first() {
         // Documented for T3 integration tests
+    }
+
+    /// AC-HXT-3 (M3) end-to-end: a `404` on a session-bound legacy HTTP
+    /// session maps to `-32002` and reaps the session (DELETE, 405 ignored);
+    /// the same JSON-RPC error body on a stateless `2026-07-28` session
+    /// stays `-32003` and keeps the session warm.
+    #[test]
+    fn session_bound_404_maps_32002_and_reaps_while_stateless_404_stays_32003() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        fn json_rpc_error_404(req: &str) -> Vec<u8> {
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let parsed: serde_json::Value =
+                serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+            let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(null));
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "method not found" }
+            })
+            .to_string();
+            format!(
+                "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        }
+
+        // --- Session-bound legacy session: ping(-32601) -> initialize ->
+        //     initialize(captures Mcp-Session-Id) -> notifications/initialized
+        //     -> tools/list 404 -> reap DELETE(405) ---
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let (url, hits, handle) = spawn_dispatch_http_server(vec![
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    json_rpc_error_404(&req)
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    http_json_ok_response(&req, serde_json::json!({}))
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                    let id = parsed.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {}
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nMcp-Session-Id: sess-e2e\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .into_bytes()
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req);
+                    b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req.clone());
+                    json_rpc_error_404(&req)
+                }
+            }),
+            Box::new({
+                let seen = Arc::clone(&seen);
+                move |req: String| {
+                    seen.lock().unwrap().push(req);
+                    b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
+                }
+            }),
+        ]);
+        let mut core = Core::from_env_values(None, None, None, None, Some(&url), None, None);
+        let (ensure_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        let ensure = ensure_resp.result.expect("legacy HTTP ensure succeeds");
+        assert_eq!(ensure["warm"], true);
+        assert_eq!(ensure["era"], "legacy");
+        assert_eq!(ensure["protocol_version"], "2025-11-25");
+
+        let (tools_resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let err = tools_resp.error.expect("session-bound 404 is cold");
+        assert_eq!(
+            err.code, -32002,
+            "session-bound 404 must map to -32002: {err:?}"
+        );
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({ "reason": "mcp_not_ready" }))
+        );
+
+        let (status, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            status.result.unwrap()["mcp"]["warm"],
+            false,
+            "the expired session is reaped"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        handle.join().unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        let delete_req = &seen[5];
+        assert!(
+            delete_req.starts_with("DELETE "),
+            "expected DELETE, got: {delete_req}"
+        );
+        let delete_lower = delete_req.to_ascii_lowercase();
+        assert!(delete_lower.contains("mcp-session-id: sess-e2e"));
+        assert!(delete_lower.contains("mcp-protocol-version: 2025-11-25"));
+        let tools_lower = seen[4].to_ascii_lowercase();
+        assert!(tools_lower.contains("mcp-session-id: sess-e2e"));
+        assert!(tools_lower.contains("mcp-protocol-version: 2025-11-25"));
+
+        // --- Stateless 2026-07-28 session: ping 200 -> tools/list 404
+        //     JSON-RPC error -> -32003, session stays warm, no DELETE ---
+        let (url2, hits2, handle2) = spawn_dispatch_http_server(vec![
+            Box::new(|req| http_json_ok_response(&req, serde_json::json!({}))),
+            Box::new(|req| json_rpc_error_404(&req)),
+        ]);
+        let mut core2 = Core::from_env_values(None, None, None, None, Some(&url2), None, None);
+        let (ensure2, _) = core2.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.mcp.ensure",
+            serde_json::json!({}),
+        ));
+        assert_eq!(ensure2.result.expect("stateless ensure")["warm"], true);
+
+        let (tools2, _) = core2.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.mcp.tools",
+            serde_json::json!({}),
+        ));
+        let err2 = tools2.error.expect("stateless 404 stays peer error");
+        assert_eq!(
+            err2.code, -32003,
+            "stateless 404 JSON-RPC error must stay -32003: {err2:?}"
+        );
+        assert_eq!(err2.data.unwrap()["peer_error"]["code"], -32601);
+
+        let (status2, _) = core2.dispatch(&JsonRpcRequest::new(
+            3,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
+        assert_eq!(
+            status2.result.unwrap()["mcp"]["warm"],
+            true,
+            "stateless session stays warm"
+        );
+        assert_eq!(hits2.load(Ordering::SeqCst), 2);
+        handle2.join().unwrap();
+    }
+
+    // --- SPEC-TOOL-ACCESS-001 v0.2 (CV-33 / M2) -----------------------------
+
+    fn core_with_config(dir: &std::path::Path) -> Core {
+        let mut core = Core::new();
+        set_config_dir(&mut core, dir.to_path_buf());
+        core
+    }
+
+    fn sample_config_file() -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "cli_engines": [
+                { "id": "cli", "name": "本地 CLI", "command": "claude", "args": [] }
+            ],
+            "mcp_servers": [
+                { "id": "mcp:stdio", "name": "Filesystem", "command": "npx", "args": ["-y"], "url": null }
+            ]
+        })
+    }
+
+    #[test]
+    fn config_save_then_list_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let save = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.config.save",
+            serde_json::json!({ "config": sample_config_file() }),
+        ));
+        assert!(
+            save.0.result.is_some(),
+            "save must succeed: {:?}",
+            save.0.error
+        );
+        assert_eq!(save.0.result.unwrap()["ok"], true);
+
+        // Fresh core (simulating restart) reads the same file back.
+        let mut restarted = core_with_config(dir.path());
+        let list = restarted.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.config.list",
+            serde_json::json!({}),
+        ));
+        let body = list.0.result.unwrap();
+        assert_eq!(body["engines"].as_array().unwrap().len(), 1);
+        assert_eq!(body["servers"].as_array().unwrap().len(), 1);
+        assert_eq!(body["engines"][0]["name"], "本地 CLI");
+        assert_eq!(body["servers"][0]["id"], "mcp:stdio");
+        assert!(body["error"].is_null());
+    }
+
+    #[test]
+    fn config_list_on_damaged_file_returns_chinese_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(crate::adapter_config::config_path(dir.path()), "{bad").unwrap();
+        let mut core = core_with_config(dir.path());
+        let list = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.config.list",
+            serde_json::json!({}),
+        ));
+        let body = list.0.result.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("工具配置损坏"));
+        assert_eq!(body["engines"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn config_save_invalid_config_is_32602_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        // Both stdio command and HTTP url configured -> invalid.
+        let mut bad = sample_config_file();
+        bad["mcp_servers"][0]["url"] = serde_json::json!("http://127.0.0.1/mcp");
+        let resp = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.config.save",
+            serde_json::json!({ "config": bad }),
+        ));
+        let err = resp.0.error.expect("invalid config must error");
+        assert_eq!(err.code, -32602);
+        assert!(err.message.contains("不能同时"));
+        assert!(!crate::adapter_config::config_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn probe_configured_but_cold_is_logged_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let save = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.config.save",
+            serde_json::json!({ "config": sample_config_file() }),
+        ));
+        assert!(save.0.result.is_some());
+        let probe = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "adapter.probe",
+            serde_json::json!({ "tool_id": "mcp:stdio" }),
+        ));
+        let body = probe.0.result.unwrap();
+        assert_eq!(body["status"], "logged_out");
+        assert_eq!(body["tool_id"], "mcp:stdio");
+        assert!(body["checked_at"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn probe_unconfigured_tool_is_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let probe = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.probe",
+            serde_json::json!({ "tool_id": "mcp:never-configured" }),
+        ));
+        assert_eq!(probe.0.result.unwrap()["status"], "unreachable");
+    }
+
+    #[test]
+    fn probe_failure_path_protocol_is_unreachable() {
+        // An MCP entry with both transports is a "protocol" failure -> unreachable,
+        // even though it is present in config.
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let mut cfg = sample_config_file();
+        cfg["mcp_servers"][0]["url"] = serde_json::json!("http://127.0.0.1/mcp");
+        // Write directly (bypass save's validation) to simulate a damaged file.
+        std::fs::write(
+            crate::adapter_config::config_path(dir.path()),
+            serde_json::to_string(&cfg).unwrap(),
+        )
+        .unwrap();
+        let probe = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.probe",
+            serde_json::json!({ "tool_id": "mcp:stdio" }),
+        ));
+        assert_eq!(probe.0.result.unwrap()["status"], "unreachable");
+    }
+
+    #[test]
+    fn probe_failure_path_rejected_is_unreachable() {
+        // A stored MCP config error (e.g. bad auth) is a "rejected" failure.
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let mut cfg = sample_config_file();
+        cfg["mcp_servers"][0]["url"] = serde_json::json!("http://127.0.0.1:9/mcp");
+        cfg["mcp_servers"][0]["command"] = serde_json::Value::Null;
+        std::fs::write(
+            crate::adapter_config::config_path(dir.path()),
+            serde_json::to_string(&cfg).unwrap(),
+        )
+        .unwrap();
+        core.mcp_config_error = Some("unauthorized".into());
+        let probe = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.probe",
+            serde_json::json!({ "tool_id": "mcp:stdio" }),
+        ));
+        assert_eq!(probe.0.result.unwrap()["status"], "unreachable");
+    }
+
+    #[test]
+    fn probe_failure_path_timeout_is_unreachable() {
+        // Timeout is a pure classifier path; assert the 5s budget and mapping.
+        assert_eq!(crate::probe::PROBE_TIMEOUT_SECS, 5);
+        let status =
+            crate::probe::classify(true, false, true, Some(crate::probe::ProbeFailure::Timeout));
+        assert_eq!(status, crate::probe::ProbeStatus::Unreachable);
+    }
+
+    #[test]
+    fn probe_bad_params_is_32602() {
+        let mut core = Core::new();
+        let probe = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "adapter.probe",
+            serde_json::json!({}),
+        ));
+        assert_eq!(probe.0.error.unwrap().code, -32602);
     }
 }

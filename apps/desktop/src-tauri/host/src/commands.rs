@@ -5,8 +5,8 @@
 //! headless environments.
 
 use crevv_desktop_bridge::{
-    adapter_mcp_ensure, adapter_mcp_list_changed, adapter_mcp_tools, adapter_status, ping,
-    shutdown, BridgeResponse,
+    adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
+    adapter_mcp_tools, adapter_probe, adapter_status, ping, shutdown, BridgeResponse,
 };
 
 #[tauri::command]
@@ -32,6 +32,21 @@ pub fn bridge_adapter_mcp_tools(cursor: Option<String>) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_adapter_mcp_list_changed() -> BridgeResponse {
     adapter_mcp_list_changed()
+}
+
+#[tauri::command]
+pub fn bridge_adapter_probe(tool_id: String) -> BridgeResponse {
+    adapter_probe(&tool_id)
+}
+
+#[tauri::command]
+pub fn bridge_adapter_config_list() -> BridgeResponse {
+    adapter_config_list()
+}
+
+#[tauri::command]
+pub fn bridge_adapter_config_save(config: serde_json::Value) -> BridgeResponse {
+    adapter_config_save(config)
 }
 
 #[tauri::command]
