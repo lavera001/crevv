@@ -330,6 +330,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             </div>
           </div>
         ) : null}
+        <div className="wf-stepper" data-testid="wf-stepper">
+          {STAGE_GROUPS.map((sg, sIdx) => (
+            <button type="button" key={sg.id} className={`wf-stage-pill ${sIdx < activeIdx ? "done" : sIdx === activeIdx ? "active" : ""}`} style={{ textAlign: "left" }}>
+              <strong style={{ fontSize: "12px" }}>{sg.label}</strong>
+              <span style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{sg.id === "publish" ? (gateStep ? "You approve first" : "Drafts only") : sg.sub}</span>
+            </button>
+          ))}
+        </div>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px", padding: "8px 10px", background: "var(--ground-subtle)", borderRadius: "10px" }}>
           <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
             <UiIcon name="lock" size={11} />{" "}
@@ -345,14 +353,6 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             ) : null}
             {wf.approvedAt ? <span className="badge-pill badge-active">Approved {wf.approvedAt}</span> : <span className="badge-pill badge-neutral">Not yet approved</span>}
           </div>
-        </div>
-        <div className="wf-stepper" data-testid="wf-stepper">
-          {STAGE_GROUPS.map((sg, sIdx) => (
-            <button type="button" key={sg.id} className={`wf-stage-pill ${sIdx < activeIdx ? "done" : sIdx === activeIdx ? "active" : ""}`} style={{ textAlign: "left" }}>
-              <strong style={{ fontSize: "12px" }}>{sg.label}</strong>
-              <span style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{sg.id === "publish" ? (gateStep ? "You approve first" : "Drafts only") : sg.sub}</span>
-            </button>
-          ))}
         </div>
         <div className="seg-tabs">
           {["all", "collect", "analyze", "craft", "publish", "evolve"].map((tab) => (
@@ -370,10 +370,10 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <div className="od-stack" style={{ "--od-gap": "4px", flex: "1 1 280px" } as React.CSSProperties}>
                   <div className="od-cluster">
                     <span className={`badge-pill ${kb.cls}`}>{kb.label}</span>
-                    <input type="text" defaultValue={st.title} aria-label="Step title" style={{ width: "auto", minWidth: "200px", flex: "1", padding: "4px 8px", fontWeight: 700, fontSize: "13px", ...(st.enabled ? {} : { textDecoration: "line-through", opacity: 0.55 }) }} />
+                    <input type="text" className="input" defaultValue={st.title} aria-label="Step title" style={{ width: "auto", minWidth: "200px", flex: "1", padding: "4px 8px", fontWeight: 700, fontSize: "13px", ...(st.enabled ? {} : { textDecoration: "line-through", opacity: 0.55 }) }} />
                     {st.kind === "craft" ? <span className="badge-pill badge-neutral">Optional</span> : null}
                   </div>
-                  <input type="text" defaultValue={st.detail ?? ""} aria-label="Step detail" style={{ padding: "4px 8px", fontSize: "12px", color: "var(--ink-muted)", background: "transparent", borderColor: "transparent" }} />
+                  <input type="text" className="input" defaultValue={st.detail ?? ""} aria-label="Step detail" style={{ padding: "4px 8px", fontSize: "12px", color: "var(--ink-muted)", background: "transparent", borderColor: "transparent" }} />
                 </div>
                 <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
                   <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
@@ -387,8 +387,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                       ) : null}
                     </select>
                   </label>
-                  <button type="button" className="pill-btn pill-light pill-sm" aria-label="Move step up">↑</button>
-                  <button type="button" className="pill-btn pill-light pill-sm" aria-label="Move step down">↓</button>
+                  <button type="button" className="pill-btn pill-light pill-sm">↑</button>
+                  <button type="button" className="pill-btn pill-light pill-sm">↓</button>
                   <button type="button" className="pill-btn pill-outline pill-sm">{st.enabled ? "Enabled" : "Paused"}</button>
                   <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove step"><UiIcon name="trash" size={12} /></button>
                 </div>
