@@ -49,4 +49,16 @@ export const settingsCss = `
 .media-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--rule-soft); padding-top: 12px; }
 .media-foot-note { font-size: 11.5px; color: var(--ink-subtle); }
 @media (max-width: 980px) { .cli-avail-grid { grid-template-columns: 1fr; } }
+
+/* ---- Contrast repair: rules that still assumed a white page（原型 L1303-1317，
+   原型根级 color-scheme: dark，此段为设计内的暗色覆盖；同特异性后者胜） ---- */
+.settings-nav-item.active { background: var(--nav-active); color: #12160a; font-weight: 700; }
+.settings-nav-item.active .od-icon { color: #12160a; }
+.prov-chip.active { background: var(--nav-active); color: #12160a; border-color: var(--nav-active); }
+.prov-chip.active .media-chip-avatar { background: rgba(0, 0, 0, 0.16); color: #12160a; }
+.prov-chip.active .prov-chip-dot { background: #12160a; }
+.prov-warn { color: #f0b45a; border-color: rgba(240, 180, 90, 0.32); }
+.path-pill code, .req { color: #f0b45a; }
+.media-chip-saved { background: var(--sky-accent); }
+.cli-avail-card { background: var(--surface-card); border-color: var(--hair); }
 `;
