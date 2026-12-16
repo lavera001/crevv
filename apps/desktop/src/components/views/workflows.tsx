@@ -13,7 +13,9 @@
  * （L6443-6618），皮肤级联才一致；receipt-strip / awaitingApproval dry-run-card /
  * wfDryRunReport 三块默认态无值不渲染（原型条件分支照搬）。
  * 测试契约保留：workflow-chips / workflow-cards-2col / wf-stepper / wf-steps /
- * workflows-skeleton / TriggerBar / 空态文案。
+ * workflows-skeleton / 空态文案。
+ * 注：TriggerBar（骨架页 affordance）随 b3 原型化移除——原型入口按钮
+ * 'New Closed-Loop Workflow'（L6455）已在正文 verbatim 落地。
  * 数据全部来自 bridge-contract.draft.ts 的 mock（workflows、closedLoop、settings、
  * MOCK_DESTINATIONS），provider 派生逐字照原型（L2777-2832）。
  */
@@ -27,7 +29,7 @@ import {
 } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
-import { ActionButton, Block, PageFrame, TriggerBar, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "工作流数据加载失败：请重试或重启核心";
 
@@ -413,9 +415,6 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
-      <TriggerBar
-        items={[["workflowDialog", "openNewWfDialogBtn", "New workflow"]]}
-      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有闭环工作流：新建一条，或把画布节点锁定后提升为工作流。"

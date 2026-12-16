@@ -35,9 +35,9 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * safe crop / lastRun、wf-1/wf-2 steps detail 全量、plan-1/2 计划元字段、
  * persona 合规档与 drift 话题、settings.mcpServers 补 mcp-2 'Creator Trend &
  * Signal MCP'（原型 defaultState() L2614，workflows 步骤 provider 派生所需，
- * endpoint 因 AC-DSK-4 守卫置空披露）并将 mcp-1 desc 对齐原文；类型形状不变
- * （AC-UI-4）；lead 已批复 icons.tsx 随批最小只增（eye/more + MarkSize 13|18）；
- * 待 lead review。
+ * endpoint 因 AC-DSK-4 守卫置空披露）、per-maya audience 对齐原文（L2385），
+ * mcp-1 desc 对齐原文；类型形状不变（AC-UI-4）；lead 已批复 icons.tsx
+ * 随批最小只增（eye/more + MarkSize 13|18）；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -1155,7 +1155,7 @@ export const MOCK_PERSONA: Persona = {
     podcast: { connected: false, handle: "", followers: "", isDefault: false },
   },
   voice: "Warm observational minimalism",
-  audience: "Creators using one-lens workflows",
+  audience: "Independent creators, photographers & design-minded readers",
   lockedRules: ["No hype superlatives", "70% central safe crop"],
   // m1-ui-visual-b3 只增：原型 per-maya 的合规档与 drift 话题（Persona 三卡）。
   complianceDefault: "cn-xhs",

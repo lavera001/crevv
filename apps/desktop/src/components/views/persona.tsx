@@ -10,7 +10,10 @@
  * 存在理由：分组为空即不渲染是原型明确规则（renderDestSection L6317），
  * 集中实现可避免空组留下无意义的边框；DOM 与类名照搬原型，皮肤级联才一致。
  * 测试契约保留：persona-chips / persona-profile / persona-info-blocks /
- * persona-group-N / persona-skeleton / TriggerBar（newPersonaBtn 等）/ 空态文案。
+ * persona-group-N / persona-skeleton / 空态文案。
+ * 注：TriggerBar（骨架页 dialog 触发 affordance）随 b3 原型化移除——原型入口
+ * 按钮在正文 verbatim 落地（L6336 Edit Persona / New Persona），可见触发条
+ * 泄漏 innerText 且不在原型 DOM 中（textcheck only-R 实证）。
  * 数据全部来自 bridge-contract.draft.ts 的 mock（personas、MOCK_DESTINATIONS、
  * settings.platformClis），platformHasAdapter 逐字照原型（L1851）。
  */
@@ -18,7 +21,7 @@
 import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type Persona } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
-import { ActionButton, Block, PageFrame, TriggerBar, stateFlags, type ViewState } from "./shared";
+import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Persona 加载失败：请重试或重启核心";
 const GROUPS = ["Connected", "Ready to connect", "Coming soon · Global", "Coming soon · Chinese"];
@@ -208,13 +211,6 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="persona" title="Persona" subtitle="Creator voices and the destination accounts each persona posts to">
-      <TriggerBar
-        items={[
-          ["personaDialog", "newPersonaBtn", "New persona"],
-          ["personaDialog", "editCurrentPersonaBtn", "Edit persona"],
-          ["socialAuthDialog", "manageSocial", "Manage channels"],
-        ]}
-      />
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有 Persona：先新建一个创作人格，再为其连接渠道。"
