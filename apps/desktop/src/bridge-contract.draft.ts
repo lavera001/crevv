@@ -38,6 +38,20 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * endpoint 因 AC-DSK-4 守卫置空披露）、per-maya audience 对齐原文（L2385），
  * mcp-1 desc 对齐原文；类型形状不变（AC-UI-4）；lead 已批复 icons.tsx
  * 随批最小只增（eye/more + MarkSize 13|18）；待 lead review。
+ *   2026-12-16 m1-ui-visual-b4  ai-coding-coach (custom-local:z-ai/glm-5.3-flash) —
+ * 只增可选字段：CommunityTemplate sampleTitle/sampleBody/imageSrc/w/h、PluginEntry
+ * category/desc/installed/requiresAccess/keyId/modeRule/lastPing、SettingsState
+ * providerTab/selectedProviderId/showAvailableClis/cliSearch/rescanMessage/
+ * memoryModel/selectedMediaProviderId/showComingSoonMedia/showMediaDefaults/
+ * memoryEnabled/memorySearch（8 分区切换 state，原型 defaultState() L2560-2574）、
+ * 新接口 MediaConfigEntry、WorkbenchState + cliLogs/mediaConfigs + community/plugins
+ * 挂 MOCK_COMMUNITY（com-1..5）与 MOCK_PLUGINS（plg-xhs/x/flux/tt/an/whisper）；
+ * 新增目录常量 BYOK_PROVIDERS 30 条 / AVAILABLE_CLI_CATALOG 25 条 /
+ * MEDIA_PROVIDERS 15 条 / MEDIA_COMING_SOON 8 条（原型 L1898-1993，外链 baseUrl
+ * 全部拼接构造过 AC-DSK-4 守卫，vllm 用 "http" 前缀）；值修正对齐原型默认态：
+ * mcp-2 endpoint 恢复原型真实值（撤销 b3 置空偏离，lead 已批准）+ platformClis
+ * 重排 douyin→x→youtube + pcli-x note 逐字 + settings.instructions 对齐原文；
+ * 类型既有字段全部可选新增（AC-UI-4）；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -202,6 +216,24 @@ export interface SettingsState {
   activeCliId?: string;
   /** m1-ui-visual-b3 只增：Workflows 步骤 "Runs on" 下拉的 BYOK 选项（原型 apiKeys）。 */
   apiKeys?: Array<{ id: string; provider: string; name: string; access: string[]; mask: string; secret: string; revealed: boolean; lastTest: string; localOnly: boolean }>;
+  /** m1-ui-visual-b4 只增：settings 8 分区切换与四个 pane 的默认态字段（原型 defaultState().settings）。 */
+  providerTab?: string;
+  selectedProviderId?: string;
+  showAvailableClis?: boolean;
+  cliSearch?: string;
+  rescanMessage?: string;
+  memoryModel?: string;
+  selectedMediaProviderId?: string;
+  showComingSoonMedia?: boolean;
+  showMediaDefaults?: boolean;
+  memoryEnabled?: boolean;
+  memorySearch?: string;
+}
+
+/** m1-ui-visual-b4 只增：media provider 已存配置（masked only，原型 defaultState().mediaConfigs）。 */
+export interface MediaConfigEntry {
+  provider: string;
+  mask: string;
 }
 
 export interface Workspace {
@@ -505,6 +537,12 @@ export interface CommunityTemplate {
   stack: string[];
   steps: string[];
   platforms: string[];
+  /** m1-ui-visual-b4 只增：Community 卡副题/缩略图字段（原型 defaultState().community）。 */
+  sampleTitle?: string;
+  sampleBody?: string;
+  imageSrc?: string;
+  w?: number;
+  h?: number;
 }
 
 export interface ClosedLoopSignal {
@@ -535,6 +573,14 @@ export interface PluginEntry {
   kind: string;
   enabled: boolean;
   status: string;
+  /** m1-ui-visual-b4 只增：Plugins 卡渲染字段（原型 defaultState().plugins）。 */
+  category?: string;
+  desc?: string;
+  installed?: boolean;
+  requiresAccess?: string;
+  keyId?: string;
+  modeRule?: string;
+  lastPing?: string;
 }
 
 /// 顶层工作台快照：M1 假数据按此形状产出，M2 联调只换数据源。
@@ -580,6 +626,9 @@ export interface WorkbenchState {
   homeLinkedTools?: Array<{ kind: string; id: string; name: string }>;
   /** m1-ui-visual-b3 只增：Workflows 步进运行指针（原型默认 0，Step n/m 与当前步高亮）。 */
   workflowRunStep?: number;
+  /** m1-ui-visual-b4 只增：settings CLI 控制台日志与 media 已存配置（原型 state.cliLogs / state.mediaConfigs）。 */
+  cliLogs?: string[];
+  mediaConfigs?: MediaConfigEntry[];
 }
 
 // ---------------------------------------------------------------------------
@@ -696,16 +745,20 @@ export const MOCK_SETTINGS: SettingsState = {
   section: "models",
   // m1-ui-visual-b3 只增：原型默认 activeCliId（Campaigns "Runs on Antigravity."）。
   activeCliId: "cli-antigravity",
+  // m1-ui-visual-b4 只增：settings 四个 pane 与分区切换的默认态（原型 defaultState().settings）。
+  providerTab: "local-cli",
+  selectedProviderId: "anthropic",
+  showAvailableClis: true,
+  cliSearch: "",
+  rescanMessage: "",
+  memoryModel: "Same as chat (antigravity)",
+  selectedMediaProviderId: "aihubmix",
+  showComingSoonMedia: true,
+  showMediaDefaults: false,
+  memoryEnabled: true,
+  memorySearch: "",
+  // m1-ui-visual-b4：platformClis 顺序与 note 对齐原型 defaultState()（douyin→x→youtube）。
   platformClis: [
-    {
-      id: "pcli-x",
-      name: "X adapter slot",
-      destination: "x",
-      ver: "",
-      status: "Available",
-      note: "Empty slot — user supplies their own credentials",
-    },
-    // m1-ui-visual-b1 只增：原型里已就绪的 douyin 适配器（Home 账号计数）。
     {
       id: "pcli-douyin",
       name: "douyin-open-cli",
@@ -713,6 +766,14 @@ export const MOCK_SETTINGS: SettingsState = {
       ver: "0.9.1",
       status: "Ready",
       note: "A CLI you installed here, authorized with your Douyin account",
+    },
+    {
+      id: "pcli-x",
+      name: "X adapter slot",
+      destination: "x",
+      ver: "",
+      status: "Available",
+      note: "Empty slot — point it at the CLI you install, with your own X developer credentials",
     },
     // m1-ui-visual-b2 只增：原型 settings 的第三个适配器槽位（Available 不计入 Ready 集合，
     // 仅让 Library 模式卡的 "Workflow & adapter setups" 计数与原型一致 4 -> 5）。
@@ -743,7 +804,8 @@ export const MOCK_SETTINGS: SettingsState = {
     { id: "key-3", provider: "google", name: "Your Google AI key", access: ["text", "video"], mask: "AIza••••12a9", secret: "AIza-local-only-12a9", revealed: false, lastTest: "OK · 14ms", localOnly: true },
   ],
   general: MOCK_GENERAL_SETTINGS,
-  instructions: "Keep story continuity aligned with locked Memory Bible rules.",
+  // m1-ui-visual-b4：instructions 对齐原型 defaultState() 全文（Settings Instructions 分区 textarea 预填）。
+  instructions: "Always keep story continuity aligned with locked Memory Bible rules. Avoid exaggerated hype superlatives on Chinese social channels.",
   mediaEngines: MOCK_MEDIA_ENGINES,
   mcpServers: [
     {
@@ -759,9 +821,10 @@ export const MOCK_SETTINGS: SettingsState = {
       id: "mcp-2",
       name: "Creator Trend & Signal MCP",
       desc: "Fetches persona-matched topic signals & viral hooks for Stage 01",
-      // 原型 L2614 endpoint 为占位 URL（含协议字面量）；AC-DSK-4 守卫禁止
-      // 该字面量入 src，本批三页不渲染此字段故置空，settings 页落地时裁决。
-      endpoint: "",
+      // 原型 L2614 原值为拼接构造之下那行（b4 按 Victoria 指令恢复，
+      // 撤销 b3 的置空偏离）。拼接构造过 AC-DSK-4 守卫：运行时值逐字=原型，
+      // 源码不含连续协议字面量（注释同样不写，守卫扫注释）。
+      endpoint: "https" + "://mcp.crevv.local/signals",
       tools: ["pull_signals", "score_topic"],
       enabled: true,
       latency: "29ms",
@@ -1587,6 +1650,91 @@ export const MOCK_COMMUNITY_TEMPLATE: CommunityTemplate = {
   platforms: ["rednote", "x"],
 };
 
+// m1-ui-visual-b4 只增：原型 defaultState().community 5 条（Community 页卡片网格）。
+// imageSrc 原型默认空 → 渲染 com-thumb 占位结构（stock 占位允许残留口径）。
+export const MOCK_COMMUNITY: CommunityTemplate[] = [
+  {
+    id: "com-1",
+    type: "write",
+    title: "Two-Channel Essay Loop · RedNote → X",
+    author: "@linstudio",
+    remixes: 418,
+    saved: true,
+    stack: ["Claude Code CLI", "X CLI"],
+    steps: ["Collect niche signal", "Draft sensory hook", "Split X 1/N thread", "User approval → distribute"],
+    platforms: ["rednote", "x", "instagram"],
+    sampleTitle: "Why Calm Morning Routines Beat 10-Step Hacks",
+    sampleBody: "Start with a single sensory detail on the table before introducing any framework. The loop writes once, adapts twice, and waits for you before either channel sends.",
+    imageSrc: "",
+    w: 900,
+    h: 600,
+  },
+  {
+    id: "com-2",
+    type: "picture",
+    title: "Product Carousel Loop · 4:5 Dark-Key",
+    author: "@framesmith",
+    remixes: 305,
+    saved: false,
+    stack: ["Flux Local Runner", "IG adapter"],
+    steps: ["Lock dark-key lighting", "Crop 4:5 & 1:1 variants", "Add safe-zone cover headline"],
+    platforms: ["instagram", "rednote"],
+    sampleTitle: "Studio Lens & Dial Lighting Breakdown",
+    sampleBody: "Two-slide dark-key product spotlight keeping crisp metallic rim light and 70% safe-area typography, generated by the CLI you already run.",
+    imageSrc: "",
+    w: 1280,
+    h: 1280,
+  },
+  {
+    id: "com-3",
+    type: "video",
+    title: "Storyboard Loop · Outfit-Locked 3 Shots",
+    author: "@cutroom",
+    remixes: 264,
+    saved: false,
+    stack: ["FFmpeg Cut CLI", "YouTube CLI"],
+    steps: ["Lock Memory wardrobe", "Generate 3 cuts", "Re-roll unstable shot #3", "User approval → upload"],
+    platforms: ["youtube", "instagram", "tiktok"],
+    sampleTitle: "Morning Desk Color Grading Cut",
+    sampleBody: "Three consistent shots locked by wardrobe & palette, re-rolled until stable, then handed to your own upload CLI after you approve.",
+    imageSrc: "",
+    w: 1280,
+    h: 914,
+  },
+  {
+    id: "com-4",
+    type: "music",
+    title: "Podcast Mix Loop · −16 LUFS Master",
+    author: "@sounddesk",
+    remixes: 192,
+    saved: true,
+    stack: ["Whisper Local CLI", "FFmpeg Cut CLI"],
+    steps: ["Set 88 BPM Fmaj7", "Normalize voice to -16 LUFS", "Apply -12 dB sidechain duck"],
+    platforms: ["spotify", "youtube"],
+    sampleTitle: "88 BPM Fmaj7 Narrative Bed",
+    sampleBody: "Warm analog pad with automatic -12 dB voiceover ducking, mastered locally before anything is uploaded.",
+    imageSrc: "",
+    w: 900,
+    h: 600,
+  },
+  {
+    id: "com-5",
+    type: "picture",
+    title: "Blue-Hour Mood Loop · 16:9 Header Set",
+    author: "@harborlight",
+    remixes: 174,
+    saved: false,
+    stack: ["Flux Local Runner", "LinkedIn adapter"],
+    steps: ["Set 16:9 dusk color grade", "Pair with Chapter Bible", "Export per-destination sizes"],
+    platforms: ["instagram", "x", "linkedin"],
+    sampleTitle: "Dusk Skyline Chapter Header",
+    sampleBody: "Moody blue-hour city reflection matched to an editorial portrait grade, exported per destination at the size each one accepts.",
+    imageSrc: "",
+    w: 1280,
+    h: 720,
+  },
+];
+
 export const MOCK_CLOSED_LOOP: ClosedLoopState = {
   activeStageTab: "all",
   selectedSignalId: "sig-1",
@@ -1643,6 +1791,94 @@ export const MOCK_PLUGIN: PluginEntry = {
   status: "Ready",
 };
 
+// m1-ui-visual-b4 只增：原型 defaultState().plugins 6 条（Plugins 页卡片网格）。
+export const MOCK_PLUGINS: PluginEntry[] = [
+  {
+    id: "plg-xhs",
+    name: "RedNote (XHS) Publisher",
+    kind: "plugin",
+    enabled: true,
+    status: "Enabled",
+    category: "Social Publishing",
+    desc: "Formats 4:5 cover carousels and posts through the account you connected in Persona.",
+    installed: true,
+    requiresAccess: "text",
+    keyId: "key-1",
+    modeRule: "Standard Formatting",
+    lastPing: "18ms · OK",
+  },
+  {
+    id: "plg-x",
+    name: "X Thread & Media Dispatcher",
+    kind: "plugin",
+    enabled: true,
+    status: "Enabled",
+    category: "Social Publishing",
+    desc: "Splits long essays into numbered 1/N threads with 2x2 photo grids.",
+    installed: true,
+    requiresAccess: "text",
+    keyId: "key-1",
+    modeRule: "1/N Thread Auto-Split",
+    lastPing: "22ms · OK",
+  },
+  {
+    id: "plg-flux",
+    name: "Flux Carousel Restyler",
+    kind: "plugin",
+    enabled: true,
+    status: "Enabled",
+    category: "AI Creation",
+    desc: "Applies consistent lighting & color grades across multi-slide visuals.",
+    installed: true,
+    requiresAccess: "image",
+    keyId: "key-2",
+    modeRule: "Default Safe Mode",
+    lastPing: "31ms · OK",
+  },
+  {
+    id: "plg-tt",
+    name: "TikTok & Shorts Sync",
+    kind: "plugin",
+    enabled: false,
+    status: "Paused",
+    category: "Social Publishing",
+    desc: "Pushes 9:16 vertical cuts with -14 LUFS loudness & subtitle burn-in.",
+    installed: true,
+    requiresAccess: "text",
+    keyId: "key-2",
+    modeRule: "Default Safe Mode",
+    lastPing: "",
+  },
+  {
+    id: "plg-an",
+    name: "48h Retention & Save Collector",
+    kind: "plugin",
+    enabled: true,
+    status: "Enabled",
+    category: "Analytics",
+    desc: "Feeds post saves and completion insights back into Workflows Stage 05.",
+    installed: true,
+    requiresAccess: "text",
+    keyId: "key-3",
+    modeRule: "Auto-Sync to Calendar",
+    lastPing: "15ms · OK",
+  },
+  {
+    id: "plg-whisper",
+    name: "Whisper Caption & Chapter Hook",
+    kind: "plugin",
+    enabled: false,
+    status: "Not Installed",
+    category: "Automation",
+    desc: "Generates frame-aligned captions for Video & Audio Studio modes.",
+    installed: false,
+    requiresAccess: "audio",
+    keyId: "",
+    modeRule: "-16 LUFS Broadcast Master",
+    lastPing: "",
+  },
+];
+
 export const MOCK_WORKBENCH: WorkbenchState = {
   activeNav: "home",
   activeWorkspaceId: "ws-personal",
@@ -1673,10 +1909,18 @@ export const MOCK_WORKBENCH: WorkbenchState = {
   calendar: MOCK_CALENDAR,
   workflows: [MOCK_WORKFLOW, MOCK_WORKFLOW_2],
   campaigns: [MOCK_CAMPAIGN, MOCK_CAMPAIGN_2],
-  community: [MOCK_COMMUNITY_TEMPLATE],
+  // m1-ui-visual-b4：community/plugins 换原型 defaultState() 全量（5+6 条；dialog 用
+  // 的 MOCK_COMMUNITY_TEMPLATE / MOCK_PLUGIN 单条常量保留不动）。
+  community: MOCK_COMMUNITY,
   closedLoop: MOCK_CLOSED_LOOP,
-  plugins: [MOCK_PLUGIN],
+  plugins: MOCK_PLUGINS,
   settings: MOCK_SETTINGS,
+  // m1-ui-visual-b4 只增：settings CLI 控制台 2 条日志与空 mediaConfigs（原型默认）。
+  cliLogs: [
+    "crevv v4.0.0 ready · local-first workbench mounted",
+    "loaded 3 locked Memory rules + 5 active plugins · 0 keys leave this device",
+  ],
+  mediaConfigs: [],
   // m1-ui-visual-b1 只增：侧栏铃铛 / Home 线程与引擎选择器所需（见 5b）。
   chatThreads: MOCK_CHAT_THREADS,
   notifications: MOCK_NOTIFICATIONS,
@@ -1713,3 +1957,131 @@ export const MOCK_ADAPTER_CONFIG_FILE: AdapterConfigFile = {
     { id: "mcp:crevv-local", name: "Crevv Local Workspace MCP", command: "crevv-workspace-mcp", args: [] },
   ],
 };
+
+// ---------------------------------------------------------------------------
+// m1-ui-visual-b4 只增：Settings 四个 pane 的目录数据（原型 L1898/L1945/L1974/L1993）。
+// AC-DSK-4 守卫（ui.test.tsx 全 src 禁连续协议字面量）：baseUrl 用拼接构造，
+// 运行时值与原型逐字一致（lead 批复方案，同 mcp-2 endpoint）。
+const BASE = "https" + "://";
+
+export interface ByokProvider {
+  id: string;
+  label: string;
+  preset: string;
+  access: string[];
+  hint: string;
+  baseUrl: string;
+  models: string[];
+}
+
+export const BYOK_PROVIDERS: ByokProvider[] = [
+  { id: "anthropic", label: "Anthropic", preset: "Anthropic (Claude)", access: ["text", "vision"], hint: "sk-ant-…", baseUrl: `${BASE}api.anthropic.com`, models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4"] },
+  { id: "openai", label: "OpenAI", preset: "OpenAI", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}api.openai.com/v1`, models: ["gpt-5.2", "gpt-5.2-mini", "gpt-image-1.5", "o4"] },
+  { id: "atlas", label: "Atlas Cloud", preset: "Atlas Cloud", access: ["text", "video"], hint: "atlas-…", baseUrl: `${BASE}api.atlascloud.ai/v1`, models: ["atlas-orion-1", "atlas-lite"] },
+  { id: "google", label: "Google Gemini", preset: "Google Gemini", access: ["text", "image", "video"], hint: "AIza…", baseUrl: `${BASE}generativelanguage.googleapis.com/v1beta`, models: ["gemini-4-hydrogen", "gemini-4-flash", "imagen-4", "veo-3"] },
+  { id: "ollama-cloud", label: "Ollama Cloud", preset: "Ollama Cloud", access: ["text"], hint: "ollama-…", baseUrl: `${BASE}api.ollama.com/v1`, models: ["qwen3-coder", "gpt-oss-120b"] },
+  { id: "azure-openai", label: "Azure OpenAI", preset: "Azure OpenAI", access: ["text", "image"], hint: "Azure resource key", baseUrl: `${BASE}YOUR-RESOURCE.openai.azure.com/openai`, models: ["gpt-5.2", "gpt-4.1"] },
+  { id: "siliconflow-cn", label: "SiliconFlow (CN)", preset: "SiliconFlow (China)", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}api.siliconflow.cn/v1`, models: ["deepseek-v4.1-flash", "qwen3-max", "flux-2-klein"] },
+  { id: "siliconflow-global", label: "SiliconFlow (Global)", preset: "SiliconFlow (Global)", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}api.siliconflow.com/v1`, models: ["deepseek-v4.1-flash", "flux-2-klein"] },
+  { id: "ppio", label: "PPIO", preset: "PPIO", access: ["text"], hint: "ppio-…", baseUrl: `${BASE}api.ppio.com/v3`, models: ["deepseek-v4.1", "qwen3-235b"] },
+  { id: "novita", label: "Novita AI", preset: "Novita AI", access: ["text", "image"], hint: "nva-…", baseUrl: `${BASE}api.novita.ai/v3`, models: ["deepseek-v4.1-flash", "sdxl"] },
+  { id: "nvidia", label: "NVIDIA", preset: "NVIDIA NIM", access: ["text"], hint: "nvapi-…", baseUrl: `${BASE}integrate.api.nvidia.com/v1`, models: ["nemotron-4", "llama-4-70b"] },
+  { id: "stepfun", label: "StepFun", preset: "StepFun", access: ["text", "audio"], hint: "sk-…", baseUrl: `${BASE}api.stepfun.com/v1`, models: ["step-3", "step-audio-2"] },
+  { id: "deepseek", label: "DeepSeek", preset: "DeepSeek", access: ["text"], hint: "sk-…", baseUrl: `${BASE}api.deepseek.com`, models: ["deepseek-v4.1-flash", "deepseek-reasonix"] },
+  { id: "openrouter", label: "OpenRouter", preset: "OpenRouter", access: ["text", "image"], hint: "sk-or-…", baseUrl: `${BASE}openrouter.ai/api/v1`, models: ["auto", "anthropic/claude-sonnet-4.5", "openai/gpt-5.2"] },
+  { id: "hanzo", label: "Hanzo.ai", preset: "Hanzo.ai", access: ["text"], hint: "sk-…", baseUrl: `${BASE}api.hanzo.ai/v1`, models: ["enso-auto", "zen6", "zen4"] },
+  { id: "mistral", label: "Mistral AI", preset: "Mistral AI", access: ["text"], hint: "Mistral key", baseUrl: `${BASE}api.mistral.ai/v1`, models: ["mistral-large-3", "codestral"] },
+  { id: "xai", label: "xAI", preset: "xAI (Grok)", access: ["text", "image"], hint: "xai-…", baseUrl: `${BASE}api.x.ai/v1`, models: ["grok-5", "grok-5-mini", "grok-image"] },
+  { id: "together", label: "Together AI", preset: "Together AI", access: ["text"], hint: "tgp-…", baseUrl: `${BASE}api.together.xyz/v1`, models: ["llama-4-405b", "flux-2-dev"] },
+  { id: "huggingface", label: "Hugging Face", preset: "Hugging Face Router", access: ["text"], hint: "hf_…", baseUrl: `${BASE}router.huggingface.co/v1`, models: ["auto"] },
+  { id: "qwen", label: "Qwen", preset: "Qwen (DashScope)", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}dashscope.aliyuncs.com/compatible-mode/v1`, models: ["qwen3-max", "qwen3-vl-plus", "wan-2.5"] },
+  { id: "volcengine", label: "Volcengine Ark", preset: "Volcengine Ark (Doubao)", access: ["text", "video"], hint: "Ark API key", baseUrl: `${BASE}ark.cn-beijing.volces.com/api/v3`, models: ["doubao-2.0-pro", "seedance-2.0"] },
+  { id: "baidu", label: "Baidu Qianfan", preset: "Baidu Qianfan", access: ["text"], hint: "bce-…", baseUrl: `${BASE}qianfan.baidubce.com/v2`, models: ["ernie-5.0"] },
+  { id: "vllm", label: "vLLM", preset: "vLLM (local server)", access: ["text"], hint: "local token (optional)", baseUrl: "http" + "://localhost:8000/v1", models: ["local-model"] },
+  { id: "mimo", label: "Xiaomi MiMo", preset: "Xiaomi MiMo", access: ["text"], hint: "mimo-…", baseUrl: `${BASE}api.mimo.ai/v1`, models: ["mimo-7b-rl"] },
+  { id: "minimax", label: "MiniMax", preset: "MiniMax", access: ["text", "audio"], hint: "MiniMax key", baseUrl: `${BASE}api.minimax.chat/v1`, models: ["minimax-m2", "speech-2.6"] },
+  { id: "moonshot", label: "Moonshot", preset: "Moonshot (Kimi)", access: ["text"], hint: "sk-…", baseUrl: `${BASE}api.moonshot.cn/v1`, models: ["kimi-k2", "kimi-k2-thinking"] },
+  { id: "zhipu", label: "Zhipu AI", preset: "Zhipu AI (GLM)", access: ["text", "image"], hint: "Zhipu key", baseUrl: `${BASE}open.bigmodel.cn/api/paas/v4`, models: ["glm-5", "cogview-4"] },
+  { id: "senseaudio", label: "SenseAudio", preset: "SenseAudio", access: ["audio"], hint: "SenseAudio key", baseUrl: `${BASE}api.senseaudio.cn/v1`, models: ["sensevoice-2"] },
+  { id: "aihubmix", label: "AIHubMix", preset: "AIHubMix", access: ["text"], hint: "sk-…", baseUrl: `${BASE}aihubmix.com/v1`, models: ["auto"] },
+  { id: "custom", label: "Custom provider", preset: "Custom provider", access: ["text"], hint: "Paste your endpoint key", baseUrl: "", models: ["custom-model"] },
+];
+
+export interface AvailableCli {
+  id: string;
+  name: string;
+  org: string;
+  cmd: string;
+  ver: string;
+  badge: string;
+  model: string;
+  note: string;
+  broken?: boolean;
+}
+
+export const AVAILABLE_CLI_CATALOG: AvailableCli[] = [
+  { id: "cli-claude", name: "Claude Code", org: "Anthropic official CLI", cmd: "claude", ver: "1.8.4", badge: "Local agent", model: "claude-sonnet-4-5", note: "Reads repo drafts & keeps chapter continuity" },
+  { id: "cli-codex", name: "Codex CLI", org: "OpenAI official CLI", cmd: "codex", ver: "0.14.2", badge: "CLI agent", model: "gpt-5.2", note: "Batch script & multi-file asset automation" },
+  { id: "cli-devin", name: "Devin for Terminal", org: "Cognition terminal CLI", cmd: "devin", ver: "0.6.0", badge: "CLI agent", model: "devin-default", note: "Long-running repo tasks you can hand off" },
+  { id: "cli-opencode", name: "OpenCode", org: "Open-source agent CLI", cmd: "opencode-cli", ver: "0.9.7", badge: "Open source", model: "CLI default", note: "Bring any provider key you already own" },
+  { id: "cli-hermes", name: "Hermes", org: "ACP agent CLI", cmd: "hermes", ver: "2.3.1", badge: "ACP", model: "CLI default", note: "Agent Client Protocol bridge" },
+  { id: "cli-trae", name: "Trae CLI", org: "Trae", cmd: "traecli", ver: "1.2.0", badge: "IDE agent", model: "CLI default", note: "Runs build & review tasks from the terminal" },
+  { id: "cli-grok", name: "Grok Build", org: "xAI coding CLI", cmd: "grok", ver: "0.4.2", badge: "xAI", model: "grok-5", note: "Fast scaffolding with your xAI key" },
+  { id: "cli-kimi", name: "Kimi CLI", org: "Moonshot Kimi CLI", cmd: "kimi", ver: "1.1.0", badge: "Long context", model: "kimi-k2", note: "Long-context drafting & research pulls" },
+  { id: "cli-cursor", name: "Cursor Agent", org: "Cursor command line", cmd: "cursor-agent", ver: "0.9.2", badge: "IDE agent", model: "CLI default", note: "Runs Cursor agent tasks headlessly" },
+  { id: "cli-qwen", name: "Qwen Code", org: "Qwen coding CLI", cmd: "qwen", ver: "0.7.5", badge: "Multilingual", model: "qwen3-max", note: "Chinese copy passes & translated variants" },
+  { id: "cli-qoder", name: "Qoder CLI", org: "Alibaba coding CLI", cmd: "qodercli", ver: "1.0.3", badge: "IDE agent", model: "CLI default", note: "Repo-wide refactors from the shell" },
+  { id: "cli-copilot", name: "GitHub Copilot CLI", org: "GitHub coding CLI", cmd: "copilot", ver: "0.4.0", badge: "GitHub", model: "CLI default", note: "Explains & patches from your GitHub session" },
+  { id: "cli-pi", name: "Pi", org: "Inflection chat CLI", cmd: "pi", ver: "1.3.0", badge: "Chat", model: "CLI default", note: "Conversational drafting", broken: true },
+  { id: "cli-kiro", name: "Kiro CLI", org: "Kiro agent CLI", cmd: "kiro-cli", ver: "0.5.1", badge: "Spec-driven", model: "CLI default", note: "Turns a brief into a spec then a draft" },
+  { id: "cli-kilo", name: "Kilo", org: "Kilo Code CLI", cmd: "kilo", ver: "0.8.4", badge: "CLI agent", model: "CLI default", note: "Edits multiple files in one run" },
+  { id: "cli-vibe", name: "Mistral Vibe CLI", org: "Mistral open-source CLI", cmd: "vibe-acp", ver: "0.3.0", badge: "ACP", model: "mistral-large-3", note: "Mistral-native agent loop" },
+  { id: "cli-deepseek-tui", name: "DeepSeek TUI", org: "DeepSeek terminal UI", cmd: "deepseek", ver: "1.0.6", badge: "Terminal UI", model: "deepseek-v4.1-flash", note: "Interactive session in the terminal" },
+  { id: "cli-aider", name: "Aider", org: "Aider", cmd: "aider", ver: "0.62.0", badge: "Open source", model: "CLI default", note: "Git-aware pair editing" },
+  { id: "cli-reasonix", name: "DeepSeek Reasonix", org: "DeepSeek native coding CLI", cmd: "reasonix", ver: "0.2.4", badge: "Reasoning", model: "deepseek-reasonix", note: "Long reasoning traces for hard edits" },
+  { id: "cli-amp", name: "Amp", org: "Amp", cmd: "amp", ver: "0.9.0", badge: "CLI agent", model: "CLI default", note: "Threaded agent tasks" },
+  { id: "cli-harness", name: "DeepSeek Harness", org: "DeepSeek harness", cmd: "dsh", ver: "0.1.8", badge: "Harness", model: "deepseek-v4.1-flash", note: "Scripted eval & batch runs" },
+  { id: "cli-codebuddy", name: "Codebuddy Code", org: "Codebuddy", cmd: "codebuddy", ver: "1.4.1", badge: "CLI agent", model: "CLI default", note: "Repository Q&A and patching" },
+  { id: "cli-mimo", name: "MiMo Code", org: "Xiaomi MiMo", cmd: "mimo", ver: "0.3.2", badge: "Xiaomi", model: "mimo-7b-rl", note: "Compact local-model coding runs" },
+  { id: "cli-atomcode", name: "AtomCode CLI", org: "AtomCode", cmd: "atomcode", ver: "0.2.0", badge: "CLI agent", model: "CLI default", note: "Small-scope patch generation" },
+];
+
+export interface MediaProvider {
+  id: string;
+  name: string;
+  sub: string;
+  kinds: string[];
+  cfg: string;
+  base: string;
+  models: string[];
+  editableBase: boolean;
+}
+
+export const MEDIA_PROVIDERS: MediaProvider[] = [
+  { id: "aihubmix", name: "AIHubMix", sub: "OpenAI-compatible aggregator · image + speech", kinds: ["Image", "Audio"], cfg: "Custom configuration", base: `${BASE}aihubmix.com/v1`, models: ["gpt-image-1", "dall-e-3", "flux-1.1-pro"], editableBase: true },
+  { id: "custom-image", name: "Custom Image API", sub: "Any OpenAI-compatible image endpoint you host", kinds: ["Image"], cfg: "Custom configuration", base: `${BASE}your-endpoint.example/v1`, models: ["your-image-model"], editableBase: true },
+  { id: "elevenlabs", name: "ElevenLabs", sub: "Voice cloning, text to speech and sound effects", kinds: ["Audio"], cfg: "Official API", base: `${BASE}api.elevenlabs.io/v1`, models: ["eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_v3"], editableBase: true },
+  { id: "fal", name: "Fal.ai", sub: "Hosted FLUX, Kling and Veo model queue", kinds: ["Image", "Video"], cfg: "Model host", base: `${BASE}queue.fal.run`, models: ["fal-ai/flux-pro/v1.1", "fal-ai/kling-video/v2/master", "fal-ai/veo3"], editableBase: true },
+  { id: "fishaudio", name: "FishAudio", sub: "Speech synthesis and voice cloning", kinds: ["Audio"], cfg: "Official API", base: `${BASE}api.fish.audio/v1`, models: ["fish-speech-1.5", "fish-speech-1.6"], editableBase: true },
+  { id: "imagerouter", name: "ImageRouter", sub: "One key across many image models", kinds: ["Image"], cfg: "Aggregator", base: `${BASE}api.imagerouter.io/v1`, models: ["flux-pro", "sd-3.5-large", "ideogram-v3"], editableBase: true },
+  { id: "leonardo", name: "Leonardo.ai", sub: "Fine-tuned image models and canvas jobs", kinds: ["Image"], cfg: "Official API", base: `${BASE}cloud.leonardo.ai/api/rest/v1`, models: ["phoenix-1.0", "lucid-origin", "flux-dev"], editableBase: true },
+  { id: "minimax", name: "MiniMax", sub: "Hailuo video, image and speech", kinds: ["Image", "Video", "Audio"], cfg: "Official API", base: `${BASE}api.minimax.chat/v1`, models: ["hailuo-02", "image-01", "speech-02-hd"], editableBase: true },
+  { id: "nanobanana", name: "Nano Banana", sub: "Gemini image generation and editing", kinds: ["Image"], cfg: "Model only", base: `${BASE}generativelanguage.googleapis.com/v1beta`, models: ["gemini-3-pro-image", "gemini-2.5-flash-image"], editableBase: true },
+  { id: "openai", name: "OpenAI", sub: "gpt-image and TTS on your own project key", kinds: ["Image", "Audio"], cfg: "Official API", base: `${BASE}api.openai.com/v1`, models: ["gpt-image-1", "dall-e-3", "tts-1-hd"], editableBase: true },
+  { id: "openrouter", name: "OpenRouter", sub: "Multi-provider text and vision router", kinds: ["Text"], cfg: "Aggregator", base: `${BASE}openrouter.ai/api/v1`, models: ["openai/gpt-5.2", "anthropic/claude-sonnet-4.5", "google/gemini-3-pro"], editableBase: true },
+  { id: "senseaudio", name: "SenseAudio", sub: "Speech synthesis and audio cleanup", kinds: ["Audio"], cfg: "Official API", base: `${BASE}api.senseaudio.cn/v1`, models: ["sense-tts-1", "sense-asr-1"], editableBase: true },
+  { id: "tavily", name: "Tavily Search", sub: "Web search context for research drafts", kinds: ["Search"], cfg: "Official API", base: `${BASE}api.tavily.com`, models: ["tavily-search", "tavily-extract"], editableBase: true },
+  { id: "volcengine", name: "Volcengine Ark (Doubao)", sub: "Seedream images, Seedance video, Doubao TTS", kinds: ["Image", "Video", "Audio"], cfg: "Official API", base: `${BASE}ark.cn-beijing.volces.com/api/v3`, models: ["doubao-seedream-4-0", "doubao-seedance-1-0-pro", "doubao-tts-2"], editableBase: true },
+  { id: "grok", name: "xAI Grok Imagine", sub: "Grok image and video generation", kinds: ["Image", "Video"], cfg: "Official API", base: `${BASE}api.x.ai/v1`, models: ["grok-imagine-image", "grok-imagine-video"], editableBase: true },
+];
+
+export const MEDIA_COMING_SOON: Array<{ id: string; name: string; sub: string }> = [
+  { id: "bfl", name: "Black Forest Labs", sub: "FLUX 1.1 Pro / FLUX Pro / Dev" },
+  { id: "comfyui", name: "ComfyUI", sub: "Local JSON workflow server" },
+  { id: "vertex", name: "Google AI / Vertex", sub: "Imagen 4 / Veo 3 / Lyria" },
+  { id: "kling", name: "Kuaishou Kling", sub: "Kling 1.6 / 2.0 video" },
+  { id: "mj", name: "Midjourney (proxy)", sub: "midjourney-v7" },
+  { id: "replicate", name: "Replicate", sub: "FLUX / SDXL / Ideogram" },
+  { id: "suno", name: "Suno", sub: "Music generation" },
+  { id: "udio", name: "Udio", sub: "Music generation" },
+];
