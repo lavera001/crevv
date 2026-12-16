@@ -1,0 +1,172 @@
+// Batch 2c: workflows / community / plugins / settings — render, navigation
+// and all three fallback states per page. Offline mocks only.
+import { afterEach, describe, expect, it } from "vitest";
+import { act, type ComponentType } from "react";
+import { cleanup, click, render } from "./render-utils";
+import { App } from "../src/App";
+import { WorkflowsView } from "../src/components/views/workflows";
+import { CommunityView } from "../src/components/views/community";
+import { PluginsView } from "../src/components/views/plugins";
+import { SettingsView } from "../src/components/views/settings";
+import type { ViewState } from "../src/components/views/shared";
+
+afterEach(() => {
+  cleanup();
+});
+
+async function expectThreeStates(
+  View: ComponentType<{ state?: ViewState }>,
+  skeletonId: string,
+  emptyTitle: string,
+  errorPrefix: string,
+) {
+  const empty = render(<View state="empty" />);
+  expect(empty.getByTestId("state-empty").textContent).toContain(emptyTitle);
+  cleanup();
+
+  const loading = render(<View state="loading" />);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+  expect(loading.getByTestId(skeletonId)).toBeTruthy();
+  cleanup();
+
+  const failed = render(<View state="error" />);
+  expect(failed.getByTestId("state-error").textContent).toContain(errorPrefix);
+}
+
+describe("batch 2c — workflows", () => {
+  it("renders signals, stepper and workflow steps", () => {
+    const { getByTestId } = render(<WorkflowsView />);
+    expect(getByTestId("page-workflows")).toBeTruthy();
+    expect(getByTestId("workflow-chips")).toBeTruthy();
+    expect(getByTestId("workflow-cards-2col")).toBeTruthy();
+    expect(getByTestId("wf-stepper")).toBeTruthy();
+    expect(getByTestId("wf-steps")).toBeTruthy();
+  });
+
+  // m1-ui-visual-b3：populated 照搬原型后的关键默认态文案。
+  it("matches the prototype default-state copy (b3)", () => {
+    const { getByTestId } = render(<WorkflowsView />);
+    expect(getByTestId("page-subtitle").textContent).toBe("01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve");
+    expect(getByTestId("workflow-chips").textContent).toContain("New Closed-Loop Workflow");
+    expect(getByTestId("workflow-cards-2col").textContent).toContain("94/100");
+    expect(getByTestId("workflow-cards-2col").textContent).toContain("Applied to Memory");
+    expect(getByTestId("workflow-head").textContent).toContain("Last run · Today 08:42");
+    // locked rules badge / Step n/m 在头卡 Targets 行（原型同布局），整页断言。
+    expect(getByTestId("page-workflows").textContent).toContain("3 locked rules");
+    expect(getByTestId("page-workflows").textContent).toContain("Step 1/7");
+    expect(getByTestId("page-workflows").textContent).toContain("Not yet approved");
+    expect(getByTestId("wf-stepper").textContent).toContain("You approve first");
+    expect(getByTestId("wf-steps").children.length).toBe(7);
+    expect(getByTestId("wf-steps").textContent).toContain("Creator Trend & Signal · tool");
+    expect(getByTestId("wf-steps").textContent).toContain("Claim & continuity check");
+  });
+
+  it("is reachable by clicking nav-workflows", async () => {
+    const { getByTestId } = render(<App />);
+    await click(getByTestId("nav-workflows"));
+    expect(getByTestId("page-workflows")).toBeTruthy();
+  });
+
+  it("covers empty, skeleton and error states", async () => {
+    await expectThreeStates(WorkflowsView, "workflows-skeleton", "还没有闭环工作流", "工作流数据加载失败");
+  });
+});
+
+describe("batch 2c — community", () => {
+  it("renders filters and five community cards sorted by remixes", () => {
+    const { getByTestId } = render(<CommunityView />);
+    expect(getByTestId("page-community")).toBeTruthy();
+    expect(getByTestId("community-filters")).toBeTruthy();
+    expect(getByTestId("comCardsGrid")).toBeTruthy();
+    expect(getByTestId("com-thumb-0")).toBeTruthy();
+    // batch4: prototype mocks exactly 5 templates (remixes descending).
+    expect(getByTestId("com-card-4")).toBeTruthy();
+    expect(() => getByTestId("com-card-5")).toThrow();
+    expect(getByTestId("com-card-0").textContent).toContain("418 remixes");
+    expect(getByTestId("com-card-4").textContent).toContain("174 remixes");
+  });
+
+  it("is reachable by clicking nav-community", async () => {
+    const { getByTestId } = render(<App />);
+    await click(getByTestId("nav-community"));
+    expect(getByTestId("page-community")).toBeTruthy();
+  });
+
+  it("covers empty, skeleton and error states", async () => {
+    await expectThreeStates(CommunityView, "community-skeleton", "当前筛选下没有匹配的社区工作流", "社区列表加载失败");
+  });
+});
+
+describe("batch 2c — plugins", () => {
+  it("renders category tabs and six plugin cards", () => {
+    const { getByTestId } = render(<PluginsView />);
+    expect(getByTestId("page-plugins")).toBeTruthy();
+    expect(getByTestId("plugins-filters")).toBeTruthy();
+    expect(getByTestId("pluginsGridBox")).toBeTruthy();
+    // batch4: prototype mocks 6 plugins (plg-xhs/x/flux/tt/an/whisper).
+    expect(getByTestId("plugin-card-0")).toBeTruthy();
+    expect(getByTestId("plugin-card-5")).toBeTruthy();
+    expect(() => getByTestId("plugin-card-6")).toThrow();
+  });
+
+  it("is reachable by clicking nav-plugins", async () => {
+    const { getByTestId } = render(<App />);
+    await click(getByTestId("nav-plugins"));
+    expect(getByTestId("page-plugins")).toBeTruthy();
+  });
+
+  it("covers empty, skeleton and error states", async () => {
+    await expectThreeStates(PluginsView, "plugins-skeleton", "没有匹配的插件", "插件列表加载失败");
+  });
+});
+
+describe("batch 2c — settings", () => {
+  it("renders the fixed left nav and the models content card by default", () => {
+    const { getByTestId } = render(<SettingsView />);
+    expect(getByTestId("page-settings")).toBeTruthy();
+    expect(getByTestId("settings-shell")).toBeTruthy();
+    expect(getByTestId("settings-nav-pane")).toBeTruthy();
+    expect(getByTestId("settings-nav-models")).toBeTruthy();
+    expect(getByTestId("settings-content-card")).toBeTruthy();
+    // batch4: no monolithic form anymore — sections render real content.
+    expect(getByTestId("settings-content-card").textContent).toContain("Installed CLIs");
+  });
+
+  it("is reachable by clicking nav-settings", async () => {
+    const { getByTestId } = render(<App />);
+    await click(getByTestId("nav-settings"));
+    expect(getByTestId("page-settings")).toBeTruthy();
+  });
+
+  it("covers empty, skeleton and error states", async () => {
+    await expectThreeStates(SettingsView, "settings-skeleton", "这里还没有记录", "设置读取失败");
+  });
+});
+
+describe("batch 4 — settings section switching", () => {
+  it("switches models → mcp → general, migrating the active nav item", async () => {
+    const { getByTestId } = render(<SettingsView />);
+    const navItem = (id: string) => getByTestId(`settings-nav-${id}`) as HTMLButtonElement;
+    // default section: models, active on the nav item.
+    expect(navItem("models").className).toContain("active");
+    expect(navItem("mcp").className).not.toContain("active");
+    expect(getByTestId("settings-content-card").textContent).toContain("Installed CLIs");
+
+    // models → mcp: active migrates, right pane swaps to MCP servers.
+    await click(navItem("mcp"));
+    expect(navItem("mcp").className).toContain("active");
+    expect(navItem("models").className).not.toContain("active");
+    const content = getByTestId("settings-content-card").textContent;
+    expect(content).toContain("Crevv MCP Servers");
+    expect(content).toContain("Creator Trend & Signal MCP");
+    expect(content).not.toContain("Installed CLIs");
+
+    // mcp → general: active migrates again, pane shows general defaults.
+    await click(navItem("general"));
+    expect(navItem("general").className).toContain("active");
+    expect(navItem("mcp").className).not.toContain("active");
+    expect(getByTestId("settings-content-card").textContent).toContain("Manual approval");
+  });
+});

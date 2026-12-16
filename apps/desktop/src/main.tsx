@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { AppWithAuth } from "./components/AppWithAuth";
 import { setInvoke, type BridgeResult } from "./bridge";
 import { installGlobalStyles } from "./styles";
 import { installCloseHandler } from "./windowClose";
@@ -47,5 +47,5 @@ if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
 
 const rootElement = document.getElementById("root");
 if (rootElement) {
-  createRoot(rootElement).render(<App />);
+  createRoot(rootElement).render(<AppWithAuth />);
 }

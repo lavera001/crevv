@@ -1,13 +1,11 @@
 import { useState } from "react";
-import { findNavItem, type PageId } from "./nav";
+import type { PageId } from "./nav";
 import { colors, fonts } from "./tokens";
 import { Sidebar } from "./components/Sidebar";
-import { ComingSoonPage, HomePage } from "./components/pages";
+import { PAGE_RENDERERS } from "./components/pageRegistry";
 
 export function App() {
   const [active, setActive] = useState<PageId>("home");
-  const item = findNavItem(active);
-  const implemented = item?.implemented ?? false;
 
   return (
     <div
@@ -22,15 +20,7 @@ export function App() {
     >
       <Sidebar active={active} onNavigate={setActive} />
       <main style={{ display: "flex", flex: 1, minWidth: 0 }}>
-        {implemented ? (
-          active === "home" ? (
-            <HomePage />
-          ) : (
-            <ComingSoonPage page={active} />
-          )
-        ) : (
-          <ComingSoonPage page={active} />
-        )}
+        {PAGE_RENDERERS[active]()}
       </main>
     </div>
   );

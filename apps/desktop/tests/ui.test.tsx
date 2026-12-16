@@ -46,11 +46,13 @@ describe("v4 sidebar navigation (AC-DSK-3)", () => {
     expect(getByTestId("nav-workspace").textContent).toBe(NAV_BOTTOM.workspace);
   });
 
-  it("navigates on click and marks unimplemented pages Coming soon", async () => {
+  it("navigates on click to the ported canvas page", async () => {
     const { getByTestId } = render(<App />);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
-    expect(getByTestId("coming-soon").textContent).toBe("Coming soon");
+    // Canvas is ported in batch 2a: assert the real stage instead of the
+    // T0 empty placeholder that used to occupy this route.
+    expect(getByTestId("canvas-stage")).toBeTruthy();
     // Back home.
     await click(getByTestId("nav-home"));
     expect(getByTestId("page-home")).toBeTruthy();

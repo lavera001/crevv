@@ -1,0 +1,248 @@
+/**
+ * project.tsx — Project 工作台（原型 renderProjectSpace() 的原样移植）
+ *
+ * 负责：项目头卡（徽标 / 标题 / 简报 / 就绪度里程碑 / Memory 锁）、bundle 四卡、
+ * 关联资产与排期两卡、右侧 Copilot 面板与三态。
+ * 不负责：样式（project.css.ts + shell.css.ts 的 card/pill/badge 原语）；真实的
+ * Copilot 对话与 Studio / Canvas 写回；bridge；路由与三态机制。
+ * 存在理由：项目页是跨 Library / Calendar / Canvas 的枢纽，原型 DOM 与类名照搬
+ * 才能让级联皮肤一致。测试契约保留：project-space-grid / project-bundle-grid /
+ * project-copilot-panel / project-skeleton / 空、错误文案。
+ * 数据全部来自 bridge-contract.draft.ts 的 mock。fix1（B1-F3/F6）：Image carousel
+ * 卡的按钮移到标题下方；里程碑与各项计数随 mock 对齐原型默认态。
+ */
+
+import { MOCK_CALENDAR, MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
+import { PageStates } from "../ui/PageStates";
+import { DialogTrigger } from "../dialogs/Trigger";
+import { UiIcon, type UiIconName } from "../icons";
+import { navigateTo } from "../navigate";
+import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
+
+const ERROR = "项目工作台加载失败：请重试或重启核心";
+
+/// 原型 typeLabel()：资产类型的展示名。
+function typeLabel(kind: string): string {
+  const labels: Record<string, string> = { write: "Draft", picture: "Image", video: "Video", audio: "Audio", music: "Music", memory: "Memory Bible" };
+  return labels[kind] ?? kind;
+}
+
+function countWords(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+const TYPE_ICON: Record<string, UiIconName> = { image: "image", film: "film", music: "music", edit: "edit" };
+
+/// m1-ui-visual-b2：导出给 Library 卡的项目徽标用（原型 getProjectIcon）。
+export function projectIcon(project: Project): UiIconName {
+  return TYPE_ICON[project.icon] ?? "edit";
+}
+
+function SkeletonProject() {
+  return (
+    <div data-testid="project-skeleton" className="project-space-grid">
+      <div className="od-stack">
+        <Block w="100%" h={120} id="skeleton-project-head" />
+        <div className="cards-2col">
+          <Block w="100%" h={90} /><Block w="100%" h={90} />
+        </div>
+        <div className="cards-2col">
+          <Block w="100%" h={140} /><Block w="100%" h={140} />
+        </div>
+      </div>
+      <Block w="100%" h={360} id="skeleton-copilot" />
+    </div>
+  );
+}
+
+export function ProjectView({ state = "populated" }: { state?: ViewState }) {
+  const wb = MOCK_WORKBENCH;
+  const prj = wb.projects.find((p) => p.id === wb.activeProjectId) ?? wb.projects[0];
+  const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
+  const engines = wb.homeEngines ?? [];
+  const eng = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
+  const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? wb.chatThreads?.[0];
+  const board = wb.canvas.boards.find((b) => b.id === prj.boardId) ?? wb.canvas.boards[0];
+  const s: StudioState = wb.studio;
+  const memRules = wb.settings.memoryEntries ?? [];
+  const activePic = s.pictureGallery[0];
+  const lockedNodesCount = board?.nodes?.filter((n) => n.locked || n.kind === "memory").length ?? 0;
+  const preflightBadge = s.lastChecks
+    ? s.lastChecks.complianceOk && s.lastChecks.driftOk
+      ? { cls: "badge-active", label: "Checks passed" }
+      : { cls: "badge-amber", label: "Needs a check pass" }
+    : { cls: "badge-neutral", label: "Not Scanned" };
+  const isScheduledOrPub = MOCK_CALENDAR.events.some((ev) => ev.title.toLowerCase().includes((s.title || prj.name).slice(0, 16).toLowerCase()));
+  const shots = s.videoShots ?? [];
+  const milestones = [
+    { label: "Brief", done: prj.brief.trim().length > 10, nav: "project" },
+    { label: typeLabel("write"), done: countWords(s.body) >= 20, nav: "studio" },
+    { label: "Visuals", done: s.pictureGallery.length > 0, nav: "studio" },
+    { label: "Motion/Audio", done: shots.length > 0 && shots.every((sh) => sh.stable) && Boolean(s.audioTranscript || s.musicPrompt), nav: "studio" },
+    { label: "Checks", done: Boolean(s.lastChecks && s.lastChecks.complianceOk && s.lastChecks.driftOk), nav: "studio" },
+    { label: "Scheduled", done: isScheduledOrPub, nav: "calendar" },
+  ];
+  const doneMilestones = milestones.filter((m) => m.done).length;
+  const projectAssets = wb.library.filter((x) => x.projectId === prj.id);
+  const projectEvents = MOCK_CALENDAR.events.filter((e) => e.projectId === prj.id);
+
+  const populated = (
+    <div className="project-space-grid" data-testid="project-space-grid">
+      <div className="od-stack project-left">
+        <div className="card od-stack project-head-card">
+          <div className="od-row project-head-row">
+            <div className="project-head-main">
+              <div className="od-cluster project-badges">
+                <span className="badge-pill badge-sky"><UiIcon name={projectIcon(prj)} size={12} /> In Progress</span>
+                <span className="badge-pill badge-neutral">{per.name}</span>
+                <span className="badge-pill badge-active">{board?.nodes?.length ?? 0} Canvas nodes · {lockedNodesCount} locked</span>
+                <span className={`badge-pill ${preflightBadge.cls}`}>{preflightBadge.label}</span>
+              </div>
+              <input className="input prj-title-input" type="text" value={prj.name} readOnly aria-label="Project title" />
+            </div>
+            <div className="od-cluster project-head-actions">
+              <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => navigateTo("library")}>
+                <UiIcon name="folder" size={13} /> Project Assets
+              </button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjOpenCanvasBtn" onClick={() => navigateTo("canvas")}>
+                <UiIcon name="canvas" size={13} /> Open Canvas
+              </button>
+              <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => navigateTo("studio")}>
+                <UiIcon name="edit" size={13} /> Open Studio
+              </button>
+              <DialogTrigger id="promoteWorkflowDialog" testid="prjPromoteWfBtn" className="pill-btn pill-sky pill-sm">
+                <UiIcon name="workflow" size={13} /> Promote
+              </DialogTrigger>
+            </div>
+          </div>
+          <div>
+            <label className="field-label" htmlFor="prjBriefInput">Project Brief &amp; Creative Direction</label>
+            <textarea className="textarea" id="prjBriefInput" rows={2} readOnly value={prj.brief}></textarea>
+          </div>
+          <div className="od-stack project-readiness">
+            <div className="od-row project-readiness-head">
+              <span className="prj-readiness-label">Project Readiness ({doneMilestones}/6 milestones)</span>
+              <span className="prj-readiness-count">{s.selectedPlatforms.length} target channel(s)</span>
+            </div>
+            <div className="od-cluster">
+              {milestones.map((ms) => (
+                <button type="button" key={ms.label} className={`pill-btn pill-sm prj-milestone ${ms.done ? "pill-sky" : "pill-outline"}`} onClick={() => navigateTo(ms.nav)}>
+                  {ms.done ? "✓" : "○"} {ms.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="od-cluster">
+            <span className="prj-locks-label">Active Memory Locks:</span>
+            {memRules.map((m) => (
+              <span key={m.id} className="badge-pill badge-neutral"><UiIcon name="lock" size={10} /> {m.title}</span>
+            ))}
+          </div>
+        </div>
+
+        <div className="project-bundle-grid" data-testid="project-bundle-grid">
+          <div className="card od-stack">
+            <div className="od-row project-card-head"><strong><UiIcon name="edit" size={14} /> Draft Layer</strong><span className="badge-pill badge-neutral">{countWords(s.body)} words</span></div>
+            <div className="prj-card-title">{s.title}</div>
+            <p className="od-clamp-3 prj-card-sub">{s.body}</p>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Craft &amp; Check in Studio ›</button>
+          </div>
+          <div className="card od-stack">
+            <div className="od-row project-card-head"><strong><UiIcon name="image" size={14} /> Image carousel</strong><span className="badge-pill badge-sky">{s.pictureGallery.length} frame(s)</span></div>
+            {/* fix1 B1-F3：按钮紧跟卡片标题，图片 / 占位区在按钮之下（与原型基线截图的可见顺序一致）。 */}
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Generate / replace photos ›</button>
+            {activePic ? <div className="prj-carousel-img" role="img" aria-label={activePic.alt || activePic.title}></div> : null}
+          </div>
+          <div className="card od-stack">
+            <div className="od-row project-card-head"><strong><UiIcon name="film" size={14} /> Video Storyboard</strong><span className="badge-pill badge-neutral">{shots.length} shots</span></div>
+            <div className="prj-card-sub">{shots.filter((sh) => sh.stable).length}/{shots.length} shots stable · Outfit &amp; Face locks active</div>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Edit Shots &amp; Re-roll ›</button>
+          </div>
+          <div className="card od-stack">
+            <div className="od-row project-card-head"><strong><UiIcon name="music" size={14} /> Audio &amp; Hashtags</strong><span className="badge-pill badge-active">{s.musicBpm} BPM</span></div>
+            <div className="hashtag-bar">
+              {s.hashtags.slice(0, 4).map((tag) => <span key={tag} className="hashtag-pill prj-tag">{tag}</span>)}
+            </div>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Edit Score &amp; Tags ›</button>
+          </div>
+        </div>
+
+        <div className="cards-2col">
+          <div className="card od-stack">
+            <div className="od-row project-card-head">
+              <strong><UiIcon name="folder" size={14} /> Linked Assets ({projectAssets.length})</strong>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("library")}>Manage ›</button>
+            </div>
+            <div className="od-stack">
+              {projectAssets.slice(0, 3).map((it) => (
+                <div key={it.id} className="card-subtle od-row prj-row">
+                  <div className="od-row prj-row-main">
+                    <span className="badge-pill badge-sky">{typeLabel(it.type)}</span>
+                    <span className="od-truncate prj-row-title">{it.title}</span>
+                  </div>
+                  <button type="button" className="pill-btn pill-light pill-sm prj-row-btn" onClick={() => navigateTo("studio")}>Studio</button>
+                </div>
+              ))}
+              {projectAssets.length === 0 ? <span className="section-sub prj-empty-note">No assets tagged to this project yet.</span> : null}
+            </div>
+          </div>
+          <div className="card od-stack">
+            <div className="od-row project-card-head">
+              <strong><UiIcon name="calendar" size={14} /> Project Schedule ({projectEvents.length})</strong>
+              <DialogTrigger id="calendarDialog" testid="prjQuickScheduleBtn" className="pill-btn pill-sky pill-sm">+ Slot</DialogTrigger>
+            </div>
+            <div className="od-stack">
+              {projectEvents.slice(0, 3).map((ev) => (
+                <button type="button" key={ev.id} className="card-subtle od-row prj-row prj-row-btn-wide">
+                  <span className="od-truncate prj-row-title">{ev.title}</span>
+                  <span className={`badge-pill prj-date-badge ${ev.status === "published" ? "badge-active" : "badge-sky"}`}>{ev.date}</span>
+                </button>
+              ))}
+              {projectEvents.length === 0 ? <span className="section-sub prj-empty-note">No Calendar slots scheduled for this project yet.</span> : null}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="card project-copilot-panel" data-testid="project-copilot-panel">
+        <div className="od-row copilot-head">
+          <div>
+            <strong className="copilot-head-title">Project Copilot Chat</strong>
+            <div className="copilot-head-sub">Synced with {eng?.name ?? "No engine"} · updates Studio &amp; Canvas</div>
+          </div>
+          <span className="badge-pill badge-sky">{eng?.kind}</span>
+        </div>
+        <div className="project-copilot-stream" data-testid="project-copilot-stream">
+          {(thread?.messages ?? []).map((m) => (
+            <div key={m.id} className={`copilot-msg ${m.role}`}>
+              <div className="copilot-msg-author">{m.role === "user" ? wb.auth.user.name : eng?.name}</div>
+              <div className="copilot-msg-text">{m.text}</div>
+            </div>
+          ))}
+        </div>
+        <div className="od-cluster">
+          {["Sharpen Hook", "Suggest #Tags", "Gen Visual", "3 Video Shots"].map((label) => (
+            <button type="button" key={label} className="pill-btn pill-light pill-sm copilot-chip">{label}</button>
+          ))}
+        </div>
+        <div className="od-row copilot-input-row">
+          <input className="input" type="text" placeholder="Ask Copilot to refine draft, visuals, or storyboard..." aria-label="Project Copilot input" />
+          <button type="button" className="pill-btn pill-dark pill-sm">Send</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <PageFrame id="project" title={prj.name} subtitle="Brief, deliverables, linked assets, Calendar slots & synced Copilot" badge={prj.name}>
+      <PageStates
+        {...stateFlags(state, ERROR)}
+        emptyTitle="这个项目还没有简报"
+        emptyBody="在 Home 发起一个项目，或直接在 Project Brief 里写下创作方向。"
+        skeleton={<SkeletonProject />}
+      >
+        {populated}
+      </PageStates>
+    </PageFrame>
+  );
+}
