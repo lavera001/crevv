@@ -1,19 +1,20 @@
-# Desktop shell (placeholder)
+# Desktop shell
 
-This folder will hold the Tauri 2 desktop shell and the TypeScript UI.
+This folder holds the Tauri 2 desktop shell and the React + TypeScript UI.
 
-Current status:
-
-- No Tauri toolchain is required to build the Rust core workspace yet.
-- UI talks to the local core only over a local Unix domain socket. It will not open network listeners.
-
-Planned layout:
+Layout:
 
 ```
 apps/desktop/
-  src/           TypeScript UI
-  src-tauri/     Tauri 2 host (later)
+  src/                      React + TypeScript UI
+  src-tauri/host/           Tauri 2 host (package crevv-desktop)
+  src-tauri/crates/bridge/  Local Unix domain socket bridge to crevv-core
+  tests/                    UI tests (vitest)
   package.json
 ```
+
+Status: the desktop shell and UI are in the repository; no installer package has been published yet.
+
+The src-tauri folder is its own Cargo workspace, separate from the repository-root workspace, so the root workspace does not need the Tauri toolchain to build or test the core. The UI talks to the local core only over a local Unix domain socket and does not open network listeners. See `apps/desktop/src-tauri/README.md`.
 
 Build the local core from the repository root with `cargo test --workspace`.

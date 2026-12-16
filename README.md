@@ -15,7 +15,7 @@ Crevv starts the tool programs you point it at and keeps those sessions warm on 
 ## Layout
 
 ```
-apps/desktop/     Desktop shell and UI (placeholder)
+apps/desktop/     Desktop shell (Tauri 2) and React UI
 crates/core/      Resident local core process
 crates/ipc/       Newline-delimited JSON-RPC on a Unix domain socket
 crates/adapters/  Supervisor for local CLI and MCP sessions
@@ -68,7 +68,7 @@ cargo test --workspace
 cargo run -p crevv-core --bin crevv-bench
 ```
 
-The desktop app shell is not packaged yet. See `apps/desktop/README.md`.
+The desktop shell and UI are in the repository under `apps/desktop/`; installer packages have not been published yet. See `apps/desktop/README.md`.
 
 ## Benchmark
 
