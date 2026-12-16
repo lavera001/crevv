@@ -18,6 +18,7 @@ name = "crevv-bench"
 path = "src/bin/crevv-bench.rs"
 
 [dependencies]
+keyring = { version = "4", features = ["v1"] }
 crevv-ipc = { path = "../ipc" }
 crevv-store = { path = "../store" }
 crevv-adapters = { path = "../adapters" }
