@@ -50,6 +50,8 @@ export type WorkbenchAction =
   | { type: "studio/setMode"; mode: StudioMode; rightTab?: string }
   | { type: "studio/setRightTab"; tab: string }
   | { type: "studio/setGenPrompt"; mode: string; text: string }
+  // CV-49 F1 返修：cmdk 打开非图素材时写标题/正文（原型 L9609）。
+  | { type: "studio/setContent"; title: string; body: string }
   // Library
   | { type: "library/setProjectFilter"; projectId: string }
   // Campaigns / Workflows / Settings
@@ -70,7 +72,7 @@ export type WorkbenchAction =
   // CV-49 其余弹窗（SPEC-DESKTOP-DIALOGS-001；id 全部由调用方生成）
   | { type: "persona/upsert"; persona: Persona; isNew: boolean }
   | { type: "persona/delete"; personaId: string; fallbackId: string }
-  | { type: "calendar/upsertEvent"; event: CalendarEvent; createLibraryAsset: boolean }
+  | { type: "calendar/upsertEvent"; event: CalendarEvent; createLibraryAsset: boolean; linkedAssetId?: string; newAssetId?: string }
   | { type: "calendar/deleteEvent"; eventId: string }
   | { type: "asset/create"; asset: LibraryAsset }
   | { type: "asset/update"; assetId: string; patch: Partial<LibraryAsset> }

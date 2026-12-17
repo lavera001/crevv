@@ -350,6 +350,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       prompts[action.mode] = action.text;
       return { ...store, data: { ...store.data, studio: { ...store.data.studio, genPrompts: prompts } } };
     }
+    case "studio/setContent": {
+      const studio = { ...store.data.studio, title: action.title, body: action.body };
+      return { ...store, data: { ...store.data, studio } };
+    }
 
     // ------------------------------------------------------------------
     // Library（P03）
@@ -505,18 +509,40 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       const exists = store.data.calendar.events.some((x) => x.id === ev.id);
-      const events = exists
+      let events = exists
         ? store.data.calendar.events.map((x) => (x.id === ev.id ? ev : x))
         : [ev, ...store.data.calendar.events];
       let library = store.data.library;
-      if (action.createLibraryAsset && !ev.assetIds.length) {
+      // 原型 L9068–L9086：新建事件生成 Library 素材回填 assetIds；
+      // 编辑事件同步其 write 素材（title/body/tags/updated），无关联 write 素材则补建。
+      const writeTags = ev.hashtags.map((h) => h.replace(/^#/, ""));
+      if (!exists && action.createLibraryAsset) {
+        // 新建：补建素材并回填到本次事件（不得写 events[0]，编辑时索引 0 未必是目标事件）。
         const asset: LibraryAssetT = {
-          id: `lib-${ev.id}`, projectId: ev.projectId, type: "write", title: ev.title,
-          body: ev.body, tags: ev.hashtags.map((h) => h.replace(/^#/, "")), author: "Maya Lin",
+          id: action.newAssetId ?? `lib-${ev.id}`, projectId: ev.projectId, type: "write", title: ev.title,
+          body: ev.body, tags: writeTags, author: "Maya Lin",
           updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
         };
         library = [asset, ...library];
-        events[0] = { ...ev, assetIds: [asset.id] };
+        events = events.map((x) => (x.id === ev.id ? { ...x, assetIds: [asset.id] } : x));
+      } else if (exists && ev.assetIds.length) {
+        // 编辑：优先同步调用方指定的 write 素材；否则在 assetIds 中找第一份 write 素材。
+        const linked = store.data.library.find(
+          (x) => x.id === action.linkedAssetId && ev.assetIds.includes(x.id) && x.type === "write",
+        ) ?? store.data.library.find((x) => ev.assetIds.includes(x.id) && x.type === "write");
+        if (linked) {
+          library = library.map((x) =>
+            x.id === linked.id ? { ...x, title: ev.title, body: ev.body, tags: writeTags, updated: "Just now" } : x,
+          );
+        } else if (action.newAssetId) {
+          const asset: LibraryAssetT = {
+            id: action.newAssetId, projectId: ev.projectId, type: "write", title: ev.title,
+            body: ev.body, tags: writeTags, author: "Maya Lin",
+            updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
+          };
+          library = [asset, ...library];
+          events = events.map((x) => (x.id === ev.id ? { ...x, assetIds: [...x.assetIds, asset.id] } : x));
+        }
       }
       return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events }, library } };
     }
@@ -698,9 +724,21 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         mode: kind,
         title: c.sampleTitle || c.title,
         body: c.sampleBody || "",
-        hashtags: c.sampleBody ? [...store.data.studio.hashtags] : store.data.studio.hashtags,
+        hashtags: (c as { hashtags?: string[] }).hashtags?.length
+          ? [...(c as { hashtags?: string[] }).hashtags!]
+          : store.data.studio.hashtags,
         selectedPlatforms: [...(c.platforms || store.data.studio.selectedPlatforms)],
       };
+      // 原型 L9381 syncPictureToGallery：Remix 同步图库。id 确定性派生，
+      // 与 asset/toStudio 的 frame-${asset.id} 同风格，reducer 不生成随机 id。
+      const frame: StudioPictureFrameT = {
+        id: `pg-${c.id}`, libId: "", title: c.title,
+        imageSrc: c.imageSrc || "assets/stock/studio-picture.jpg",
+        w: c.w || 1280, h: c.h || 1280,
+        ratio: "16 / 10", grade: "none", brightness: 100, contrast: 100,
+        overlayOn: false, overlayText: "", alt: c.title, note: c.sampleBody || "Synced visual",
+      };
+      studio.pictureGallery = [frame, ...studio.pictureGallery.filter((f) => f.id !== frame.id)];
       return { ...store, data: { ...store.data, community, studio } };
     }
     case "plugin/updateConfig": {

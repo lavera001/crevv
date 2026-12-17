@@ -166,13 +166,38 @@ describe("CV-49 D02 · cmdk 五类动作", () => {
     expect(() => g.getByTestId("dialog-cmdkDialog")).toThrow();
   });
 
-  it("点 studio 结果：写 studio 并跳 Studio", async () => {
+  it("点 studio 结果：写 title/body + mode，不写媒体槽位（F1 返修）", async () => {
     const g = await openDialog("cmdkDialog");
     await setInput(g.getByTestId("cmdk-query"), "Color Grading");
     await click(document.querySelector<HTMLElement>('[data-cmdk-action="studio:lib-3"]')!);
-    expect(data().studio.videoId).toBe("lib-3");
+    const asset = data().library.find((a) => a.id === "lib-3")!;
+    expect(data().studio.title).toBe(asset.title);
+    expect(data().studio.body).toBe(asset.body);
+    expect(data().studio.mode).toBe("video");
+    expect(data().studio.videoId).toBeFalsy();
     expect(data().activeNav).toBe("studio");
     expect(() => g.getByTestId("dialog-cmdkDialog")).toThrow();
+  });
+
+  it("点 studio 结果：write 草稿写 title/body，不改动任何媒体槽位（F1 返修）", async () => {
+    const g = await openDialog("cmdkDialog");
+    await setInput(g.getByTestId("cmdk-query"), "One-Lens");
+    // 点击前快照：媒体槽位是 studio 默认态的合法预设值，不应被 write 素材改写。
+    const before = {
+      musicId: data().studio.musicId,
+      musicPrompt: data().studio.musicPrompt,
+      videoId: data().studio.videoId,
+      audioId: data().studio.audioId,
+    };
+    await click(document.querySelector<HTMLElement>('[data-cmdk-action="studio:lib-6"]')!);
+    const asset = data().library.find((a) => a.id === "lib-6")!;
+    expect(data().studio.title).toBe(asset.title);
+    expect(data().studio.body).toBe(asset.body);
+    expect(data().studio.mode).toBe("write");
+    expect(data().studio.musicId).toBe(before.musicId);
+    expect(data().studio.musicPrompt).toBe(before.musicPrompt);
+    expect(data().studio.videoId).toBe(before.videoId);
+    expect(data().studio.audioId).toBe(before.audioId);
   });
 
   it("点 canvas-node 结果：选中节点并跳 Canvas", async () => {
@@ -298,6 +323,30 @@ describe("CV-49 D08–D12 · 排期与发布", () => {
     expect(data().library.length).toBe(beforeLib + 1);
     expect(ev.assetIds.length).toBe(1);
     expect(data().library[0].id).toBe(ev.assetIds[0]);
+  });
+
+  it("D11 编辑同步其 write 素材，且不污染其它事件（F2 返修）", async () => {
+    // 在 ev-1 之前插入一个事件，令 ev-1 不在索引 0 —— 咬住旧实现 events[0] 错位。
+    const g = await openDialog("calendarDialog", {
+      payload: { editingId: "ev-1" },
+      patch: (d) => {
+        d.calendar.events = [
+          { ...d.calendar.events[0], id: "ev-other", title: "Untouched slot" },
+          ...d.calendar.events,
+        ];
+      },
+    });
+    const linkedBefore = data().library.find((a) => a.id === "lib-6")!;
+    expect(linkedBefore.title).toBe("One-Lens Creator Manifesto");
+    await setInput(g.getByTestId("calendar-title"), "Edited manifesto slot");
+    await setInput(g.getByTestId("calendar-tags"), "fresh angle");
+    await click(g.getByTestId("calendar-schedule"));
+    expect(data().library.find((a) => a.id === "lib-6")!.title).toBe("Edited manifesto slot");
+    expect(data().library.find((a) => a.id === "lib-6")!.tags).toEqual(["fresh", "angle"]);
+    // 索引 0 的其它事件 assetIds 不得被改写/污染。
+    expect(data().calendar.events.find((e) => e.id === "ev-other")!.assetIds).toEqual(
+      ["lib-6", "lib-2", "lib-1"],
+    );
   });
 
   it("D11 published 走二次确认闸门：第一次只变确认态，第二次才写回", async () => {
@@ -470,10 +519,14 @@ describe("CV-49 D22–D23 · 社区详情", () => {
   it("D23 Remix remixes+1、写 studio、跳 Studio", async () => {
     const g = await openDialog("communityDialog", { payload: { communityId: "com-1" } });
     const before = data().community.find((c) => c.id === "com-1")!.remixes;
+    const galleryBefore = data().studio.pictureGallery.length;
     await click(g.getByTestId("community-remix"));
     expect(data().community.find((c) => c.id === "com-1")!.remixes).toBe(before + 1);
     expect(data().activeNav).toBe("studio");
     expect(data().studio.mode).toBe("write");
+    // F3 返修：Remix 同步图库（原型 L9381）。
+    expect(data().studio.pictureGallery.length).toBe(galleryBefore + 1);
+    expect(data().studio.pictureGallery[0].id).toBe("pg-com-1");
     expect(() => g.getByTestId("dialog-communityDialog")).toThrow();
   });
 

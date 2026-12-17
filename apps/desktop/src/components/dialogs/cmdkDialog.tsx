@@ -61,21 +61,15 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
     } else if (kind === "persona") {
       dispatch({ type: "persona/setActive", personaId: value });
     } else if (kind === "studio") {
-      // 原型 L9609：picture 走图库；其余类型把标题/正文写入 studio 并设 mode。
+      // 原型 L9609：picture 走图库；其余所有类型（含 write/video/audio/music）
+      // 都把标题/正文写入 studio，mode 设为素材类型，不写任何媒体槽位。
       const asset = data.library.find((a) => a.id === value);
       if (!asset) return;
+      dispatch({ type: "studio/setMode", mode: (asset.type === "picture" ? "picture" : asset.type) as "write" | "picture" | "video" | "audio" | "music" });
       if (asset.type === "picture") {
         dispatch({ type: "asset/toStudio", assetId: value, slot: "pic" });
       } else {
-        const modeMap: Record<string, "write" | "picture" | "video" | "audio" | "music"> = {
-          write: "write", picture: "picture", video: "video", audio: "audio", music: "music",
-        };
-        dispatch({ type: "studio/setMode", mode: modeMap[asset.type] ?? "write" });
-        dispatch({
-          type: "asset/toStudio",
-          assetId: value,
-          slot: asset.type === "video" ? "vid" : asset.type === "audio" ? "aud" : "mus",
-        });
+        dispatch({ type: "studio/setContent", title: asset.title, body: asset.body });
       }
       dispatch({ type: "nav/set", nav: "studio" });
     } else if (kind === "canvas-node") {

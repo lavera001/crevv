@@ -90,7 +90,15 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       projectId: data.activeProjectId,
       assetIds: existing?.assetIds ?? [],
     };
-    dispatch({ type: "calendar/upsertEvent", event, createLibraryAsset: !existing });
+    dispatch({
+      type: "calendar/upsertEvent",
+      event,
+      createLibraryAsset: !existing,
+      // CV-47：id 由调用方生成，reducer 不生成 id。编辑时指定要同步的 write 素材，
+      // 并在无关联 write 素材时提供补建用的新 id（原型 L9074–L9085）。
+      linkedAssetId: existing?.assetIds.find((id) => data.library.some((a) => a.id === id && a.type === "write")),
+      newAssetId: `lib-${event.id}`,
+    });
     dispatch({
       type: "ui/toast",
       text:
