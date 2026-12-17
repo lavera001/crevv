@@ -52,7 +52,9 @@ describe("Calendar / Settings integration (AC-MCAL-12)", () => {
     await flushEffects();
     expect(captured.length).toBe(1);
     expect(captured[0].command).toBe("bridge_marketing_calendar_list");
-    expect(captured[0].args).toEqual({ year: 2026, selection: "default=US|manual=UK,CA" });
+    expect(captured[0].args).toEqual({
+      params: { year: 2026, selection: "default=US|manual=UK,CA" },
+    });
     expect(view.getByTestId("cal-mkt-boxing_day-2026-12-26")).toBeTruthy();
   });
 
@@ -73,7 +75,9 @@ describe("Calendar / Settings integration (AC-MCAL-12)", () => {
     });
     const view = render(<CalendarView />);
     await flushEffects();
-    expect(captured[0].args).toEqual({ year: 2026, selection: "default=US|manual=" });
+    expect(captured[0].args).toEqual({
+      params: { year: 2026, selection: "default=US|manual=" },
+    });
     expect(view.getByTestId("cal-mkt-christmas-2026-12-25")).toBeTruthy();
   });
 });

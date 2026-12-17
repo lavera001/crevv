@@ -177,7 +177,9 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
         : null;
     const selection =
       stored && parseSelection(stored) ? stored : MARKETING_CALENDAR_DEFAULT_SELECTION;
-    callBridge("bridge_marketing_calendar_list", { year: cal.year, selection })
+    callBridge("bridge_marketing_calendar_list", {
+      params: { year: cal.year, selection },
+    })
       .then((response) => {
         if (!alive) return;
         const result = response as MarketingCalendarListResult;
