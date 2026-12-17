@@ -181,6 +181,8 @@ pub(crate) fn validate_draft_endpoint(
 /// Evaluate whether `ip` is permitted for an outbound draft connection.
 /// Loopback only via configured literal `127.0.0.1`/`[::1]`; link-local
 /// metadata, CGNAT, unspecified, multicast, broadcast always denied.
+/// IPv6 fails closed: only global unicast `2000::/3` (minus documented
+/// special-purpose ranges) and opted-in ULA may pass.
 pub(crate) fn is_ip_allowed(ip: IpAddr, allow_private: bool, literal_loopback: bool) -> bool {
     let normalized = match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -223,23 +225,26 @@ pub(crate) fn is_ip_allowed(ip: IpAddr, allow_private: bool, literal_loopback: b
             true
         }
         IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
-            let seg1 = v6.segments()[1];
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            let is_documentation = seg0 == 0x2001 && seg1 == 0x0db8;
-            if v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || is_link_local
-                || is_documentation
-            {
-                return false;
-            }
+            let [seg0, seg1, seg2, ..] = v6.segments();
+            // ULA (fc00::/7) stays an explicit `allow_private` opt-in.
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
             if is_ula {
                 return allow_private;
             }
-            true
+            // Fail closed: only global unicast 2000::/3 may pass. Everything
+            // else — link-local, site-local, multicast, discard, NAT64,
+            // IPv4-compatible, loopback, unspecified, unallocated — is denied.
+            if (seg0 & 0xe000) != 0x2000 {
+                return false;
+            }
+            // Carve out special-purpose ranges inside 2000::/3.
+            let is_documentation = seg0 == 0x2001 && seg1 == 0x0db8;
+            let is_teredo = seg0 == 0x2001 && seg1 == 0x0000;
+            let is_benchmarking = seg0 == 0x2001 && seg1 == 0x0002 && seg2 == 0x0000;
+            let is_orchid =
+                seg0 == 0x2001 && ((seg1 & 0xfff0) == 0x0010 || (seg1 & 0xfff0) == 0x0020);
+            let is_6to4 = seg0 == 0x2002;
+            !(is_documentation || is_teredo || is_benchmarking || is_orchid || is_6to4)
         }
     }
 }
@@ -475,6 +480,39 @@ mod tests {
         assert!(allow(IpAddr::V6(
             Ipv4Addr::new(1, 2, 3, 4).to_ipv6_mapped()
         )));
+    }
+
+    #[test]
+    fn ipv6_fails_closed_for_special_purpose_ranges() {
+        let allow = |ip: IpAddr| is_ip_allowed(ip, false, false);
+        // Standard public global unicast stays allowed.
+        assert!(allow(IpAddr::V6("2606:4700:4700::1111".parse().unwrap())));
+        // Everything outside 2000::/3, plus the special-purpose ranges
+        // inside it, must be denied regardless of allow_private.
+        for v6 in [
+            "64:ff9b::127.0.0.1",     // NAT64 well-known prefix
+            "64:ff9b:1::10.0.0.1",    // NAT64 local-use prefix
+            "2002:7f00:0001::1",      // 6to4
+            "2001:0000:4136:e378::1", // Teredo
+            "2001:2::1",              // benchmarking
+            "2001:10::1",             // ORCHID
+            "2001:20::1",             // ORCHIDv2
+            "2001:db8::1",            // documentation
+            "fec0::1",                // site-local
+            "100::1",                 // discard
+            "::127.0.0.1",            // IPv4-compatible
+            "fe80::1",                // link-local
+            "ff02::1",                // multicast
+            "::1",                    // loopback
+            "::",                     // unspecified
+        ] {
+            let ip: Ipv6Addr = v6.parse().unwrap();
+            assert!(!allow(IpAddr::V6(ip)), "{v6} must be denied");
+            assert!(
+                !is_ip_allowed(IpAddr::V6(ip), true, false),
+                "{v6} must be denied even with allow_private"
+            );
+        }
     }
 
     #[test]
