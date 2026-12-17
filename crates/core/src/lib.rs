@@ -18,6 +18,7 @@ pub mod draft_lint;
 pub mod engine;
 pub mod keyring;
 mod probe;
+pub mod x_cost;
 
 #[cfg(test)]
 mod test_support;
