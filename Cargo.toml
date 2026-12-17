@@ -22,3 +22,5 @@ tempfile = "3.19.1"
 url = "2.5"
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+scrypt = { version = "0.12", default-features = false }

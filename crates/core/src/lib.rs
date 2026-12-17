@@ -12,6 +12,8 @@
 mod adapter_config;
 mod bench;
 mod dispatch;
+pub mod draft;
+pub mod engine;
 pub mod keyring;
 mod probe;
 
