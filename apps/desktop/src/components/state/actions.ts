@@ -89,6 +89,11 @@ export type WorkbenchAction =
   | { type: "community/remix"; communityId: string }
   | { type: "plugin/updateConfig"; pluginId: string; keyId: string; modeRule: string }
   | { type: "plugin/uninstall"; pluginId: string }
+  // CV-60 M06/M07：筛选/搜索为 UI 临时态；Install / 启停写回 plugins[]，全部不入撤销栈。
+  | { type: "plugins/setFilter"; filter: string }
+  | { type: "plugins/setSearch"; text: string }
+  | { type: "plugin/install"; pluginId: string }
+  | { type: "plugin/setEnabled"; pluginId: string; value: boolean }
   | { type: "social/setAccount"; personaId: string; platformId: string; account: SocialAccountPatch; syncStudio: boolean }
   // 持久化边界（CV-52 调用）
   | { type: "persist/hydrate"; data: WorkbenchData }

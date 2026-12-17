@@ -77,6 +77,11 @@ export function useWorkbenchDispatch(): React.Dispatch<WorkbenchAction> {
   return dispatch;
 }
 
+/** CV-60：无 Provider 的独立渲染（如纯视觉单测）降级用，不抛错。 */
+export function useWorkbenchDataOptional(): WorkbenchData | null {
+  return useContext(DataContext);
+}
+
 /**
  * CV-49：宿主层（DialogHost）可能脱离 Provider 单独渲染，提供不抛错的可选读法。
  * 有 Provider 时返回真实 ui/dispatch，无 Provider 时返回 null，调用方自行降级。

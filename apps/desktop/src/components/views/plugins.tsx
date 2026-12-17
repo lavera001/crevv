@@ -11,9 +11,16 @@
  * 保留（§2 施工图）。
  * 数据全部来自 bridge-contract.draft.ts 的 MOCK_PLUGINS（原型 defaultState()
  * plg-xhs/x/flux/tt/an/whisper 逐字）与 MOCK_SETTINGS.apiKeys（key-1..3）。
+ * CV-60：按钮/筛选/搜索经 useWorkbenchData/useWorkbenchUi/useWorkbenchDispatch
+ * 接进 CV-47 store；不发网络、不持久化，全部同步本地状态。
  */
 
 import { MOCK_PLUGINS, MOCK_SETTINGS, type PluginEntry } from "../../bridge-contract.draft";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchUiOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
 import { PageStates } from "../ui/PageStates";
 import { UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -40,9 +47,12 @@ function SkeletonPlugins() {
 
 /// 原型 buildPluginsGridHtml()（L6659）：filter（all/category + 搜索）→ 卡片列表。
 /// keyObj 派生逐字：keyId 空串 find 不到 → 'No key bound — add your own'。
-function pluginsGrid() {
+function pluginsGrid(
+  plugins: PluginEntry[],
+  dispatch: React.Dispatch<import("../state/actions").WorkbenchAction>,
+) {
   const apiKeys = MOCK_SETTINGS.apiKeys ?? [];
-  return MOCK_PLUGINS.map((p: PluginEntry, idx: number) => {
+  return plugins.map((p: PluginEntry, idx: number) => {
     const keyObj = apiKeys.find((k) => k.id === p.keyId);
     const accessOk = !p.requiresAccess || (keyObj && (keyObj.access || []).includes(p.requiresAccess));
     return (
@@ -65,14 +75,14 @@ function pluginsGrid() {
           <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>{keyObj ? `Runs on: ${keyObj.name}` : "No key bound — add your own"}</span>
           <div className="od-cluster">
             {p.installed ? (
-              <button type="button" className="pill-btn pill-outline pill-sm">
+              <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => dispatch({ type: "ui/openDialog", id: "pluginConfigDialog", payload: { pluginId: p.id } })}>
                 <UiIcon name="sliders" size={12} /> Configure
               </button>
             ) : null}
             {!p.installed ? (
-              <button type="button" className="pill-btn pill-dark pill-sm">Install</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => dispatch({ type: "plugin/install", pluginId: p.id })}>Install</button>
             ) : (
-              <button type="button" className={`pill-btn ${p.enabled ? "pill-light" : "pill-dark"} pill-sm`}>{p.enabled ? "Disable" : "Enable"}</button>
+              <button type="button" className={`pill-btn ${p.enabled ? "pill-light" : "pill-dark"} pill-sm`} onClick={() => dispatch({ type: "plugin/setEnabled", pluginId: p.id, value: !p.enabled })}>{p.enabled ? "Disable" : "Enable"}</button>
             )}
           </div>
         </div>
@@ -82,31 +92,49 @@ function pluginsGrid() {
 }
 
 export function PluginsView({ state = "populated" }: { state?: ViewState }) {
+  const dataOpt = useWorkbenchDataOptional();
+  const uiOpt = useWorkbenchUiOptional();
+  const dispatchOpt = useWorkbenchDispatchOptional();
+  // 无 Provider 时（如纯视觉单测）降级到 mock 静态渲染，保持既有测试契约。
+  const plugins = dataOpt?.plugins ?? MOCK_PLUGINS;
+  const dispatch = dispatchOpt ?? (() => {});
+  const filter = uiOpt?.pluginsFilter || "all";
+  const search = uiOpt?.pluginsSearch || "";
+  const term = search.trim().toLowerCase();
+  const visible = (plugins || []).filter((p) => {
+    if (filter !== "all" && p.category !== filter) return false;
+    if (!term) return true;
+    return [p.name, p.desc, p.category].some((v) => (v || "").toLowerCase().includes(term));
+  });
+
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="card" style={{ padding: "14px 16px" }}>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="seg-tabs" data-testid="plugins-filters">
             {CATS.map((cat) => (
-              <button type="button" key={cat} className={`seg-tab${cat === "all" ? " active" : ""}`} data-plg-filter={cat}>
+              <button type="button" key={cat} className={`seg-tab${cat === filter ? " active" : ""}`} data-plg-filter={cat} onClick={() => dispatch({ type: "plugins/setFilter", filter: cat })}>
                 {cat === "all" ? "All Plugins" : cat}
               </button>
             ))}
           </div>
-          <input className="input" id="pluginSearchInput" type="search" placeholder="Search plugins..." style={{ width: "200px", padding: "7px 11px" }} />
+          <input className="input" id="pluginSearchInput" type="search" placeholder="Search plugins..." value={search} onChange={(e) => dispatch({ type: "plugins/setSearch", text: e.target.value })} style={{ width: "200px", padding: "7px 11px" }} />
         </div>
       </div>
-      <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid()}</div>
+      <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid(visible, dispatch)}</div>
     </div>
   );
+
+  const effectiveState: ViewState =
+    state === "populated" && visible.length === 0 ? "empty" : state;
 
   return (
     <PageFrame id="plugins" title="Plugins" subtitle="Channel adapters, AI tools & which of your keys each one runs on">
       <PageStates
-        {...stateFlags(state, ERROR)}
+        {...stateFlags(effectiveState, ERROR)}
         emptyTitle="没有匹配的插件。"
         emptyBody="还没有安装插件，到分类中挑一个安装。"
-        emptyActions={<><ActionButton id="plugin-clear-search">清除搜索</ActionButton><ActionButton id="plugin-browse">浏览分类</ActionButton></>}
+        emptyActions={<><ActionButton id="plugin-clear-search" onClick={() => { dispatch({ type: "plugins/setSearch", text: "" }); dispatch({ type: "plugins/setFilter", filter: "all" }); }}>清除搜索</ActionButton><ActionButton id="plugin-browse" onClick={() => dispatch({ type: "plugins/setFilter", filter: "all" })}>浏览分类</ActionButton></>}
         skeleton={<SkeletonPlugins />}
       >
         {populated}
