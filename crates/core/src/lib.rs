@@ -14,6 +14,7 @@ mod bench;
 pub mod deai;
 mod dispatch;
 pub mod draft;
+pub mod draft_lint;
 pub mod engine;
 pub mod keyring;
 mod probe;
