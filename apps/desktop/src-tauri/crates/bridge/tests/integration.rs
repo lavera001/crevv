@@ -567,3 +567,545 @@ fn layout_root_ends_with_this_builds_profile_dir() {
 // Keep unused-import warnings away on non-unix test runs of shared helpers.
 #[allow(unused_imports)]
 use std::os::unix::net::UnixStream as _UnusedUnixStream;
+
+// ---------------------------------------------------------------------------
+// M3 (SPEC-CREATE-DRAFT-001): the 11 new methods against the real core.
+//
+// Everything runs under a temp HOME (no real ~/.crevv) with a canary fake
+// key + passphrase; the api-engine SSE path is never exercised (no network),
+// the generate→progress→cancel chain uses a throwaway CLI stub script whose
+// line protocol matches the session layer (one JSON request line in, one
+// JSON reply line out).
+// ---------------------------------------------------------------------------
+
+/// Canary values: obviously fake, never a real credential.
+const CANARY_KEY: &str = "sk-canary-not-a-real-key-000";
+const CANARY_PASSPHRASE: &str = "canary-passphrase-not-a-real-secret";
+
+/// Spawn the real core (same command the bridge uses), wait for the socket.
+fn spawn_core_for_m3(binary: &Path, socket: &Path) -> std::process::Child {
+    let child = std::process::Command::new(binary)
+        .arg("--socket")
+        .arg(socket)
+        .spawn()
+        .expect("spawn real core");
+    assert!(
+        wait_for_socket(socket, Duration::from_secs(15)),
+        "core did not bind its socket in time"
+    );
+    child
+}
+
+/// A CLI stub script speaking the session line protocol: one JSON request
+/// line in, one JSON reply line out (`result.output`). Written into the temp
+/// HOME's bin dir, so nothing outside the temp dir is touched. The stub
+/// sleeps briefly so a cancel issued right after the ack lands mid-run.
+/// The base64 body of the stub shell script. Kept encoded so the Rust
+/// source carries exactly one quoting layer: the script itself replies to
+/// the session's request id (a process-wide counter, never fixed) with
+/// `{"result":{"output":"canary draft text"}}` after a short sleep.
+const STUB_SCRIPT_B64: &str = "IyEvYmluL3NoCnNsZWVwIDAuOApyZWFkIGxpbmUKaWQ9JChwcmludGYgJyVzJyAiJGxpbmUiIHwgc2VkICdzLy4qImlkIjpcKFswLTldKlwpLiovXDEvJykKcHJpbnRmICclc1xuJyAneyJqc29ucnBjIjoiMi4wIiwiaWQiOl9fSURfXywicmVzdWx0Ijp7Im91dHB1dCI6ImNhbmFyeSBkcmFmdCB0ZXh0In19JyB8IHNlZCAicy9fX0lEX18vJGlkLyIK";
+
+fn decode_base64_stub_script() -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("base64")
+        .arg("-d")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn base64");
+    child
+        .stdin
+        .as_mut()
+        .expect("base64 stdin")
+        .write_all(STUB_SCRIPT_B64.as_bytes())
+        .expect("write base64 input");
+    let out = child.wait_with_output().expect("base64 output");
+    String::from_utf8(out.stdout).expect("stub script is utf-8")
+}
+
+fn write_cli_stub(home: &Path, name: &str) -> PathBuf {
+    let dir = home.join("bin");
+    std::fs::create_dir_all(&dir).expect("stub bin dir");
+    let path = dir.join(name);
+    // Reply shape the adapter layer parses: {"result":{"output":"..."}}.
+    // The session's request id comes from a process-wide counter, so the
+    // stub must echo the incoming id, not a fixed one (a mismatched id is a
+    // protocol error → CliStopped). Sleep first: the 生成中 placeholder frame
+    // is already queued, and the delay gives the test a window to observe
+    // running state / cancel.
+    // The stub script is stored base64-encoded (see decode_base64_stub_script)
+    // so no shell/Rust quoting layer can mangle the JSON reply line.
+    std::fs::write(&path, decode_base64_stub_script()).expect("write stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    }
+    path
+}
+
+/// Panic-time cleanup so a failing assertion never leaves an orphan core
+/// holding the test process's pipes open (that hangs `cargo test`).
+struct M3OrphanGuard<'a>(&'a Path);
+impl Drop for M3OrphanGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        if let Ok(mut client) = BridgeClient::connect(self.0) {
+            let _ = client.call("shutdown", serde_json::json!({}));
+        }
+        let _ = wait_for_socket_gone(self.0, Duration::from_secs(5));
+    }
+}
+
+fn m3_call(
+    client: &mut BridgeClient,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let response = client
+        .call(method, params)
+        .unwrap_or_else(|err| panic!("{method} must round-trip: {err}"));
+    if let Some(error) = response.error {
+        panic!("{method} failed: {} {}", error.code, error.message);
+    }
+    response.result.expect("result body")
+}
+
+fn m3_error(client: &mut BridgeClient, method: &str, params: serde_json::Value) -> (i64, String) {
+    let response = client
+        .call(method, params)
+        .unwrap_or_else(|err| panic!("{method} must round-trip: {err}"));
+    let error = response
+        .error
+        .unwrap_or_else(|| panic!("{method} was expected to fail"));
+    (error.code, error.message)
+}
+
+#[test]
+fn m3_engine_config_list_and_secret_round_trip_with_zero_echo() {
+    let binary = match core_binary() {
+        Some(binary) => binary,
+        None => {
+            println!("{}", skip_reason());
+            return;
+        }
+    };
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+    let mut child = spawn_core_for_m3(&binary, &socket);
+    let mut client = BridgeClient::connect(&socket).expect("connect");
+    let _guard = M3OrphanGuard(&socket);
+
+    // engine.list on a fresh home: empty but valid, zero key material.
+    let listed = m3_call(&mut client, "engine.list", serde_json::json!({}));
+    assert_eq!(listed["engines"].as_array().map(|a| a.len()), Some(0));
+
+    // engine.config.save: api engine with a localhost baseURL (no network
+    // is ever made; validation + persistence only).
+    let saved = m3_call(
+        &mut client,
+        "engine.config.save",
+        serde_json::json!({
+            "kind": "api",
+            "engine_id": "canary-api",
+            "base_url": "http://127.0.0.1:9/v1",
+            "model": "canary-model"
+        }),
+    );
+    assert_eq!(saved["saved"], true);
+    assert_eq!(saved["engine"]["engine_id"], "canary-api");
+    assert_eq!(saved["engine"]["key_ref"], serde_json::Value::Null);
+
+    // engine.list now shows the api row with key_configured = false.
+    let listed = m3_call(&mut client, "engine.list", serde_json::json!({}));
+    let engines = listed["engines"].as_array().expect("engines");
+    assert_eq!(engines.len(), 1);
+    assert_eq!(engines[0]["kind"], "api");
+    assert_eq!(engines[0]["key_configured"], false);
+
+    // engine.secret.set with the canary key + passphrase: response must be
+    // exactly {"stored": true} — zero key/passphrase echo, extra fields too.
+    let stored = m3_call(
+        &mut client,
+        "engine.secret.set",
+        serde_json::json!({
+            "engine_id": "canary-api",
+            "key": CANARY_KEY,
+            "passphrase": CANARY_PASSPHRASE
+        }),
+    );
+    assert_eq!(stored, serde_json::json!({ "stored": true }));
+
+    // The whole response serialization carries none of the canary material.
+    let response_text = serde_json::to_string(&stored).unwrap();
+    assert!(!response_text.contains(CANARY_KEY));
+    assert!(!response_text.contains(CANARY_PASSPHRASE));
+
+    // key_configured flips to true without exposing anything.
+    let listed = m3_call(&mut client, "engine.list", serde_json::json!({}));
+    let engines = listed["engines"].as_array().expect("engines");
+    assert_eq!(engines[0]["key_configured"], true);
+    let response_text = serde_json::to_string(&listed).unwrap();
+    assert!(!response_text.contains(CANARY_KEY));
+    assert!(!response_text.contains(CANARY_PASSPHRASE));
+
+    // Empty passphrase is a -32602, and the message names no key material.
+    let (code, message) = m3_error(
+        &mut client,
+        "engine.secret.set",
+        serde_json::json!({
+            "engine_id": "canary-api",
+            "key": CANARY_KEY,
+            "passphrase": ""
+        }),
+    );
+    assert_eq!(code, -32602);
+    assert!(!message.contains(CANARY_KEY));
+
+    // secret.set on an unconfigured engine is the method-aware -32001.
+    let (code, message) = m3_error(
+        &mut client,
+        "engine.secret.set",
+        serde_json::json!({
+            "engine_id": "absent-engine",
+            "key": CANARY_KEY,
+            "passphrase": CANARY_PASSPHRASE
+        }),
+    );
+    assert_eq!(code, -32001);
+    // The wire message carries the engine_id; the 「请先配置引擎」 wording is
+    // the UI hint (HINT_32001_BY_METHOD), not part of the raw error.
+    assert!(message.contains("absent-engine"), "got: {message}");
+
+    // The core must never answer a list with the plaintext key anywhere.
+    let mut raw = client.call("engine.list", serde_json::json!({})).expect("list");
+    let raw_text = serde_json::to_string(&raw).unwrap();
+    assert!(!raw_text.contains(CANARY_KEY));
+    raw = client.call("ping", serde_json::json!({})).expect("ping");
+    assert!(raw.error.is_none());
+
+    client
+        .call("shutdown", serde_json::json!({}))
+        .expect("shutdown");
+    assert!(
+        wait_for_socket_gone(&socket, Duration::from_secs(10)),
+        "core did not exit (orphan?)"
+    );
+    let _ = child.wait();
+}
+
+#[test]
+fn m3_draft_store_crud_over_the_real_core() {
+    let binary = match core_binary() {
+        Some(binary) => binary,
+        None => {
+            println!("{}", skip_reason());
+            return;
+        }
+    };
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+    let mut child = spawn_core_for_m3(&binary, &socket);
+    let mut client = BridgeClient::connect(&socket).expect("connect");
+    let _guard = M3OrphanGuard(&socket);
+
+    // Fresh store: list is an empty page, not an error.
+    let page = m3_call(&mut client, "draft.list", serde_json::json!({}));
+    assert_eq!(page["drafts"].as_array().map(|a| a.len()), Some(0));
+    assert!(page["next_cursor"].is_null());
+
+    // draft.read on an absent id: -32001 草稿未找到.
+    let (code, message) = m3_error(
+        &mut client,
+        "draft.read",
+        serde_json::json!({ "draft_id": "d_absent" }),
+    );
+    assert_eq!(code, -32001);
+    assert_eq!(message, "草稿未找到");
+
+    // draft.delete on an absent id: same method-aware face.
+    let (code, _) = m3_error(
+        &mut client,
+        "draft.delete",
+        serde_json::json!({ "draft_id": "d_absent" }),
+    );
+    assert_eq!(code, -32001);
+
+    // Empty draft_id is a shape error (-32602), not a not-found.
+    for method in ["draft.read", "draft.save", "draft.delete"] {
+        let (code, _) = m3_error(
+            &mut client,
+            method,
+            serde_json::json!({ "draft_id": "  " }),
+        );
+        assert_eq!(code, -32602, "{method} empty id must be -32602");
+    }
+
+    client
+        .call("shutdown", serde_json::json!({}))
+        .expect("shutdown");
+    assert!(
+        wait_for_socket_gone(&socket, Duration::from_secs(10)),
+        "core did not exit (orphan?)"
+    );
+    let _ = child.wait();
+}
+
+#[test]
+fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
+    let binary = match core_binary() {
+        Some(binary) => binary,
+        None => {
+            println!("{}", skip_reason());
+            return;
+        }
+    };
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+
+    // The stub CLI lives in the temp HOME's bin dir; the core resolves the
+    // saved command via PATH, so prepend that dir for the child process.
+    let stub = write_cli_stub(
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .expect("temp HOME")
+            .as_path(),
+        "crevv-canary-cli",
+    );
+    let mut child = std::process::Command::new(&binary)
+        .arg("--socket")
+        .arg(&socket)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stub.parent().expect("stub dir").display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .spawn()
+        .expect("spawn real core");
+    assert!(
+        wait_for_socket(&socket, Duration::from_secs(15)),
+        "core did not bind its socket in time"
+    );
+    let mut client = BridgeClient::connect(&socket).expect("connect");
+    let _guard = M3OrphanGuard(&socket);
+
+    // Configure a CLI engine pointing at the stub.
+    let saved = m3_call(
+        &mut client,
+        "engine.config.save",
+        serde_json::json!({
+            "kind": "cli",
+            "engine_id": "canary-cli",
+            "command": "crevv-canary-cli"
+        }),
+    );
+    assert_eq!(saved["saved"], true);
+
+    // draft.generate acks immediately with the three-id shape.
+    let ack = m3_call(
+        &mut client,
+        "draft.generate",
+        serde_json::json!({
+            "engine": "cli",
+            "engine_id": "canary-cli",
+            "one_liner": "canary one liner",
+            "request_id": 1001
+        }),
+    );
+    assert_eq!(ack["request_id"], 1001);
+    let draft_id = ack["draft_id"].as_str().expect("draft_id").to_string();
+    let attempt_id = ack["attempt_id"].as_u64().expect("attempt_id");
+    assert!(!draft_id.is_empty());
+    assert!(attempt_id >= 1);
+
+    // draft.status on the in-flight attempt reports running/queued state and
+    // the placeholder progress frame (CLI non-streaming emits 生成中 first).
+    let status = m3_call(
+        &mut client,
+        "draft.status",
+        serde_json::json!({ "request_id": 1001 }),
+    );
+    assert_eq!(status["request_id"], 1001);
+    assert_eq!(status["attempt_id"], attempt_id);
+    assert_eq!(status["draft_id"], draft_id.as_str());
+    assert_eq!(status["done"], false);
+    assert!(
+        status["queued_frames"].as_u64().unwrap_or(0) >= 1,
+        "CLI placeholder frame must be queued: {status}"
+    );
+
+    // draft.progress drains the placeholder; the generation settles while
+    // the stub sleeps, so pull until the terminal finish frame appears.
+    let mut saw_placeholder = false;
+    let mut saw_terminal = false;
+    let mut last_progress = serde_json::Value::Null;
+    for _ in 0..200 {
+        let progress = m3_call(
+            &mut client,
+            "draft.progress",
+            serde_json::json!({ "request_id": 1001 }),
+        );
+        for frame in progress["frames"].as_array().expect("frames") {
+            match frame["kind"].as_str() {
+                Some("progress") => {
+                    if frame["text"] == "生成中" {
+                        saw_placeholder = true;
+                    }
+                }
+                Some("token") => {
+                    assert_eq!(frame["text"], "canary draft text");
+                    assert_eq!(frame["finish"], "stop");
+                }
+                _ => {}
+            }
+            if frame["finish"] == "succeeded" {
+                saw_terminal = true;
+            }
+        }
+        if progress["terminal"] == "succeeded" {
+            saw_terminal = true;
+        }
+        if saw_terminal {
+            break;
+        }
+        last_progress = progress.clone();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(saw_placeholder, "the 生成中 placeholder frame must arrive");
+    assert!(
+        saw_terminal,
+        "the generation must settle to succeeded; last drain: {last_progress}"
+    );
+
+    // Terminal status through the status face.
+    let status = m3_call(
+        &mut client,
+        "draft.status",
+        serde_json::json!({ "request_id": 1001, "attempt_id": attempt_id }),
+    );
+    assert_eq!(status["done"], true);
+    assert_eq!(status["status"], "succeeded");
+    assert_eq!(status["text"], "canary draft text");
+
+    // The settled draft is readable from the store face.
+    let record = m3_call(
+        &mut client,
+        "draft.read",
+        serde_json::json!({ "draft_id": draft_id }),
+    );
+    assert_eq!(record["status"], "succeeded");
+    assert_eq!(record["text"], "canary draft text");
+    assert_eq!(record["engine_id"], "canary-cli");
+
+    // draft.list now has one row; cursor paging accepts the row id.
+    let page = m3_call(&mut client, "draft.list", serde_json::json!({}));
+    assert_eq!(page["drafts"].as_array().map(|a| a.len()), Some(1));
+    m3_call(
+        &mut client,
+        "draft.list",
+        serde_json::json!({ "cursor": draft_id }),
+    );
+
+    // draft.save overwrites with CAS using the row's updated_at.
+    let updated_at = record["updated_at"].as_str().expect("updated_at");
+    let saved = m3_call(
+        &mut client,
+        "draft.save",
+        serde_json::json!({
+            "draft_id": draft_id,
+            "text": "edited canary text",
+            "updated_at": updated_at
+        }),
+    );
+    assert_eq!(saved["text"], "edited canary text");
+    let (code, _) = m3_error(
+        &mut client,
+        "draft.save",
+        serde_json::json!({
+            "draft_id": draft_id,
+            "text": "stale write",
+            "updated_at": "2000-01-01T00:00:00Z"
+        }),
+    );
+    assert_eq!(code, -32000, "stale CAS write must fail");
+
+    // draft.delete removes the row physically.
+    let deleted = m3_call(
+        &mut client,
+        "draft.delete",
+        serde_json::json!({ "draft_id": draft_id }),
+    );
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["draft_id"], draft_id.as_str());
+    let (code, _) = m3_error(
+        &mut client,
+        "draft.read",
+        serde_json::json!({ "draft_id": draft_id }),
+    );
+    assert_eq!(code, -32001);
+
+    // Cancel chain: a second generate against the stub, cancelled mid-run.
+    let ack = m3_call(
+        &mut client,
+        "draft.generate",
+        serde_json::json!({
+            "engine": "cli",
+            "engine_id": "canary-cli",
+            "one_liner": "second canary",
+            "request_id": 1002
+        }),
+    );
+    assert_eq!(ack["request_id"], 1002);
+    let cancelled = m3_call(
+        &mut client,
+        "draft.cancel",
+        serde_json::json!({ "request_id": 1002 }),
+    );
+    assert_eq!(cancelled["cancelled"], true);
+    // Idempotent: an unknown/finished request_id still answers success.
+    let again = m3_call(
+        &mut client,
+        "draft.cancel",
+        serde_json::json!({ "request_id": 999999 }),
+    );
+    assert_eq!(again["cancelled"], true);
+
+    // Unknown requestId on the status/progress faces is -32001.
+    for method in ["draft.status", "draft.progress"] {
+        let (code, _) = m3_error(
+            &mut client,
+            method,
+            serde_json::json!({ "request_id": 888888 }),
+        );
+        assert_eq!(code, -32001, "{method} unknown id must be -32001");
+    }
+
+    // draft.list stays error-free for unknown cursors is NOT true — the
+    // store validates the cursor as a param — but an absent-draft cursor is
+    // -32602, not -32001 (no -32001 semantics on the list face).
+    let (code, _) = m3_error(
+        &mut client,
+        "draft.list",
+        serde_json::json!({ "cursor": "d_absent_cursor" }),
+    );
+    assert_eq!(code, -32602, "bad cursor is a param error on the list face");
+
+    client
+        .call("shutdown", serde_json::json!({}))
+        .expect("shutdown");
+    assert!(
+        wait_for_socket_gone(&socket, Duration::from_secs(10)),
+        "core did not exit (orphan?)"
+    );
+    let _ = child.wait();
+}

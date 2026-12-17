@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -1154,7 +1153,7 @@ impl Core {
     fn draft_generate(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftGenerateParams = match parse_params(request, "draft.generate") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         let draft_request = DraftRequest {
             request_id: params.request_id,
@@ -1417,7 +1416,7 @@ impl Core {
     fn draft_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftCancelParams = match parse_params(request, "draft.cancel") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         let Some(record) = self.drafts.attempts.get(&params.request_id) else {
             return (
@@ -1465,7 +1464,7 @@ impl Core {
     fn draft_status(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftStatusParams = match parse_params(request, "draft.status") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         let Some(record) = self.drafts.attempts.get(&params.request_id) else {
             return (
@@ -1522,7 +1521,7 @@ impl Core {
     fn draft_progress(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftProgressParams = match parse_params(request, "draft.progress") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         let Some(record) = self.drafts.attempts.get(&params.request_id) else {
             return (
@@ -1563,7 +1562,7 @@ impl Core {
     fn draft_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftListParams = match parse_params(request, "draft.list") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         let root = self.config_root();
         let cursor = match params.cursor {
@@ -1597,7 +1596,7 @@ impl Core {
     fn draft_read(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftReadParams = match parse_params(request, "draft.read") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         if params.draft_id.trim().is_empty() {
             return (
@@ -1627,7 +1626,7 @@ impl Core {
     fn draft_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftSaveParams = match parse_params(request, "draft.save") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         if params.draft_id.trim().is_empty() {
             return (
@@ -1666,7 +1665,7 @@ impl Core {
     fn draft_delete(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let params: DraftDeleteParams = match parse_params(request, "draft.delete") {
             Ok(params) => params,
-            Err(response) => return (response, AfterResponse::Continue),
+            Err(response) => return (*response, AfterResponse::Continue),
         };
         if params.draft_id.trim().is_empty() {
             return (
@@ -1789,11 +1788,11 @@ impl Default for Core {
 fn parse_params<T: DeserializeOwned>(
     request: &JsonRpcRequest,
     method: &str,
-) -> Result<T, JsonRpcResponse> {
+) -> Result<T, Box<JsonRpcResponse>> {
     serde_json::from_value(request.params.clone()).map_err(|_| {
         // Never echo serde's error text: malformed secret-bearing params
         // must not leak values into error messages.
-        error(request.id, -32602, format!("{method} 参数格式错误"))
+        Box::new(error(request.id, -32602, format!("{method} 参数格式错误")))
     })
 }
 
@@ -2215,6 +2214,7 @@ fn ns_u64(ns: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A core whose adapters point at the test peers, injected directly.
     ///

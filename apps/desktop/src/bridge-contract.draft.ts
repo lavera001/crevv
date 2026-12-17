@@ -52,6 +52,14 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * mcp-2 endpoint 恢复原型真实值（撤销 b3 置空偏离，lead 已批准）+ platformClis
  * 重排 douyin→x→youtube + pcli-x note 逐字 + settings.instructions 对齐原文；
  * 类型既有字段全部可选新增（AC-UI-4）；待 lead review。
+ *   2026-12-17 cv55-t1-tauri-ts-wiring  ai-coding-coach (claude-sonnet-4) —
+ * 只增（T1 冻结，SPEC-CREATE-DRAFT-001 v0.4.1）：追加 M3 的 11 个方法契约
+ * （draft.generate/.cancel/.status/.progress/.list/.read/.save/.delete +
+ * engine.list/.config.save/.secret.set，wire 名与 host/bridge/lib.rs 命令名
+ * 逐一对齐），Tauri event `crevv://draft` 载荷形状，以及 -32001
+ * method-aware hint 表（§3.4）；字段名以已合入 core 的
+ * dispatch.rs:88-148 / engine/mod.rs:291,518 实现为准，snake_case 主名 +
+ * camelCase 别名；既有内容零改动；待 lead review。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -2085,3 +2093,333 @@ export const MEDIA_COMING_SOON: Array<{ id: string; name: string; sub: string }>
   { id: "suno", name: "Suno", sub: "Music generation" },
   { id: "udio", name: "Udio", sub: "Music generation" },
 ];
+
+// ---------------------------------------------------------------------------
+// 6. M3 契约：draft.* / engine.*（SPEC-CREATE-DRAFT-001 v0.4.1，T1 冻结）
+// ---------------------------------------------------------------------------
+//
+// 真相来源 = 已提交的 core 实现（不是本草案）：
+//   参数结构  crates/core/src/dispatch.rs:88-148（Draft*Params）
+//             crates/core/src/engine/mod.rs:291（EngineConfigSaveParams）
+//             crates/core/src/engine/mod.rs:518（EngineSecretSetParams）
+//   响应字段  core 侧 serde_json! 逐字段拼装，全部 snake_case。
+//
+// 拼写规则：snake_case 是线上主名（engine_id / one_liner / request_id /
+// draft_id / attempt_id / base_url / key_ref / updated_at / allow_private）；
+// core 的 serde alias 同时接受 camelCase（engineId / oneLiner / requestId /
+// draftId / attemptId / baseURL|baseUrl / keyRef / updatedAt / allowPrivate）。
+// TS 侧统一按 snake_case 主名发参、按 snake_case 读响应；camelCase 仅作为
+// 容错别名记录，不主动使用。
+//
+// 命令名三层映射（每法一行）：core RPC → bridge forward → Tauri command →
+// TS 包装。Tauri 命令一律 `bridge_` 前缀；TS 包装名与 bridge.ts 导出一致。
+
+export const M3_BRIDGE_COMMANDS = {
+  draftGenerate: "bridge_draft_generate",
+  draftCancel: "bridge_draft_cancel",
+  draftStatus: "bridge_draft_status",
+  draftProgress: "bridge_draft_progress",
+  draftList: "bridge_draft_list",
+  draftRead: "bridge_draft_read",
+  draftSave: "bridge_draft_save",
+  draftDelete: "bridge_draft_delete",
+  engineList: "bridge_engine_list",
+  engineConfigSave: "bridge_engine_config_save",
+  engineSecretSet: "bridge_engine_secret_set",
+} as const;
+
+export type M3BridgeCommand = (typeof M3_BRIDGE_COMMANDS)[keyof typeof M3_BRIDGE_COMMANDS];
+
+/// 入参形状：11 法全部用一个 JSON object 参数（`params`），键即 wire 字段。
+export interface M3BridgeCommandArgs {
+  bridge_draft_generate: [params: DraftGenerateParams];
+  bridge_draft_cancel: [params: DraftCancelParams];
+  bridge_draft_status: [params: DraftStatusParams];
+  bridge_draft_progress: [params: DraftProgressParams];
+  bridge_draft_list: [params?: DraftListParams];
+  bridge_draft_read: [params: DraftReadParams];
+  bridge_draft_save: [params: DraftSaveParams];
+  bridge_draft_delete: [params: DraftDeleteParams];
+  bridge_engine_list: [];
+  bridge_engine_config_save: [params: EngineConfigSaveParamsWire];
+  bridge_engine_secret_set: [params: EngineSecretSetParamsWire];
+}
+
+// --- 6.1 draft.generate -----------------------------------------------------
+// core RPC `draft.generate`（dispatch.rs draft_generate）。
+// 行为：校验 → 登记 attempt（单调 attempt_id）→ drafts 表插入 running 行 →
+// 立即回 ack；生成在有界 worker 线程上进行。
+// 错误：engine 缺失 `-32001`「引擎未配置或请求无效」；形状错 `-32602`；
+// api 未设密钥 `-32000`「引擎密钥未设置，请先调用 engine.secret.set」；
+// engine 类型与已配置不符 `-32602`「engine 与已配置引擎的类型不符」。
+export interface DraftGenerateParams {
+  /// `"cli"` 或 `"api"`（其他值 -32602）。
+  engine: string;
+  /// 已配置引擎 id（未配置 -32001）。别名 engineId。
+  engine_id: string;
+  /// 生成一句话需求（空白 -32602「oneLiner 不能为空」）。别名 oneLiner。
+  one_liner: string;
+  /// 可选 persona 内联前缀，不落全局 md。
+  persona?: string;
+  /// 调用方生成的去重 id（u64；同 id 生成中重复发起 -32602）。别名 requestId。
+  request_id: number;
+}
+
+/// ack（生成未完即返回）。别名拼写 requestId/draftId/attemptId 仅容错。
+export interface DraftGenerateAck {
+  request_id: number;
+  draft_id: string;
+  attempt_id: number;
+}
+
+// --- 6.2 draft.cancel -------------------------------------------------------
+// core RPC `draft.cancel`。幂等：未知/已结束/重复取消都是成功面（-32001 在
+// 此方法语义为「请求 ID 无效或已结束」，但 core 对未知 id 返回成功体）。
+export interface DraftCancelParams {
+  request_id: number; // 别名 requestId
+}
+
+export interface DraftCancelResult {
+  cancelled: boolean;
+  /// 保留的已生成前缀字符数。
+  kept_chars: number;
+  /// 终态拼写：cancelled | succeeded | failed | running（见 6.16 状态枚举）。
+  status: string;
+}
+
+// --- 6.3 draft.status -------------------------------------------------------
+// core RPC `draft.status`。attempt_id 可选校验：给出且不匹配 -32001。
+export interface DraftStatusParams {
+  request_id: number; // 别名 requestId
+  attempt_id?: number; // 别名 attemptId
+}
+
+export interface DraftStatusResult {
+  request_id: number;
+  attempt_id: number;
+  draft_id: string;
+  /// queued | running | succeeded | failed | cancelled。
+  status: string;
+  /// 已收正文前缀（未完时为部分文本）。
+  text: string;
+  kept_chars: number;
+  /// 队列里尚未被 draft.progress 排走的帧数。
+  queued_frames: number;
+  /// true = 该 attempt 已到终态。
+  done: boolean;
+  /// 终态为 failed 时的错误文案（终态机保证至多一个终态）。
+  error?: string;
+}
+
+// --- 6.4 draft.progress -----------------------------------------------------
+// core RPC `draft.progress`（拉取式排空，每调用排一次有界 FIFO）。
+// 有界 256：溢出丢最旧并累加 excess，下次排空时一并带回。
+export interface DraftProgressParams {
+  request_id: number; // 别名 requestId
+  /// 预留游标（core 侧已解析但未启用，当前传了也被忽略）。
+  after_frame?: number; // 别名 afterFrame
+}
+
+export interface DraftProgressFrame {
+  /// token | thinking | progress。
+  kind: DraftEventKind;
+  /// token/thinking/progress 的正文或占位（如「生成中」）。
+  text?: string;
+  /// 终止原因（如 stop；worker settle 时补一帧 finish=终态拼写）。
+  finish?: string;
+}
+
+export interface DraftProgressResult {
+  frames: DraftProgressFrame[];
+  /// 因 256 上限被丢弃的最旧帧累计数（>0 才出现）。
+  excess?: number;
+  /// attempt 已到终态时给出终态拼写；未完时缺省。
+  terminal?: string;
+}
+
+// --- 6.5 draft.list ---------------------------------------------------------
+// core RPC `draft.list`（本地 store 分页，最旧在前，每页 50）。
+// 注意：draft.list 没有 -32001 语义——查不到更多就是空集 + 无 next_cursor。
+export interface DraftListParams {
+  /// 上一页的 next_cursor；缺省 = 第一页。别名无（原样 cursor）。
+  cursor?: string;
+}
+
+export interface DraftListResult {
+  drafts: DraftRecordWire[];
+  /// 还有下一页时给出最后一条的 draft_id，回传即取下一页。
+  next_cursor?: string;
+}
+
+// --- 6.6 draft.read ---------------------------------------------------------
+// core RPC `draft.read`。空 draft_id -32602「draft_id 不能为空」；
+// 不存在 -32001「草稿未找到」。
+export interface DraftReadParams {
+  draft_id: string; // 别名 draftId
+}
+
+// --- 6.7 draft.save ---------------------------------------------------------
+// core RPC `draft.save`（整篇覆盖 + updated_at CAS）。省略 updated_at 时
+// core 先读现值再写（仍走 CAS 检查）；并发冲突 -32000「草稿已被其他修改
+// 更新，请刷新后重试（updatedAt 不匹配）」。
+export interface DraftSaveParams {
+  draft_id: string; // 别名 draftId
+  text: string;
+  /// 读到的 updated_at，用于并发校验。别名 updatedAt。
+  updated_at?: string;
+}
+
+// --- 6.8 draft.delete -------------------------------------------------------
+// core RPC `draft.delete`（物理删）。不存在 -32001「草稿未找到」。
+export interface DraftDeleteParams {
+  draft_id: string; // 别名 draftId
+}
+
+export interface DraftDeleteResult {
+  deleted: true;
+  draft_id: string;
+}
+
+// --- 6.9 engine.list --------------------------------------------------------
+// core RPC `engine.list`。CLI 逐条探测本机安装态（不产生会话）；
+// api 报 key_configured（只报有无，绝不回显密钥材料）。
+export interface EngineListResult {
+  engines: EngineListEntryWire[];
+}
+
+export interface EngineListEntryWire {
+  /// "cli" | "api"。
+  kind: string;
+  engine_id: string;
+  /// CLI = command；api = base_url（缺省回落 engine_id）。
+  name: string;
+  /// CLI 专属：本机是否可解析到该命令。
+  installed?: boolean;
+  /// CLI 专属：解析到的绝对路径。
+  path?: string;
+  /// api 专属：加密密钥文件是否存在（布尔，不是密钥本身）。
+  key_configured?: boolean;
+  model?: string;
+}
+
+// --- 6.10 engine.config.save ------------------------------------------------
+// core RPC `engine.config.save`（engine/mod.rs:291）。CLI 必填 command、
+// 禁 base_url/keyRef；api 必填 base_url（http/https、无凭据、无 fragment、
+// 有主机名）、禁 command。engineId 空 -32602。
+export interface EngineConfigSaveParamsWire {
+  /// "cli" | "api"。
+  kind: string;
+  engine_id: string; // 别名 engineId
+  /// CLI 必填。
+  command?: string;
+  /// CLI 可选参数表。
+  args?: string[];
+  /// api 必填。别名 baseURL / baseUrl。
+  base_url?: string;
+  /// api 模型名。
+  model?: string;
+  /// 仅 engine.secret.set 接线；此参即使传入也会被 core 忽略。别名 keyRef。
+  key_ref?: string;
+  /// api 专属：私网地址默认拒绝，须显式 opt-in。别名 allowPrivate。
+  allow_private?: boolean;
+}
+
+export interface EngineConfigSaveResult {
+  saved: true;
+  engine: EngineEntryWire;
+}
+
+/// 落库后的引擎行（零密钥材料；key_ref 只是文件引用）。
+export interface EngineEntryWire {
+  kind: string;
+  engine_id: string;
+  command?: string;
+  args?: string[];
+  base_url?: string;
+  model?: string;
+  /// `file://~/.crevv/keys/<engineId>.key` 形态的引用。
+  key_ref?: string;
+  allow_private?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// --- 6.11 engine.secret.set -------------------------------------------------
+// core RPC `engine.secret.set`（engine/mod.rs:518，§3.7 秘密写入契约）。
+// 三字段全部必填；passphrase 为空 -32602「口令不能为空」；引擎未配置
+// -32001「请先配置引擎」；CLI 引擎 -32602「…是 CLI 引擎，免 key」。
+// 响应固定 {"stored": true}，key 与 passphrase 零回显（错误文案也不带值）。
+export interface EngineSecretSetParamsWire {
+  engine_id: string; // 别名 engineId
+  /// 明文 api key，仅本次请求内存在，加密落盘后即弃。
+  key: string;
+  /// 用户口令，派生主加密密钥（scrypt + AES-256-GCM，每次新盐）。
+  passphrase: string;
+}
+
+export interface EngineSecretSetResult {
+  stored: true;
+}
+
+// --- 6.12 草稿行（draft.list/read/save 的记录形状） --------------------------
+// crates/store/src/lib.rs:105 DraftRecord，序列化 snake_case。
+export interface DraftRecordWire {
+  draft_id: string;
+  one_liner: string;
+  /// "cli" | "api"。
+  engine: string;
+  engine_id: string;
+  persona?: string;
+  /// queued | running | succeeded | failed | cancelled。
+  status: string;
+  text: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// --- 6.13 生成状态枚举（§3.4 终态机；每 attempt 恰好一个终态） ---------------
+export type DraftStateKind =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+// --- 6.14 Tauri event `crevv://draft` ---------------------------------------
+// core→UI 的事件通道：bridge 常驻读线程发现新帧后经 host emit。UI 不得依赖
+// 事件做正确性判断（拉取通道 draft.progress 才是正确性来源；事件只是降低
+// 延迟的唤醒信号）。T3 UI 卡接线；本卡在契约层冻结形状。
+export interface DraftEventPayload {
+  /// 事件归属的生成请求 id（对应 request_id）。
+  requestId: number;
+  /// token | thinking | progress | cancelled（事件侧比 RPC 面多 cancelled）。
+  kind: DraftEventKind;
+  /// 帧正文或占位文案。
+  text?: string;
+  /// 该 attempt 是否已到终态（终态帧必带 true）。
+  done: boolean;
+  /// 终止原因（如 stop / cancelled）。
+  finish?: string;
+  /// 有界队列溢出累计（>0 才出现）。
+  excess?: number;
+}
+
+export type DraftEventKind = "token" | "thinking" | "progress" | "cancelled";
+
+// --- 6.15 -32001 method-aware hint 表（§3.4，T0 冻结文案） -------------------
+// 同一个 -32001 在不同方法面上语义不同；UI 按 method 选文案，不再固定显示
+// MCP 文案。-32005 仅属 adapter.probe（B7），不入本表。draft.list 无 -32001
+// 语义（空集非错误）。
+export const HINT_32001_BY_METHOD: Readonly<Record<string, string>> = {
+  "draft.generate": "引擎未配置或请求无效",
+  "draft.cancel": "请求 ID 无效或已结束",
+  "draft.status": "请求 ID 无效或已过期",
+  "draft.progress": "请求 ID 无效或已过期",
+  "draft.read": "草稿未找到",
+  "draft.save": "草稿未找到",
+  "draft.delete": "草稿未找到",
+  "engine.secret.set": "请先配置引擎",
+};
+
+/// 未命中本表的 -32001（adapter 面）沿用既有文案。
+export const HINT_32001_ADAPTER_DEFAULT = "CLI 未就绪：请先在工具页完成接入";

@@ -4,7 +4,9 @@
 // Tauri command surface (thin forwards into the Rust bridge over the local
 // Unix domain socket); in tests it is replaced by mocks. Error codes map to
 // readable Chinese hints; the bridge's own -32000/-32004 transport families
-// are covered too.
+// are covered too. -32001 is method-aware (SPEC-CREATE-DRAFT-001 §3.4): the
+// same "not found / not configured" code means different things per method
+// face, so the draft/engine wrappers pass their method through.
 
 export type BridgeResult = {
   ok: boolean;
@@ -30,12 +32,57 @@ export function currentInvoke(): BridgeInvoke {
   return invoke;
 }
 
+/// The JSON-RPC methods the shell speaks; callers pass the originating one
+/// when mapping errors so per-method faces get their own wording.
+export type CrevvMethod =
+  | "ping"
+  | "adapter.status"
+  | "adapter.mcp.ensure"
+  | "adapter.mcp.tools"
+  | "adapter.mcp.list_changed"
+  | "adapter.probe"
+  | "adapter.config.list"
+  | "adapter.config.save"
+  | "shutdown"
+  | "draft.generate"
+  | "draft.cancel"
+  | "draft.status"
+  | "draft.progress"
+  | "draft.list"
+  | "draft.read"
+  | "draft.save"
+  | "draft.delete"
+  | "engine.list"
+  | "engine.config.save"
+  | "engine.secret.set";
+
 /// Readable Chinese hint for a JSON-RPC error code. Mirrors the Rust
 /// `error_hint` mapping; unknown codes fall back to the raw message.
-export function errorHint(code: number | undefined, message?: string): string {
+/// `method` selects the -32001 wording per SPEC §3.4 (the adapter faces keep
+/// their existing text); omitting it keeps the adapter-era wording. -32005
+/// stays probe-only by contract even though the text is generic.
+export function errorHint(code: number | undefined, message?: string, method?: CrevvMethod): string {
   switch (code) {
     case -32602:
       return "参数无效：请检查请求参数";
+    case -32001:
+      switch (method) {
+        case "draft.generate":
+          return "引擎未配置或请求无效";
+        case "draft.cancel":
+          return "请求 ID 无效或已结束";
+        case "draft.status":
+        case "draft.progress":
+          return "请求 ID 无效或已过期";
+        case "draft.read":
+        case "draft.save":
+        case "draft.delete":
+          return "草稿未找到";
+        case "engine.secret.set":
+          return "请先配置引擎";
+        default:
+          return "CLI 未就绪：请先在工具页完成接入";
+      }
     case -32002:
       return "MCP 会话未就绪：请先在工具页完成接入";
     case -32003:
@@ -44,17 +91,158 @@ export function errorHint(code: number | undefined, message?: string): string {
       return "核心请求失败：请重试或重启核心";
     case -32004:
       return "核心不可达：请确认 crevv-core 正在运行";
+    case -32005:
+      return "工具探测失败：请检查配置或先在工具页接入";
     default:
       return message ?? "核心请求失败：未知错误";
   }
 }
 
 /// Call one bridge command. Throws an Error whose message is the readable
-/// Chinese hint when the bridge answers not-ok.
-export async function callBridge(command: string, args?: Record<string, unknown>): Promise<unknown> {
+/// Chinese hint when the bridge answers not-ok. `method` is the originating
+/// JSON-RPC method, used for the method-aware -32001 wording.
+export async function callBridge(
+  command: string,
+  args?: Record<string, unknown>,
+  method?: CrevvMethod,
+): Promise<unknown> {
   const response = await invoke(command, args);
   if (!response.ok) {
-    throw new Error(errorHint(response.code, response.message));
+    throw new Error(errorHint(response.code, response.message, method));
   }
   return response.result;
+}
+
+// --- M1/M2 surface -------------------------------------------------------
+
+/// Liveness probe of the resident core.
+export function callPing(): Promise<unknown> {
+  return callBridge("bridge_ping", undefined, "ping");
+}
+
+/// Warm-state snapshot of the CLI/MCP adapter sessions.
+export function callAdapterStatus(): Promise<unknown> {
+  return callBridge("bridge_adapter_status", undefined, "adapter.status");
+}
+
+/// Warm (or establish) the MCP session.
+export function callAdapterMcpEnsure(): Promise<unknown> {
+  return callBridge("bridge_adapter_mcp_ensure", undefined, "adapter.mcp.ensure");
+}
+
+/// One page of the warm session's tools.
+export function callAdapterMcpTools(cursor?: string): Promise<unknown> {
+  return callBridge(
+    "bridge_adapter_mcp_tools",
+    cursor === undefined ? undefined : { cursor },
+    "adapter.mcp.tools",
+  );
+}
+
+/// Drain accumulated tools/servers list_changed notifications.
+export function callAdapterMcpListChanged(): Promise<unknown> {
+  return callBridge("bridge_adapter_mcp_list_changed", undefined, "adapter.mcp.list_changed");
+}
+
+/// Probe one configured tool's real presence.
+export function callAdapterProbe(toolId: string): Promise<unknown> {
+  return callBridge("bridge_adapter_probe", { toolId }, "adapter.probe");
+}
+
+/// List configured CLI engines and MCP servers (with warm state).
+export function callAdapterConfigList(): Promise<unknown> {
+  return callBridge("bridge_adapter_config_list", undefined, "adapter.config.list");
+}
+
+/// Persist an adapter config document.
+export function callAdapterConfigSave(config: unknown): Promise<unknown> {
+  return callBridge("bridge_adapter_config_save", { config }, "adapter.config.save");
+}
+
+/// Ask this shell's own core to exit on window close.
+export function callShutdown(): Promise<unknown> {
+  return callBridge("bridge_shutdown", undefined, "shutdown");
+}
+
+// --- M3 draft/engine surface (SPEC-CREATE-DRAFT-001 §3.3) ----------------
+//
+// Wire shapes are snake_case (request_id / draft_id / attempt_id / ...) with
+// camelCase aliases accepted by the core; see bridge-contract.draft.ts.
+
+/// Start one generation; resolves with the ack { request_id, draft_id,
+/// attempt_id } as soon as the worker is registered.
+export function draftGenerate(params: {
+  engine: string;
+  engine_id: string;
+  one_liner: string;
+  persona?: string;
+  request_id: number;
+}): Promise<unknown> {
+  return callBridge("bridge_draft_generate", params, "draft.generate");
+}
+
+/// Cancel an in-flight or finished attempt (idempotent); resolves with
+/// { cancelled, kept_chars, status }.
+export function draftCancel(params: { request_id: number }): Promise<unknown> {
+  return callBridge("bridge_draft_cancel", params, "draft.cancel");
+}
+
+/// Current state of one attempt: { request_id, attempt_id, draft_id, status,
+/// text, kept_chars, queued_frames, done, error? }.
+export function draftStatus(params: { request_id: number; attempt_id?: number }): Promise<unknown> {
+  return callBridge("bridge_draft_status", params, "draft.status");
+}
+
+/// Pull-drain the bounded frame queue: { frames: [{kind, text?, finish?}],
+/// excess?, terminal? }.
+export function draftProgress(params: { request_id: number }): Promise<unknown> {
+  return callBridge("bridge_draft_progress", params, "draft.progress");
+}
+
+/// One page of the draft store (oldest first): { drafts, next_cursor? }.
+export function draftList(params?: { cursor?: string }): Promise<unknown> {
+  return callBridge("bridge_draft_list", params, "draft.list");
+}
+
+/// Full text + metadata of one draft (the DraftRecord row).
+export function draftRead(params: { draft_id: string }): Promise<unknown> {
+  return callBridge("bridge_draft_read", params, "draft.read");
+}
+
+/// Overwrite draft text; pass the read row's updated_at for CAS.
+export function draftSave(params: { draft_id: string; text: string; updated_at?: string }): Promise<unknown> {
+  return callBridge("bridge_draft_save", params, "draft.save");
+}
+
+/// Physically delete one draft: { deleted: true, draft_id }.
+export function draftDelete(params: { draft_id: string }): Promise<unknown> {
+  return callBridge("bridge_draft_delete", params, "draft.delete");
+}
+
+/// Configured CLI/api engines; zero key material in the response.
+export function engineList(): Promise<unknown> {
+  return callBridge("bridge_engine_list", undefined, "engine.list");
+}
+
+/// Validate + persist one engine entry; resolves { saved: true, engine }.
+export function engineConfigSave(params: {
+  kind: string;
+  engine_id: string;
+  command?: string;
+  args?: string[];
+  base_url?: string;
+  model?: string;
+  key_ref?: string;
+  allow_private?: boolean;
+}): Promise<unknown> {
+  return callBridge("bridge_engine_config_save", params, "engine.config.save");
+}
+
+/// Write-only api key path; resolves exactly { stored: true }.
+export function engineSecretSet(params: {
+  engine_id: string;
+  key: string;
+  passphrase: string;
+}): Promise<unknown> {
+  return callBridge("bridge_engine_secret_set", params, "engine.secret.set");
 }

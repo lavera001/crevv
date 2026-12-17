@@ -31,6 +31,17 @@ fn main() {
             commands::bridge_adapter_config_list,
             commands::bridge_adapter_config_save,
             commands::bridge_shutdown,
+            commands::bridge_draft_generate,
+            commands::bridge_draft_cancel,
+            commands::bridge_draft_status,
+            commands::bridge_draft_progress,
+            commands::bridge_draft_list,
+            commands::bridge_draft_read,
+            commands::bridge_draft_save,
+            commands::bridge_draft_delete,
+            commands::bridge_engine_list,
+            commands::bridge_engine_config_save,
+            commands::bridge_engine_secret_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
