@@ -17,6 +17,10 @@ path = "src/bin/crevv-core.rs"
 name = "crevv-bench"
 path = "src/bin/crevv-bench.rs"
 
+[[bin]]
+name = "crevv-deai-sample"
+path = "src/bin/crevv-deai-sample.rs"
+
 [dependencies]
 keyring = { version = "4", features = ["v1"] }
 crevv-ipc = { path = "../ipc" }
