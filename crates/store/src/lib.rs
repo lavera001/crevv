@@ -1,10 +1,12 @@
 //! Local data directories for Crevv.
 //!
 //! Responsible for choosing the process data directory and for refusing the
-//! directory this build is not allowed to open.
+//! directory this build is not allowed to open, and for the draft table
+//! (`draft.list`/`draft.read`/`draft.save`/`draft.delete`) plus the atomic
+//! file write that backs it.
 //!
-//! Not responsible for sockets, adapter sessions, or file formats stored
-//! inside the directory.
+//! Not responsible for sockets, adapter sessions, or which caller writes
+//! which draft.
 //!
 //! Exists so a development build and an everyday-use build cannot open each
 //! other's data. The choice is fixed when the crate is compiled: the
@@ -13,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Which data tree a path refers to.
@@ -39,6 +42,20 @@ pub enum StoreError {
     DevBuildRefusesUserData,
     #[error("everyday-use builds cannot open the development data directory")]
     UserBuildRefusesDevData,
+    /// `draft.save` saw a concurrent edit: the caller's `updatedAt` no longer
+    /// matches the stored row (last write wins only through the check).
+    #[error("草稿已被其他修改更新，请刷新后重试（updatedAt 不匹配）")]
+    DraftUpdatedAtMismatch,
+    #[error("草稿不存在：{0}")]
+    DraftNotFound(String),
+    #[error("草稿存储读取失败：{0}")]
+    DraftReadFailed(String),
+    #[error("草稿存储写入失败：{0}")]
+    DraftWriteFailed(String),
+    #[error("草稿存储数据损坏，请检查 drafts.json：{0}")]
+    DraftCorrupted(String),
+    #[error("草稿参数有误：{0}")]
+    DraftInvalidParam(String),
 }
 
 /// Parent directory under which the selected data directory is placed.
@@ -58,6 +75,257 @@ impl DataRoots {
     pub fn path_for(&self, profile: DataProfile) -> PathBuf {
         self.base.join(profile.dir_name())
     }
+}
+
+/// Lifecycle state of one draft row (SPEC-CREATE-DRAFT-001 §3.4 states).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl DraftStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DraftStatus::Queued => "queued",
+            DraftStatus::Running => "running",
+            DraftStatus::Succeeded => "succeeded",
+            DraftStatus::Failed => "failed",
+            DraftStatus::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One draft row (SPEC-CREATE-DRAFT-001 §3.5 data model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRecord {
+    pub draft_id: String,
+    pub one_liner: String,
+    /// `"cli"` or `"api"`.
+    pub engine: String,
+    pub engine_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    pub status: DraftStatus,
+    pub text: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One page of `draft.list`, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftPage {
+    pub drafts: Vec<DraftRecord>,
+    /// Pass back as `DraftListCursor::after` to get the next page.
+    pub next_cursor: Option<String>,
+}
+
+/// Cursor for `draft.list` paging. `Start` returns the first page; `After`
+/// resumes strictly past the named draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftListCursor {
+    Start,
+    After(String),
+}
+
+/// Monotonic counter base for draft ids so a restarted process cannot mint a
+/// colliding id. The counter file lives in the draft directory and is read
+/// once per id mint.
+const DRAFTS_FILE: &str = "drafts.json";
+const DRAFT_ID_COUNTER_FILE: &str = "draft_id.counter";
+/// Utc 2026-01-01, the id epoch; ids only need to sort and never collide.
+const DRAFT_ID_EPOCH_SECS: u64 = 1_767_225_600;
+
+fn load_id_counter(dir: &Path) -> u64 {
+    std::fs::read_to_string(dir.join(DRAFT_ID_COUNTER_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Draft table: a single JSON file under `<data root>/drafts/`, guarded by an
+/// atomic temp-fsync-rename write.
+#[derive(Debug)]
+pub struct DraftStore {
+    dir: PathBuf,
+}
+
+impl DraftStore {
+    /// Open (creating if absent) the draft directory under `root`.
+    pub fn open(root: &Path) -> Result<Self, StoreError> {
+        let dir = root.join("drafts");
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| StoreError::DraftWriteFailed(format!("{}: {err}", dir.display())))?;
+        Ok(Self { dir })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join(DRAFTS_FILE)
+    }
+
+    fn load(&self) -> Result<Vec<DraftRecord>, StoreError> {
+        let text = match std::fs::read_to_string(self.path()) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(StoreError::DraftReadFailed(err.to_string())),
+        };
+        if text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        serde_json::from_str(&text).map_err(|err| StoreError::DraftCorrupted(err.to_string()))
+    }
+
+    fn store(&self, drafts: &[DraftRecord]) -> Result<(), StoreError> {
+        let json = serde_json::to_vec_pretty(drafts)
+            .map_err(|err| StoreError::DraftWriteFailed(err.to_string()))?;
+        write_atomic(&self.path(), &json).map_err(|err| match err {
+            AtomicWriteError::Io(err) => StoreError::DraftWriteFailed(err.to_string()),
+        })
+    }
+
+    /// Mint the next draft id. Monotonic per data directory plus a timestamp
+    /// component, so ids never collide across restarts.
+    pub fn next_draft_id(&self, now_millis: u64) -> Result<String, StoreError> {
+        let last = load_id_counter(&self.dir);
+        let next = last + 1;
+        let secs = now_millis / 1000;
+        let rel = secs.saturating_sub(DRAFT_ID_EPOCH_SECS);
+        let id = format!("d{}_{}_{:06}", rel, now_millis % 1000, next);
+        std::fs::write(self.dir.join(DRAFT_ID_COUNTER_FILE), next.to_string())
+            .map_err(|err| StoreError::DraftWriteFailed(err.to_string()))?;
+        Ok(id)
+    }
+
+    /// Insert a fully-formed record. The draft is created in its terminal
+    /// state directly by the caller's flow; no in-store state machine here.
+    pub fn insert(&self, record: DraftRecord) -> Result<(), StoreError> {
+        let mut drafts = self.load()?;
+        if record.draft_id.trim().is_empty() {
+            return Err(StoreError::DraftInvalidParam("draftId 不能为空".into()));
+        }
+        if drafts.iter().any(|d| d.draft_id == record.draft_id) {
+            return Err(StoreError::DraftWriteFailed(format!(
+                "草稿已存在：{}",
+                record.draft_id
+            )));
+        }
+        drafts.push(record);
+        self.store(&drafts)
+    }
+
+    /// Full-text read of one draft.
+    pub fn read(&self, draft_id: &str) -> Result<DraftRecord, StoreError> {
+        self.load()?
+            .into_iter()
+            .find(|d| d.draft_id == draft_id)
+            .ok_or_else(|| StoreError::DraftNotFound(draft_id.to_string()))
+    }
+
+    /// Save text over an existing draft. Concurrent-edit protection: the
+    /// caller must pass the `updated_at` it read; a mismatch is an error and
+    /// the file keeps the newer row (last write wins through the check).
+    pub fn save_text(
+        &self,
+        draft_id: &str,
+        text: &str,
+        expected_updated_at: &str,
+        new_updated_at: &str,
+    ) -> Result<DraftRecord, StoreError> {
+        let mut drafts = self.load()?;
+        let row = drafts
+            .iter_mut()
+            .find(|d| d.draft_id == draft_id)
+            .ok_or_else(|| StoreError::DraftNotFound(draft_id.to_string()))?;
+        if row.updated_at != expected_updated_at {
+            return Err(StoreError::DraftUpdatedAtMismatch);
+        }
+        row.text = text.to_string();
+        row.updated_at = new_updated_at.to_string();
+        let saved = row.clone();
+        self.store(&drafts)?;
+        Ok(saved)
+    }
+
+    /// Physical delete. Absent draft is an error (SPEC §3.3 row 8).
+    pub fn delete(&self, draft_id: &str) -> Result<DraftRecord, StoreError> {
+        let mut drafts = self.load()?;
+        let pos = drafts
+            .iter()
+            .position(|d| d.draft_id == draft_id)
+            .ok_or_else(|| StoreError::DraftNotFound(draft_id.to_string()))?;
+        let removed = drafts.remove(pos);
+        self.store(&drafts)?;
+        Ok(removed)
+    }
+
+    /// One page of drafts, oldest first. `page_size` clamps to 1..=200.
+    pub fn list(&self, cursor: DraftListCursor, page_size: usize) -> Result<DraftPage, StoreError> {
+        let drafts = self.load()?;
+        let page_size = page_size.clamp(1, 200);
+        let start = match &cursor {
+            DraftListCursor::Start => 0,
+            DraftListCursor::After(id) => {
+                let pos = drafts
+                    .iter()
+                    .position(|d| &d.draft_id == id)
+                    .ok_or_else(|| {
+                        StoreError::DraftInvalidParam(format!("cursor 指向的草稿不存在：{id}"))
+                    })?;
+                pos + 1
+            }
+        };
+        let remaining = &drafts[start.min(drafts.len())..];
+        let page: Vec<DraftRecord> = remaining.iter().take(page_size).cloned().collect();
+        let next_cursor = if remaining.len() > page.len() {
+            page.last().map(|d| d.draft_id.clone())
+        } else {
+            None
+        };
+        Ok(DraftPage {
+            drafts: page,
+            next_cursor,
+        })
+    }
+}
+
+/// Why an atomic write failed.
+#[derive(Debug, Error)]
+pub enum AtomicWriteError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Write `bytes` to `path` atomically: temp file in the same directory, data
+/// + fsync, close, rename over the target, fsync the directory.
+///
+/// A crash at any point leaves either the old file or the new file, never a
+/// partial one.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
+    let dir = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "atomic write target has no parent directory",
+        )
+    })?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".crevv-tmp-")
+        .tempfile_in(dir)?;
+    use std::io::Write as _;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|err| err.error)?;
+    if let Some(parent) = dir.parent() {
+        // Best effort: durable directory entry for the rename.
+        if let Ok(handle) = std::fs::File::open(parent) {
+            let _ = handle.sync_all();
+        }
+    }
+    Ok(())
 }
 
 /// Data directory opened for this process.
@@ -145,6 +413,24 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn record(id: &str, text: &str) -> DraftRecord {
+        DraftRecord {
+            draft_id: id.to_string(),
+            one_liner: format!("one liner for {id}"),
+            engine: "api".into(),
+            engine_id: "e-openai".into(),
+            persona: None,
+            status: DraftStatus::Succeeded,
+            text: text.to_string(),
+            created_at: "2026-12-16T00:00:00Z".into(),
+            updated_at: "2026-12-16T00:00:00Z".into(),
+        }
+    }
+
+    fn fresh(dir: &Path) -> DraftStore {
+        DraftStore::open(dir).expect("open draft store")
+    }
+
     #[test]
     fn dev_build_uses_development_directory() {
         let tmp = tempdir().unwrap();
@@ -213,5 +499,213 @@ mod tests {
         assert_ne!(DataProfile::Dev.dir_name(), DataProfile::User.dir_name());
         assert_eq!(DataProfile::Dev.dir_name(), "crevv-dev");
         assert_eq!(DataProfile::User.dir_name(), "crevv");
+    }
+
+    #[test]
+    fn empty_store_lists_nothing() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let page = store.list(DraftListCursor::Start, 50).unwrap();
+        assert!(page.drafts.is_empty());
+        assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn insert_read_save_round_trip() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let mut rec = record("d1", "first text");
+        rec.status = DraftStatus::Running;
+        store.insert(rec.clone()).unwrap();
+        let got = store.read("d1").unwrap();
+        assert_eq!(got.text, "first text");
+        assert_eq!(got.status, DraftStatus::Running);
+
+        let saved = store
+            .save_text("d1", "second text", &rec.updated_at, "2026-12-16T00:01:00Z")
+            .unwrap();
+        assert_eq!(saved.text, "second text");
+        assert_eq!(saved.updated_at, "2026-12-16T00:01:00Z");
+        assert_eq!(store.read("d1").unwrap().text, "second text");
+    }
+
+    #[test]
+    fn save_with_stale_updated_at_is_rejected() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let rec = record("d1", "v1");
+        store.insert(rec.clone()).unwrap();
+        // Winner writes first with the matching stamp.
+        store
+            .save_text("d1", "v2", &rec.updated_at, "2026-12-16T00:02:00Z")
+            .unwrap();
+        // The loser's stamp no longer matches.
+        let err = store
+            .save_text("d1", "v3", &rec.updated_at, "2026-12-16T00:03:00Z")
+            .unwrap_err();
+        assert_eq!(err, StoreError::DraftUpdatedAtMismatch);
+        assert_eq!(store.read("d1").unwrap().text, "v2");
+    }
+
+    #[test]
+    fn missing_draft_read_save_delete_are_not_found() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        store.insert(record("d1", "t")).unwrap();
+        {
+            let op = "d-missing";
+            assert_eq!(
+                store.read(op).unwrap_err(),
+                StoreError::DraftNotFound("d-missing".into())
+            );
+            assert_eq!(
+                store.delete(op).unwrap_err(),
+                StoreError::DraftNotFound("d-missing".into())
+            );
+            let err = store
+                .save_text(op, "x", "2026-12-16T00:00:00Z", "2026-12-16T00:00:01Z")
+                .unwrap_err();
+            assert_eq!(err, StoreError::DraftNotFound("d-missing".into()));
+        }
+    }
+
+    #[test]
+    fn delete_is_physical_and_remaining_rows_survive() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        store.insert(record("d1", "one")).unwrap();
+        store.insert(record("d2", "two")).unwrap();
+        let removed = store.delete("d1").unwrap();
+        assert_eq!(removed.text, "one");
+        assert_eq!(
+            store.read("d1").unwrap_err(),
+            StoreError::DraftNotFound("d1".into())
+        );
+        assert_eq!(store.read("d2").unwrap().text, "two");
+    }
+
+    #[test]
+    fn insert_rejects_duplicate_id() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        store.insert(record("d1", "one")).unwrap();
+        let err = store.insert(record("d1", "again")).unwrap_err();
+        assert!(matches!(err, StoreError::DraftWriteFailed(_)));
+        assert_eq!(store.read("d1").unwrap().text, "one");
+    }
+
+    #[test]
+    fn list_pagination_walks_every_row_with_cursor() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        for i in 0..5 {
+            store.insert(record(&format!("d{i}"), "t")).unwrap();
+        }
+        let page1 = store.list(DraftListCursor::Start, 2).unwrap();
+        assert_eq!(
+            page1
+                .drafts
+                .iter()
+                .map(|d| d.draft_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["d0", "d1"]
+        );
+        assert_eq!(page1.next_cursor.as_deref(), Some("d1"));
+        let page2 = store
+            .list(DraftListCursor::After(page1.next_cursor.unwrap()), 2)
+            .unwrap();
+        assert_eq!(
+            page2
+                .drafts
+                .iter()
+                .map(|d| d.draft_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["d2", "d3"]
+        );
+        let page3 = store
+            .list(
+                DraftListCursor::After(page2.next_cursor.clone().unwrap()),
+                2,
+            )
+            .unwrap();
+        assert_eq!(page3.drafts.len(), 1);
+        assert!(page3.next_cursor.is_none());
+        // A last-page cursor yields an empty page, not an error.
+        let page4 = store.list(DraftListCursor::After("d4".into()), 2).unwrap();
+        assert!(page4.drafts.is_empty());
+    }
+
+    #[test]
+    fn list_cursor_to_unknown_draft_is_invalid_param() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let err = store
+            .list(DraftListCursor::After("ghost".into()), 10)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::DraftInvalidParam(_)));
+    }
+
+    #[test]
+    fn draft_ids_are_monotonic_across_store_reopen() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let a = store.next_draft_id(1_767_225_600_000).unwrap();
+        let b = store.next_draft_id(1_767_225_600_001).unwrap();
+        drop(store);
+        let store = fresh(tmp.path());
+        let c = store.next_draft_id(1_767_225_600_002).unwrap();
+        assert!(a < b && b < c, "{a} {b} {c}");
+        assert!(a.starts_with('d'));
+        // Same millisecond must still give distinct ids.
+        let d = store.next_draft_id(1_767_225_600_002).unwrap();
+        assert_ne!(c, d);
+    }
+
+    #[test]
+    fn drafts_persist_across_store_reopen() {
+        let tmp = tempdir().unwrap();
+        {
+            let store = fresh(tmp.path());
+            store.insert(record("d-keep", "survives")).unwrap();
+        }
+        let store = fresh(tmp.path());
+        assert_eq!(store.read("d-keep").unwrap().text, "survives");
+    }
+
+    #[test]
+    fn corrupted_drafts_file_is_a_readable_error() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        store.insert(record("d1", "t")).unwrap();
+        std::fs::write(tmp.path().join("drafts").join("drafts.json"), "{not json").unwrap();
+        let err = store.read("d1").unwrap_err();
+        assert!(matches!(err, StoreError::DraftCorrupted(_)));
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_files_behind() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("sub").join("out.json");
+        write_atomic(&target, b"payload").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"payload");
+        let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["out.json".to_string()]);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_content_fully() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("out.json");
+        write_atomic(&target, b"longer original payload").unwrap();
+        write_atomic(&target, b"short").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"short");
+        // Failure mode: parent directory missing entirely.
+        let missing = tmp.path().join("no").join("such").join("file");
+        write_atomic(&missing, b"x").unwrap();
+        assert_eq!(std::fs::read(&missing).unwrap(), b"x");
     }
 }

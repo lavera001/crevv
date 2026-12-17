@@ -1,0 +1,814 @@
+//! Draft-generation engine configuration and secrets (SPEC-CREATE-DRAFT-001
+//! §3.3 rows 9-11, §3.7).
+//!
+//! Responsible for:
+//! - `engine.list` shapes: CLI engines probed for real presence
+//!   ("installed/path/configured", no key involvement) and api engines that
+//!   never echo key material.
+//! - `engine.config.save` validation: kind, engineId, baseURL shape, and
+//!   persisting only the `keyRef` reference.
+//! - `engine.secret.set` entry: the single write-only path for a plaintext
+//!   api key, delegating to [`secret`].
+//!
+//! Not responsible for running generations (the `draft` module owns the
+//! worker), for route registration (T2b owns `dispatch.rs`), or for OS
+//! keyring storage (L1 card; the `keyRef` abstraction keeps that swap-out
+//! zero-change at the interface level).
+
+pub mod secret;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::adapter_config::{rfc3339_now, AdapterConfig, ConfigError};
+
+/// Where the engine config file lives, mirroring `adapters.json`.
+pub const ENGINE_CONFIG_FILE: &str = "engines.json";
+/// Current on-disk schema version for the engine config file.
+pub const ENGINE_CONFIG_VERSION: u32 = 1;
+
+/// Kinds of generation engines (SPEC §3.3 row 1: `"cli" | "api"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    Cli,
+    Api,
+}
+
+impl EngineKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EngineKind::Cli => "cli",
+            EngineKind::Api => "api",
+        }
+    }
+}
+
+/// Persisted engine entry. `base_url`, `model`, and `key_ref` apply to api
+/// engines only; a CLI engine carries a `command` + `args` instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineEntry {
+    pub kind: EngineKind,
+    pub engine_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `file://~/.crevv/keys/<engineId>.key` — a reference; the key itself
+    /// lives only in the encrypted secret file (SPEC §3.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_ref: Option<String>,
+    #[serde(default)]
+    /// api engines: connections to private-network addresses are refused
+    /// unless the user opted in (SPEC §3.7 SSRF row).
+    pub allow_private: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+impl EngineEntry {
+    fn new(kind: EngineKind, engine_id: impl Into<String>) -> Self {
+        Self {
+            kind,
+            engine_id: engine_id.into(),
+            command: None,
+            args: Vec::new(),
+            base_url: None,
+            model: None,
+            key_ref: None,
+            allow_private: false,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineConfig {
+    pub version: u32,
+    #[serde(default)]
+    pub engines: Vec<EngineEntry>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            version: ENGINE_CONFIG_VERSION,
+            engines: Vec::new(),
+        }
+    }
+}
+
+/// Why an engine-config operation failed. Same shape and role as
+/// `adapter_config::ConfigError`: a readable Chinese message for the bridge.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct EngineConfigError {
+    pub message: String,
+}
+
+impl EngineConfigError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl From<ConfigError> for EngineConfigError {
+    fn from(err: ConfigError) -> Self {
+        Self::new(err.message)
+    }
+}
+
+/// Errors surfaced by the three engine RPCs (T2b maps these onto the frozen
+/// `-32602`/`-32000`/`-32001` codes; the codes themselves live in dispatch).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EngineError {
+    /// Malformed parameters (`-32602`).
+    #[error("参数有误：{0}")]
+    InvalidParam(String),
+    /// Config write or secret-write failure (`-32000`).
+    #[error("{0}")]
+    SaveFailed(String),
+    /// Engine not configured (`-32001`, method-aware: 「请先配置引擎」).
+    #[error("请先配置引擎：{0}")]
+    NotConfigured(String),
+}
+
+impl From<secret::SecretError> for EngineError {
+    fn from(err: secret::SecretError) -> Self {
+        match err {
+            secret::SecretError::BadEngineId => EngineError::InvalidParam(err.to_string()),
+            secret::SecretError::BadPermission { .. } => {
+                EngineError::SaveFailed(format!("目录权限异常：{err}"))
+            }
+            other => EngineError::SaveFailed(other.to_string()),
+        }
+    }
+}
+
+impl From<EngineConfigError> for EngineError {
+    fn from(err: EngineConfigError) -> Self {
+        // A damaged engine config surfaces as a save failure (`-32000`
+        // face); T2b's dispatch owns the final code mapping.
+        EngineError::SaveFailed(err.message)
+    }
+}
+
+/// Config file path under a data root.
+pub fn engine_config_path(root: &Path) -> PathBuf {
+    root.join(ENGINE_CONFIG_FILE)
+}
+
+/// Load the engine config. Absent file = empty config (fresh user), never an
+/// error; damaged file = readable error.
+pub fn load_engine_config(root: &Path) -> Result<EngineConfig, EngineConfigError> {
+    let text = match std::fs::read_to_string(engine_config_path(root)) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(EngineConfig::default())
+        }
+        Err(err) => return Err(EngineConfigError::new(format!("引擎配置读取失败：{err}"))),
+    };
+    let config: EngineConfig = serde_json::from_str(&text).map_err(|err| {
+        EngineConfigError::new(format!("引擎配置损坏，请检查 {ENGINE_CONFIG_FILE}：{err}"))
+    })?;
+    if config.version != ENGINE_CONFIG_VERSION {
+        return Err(EngineConfigError::new(format!(
+            "引擎配置版本不支持：当前版本 {}，支持版本 {ENGINE_CONFIG_VERSION}",
+            config.version
+        )));
+    }
+    Ok(config)
+}
+
+/// Persist the engine config atomically (temp + fsync + rename via the
+/// store's `write_atomic`).
+pub fn save_engine_config(root: &Path, config: &EngineConfig) -> Result<(), EngineConfigError> {
+    validate_config(config)?;
+    let json = serde_json::to_vec_pretty(config)
+        .map_err(|err| EngineConfigError::new(format!("引擎配置序列化失败：{err}")))?;
+    std::fs::create_dir_all(root)
+        .map_err(|err| EngineConfigError::new(format!("引擎配置目录创建失败：{err}")))?;
+    crevv_store::write_atomic(&engine_config_path(root), &json)
+        .map_err(|err| EngineConfigError::new(format!("引擎配置写入失败：{err}")))
+}
+
+/// Validate the full config: unique ids, non-empty required fields, and
+/// kind-appropriate fields.
+fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
+    if config.version != ENGINE_CONFIG_VERSION {
+        return Err(EngineConfigError::new(format!(
+            "引擎配置版本不支持：当前版本 {}，支持版本 {ENGINE_CONFIG_VERSION}",
+            config.version
+        )));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for engine in &config.engines {
+        if engine.engine_id.trim().is_empty() {
+            return Err(EngineConfigError::new("引擎配置有误：引擎 id 不能为空"));
+        }
+        if !ids.insert(engine.engine_id.clone()) {
+            return Err(EngineConfigError::new(format!(
+                "引擎配置有误：重复的引擎 id `{}`",
+                engine.engine_id
+            )));
+        }
+        match engine.kind {
+            EngineKind::Cli => {
+                if engine.command.as_deref().unwrap_or("").trim().is_empty() {
+                    return Err(EngineConfigError::new(format!(
+                        "引擎配置有误：CLI 引擎 `{}` 的命令不能为空",
+                        engine.engine_id
+                    )));
+                }
+                if engine.base_url.is_some() {
+                    return Err(EngineConfigError::new(format!(
+                        "引擎配置有误：CLI 引擎 `{}` 不能配置 baseURL",
+                        engine.engine_id
+                    )));
+                }
+                if engine.key_ref.is_some() {
+                    return Err(EngineConfigError::new(format!(
+                        "引擎配置有误：CLI 引擎 `{}` 免 key，不能配置 keyRef",
+                        engine.engine_id
+                    )));
+                }
+            }
+            EngineKind::Api => {
+                let base = engine.base_url.as_deref().unwrap_or("").trim();
+                if base.is_empty() {
+                    return Err(EngineConfigError::new(format!(
+                        "引擎配置有误：api 引擎 `{}` 的 baseURL 不能为空",
+                        engine.engine_id
+                    )));
+                }
+                validate_base_url(base).map_err(EngineConfigError::new)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Minimum URL checks for a persisted api `baseURL`. The full SSRF gate
+/// (scheme/userinfo/fragment/IP deny-list, loopback-only plain HTTP) runs at
+/// request time in the draft worker; this keeps malformed or obviously
+/// unsafe URLs out of the config file.
+pub(crate) fn validate_base_url(raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err("baseURL 不能为空".into());
+    }
+    let parsed = url::Url::parse(raw).map_err(|err| format!("baseURL 无法解析：{err}"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {}
+        other => return Err(format!("baseURL 协议不支持：{other}")),
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("baseURL 不能携带用户名或密码（URL 凭据禁止）".into());
+    }
+    if let Some(fragment) = parsed.fragment() {
+        if !fragment.is_empty() {
+            return Err("baseURL 不能携带 fragment".into());
+        }
+    }
+    if parsed.host_str().unwrap_or("").trim().is_empty() {
+        return Err("baseURL 缺少主机名".into());
+    }
+    Ok(())
+}
+
+/// Param shape of `engine.config.save` (SPEC §3.3 row 10).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EngineConfigSaveParams {
+    pub kind: EngineKind,
+    pub engine_id: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub key_ref: Option<String>,
+    /// api engines: opt-in for private-network targets. Defaults to refuse.
+    #[serde(default)]
+    pub allow_private: bool,
+}
+
+/// Apply `engine.config.save`: upsert one engine entry, persisting only the
+/// `keyRef` reference. Response carries zero key material.
+pub fn save_engine_entry(
+    root: &Path,
+    params: &EngineConfigSaveParams,
+) -> Result<EngineEntry, EngineError> {
+    if params.engine_id.trim().is_empty() {
+        return Err(EngineError::InvalidParam("engineId 不能为空".into()));
+    }
+    if params.kind == EngineKind::Cli {
+        if params.command.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(EngineError::InvalidParam(format!(
+                "CLI 引擎 `{}` 的 command 不能为空",
+                params.engine_id
+            )));
+        }
+        if params.base_url.is_some() {
+            return Err(EngineError::InvalidParam(format!(
+                "CLI 引擎 `{}` 不能配置 baseURL",
+                params.engine_id
+            )));
+        }
+        if params.key_ref.is_some() {
+            return Err(EngineError::InvalidParam(format!(
+                "CLI 引擎 `{}` 免 key，不能配置 keyRef",
+                params.engine_id
+            )));
+        }
+    }
+    if params.kind == EngineKind::Api {
+        let base = params.base_url.as_deref().unwrap_or("").trim();
+        if base.is_empty() {
+            return Err(EngineError::InvalidParam(format!(
+                "api 引擎 `{}` 的 baseURL 不能为空",
+                params.engine_id
+            )));
+        }
+        validate_base_url(base).map_err(EngineError::InvalidParam)?;
+    }
+    let mut config = load_engine_config(root)?;
+    let now = rfc3339_now();
+    if let Some(existing) = config
+        .engines
+        .iter_mut()
+        .find(|e| e.engine_id == params.engine_id)
+    {
+        if existing.kind != params.kind {
+            return Err(EngineError::InvalidParam(format!(
+                "引擎 `{}` 已存在且类型不同（{}），请换 engineId",
+                params.engine_id,
+                existing.kind.as_str()
+            )));
+        }
+        existing.command = params.command.clone();
+        existing.args = params.args.clone().unwrap_or_default();
+        existing.base_url = params.base_url.clone();
+        existing.model = params.model.clone();
+        // keyRef set here only via engine.secret.set output; an explicit
+        // key_ref param would carry key material into the config face, so it
+        // is ignored — see `wire_key_ref` for the blessed path.
+        existing.allow_private = params.allow_private;
+        existing.updated_at = Some(now);
+        let saved = existing.clone();
+        save_engine_config(root, &config).map_err(EngineError::from)?;
+        Ok(saved)
+    } else {
+        let mut entry = EngineEntry::new(params.kind, params.engine_id.clone());
+        entry.command = params.command.clone();
+        entry.args = params.args.clone().unwrap_or_default();
+        entry.base_url = params.base_url.clone();
+        entry.model = params.model.clone();
+        entry.allow_private = params.allow_private;
+        entry.created_at = Some(now.clone());
+        entry.updated_at = Some(now);
+        config.engines.push(entry.clone());
+        save_engine_config(root, &config).map_err(EngineError::from)?;
+        Ok(entry)
+    }
+}
+
+/// Attach the `keyRef` produced by `engine.secret.set` to an existing api
+/// engine. The only path a `keyRef` enters the config face.
+pub fn wire_key_ref(root: &Path, engine_id: &str, key_ref: &str) -> Result<(), EngineError> {
+    let mut config = load_engine_config(root)?;
+    let entry = config
+        .engines
+        .iter_mut()
+        .find(|e| e.engine_id == engine_id)
+        .ok_or_else(|| EngineError::NotConfigured(engine_id.to_string()))?;
+    entry.key_ref = Some(key_ref.to_string());
+    entry.updated_at = Some(rfc3339_now());
+    save_engine_config(root, &config).map_err(EngineError::from)
+}
+
+/// One row of `engine.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EngineListEntry {
+    pub kind: &'static str,
+    pub engine_id: String,
+    pub name: String,
+    /// CLI only: whether the command resolved on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<bool>,
+    /// CLI only: resolved absolute path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// api only: whether a secret file exists (never the key itself).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_configured: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Probe whether a CLI command exists on this machine via `PATH` search +
+/// executable-bit check. No process spawn — "installed" here means the
+/// binary is locatable, matching the spec's 装什么列什么 without guessing.
+pub fn probe_cli_installed(command: &str) -> (bool, Option<String>) {
+    if command.trim().is_empty() {
+        return (false, None);
+    }
+    if command.contains('/') {
+        let path = PathBuf::from(command);
+        let ok = is_executable(&path);
+        return (ok, ok.then(|| path.display().to_string()));
+    }
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(command);
+        if is_executable(&candidate) {
+            return (true, Some(candidate.display().to_string()));
+        }
+    }
+    (false, None)
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+/// Build the `engine.list` response from the config + real probes. CLI rows
+/// are probed per command; api rows report `key_configured` from secret-file
+/// presence. Key material never appears anywhere in the output.
+pub fn engine_list(
+    root: &Path,
+    key_root: &secret::KeyRoot,
+) -> Result<Vec<EngineListEntry>, EngineError> {
+    let config = load_engine_config(root)?;
+    let mut rows = Vec::with_capacity(config.engines.len());
+    for engine in &config.engines {
+        match engine.kind {
+            EngineKind::Cli => {
+                let (installed, path) =
+                    probe_cli_installed(engine.command.as_deref().unwrap_or(""));
+                rows.push(EngineListEntry {
+                    kind: "cli",
+                    engine_id: engine.engine_id.clone(),
+                    name: engine.command.clone().unwrap_or_default(),
+                    installed: Some(installed),
+                    path,
+                    key_configured: None,
+                    model: None,
+                });
+            }
+            EngineKind::Api => {
+                rows.push(EngineListEntry {
+                    kind: "api",
+                    engine_id: engine.engine_id.clone(),
+                    name: engine
+                        .base_url
+                        .clone()
+                        .unwrap_or_else(|| engine.engine_id.clone()),
+                    installed: None,
+                    path: None,
+                    key_configured: Some(secret::has_key(key_root, &engine.engine_id)),
+                    model: engine.model.clone(),
+                });
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Look up one configured engine by id.
+pub fn find_engine(root: &Path, engine_id: &str) -> Result<Option<EngineEntry>, EngineError> {
+    let config = load_engine_config(root)?;
+    Ok(config
+        .engines
+        .into_iter()
+        .find(|e| e.engine_id == engine_id))
+}
+
+/// Param shape of `engine.secret.set` (SPEC §3.3 row 11).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EngineSecretSetParams {
+    pub engine_id: String,
+    pub key: String,
+}
+
+/// Apply `engine.secret.set`: encrypt and store the key, then wire the
+/// `keyRef` into the config. Response is `{"stored": true}` plus nothing
+/// else — zero key echo. The engine must be configured first (`-32001`
+/// method-aware: 「请先配置引擎」).
+pub fn engine_secret_set(
+    root: &Path,
+    key_root: &secret::KeyRoot,
+    params: &EngineSecretSetParams,
+) -> Result<serde_json::Value, EngineError> {
+    let engine = find_engine(root, &params.engine_id)?
+        .ok_or_else(|| EngineError::NotConfigured(params.engine_id.clone()))?;
+    if engine.kind != EngineKind::Api {
+        return Err(EngineError::InvalidParam(format!(
+            "引擎 `{}` 是 CLI 引擎，免 key",
+            params.engine_id
+        )));
+    }
+    let key_ref = secret::store_key(
+        key_root,
+        &params.engine_id,
+        &params.key,
+        params.key.as_bytes(),
+    )?;
+    wire_key_ref(root, &params.engine_id, &key_ref)?;
+    Ok(serde_json::json!({ "stored": true }))
+}
+
+/// Ensure the loaded adapter config round-trips alongside the engine config.
+/// Kept as a helper so T2b's dispatch wiring has one call for both faces.
+pub fn adapter_and_engine_config(
+    root: &Path,
+) -> Result<(AdapterConfig, EngineConfig), EngineConfigError> {
+    let adapter = crate::adapter_config::load(root)?;
+    let engine = load_engine_config(root)?;
+    Ok((adapter, engine))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::secret::{KeyRoot, SecretError};
+    use tempfile::tempdir;
+
+    const CANARY: &str = "sk-canary-canary-canary-0123456789";
+
+    fn api_params(engine_id: &str) -> EngineConfigSaveParams {
+        EngineConfigSaveParams {
+            kind: EngineKind::Api,
+            engine_id: engine_id.into(),
+            command: None,
+            args: None,
+            base_url: Some("https://api.openai.com/v1".into()),
+            model: Some("gpt-test".into()),
+            key_ref: None,
+            allow_private: false,
+        }
+    }
+
+    #[test]
+    fn engine_config_round_trips_and_rejects_duplicates() {
+        let tmp = tempdir().unwrap();
+        save_engine_entry(tmp.path(), &api_params("e1")).unwrap();
+        let loaded = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(loaded.engines.len(), 1);
+        assert_eq!(loaded.engines[0].engine_id, "e1");
+        assert_eq!(loaded.engines[0].kind, EngineKind::Api);
+
+        // A second entry with the same id must be refused at validation time.
+        let mut dup = loaded.clone();
+        dup.engines.push(EngineEntry::new(EngineKind::Api, "e1"));
+        assert!(save_engine_config(tmp.path(), &dup).is_err());
+
+        // A kind flip on an existing id is refused.
+        let mut cli = api_params("e1");
+        cli.kind = EngineKind::Cli;
+        cli.command = Some("claude".into());
+        cli.base_url = None;
+        assert!(matches!(
+            save_engine_entry(tmp.path(), &cli),
+            Err(EngineError::InvalidParam(_))
+        ));
+    }
+
+    #[test]
+    fn engine_config_rejects_bad_base_urls() {
+        let tmp = tempdir().unwrap();
+        for bad in [
+            "not a url",
+            "ftp://api.example.com",
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1#frag",
+        ] {
+            let mut p = api_params("e-bad");
+            p.base_url = Some(bad.into());
+            assert!(
+                matches!(
+                    save_engine_entry(tmp.path(), &p),
+                    Err(EngineError::InvalidParam(_))
+                ),
+                "baseURL {bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_engine_requires_command_and_refuses_base_url() {
+        let tmp = tempdir().unwrap();
+        let mut p = EngineConfigSaveParams {
+            kind: EngineKind::Cli,
+            engine_id: "c1".into(),
+            command: None,
+            args: None,
+            base_url: None,
+            model: None,
+            key_ref: None,
+            allow_private: false,
+        };
+        assert!(matches!(
+            save_engine_entry(tmp.path(), &p),
+            Err(EngineError::InvalidParam(_))
+        ));
+        p.command = Some("claude".into());
+        p.base_url = Some("https://api.example.com".into());
+        assert!(matches!(
+            save_engine_entry(tmp.path(), &p),
+            Err(EngineError::InvalidParam(_))
+        ));
+    }
+
+    #[test]
+    fn engine_list_probes_cli_and_reports_key_presence_without_key() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let mut cli = EngineConfigSaveParams {
+            kind: EngineKind::Cli,
+            engine_id: "cli".into(),
+            command: Some("sh".into()),
+            args: None,
+            base_url: None,
+            model: None,
+            key_ref: None,
+            allow_private: false,
+        };
+        cli.command = Some("sh".into());
+        save_engine_entry(tmp.path(), &cli).unwrap();
+        save_engine_entry(tmp.path(), &api_params("e1")).unwrap();
+
+        // Before secret.set: key_configured = false.
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        assert_eq!(rows.len(), 2);
+        let cli_row = rows.iter().find(|r| r.engine_id == "cli").unwrap();
+        assert_eq!(cli_row.installed, Some(true));
+        assert!(cli_row.path.as_deref().is_some_and(|p| p.ends_with("sh")));
+        let api_row = rows.iter().find(|r| r.engine_id == "e1").unwrap();
+        assert_eq!(api_row.key_configured, Some(false));
+
+        // After secret.set: key_configured = true, still zero key material.
+        engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: CANARY.into(),
+            },
+        )
+        .unwrap();
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        let api_row = rows.iter().find(|r| r.engine_id == "e1").unwrap();
+        assert_eq!(api_row.key_configured, Some(true));
+        let serialized = serde_json::to_string(&rows).unwrap();
+        assert!(
+            !serialized.contains(CANARY),
+            "engine.list echoed the canary key"
+        );
+    }
+
+    #[test]
+    fn secret_set_on_unconfigured_engine_is_not_configured() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let err = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "ghost".into(),
+                key: "k".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, EngineError::NotConfigured(_)));
+    }
+
+    #[test]
+    fn secret_set_stores_and_wires_key_ref_without_echo() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        save_engine_entry(tmp.path(), &api_params("e1")).unwrap();
+        let resp = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: CANARY.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resp, serde_json::json!({ "stored": true }));
+        assert!(!resp.to_string().contains(CANARY));
+
+        // keyRef landed in the config; the key itself did not.
+        let config = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(
+            config.engines[0].key_ref.as_deref(),
+            Some("file://~/.crevv/keys/e1.key")
+        );
+        let config_text = std::fs::read_to_string(engine_config_path(tmp.path())).unwrap();
+        assert!(!config_text.contains(CANARY), "config file leaked the key");
+
+        // The key decrypts with the passphrase-as-key contract.
+        let loaded = secret::load_key(&keys, "e1", CANARY).unwrap();
+        assert_eq!(loaded, CANARY.as_bytes());
+
+        // Rotation keeps keyRef stable.
+        let resp2 = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: "rotated".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resp2, serde_json::json!({ "stored": true }));
+        let config = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(
+            config.engines[0].key_ref.as_deref(),
+            Some("file://~/.crevv/keys/e1.key")
+        );
+    }
+
+    #[test]
+    fn secret_set_on_cli_engine_is_invalid_param() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let cli = EngineConfigSaveParams {
+            kind: EngineKind::Cli,
+            engine_id: "c1".into(),
+            command: Some("sh".into()),
+            args: None,
+            base_url: None,
+            model: None,
+            key_ref: None,
+            allow_private: false,
+        };
+        save_engine_entry(tmp.path(), &cli).unwrap();
+        let err = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "c1".into(),
+                key: "k".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, EngineError::InvalidParam(_)));
+    }
+
+    #[test]
+    fn probe_cli_reports_missing_commands_without_guessing() {
+        let (installed, path) = probe_cli_installed("definitely-not-a-real-binary-xyz");
+        assert!(!installed);
+        assert!(path.is_none());
+        let (installed_empty, _) = probe_cli_installed("   ");
+        assert!(!installed_empty);
+    }
+
+    #[test]
+    fn validate_base_url_edge_cases() {
+        assert!(validate_base_url("https://api.example.com/v1").is_ok());
+        assert!(validate_base_url("http://127.0.0.1:8080/v1").is_ok());
+        assert!(validate_base_url("").is_err());
+        assert!(validate_base_url("https://").is_err());
+        assert!(validate_base_url("file:///etc/passwd").is_err());
+        assert!(validate_base_url("https://a@b.example.com").is_err());
+    }
+
+    #[test]
+    fn adapter_and_engine_config_both_load() {
+        let tmp = tempdir().unwrap();
+        let (adapter, engine) = adapter_and_engine_config(tmp.path()).unwrap();
+        assert_eq!(adapter.version, crate::adapter_config::CONFIG_VERSION);
+        assert_eq!(engine.version, ENGINE_CONFIG_VERSION);
+        assert!(engine.engines.is_empty());
+    }
+
+    #[test]
+    fn secret_error_maps_to_engine_error_without_key() {
+        let mapped: EngineError = SecretError::BadEngineId.into();
+        assert!(matches!(mapped, EngineError::InvalidParam(_)));
+        let mapped: EngineError = SecretError::EncryptFailed.into();
+        assert!(matches!(mapped, EngineError::SaveFailed(_)));
+        assert!(!mapped.to_string().contains(CANARY));
+    }
+}
