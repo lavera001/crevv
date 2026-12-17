@@ -265,36 +265,78 @@ fn is_www_boundary(prev: char) -> bool {
     !(prev.is_alphanumeric() || matches!(prev, '_' | '.' | '/' | '@'))
 }
 
+fn matches_web_scheme_at(chars: &[char], i: usize) -> Option<(&'static str, usize)> {
+    for scheme in ["https", "http"] {
+        let len = scheme.len();
+        if i + len < chars.len()
+            && chars[i..i + len]
+                .iter()
+                .zip(scheme.chars())
+                .all(|(c, expected)| c.eq_ignore_ascii_case(&expected))
+            && chars[i + len] == ':'
+        {
+            return Some((scheme, i + len));
+        }
+    }
+    None
+}
+
+fn is_scheme_boundary(prev: char) -> bool {
+    !(prev.is_ascii_alphanumeric() || matches!(prev, '+' | '-' | '.'))
+}
+
+fn scan_token_end(chars: &[char], start: usize, from: usize) -> usize {
+    let n = chars.len();
+    let mut end = from;
+    while end < n && !is_url_terminator(chars[end]) {
+        end += 1;
+    }
+    trim_trailing_punct(chars, start, end)
+}
+
 fn scan_links(chars: &[char]) -> Vec<LinkSpan> {
     let mut spans = Vec::new();
     let n = chars.len();
     let mut i = 0;
     while i < n {
-        if is_ascii_alpha(chars[i]) {
+        if let Some((scheme, colon)) = matches_web_scheme_at(chars, i) {
+            let has_slashes = colon + 2 < n && chars[colon + 1] == '/' && chars[colon + 2] == '/';
+            let malformed = !has_slashes && colon + 1 < n && !chars[colon + 1].is_whitespace();
+            if has_slashes || malformed {
+                let token_start = i;
+                let token_end = scan_token_end(
+                    chars,
+                    token_start,
+                    if has_slashes { colon + 3 } else { colon + 1 },
+                );
+                let token: String = chars[token_start..token_end].iter().collect();
+                let reason = validate_url(&token, scheme, false);
+                spans.push(LinkSpan {
+                    start: token_start,
+                    end: token_end,
+                    valid: reason.is_none(),
+                    reason,
+                });
+                i = token_end.max(i + 1);
+                continue;
+            }
+        }
+        if is_ascii_alpha(chars[i]) && (i == 0 || is_scheme_boundary(chars[i - 1])) {
             let mut j = i + 1;
             while j < n && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '+' | '-' | '.'))
             {
                 j += 1;
             }
-            if j < n && chars[j] == ':' {
-                let scheme: String = chars[i..j].iter().collect();
-                let has_slashes = j + 2 < n && chars[j + 1] == '/' && chars[j + 2] == '/';
-                let is_web_scheme =
-                    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-                if has_slashes || (is_web_scheme && j + 1 < n && !chars[j + 1].is_whitespace()) {
+            if j + 2 < n && chars[j] == ':' && chars[j + 1] == '/' && chars[j + 2] == '/' {
+                let lower: String = chars[i..j].iter().collect::<String>().to_ascii_lowercase();
+                if !(lower.ends_with("http") || lower.ends_with("https")) {
                     let token_start = i;
-                    let mut token_end = if has_slashes { j + 3 } else { j + 1 };
-                    while token_end < n && !is_url_terminator(chars[token_end]) {
-                        token_end += 1;
-                    }
-                    token_end = trim_trailing_punct(chars, token_start, token_end);
-                    let token: String = chars[token_start..token_end].iter().collect();
-                    let reason = validate_url(&token, &scheme, false);
+                    let token_end = scan_token_end(chars, token_start, j + 3);
                     spans.push(LinkSpan {
                         start: token_start,
                         end: token_end,
-                        valid: reason.is_none(),
-                        reason,
+                        valid: false,
+                        reason: Some("不支持的链接协议"),
                     });
                     i = token_end.max(i + 1);
                     continue;
@@ -303,11 +345,7 @@ fn scan_links(chars: &[char]) -> Vec<LinkSpan> {
         }
         if is_www_at(chars, i) && (i == 0 || is_www_boundary(chars[i - 1])) {
             let token_start = i;
-            let mut token_end = i + 4;
-            while token_end < n && !is_url_terminator(chars[token_end]) {
-                token_end += 1;
-            }
-            token_end = trim_trailing_punct(chars, token_start, token_end);
+            let token_end = scan_token_end(chars, token_start, i + 4);
             let token: String = chars[token_start..token_end].iter().collect();
             let reason = validate_url(&token, "http", true);
             spans.push(LinkSpan {
@@ -713,7 +751,9 @@ fn scan_hashtags(chars: &[char], links: &[LinkSpan]) -> Vec<Hashtag> {
     while i < n {
         if chars[i] == '#' && !in_link_spans(i, links) {
             let prev_blocks = i > 0
-                && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_' || chars[i - 1] == '#');
+                && (chars[i - 1].is_ascii_alphanumeric()
+                    || chars[i - 1] == '_'
+                    || chars[i - 1] == '#');
             if !prev_blocks {
                 let mut j = i + 1;
                 while j < n && is_hashtag_char(chars[j]) {
@@ -991,7 +1031,8 @@ pub fn check_mention_format(text: &str) -> Vec<Issue> {
     while i < n {
         if chars[i] == '@' && !in_link_spans(i, &links) {
             let prev_blocks = i > 0
-                && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '.' | '@'));
+                && (chars[i - 1].is_ascii_alphanumeric()
+                    || matches!(chars[i - 1], '_' | '.' | '@'));
             if !prev_blocks {
                 let mut j = i + 1;
                 while j < n && is_handle_char(chars[j]) {
@@ -1115,6 +1156,17 @@ mod tests {
         assert!(check_length(&jamo_at_limit, Platform::Bluesky).is_empty());
         let jamo_over = "\u{1100}\u{1161}".repeat(301);
         assert_eq!(check_length(&jamo_over, Platform::Bluesky).len(), 1);
+
+        // Skin tone modifiers stay in the same cluster as their base emoji.
+        let skin_at_limit = "👍🏽".repeat(300);
+        assert!(check_length(&skin_at_limit, Platform::Bluesky).is_empty());
+        let skin_over = "👍🏽".repeat(301);
+        assert_eq!(check_length(&skin_over, Platform::Bluesky).len(), 1);
+        let family_skin = "👨‍👩‍👧‍👦🏽";
+        let family_at_limit = family_skin.repeat(300);
+        assert!(check_length(&family_at_limit, Platform::Bluesky).is_empty());
+        let family_over = family_skin.repeat(301);
+        assert_eq!(check_length(&family_over, Platform::Bluesky).len(), 1);
     }
 
     #[test]
@@ -1137,14 +1189,29 @@ mod tests {
         assert!(check_length(&text, Platform::X).is_empty());
         assert_eq!(check_length(&text, Platform::Bluesky).len(), 1);
         assert_eq!(check_length(&text, Platform::Threads).len(), 1);
+
+        // Multiple valid links each weigh 23, even when glued to leading letters.
+        let two_links = "https://a.co https://b.co";
+        let at_limit = format!("{}{}", "a".repeat(280 - 47), two_links);
+        assert!(check_length(&at_limit, Platform::X).is_empty());
+        let over = format!("{}{}", "a".repeat(280 - 47 + 1), two_links);
+        let issues = check_length(&over, Platform::X);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].message.contains("281"));
     }
 
     #[test]
     fn hashtag_format_positive_negative_boundary() {
         assert!(check_hashtag_format("hello #Rust #rust_2026 #1st").is_empty());
         assert!(check_hashtag_format("#a").is_empty());
+        assert!(check_hashtag_format("#标签").is_empty());
+        assert!(check_hashtag_format("今天#打卡").is_empty());
         assert!(check_hashtag_format("C# is a language").is_empty());
         assert!(check_hashtag_format("see https://example.com/#section").is_empty());
+
+        let emoji_prefix = check_hashtag_format("😀😀#123");
+        assert_eq!(emoji_prefix.len(), 1);
+        assert_eq!(emoji_prefix[0].char_offset, 2);
 
         let empty = check_hashtag_format("# hello");
         assert_eq!(empty.len(), 1);
@@ -1223,6 +1290,7 @@ mod tests {
                 .is_empty()
         );
         assert!(check_link_format("no link here: a.b.c").is_empty());
+        assert!(check_link_format("seehttps://a.co").is_empty());
 
         let missing_host = check_link_format("https://");
         assert_eq!(missing_host.len(), 1);
@@ -1384,8 +1452,16 @@ mod tests {
         assert!(check_mention_format("a@b.com").is_empty());
         assert!(check_mention_format("see https://example.com/@user").is_empty());
         assert!(check_mention_format("(@alice)").is_empty());
+        assert!(check_mention_format("哈哈@alice").is_empty());
         assert!(check_mention_format("@a").is_empty());
         assert!(check_mention_format("@foo.").is_empty());
+
+        let cjk_prefix = check_mention_format("哈哈@");
+        assert_eq!(cjk_prefix.len(), 1);
+        assert_eq!(cjk_prefix[0].char_offset, 2);
+        let emoji_prefix = check_mention_format("😀😀@");
+        assert_eq!(emoji_prefix.len(), 1);
+        assert_eq!(emoji_prefix[0].char_offset, 2);
 
         let thirty = format!("@{}", "a".repeat(30));
         assert!(check_mention_format(&thirty).is_empty());
