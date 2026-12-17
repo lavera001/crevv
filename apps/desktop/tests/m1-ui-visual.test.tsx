@@ -14,6 +14,9 @@ import { StudioView } from "../src/components/views/studio";
 import { LibraryView } from "../src/components/views/library";
 import { CalendarView } from "../src/components/views/calendar";
 import { NAV_BOTTOM } from "../src/nav";
+// CV-48: the sidebar reads the workbench store, so direct <App/>/<Sidebar/>
+// renders must sit inside the provider (AppWithAuth does this in production).
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 
 afterEach(() => {
   cleanup();
@@ -94,7 +97,7 @@ describe("m1 visual — canvas wires and inspector", () => {
 
 describe("m1 visual — topbar and sidebar chrome", () => {
   it("renders the prototype topbar per page (title, sub, persona pill, + Studio)", () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     expect(getByTestId("page-home").querySelector("header.topbar")).toBeTruthy();
     expect(getByTestId("page-title").textContent).toBe("Home");
     expect(getByTestId("page-subtitle").textContent).toContain("Connect your tools");
@@ -106,7 +109,7 @@ describe("m1 visual — topbar and sidebar chrome", () => {
   });
 
   it("+ Studio in the topbar navigates to the studio page", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("topbarQuickStudioBtn"));
     expect(getByTestId("page-studio")).toBeTruthy();
   });
@@ -120,7 +123,9 @@ describe("m1 visual — topbar and sidebar chrome", () => {
   });
 
   it("sidebar keeps every nav testid and the prototype structure", () => {
-    const { getByTestId } = render(<Sidebar active="home" onNavigate={() => {}} />);
+    const { getByTestId } = render(
+      <WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>,
+    );
     expect(getByTestId("sidebar").className).toBe("sidebar");
     expect(getByTestId("sidebar").querySelector("canvas.brand-lockup")).toBeTruthy();
     expect(getByTestId("mascot").className).toBe("brand-mascot");
@@ -140,13 +145,15 @@ describe("m1 visual — topbar and sidebar chrome", () => {
     expect(getByTestId("nav-settings").className).toBe("sr-only");
     expect(getByTestId("sidebarSpaceBtn").textContent).toContain("Maya Space");
     expect(getByTestId("sidebarInviteBtn")).toBeTruthy();
-    expect(getByTestId("flyoutProfileBtn").querySelector(".user-avatar-badge")?.textContent).toBe("M");
+    expect(getByTestId("personalAccountBtn").querySelector(".user-avatar-badge")?.textContent).toBe("M");
     expect(getByTestId("notifyBtn").querySelector(".bell-dot")).toBeTruthy();
     expect(document.querySelectorAll('[data-testid^="nav-group-"]').length).toBe(3);
   });
 
   it("sidebar collapse toggles the prototype collapsed class", async () => {
-    const { getByTestId } = render(<Sidebar active="home" onNavigate={() => {}} />);
+    const { getByTestId } = render(
+      <WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>,
+    );
     const btn = getByTestId("sidebar").querySelector(".sidebar-collapse-btn") as HTMLElement;
     await click(btn);
     expect(getByTestId("sidebar").className).toBe("sidebar sidebar-collapsed");
@@ -155,7 +162,9 @@ describe("m1 visual — topbar and sidebar chrome", () => {
   });
 
   it("marking a recent project as active follows the mock active project", () => {
-    const { getByTestId } = render(<Sidebar active="project" onNavigate={() => {}} />);
+    const { getByTestId } = render(
+      <WorkbenchProvider><Sidebar active="project" onNavigate={() => {}} /></WorkbenchProvider>,
+    );
     expect(getByTestId("nav-project").className).toContain("active");
     expect(getByTestId("nav-home").className).not.toContain("active");
   });
@@ -248,7 +257,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("project page buttons navigate inside the frozen shell", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-project"));
     expect(getByTestId("page-project")).toBeTruthy();
     await click(getByTestId("prjOpenCanvasBtn"));

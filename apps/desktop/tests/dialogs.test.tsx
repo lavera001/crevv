@@ -5,11 +5,11 @@ import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { AppWithAuth } from "../src/components/AppWithAuth";
 import { STORAGE_KEY } from "../src/components/AuthGate";
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { DialogHost, useOpenDialog } from "../src/components/dialogs/DialogHost";
 import type { DialogId } from "../src/components/dialogs/ids";
 import { PickerDialog } from "../src/components/dialogs/pickerDialog";
 import { CmdkDialog } from "../src/components/dialogs/cmdkDialog";
-import { WorkspaceDialog } from "../src/components/dialogs/workspaceDialog";
 
 beforeEach(() => {
   localStorage.clear();
@@ -26,7 +26,10 @@ function Trigger({ id }: { id: DialogId }) {
 
 async function openAndAssert(id: DialogId, title: string) {
   const { getByTestId } = render(
-    <DialogHost><Trigger id={id} /></DialogHost>,
+    // CV-48: the four rewritten dialogs read the workbench store.
+    <WorkbenchProvider>
+      <DialogHost><Trigger id={id} /></DialogHost>
+    </WorkbenchProvider>,
   );
   await click(getByTestId(`trigger-${id}`));
   expect(getByTestId(`dialog-${id}`)).toBeTruthy();
@@ -61,14 +64,13 @@ describe("15 dialogs open from triggers with prototype id and title", () => {
 });
 
 describe("dialog internals and global shortcuts", () => {
-  it("workspace dialog jumps to invite dialog", async () => {
-    const getByTestId = await openAndAssert("workspaceDialog", "Spaces & Projects");
-    await click(getByTestId("workspace-invite-btn"));
-    expect(getByTestId("dialog-inviteDialog")).toBeTruthy();
-  });
-
+  // CV-48: the prototype workspace dialog has no invite jump button — the
+  // invite dialog opens from the sidebar trigger; workspace internals are
+  // covered by cv48-interaction.test.tsx.
   it("Cmd/Ctrl+K opens the command palette", async () => {
-    const { getByTestId } = render(<DialogHost><Trigger id="notifyDialog" /></DialogHost>);
+    const { getByTestId } = render(
+      <WorkbenchProvider><DialogHost><Trigger id="notifyDialog" /></DialogHost></WorkbenchProvider>,
+    );
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
     });
@@ -85,10 +87,9 @@ describe("dialog internals and global shortcuts", () => {
     expect(getByTestId("cmdk-empty").textContent).toBe("No matching commands.");
   });
 
-  it("workspace shows the empty-projects note", () => {
-    const { getByTestId } = render(<WorkspaceDialog onClose={() => {}} empty />);
-    expect(getByTestId("workspace-empty-projects").textContent).toContain("该空间还没有项目");
-  });
+  // CV-48: the workspace dialog lists projects straight from the store (the
+  // prototype has no Chinese empty-projects note); internals live in
+  // cv48-interaction.test.tsx.
 
   it("a wired view trigger opens its dialog inside the signed-in shell", async () => {
     localStorage.setItem(

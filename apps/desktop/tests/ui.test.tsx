@@ -4,6 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, click, flushEffects, render } from "./render-utils";
 import { App } from "../src/App";
+// CV-48: the sidebar reads the workbench store, so <App/>/<Sidebar/> renders need the provider.
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { HomePage } from "../src/components/pages";
 import { Sidebar } from "../src/components/Sidebar";
 import { Logo } from "../src/components/Logo";
@@ -31,7 +33,7 @@ afterEach(() => {
 
 describe("v4 sidebar navigation (AC-DSK-3)", () => {
   it("renders all three groups and their items", () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     for (const group of NAV_GROUPS) {
       expect(getByTestId(`nav-group-${group.id}`), group.id).toBeTruthy();
       for (const item of group.items) {
@@ -41,13 +43,13 @@ describe("v4 sidebar navigation (AC-DSK-3)", () => {
   });
 
   it("renders the bottom block labels", () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     expect(getByTestId("nav-projects").textContent).toBe(NAV_BOTTOM.projects);
     expect(getByTestId("nav-workspace").textContent).toBe(NAV_BOTTOM.workspace);
   });
 
   it("navigates on click to the ported canvas page", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
     // Canvas is ported in batch 2a: assert the real stage instead of the
@@ -162,7 +164,7 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
   it("renders the mascot", () => {
     const { getByTestId } = render(<Logo />);
     // Logo exports only the logo; the mascot is rendered by the sidebar.
-    const { getByTestId: sidebarIds } = render(<Sidebar active="home" onNavigate={() => {}} />);
+    const { getByTestId: sidebarIds } = render(<WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>);
     expect(sidebarIds("mascot")).toBeTruthy();
     void getByTestId;
   });

@@ -22,8 +22,11 @@ import {
   signOut,
   type AuthSnapshot,
 } from "./AuthGate";
+import { onAuthChanged } from "./authBus";
 import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../tokens";
 import { DialogHost } from "./dialogs/DialogHost";
+import { WorkbenchToast } from "./workbenchToast";
+import { WorkbenchSkin } from "./workbenchSkin";
 import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvider";
 
 export function AppWithAuth() {
@@ -34,6 +37,10 @@ export function AppWithAuth() {
   useEffect(() => {
     if (auth.signedIn) shellRef.current?.focus();
   }, [auth.signedIn]);
+
+  // 账户浮层经 authBus 改写 localStorage（Switch account / Sign Out / Save
+  // Profile）后重读登录态，与参考的 renderAll 等价。
+  useEffect(() => onAuthChanged(() => setAuth(readAuthState())), []);
 
   const handleSignIn = (next: AuthSnapshot, storageOk: boolean) => {
     setAuth(next);
@@ -53,6 +60,7 @@ export function AppWithAuth() {
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
       <WorkbenchProvider>
         <WorkbenchHotkeys />
+        <WorkbenchSkin />
           {toast ? (
           <div
             role="status"
@@ -78,6 +86,7 @@ export function AppWithAuth() {
         <DialogHost onSignOut={handleSignOut}>
           <App />
         </DialogHost>
+        <WorkbenchToast />
       </WorkbenchProvider>
     </div>
   );

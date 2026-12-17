@@ -374,6 +374,46 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .bell-btn:hover { background: var(--ground-rail); }
 .sidebar.sidebar-collapsed .bell-btn { width: 38px; height: 34px; }
 .bell-dot { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber-accent); }
+/* cv48 只增：通知行未读圆点（原型 .dot-amber，L388）。 */
+.dot-amber { background: var(--amber-accent); }
+
+/* cv48 只增：Expanded Bottom-Left Account Flyout（原型 L400-416 原样移植；
+   唯一改写：折叠态选择器从 .app-shell.sidebar-collapsed 前缀改为
+   .sidebar.sidebar-collapsed，与 shell.css 既有折叠态改写约定一致）。 */
+.account-flyout {
+  position: fixed; left: 12px; bottom: 72px; width: 316px; max-width: calc(100vw - 24px);
+  z-index: 95; background: var(--surface-float); border: 1px solid var(--hair-strong);
+  -webkit-backdrop-filter: blur(30px) saturate(135%); backdrop-filter: blur(30px) saturate(135%);
+  border-radius: 18px; padding: 14px; box-shadow: var(--shadow-elevated), var(--glass-edge);
+  display: flex; flex-direction: column; gap: 11px;
+}
+.sidebar.sidebar-collapsed .account-flyout { left: 76px; bottom: 16px; }
+.flyout-row {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 9px; border-radius: 10px; font-size: 12.5px; font-weight: 500; color: var(--ink-ui);
+}
+.flyout-row:hover { background: var(--ground-rail); color: var(--ink-strong); }
+.flyout-row.danger { color: var(--red-ink); }
+.flyout-row.danger:hover { background: var(--red-bg); }
+.flyout-row-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.flyout-row-left .od-icon { color: var(--ink-subtle); flex-shrink: 0; }
+.flyout-row:hover .flyout-row-left .od-icon { color: var(--ink-strong); }
+.flyout-row.danger .flyout-row-left .od-icon { color: inherit; }
+.quota-track { height: 6px; border-radius: 99px; background: var(--ground-rail); overflow: hidden; }
+.quota-fill { height: 100%; border-radius: 99px; background: var(--sky-accent); }
+
+/* cv48 只增：workbench toast（原型 .toast L1011-1015 + L1206 暗色修正）。 */
+.toast {
+  position: fixed; right: 22px; bottom: 22px; z-index: 90; padding: 10px 16px;
+  border-radius: var(--radius-pill); background: var(--ink-strong); color: var(--ink-on-accent);
+  font-size: 13px; font-weight: 600; box-shadow: var(--shadow-elevated);
+}
+.toast { background: rgba(30, 30, 30, 0.66); color: #f4f4f4; border: 1px solid var(--hair-strong); -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%); }
+
+/* cv48 只增：账户浮层 Layout Density = Compact 的全局生效（原型 L161/L447/L455）。 */
+body.density-compact { font-size: 14px; }
+body.density-compact .view-wrap { padding: 14px 18px 28px; }
+body.density-compact .card { padding: 13px; }
 
 /* Topbar & view wrap */
 .topbar {

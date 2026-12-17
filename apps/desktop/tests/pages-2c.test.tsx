@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, type ComponentType } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
+// CV-48: the sidebar reads the workbench store, so <App/> renders need the provider.
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { WorkflowsView } from "../src/components/views/workflows";
 import { CommunityView } from "../src/components/views/community";
 import { PluginsView } from "../src/components/views/plugins";
@@ -64,7 +66,7 @@ describe("batch 2c — workflows", () => {
   });
 
   it("is reachable by clicking nav-workflows", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-workflows"));
     expect(getByTestId("page-workflows")).toBeTruthy();
   });
@@ -89,7 +91,7 @@ describe("batch 2c — community", () => {
   });
 
   it("is reachable by clicking nav-community", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-community"));
     expect(getByTestId("page-community")).toBeTruthy();
   });
@@ -112,7 +114,7 @@ describe("batch 2c — plugins", () => {
   });
 
   it("is reachable by clicking nav-plugins", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-plugins"));
     expect(getByTestId("page-plugins")).toBeTruthy();
   });
@@ -135,7 +137,7 @@ describe("batch 2c — settings", () => {
   });
 
   it("is reachable by clicking nav-settings", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-settings"));
     expect(getByTestId("page-settings")).toBeTruthy();
   });
