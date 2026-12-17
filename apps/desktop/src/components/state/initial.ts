@@ -1,0 +1,75 @@
+/**
+ * initial.ts — store 初始值（SPEC-DESKTOP-STATE-001 §4「初始值」）
+ *
+ * 负责：从冻结 mock（MOCK_WORKBENCH 等）生成 WorkbenchData + WorkbenchUi，
+ * 保证外观与当前 main 一致；补齐 WorkbenchData 相对 WorkbenchState 的新增
+ * 字段默认值（composer 草稿、意图、附件、activeThreadId、plans/activePlanId、
+ * activeWorkflowId 等）。不修改 mock 内容本身。
+ * 不负责：reducer（reducer.ts）；持久化（CV-52）。
+ * 存在理由：CV-48～CV-52 拿到的初始态必须与页面当前直读的 MOCK_* 完全一致，
+ * 换数据源时外观零漂移。
+ */
+
+import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
+import type { WorkbenchData, WorkbenchUi } from "./types";
+
+export function createInitialWorkbenchData(): WorkbenchData {
+  const wb = MOCK_WORKBENCH;
+  return {
+    // 导航与外壳
+    activeNav: "home",
+    sidebarCollapsed: false,
+    recentExpanded: true,
+    // 工作区 / 项目 / 人设
+    workspaces: wb.workspaces,
+    projects: wb.projects,
+    personas: wb.personas,
+    activeWorkspaceId: wb.activeWorkspaceId,
+    activeProjectId: wb.activeProjectId,
+    activePersonaId: wb.activePersonaId,
+    // Home
+    chatThreads: wb.chatThreads ?? [],
+    activeThreadId: wb.chatThreads?.[0]?.id ?? "",
+    homeComposerDraft: "",
+    homeComposerIntent: "quick",
+    homeEngineId: wb.homeEngineId ?? "cli-crevv",
+    homeLinkedTools: wb.homeLinkedTools ?? [],
+    chatAttachedIds: [],
+    homeLocalFiles: wb.homeLocalFiles,
+    // Studio / Canvas / Library
+    studio: wb.studio,
+    studioByProject: wb.studioByProject,
+    canvas: wb.canvas,
+    library: wb.library,
+    libraryProjectFilter: wb.libraryProjectFilter,
+    libraryViewMode: wb.libraryViewMode,
+    librarySearch: wb.librarySearch ?? "",
+    librarySelectedIds: wb.librarySelectedIds ?? [],
+    // Calendar / Campaigns / Workflows
+    calendar: wb.calendar,
+    plans: wb.campaigns,
+    activePlanId: wb.campaigns[0]?.id ?? "",
+    workflows: wb.workflows,
+    activeWorkflowId: wb.workflows[0]?.id ?? "",
+    workflowRunStep: wb.workflowRunStep ?? 0,
+    closedLoop: wb.closedLoop,
+    // Community / Plugins / Settings
+    community: wb.community,
+    plugins: wb.plugins,
+    settings: wb.settings,
+    notifications: wb.notifications ?? [],
+  };
+}
+
+export function createInitialWorkbenchUi(): WorkbenchUi {
+  return {
+    openDialog: null,
+    dialogPayload: null,
+    accountFlyoutOpen: false,
+    homePopover: null,
+    canvasSkillOpen: false,
+    selectedWireId: "",
+    toast: null,
+    pendingConfirms: {},
+  };
+}

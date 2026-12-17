@@ -24,6 +24,7 @@ import {
 } from "./AuthGate";
 import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../tokens";
 import { DialogHost } from "./dialogs/DialogHost";
+import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvider";
 
 export function AppWithAuth() {
   const [auth, setAuth] = useState<AuthSnapshot>(() => readAuthState());
@@ -50,31 +51,40 @@ export function AppWithAuth() {
 
   return (
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
-      {toast ? (
-        <div
-          role="status"
-          data-testid="auth-storage-toast"
-          style={{
-            position: "fixed",
-            left: "50%",
-            top: spacing.md,
-            transform: "translateX(-50%)",
-            zIndex: 11,
-            background: colors.toastBg,
-            color: colors.inkUi,
-            borderRadius: radius.chip,
-            padding: `${spacing.sm} ${spacing.xl}`,
-            fontFamily: fonts.ui,
-            fontSize: typeTokens.caption,
-            boxShadow: shadow.hud,
-          }}
-        >
-          {toast}
-        </div>
-      ) : null}
-      <DialogHost onSignOut={handleSignOut}>
-        <App />
-      </DialogHost>
+      <WorkbenchProvider>
+        <WorkbenchHotkeys />
+          {toast ? (
+          <div
+            role="status"
+            data-testid="auth-storage-toast"
+            style={{
+              position: "fixed",
+              left: "50%",
+              top: spacing.md,
+              transform: "translateX(-50%)",
+              zIndex: 11,
+              background: colors.toastBg,
+              color: colors.inkUi,
+              borderRadius: radius.chip,
+              padding: `${spacing.sm} ${spacing.xl}`,
+              fontFamily: fonts.ui,
+              fontSize: typeTokens.caption,
+              boxShadow: shadow.hud,
+            }}
+          >
+            {toast}
+          </div>
+        ) : null}
+        <DialogHost onSignOut={handleSignOut}>
+          <App />
+        </DialogHost>
+      </WorkbenchProvider>
     </div>
   );
+}
+
+/// ⌘Z / ⌘⇧Z 全局监听（Provider 内部组件，避免 AppWithAuth 顶层多一个 hook 依赖）。
+function WorkbenchHotkeys() {
+  useWorkbenchHotkeys();
+  return null;
 }
