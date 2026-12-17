@@ -1,26 +1,114 @@
 /**
- * pluginConfigDialog.tsx — Configure Plugin（施工图 §3 #11）
- * 负责：插件 key/命令字段、Ping 按钮与配置入口说明。
- * 不负责：真实 probe、保存与 bridge；不负责外壳与关闭路径。
- * 存在理由：[data-configure-plugin] 与配置后的 Ping 重开共用一份表单。
+ * pluginConfigDialog.tsx — Configure Plugin（施工图 §3 #11；CV-49 D24–D25）
+ * 负责：key 绑定（从现有 apiKeys 选择，不写真实凭据）、modeRule、Ping 本地演示反馈、
+ * Save Config 写回、Uninstall 直接执行（忠于原型无二次确认）、缺权限引导到 Settings/Models。
+ * 不负责：真实 probe / 出网；不负责外壳与关闭路径。
  */
+import { useState } from "react";
 import { spacing } from "../../tokens";
-import { MOCK_PLUGIN } from "../../bridge-contract.draft";
+import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
-import { DialogField, DialogNote, type DialogProps } from "./bits";
+import { DialogNote, DialogSelect, type DialogProps } from "./bits";
 
-export function PluginConfigDialog({ onClose }: DialogProps) {
+const MODE_RULES = [
+  { value: "Standard Formatting", label: "Standard Formatting" },
+  { value: "Strict Claim Checks", label: "Strict Claim Checks" },
+  { value: "Minimal", label: "Minimal" },
+];
+
+export function PluginConfigDialog({ onClose, payload }: DialogProps) {
+  const data = useWorkbenchData();
+  const dispatch = useWorkbenchDispatch();
+  const pluginId =
+    (typeof payload?.pluginId === "string" ? payload.pluginId : undefined) ?? data.plugins[0]?.id ?? "";
+  const plugin = data.plugins.find((p) => p.id === pluginId) ?? data.plugins[0];
+  const [keyId, setKeyId] = useState(plugin?.keyId ?? "");
+  const [modeRule, setModeRule] = useState(plugin?.modeRule ?? "Standard Formatting");
+  const [pingResult, setPingResult] = useState("");
+
+  if (!plugin) {
+    return (
+      <Modal id="pluginConfigDialog" title={DIALOG_TITLES.pluginConfigDialog} onClose={onClose}>
+        <div data-testid="plugin-config-empty">No plugin selected.</div>
+      </Modal>
+    );
+  }
+
+  const save = () => {
+    dispatch({ type: "plugin/updateConfig", pluginId: plugin.id, keyId, modeRule });
+    onClose();
+  };
+
+  const uninstall = () => {
+    // 忠于原型 L9427：卸载一步到位，无二次确认。
+    dispatch({ type: "plugin/uninstall", pluginId: plugin.id });
+    onClose();
+  };
+
+  const ping = () => {
+    // 本地演示反馈，不出网、不写真实凭据（原型 ping 也是本地随机延迟值）。
+    const result = `${12 + Math.floor(Math.random() * 18)}ms · OK`;
+    setPingResult(result);
+  };
+
+  const goToKeys = () => {
+    onClose();
+    dispatch({ type: "nav/set", nav: "settings" });
+  };
+
   return (
     <Modal id="pluginConfigDialog" title={DIALOG_TITLES.pluginConfigDialog} onClose={onClose}>
       <div style={{ display: "grid", gap: spacing.md }}>
-        <DialogField id="plugin-config-name" label="Plugin" value={MOCK_PLUGIN.name} />
-        <DialogField id="plugin-config-key" label="API key" value="not configured" />
+        <div data-testid="plugin-config-name" style={{ fontSize: 14 }}>{plugin.name}</div>
+        <DialogSelect
+          id="plugin-config-key"
+          label="Binding key"
+          value={keyId}
+          options={[
+            { value: "", label: "Not configured" },
+            ...(data.settings.apiKeys ?? []).map((k) => ({ value: k.id, label: `${k.name} (${k.mask})` })),
+          ]}
+          onChange={setKeyId}
+        />
+        <DialogSelect
+          id="plugin-config-mode"
+          label="Mode rule"
+          value={modeRule}
+          options={MODE_RULES}
+          onChange={setModeRule}
+        />
+        {plugin.requiresAccess && !keyId ? (
+          <div data-testid="plugin-config-permission" style={{ display: "grid", gap: spacing.sm }}>
+            <DialogNote>Add a key with {plugin.requiresAccess} access</DialogNote>
+            <button type="button" data-testid="plugin-config-goto-keys" onClick={goToKeys}>
+              Open Settings / Models
+            </button>
+          </div>
+        ) : null}
+        <div data-testid="plugin-config-ping-result" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+          {pingResult || `Last ping: ${plugin.lastPing ?? "never"}`}
+        </div>
         <DialogNote id="plugin-config-note">Crevv 不代下载 CLI，也不代为创建账号。</DialogNote>
       </div>
-      <div style={{ display: "flex", gap: spacing.sm }}>
-        <button type="button" data-testid="plugin-ping">Ping</button>
-        <button type="button" data-testid="plugin-save">Save</button>
+      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
+        <button type="button" data-testid="plugin-ping" onClick={ping}>Ping</button>
+        <button
+          type="button"
+          data-testid="plugin-save"
+          onClick={save}
+          style={{ border: "none", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "var(--accent)", color: "#050505", cursor: "pointer" }}
+        >
+          Save Config
+        </button>
+        <button
+          type="button"
+          data-testid="plugin-uninstall"
+          onClick={uninstall}
+          style={{ border: "1px solid var(--danger)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--danger)", cursor: "pointer" }}
+        >
+          Uninstall
+        </button>
       </div>
     </Modal>
   );

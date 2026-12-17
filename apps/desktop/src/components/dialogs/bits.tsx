@@ -8,7 +8,7 @@
  * 避免每个文件各写一套尺寸，也让通用空态文案只有一处来源。
  */
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 
 export interface DialogProps {
@@ -19,7 +19,161 @@ export interface DialogProps {
   onOpenDialog?: (id: string) => void;
   /// 用于测试通用空态：picker 空素材 / cmdk 无匹配 / workspace 空项目。
   empty?: boolean;
+  /**
+   * CV-49：调用方打开弹窗时携带的上下文（pickerTarget / editingId / pluginId /
+   * communityId / platformId）。各 dialog 也可直接 useWorkbenchUi() 从 store 读，
+   * 本字段给不经 store 打开的调用方一条透传路径。
+   */
+  payload?: Record<string, unknown>;
 }
+
+/** CV-49 受控输入原语：保留稳定 data-testid，样式沿用 fieldBg/ruleMid。 */
+export function DialogInput({
+  id,
+  label,
+  value,
+  onChange,
+  type = "text",
+  placeholder,
+  multiline,
+  rows = 3,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+  placeholder?: string;
+  multiline?: boolean;
+  rows?: number;
+}) {
+  const fieldStyle = {
+    width: "100%",
+    boxSizing: "border-box" as const,
+    background: colors.fieldBg,
+    border: `1px solid ${colors.ruleMid}`,
+    borderRadius: radius.control,
+    padding: spacing.md,
+    color: colors.inkUi,
+    fontFamily: "inherit",
+    fontSize: typeTokens.control,
+  };
+  return (
+    <div style={{ display: "grid", gap: spacing.xs }}>
+      <label htmlFor={id} style={{ color: colors.inkMuted, fontSize: typeTokens.label }}>
+        {label}
+      </label>
+      {multiline ? (
+        <textarea
+          id={id}
+          data-testid={id}
+          value={value}
+          rows={rows}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          style={fieldStyle}
+        />
+      ) : (
+        <input
+          id={id}
+          data-testid={id}
+          type={type}
+          value={value}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          style={fieldStyle}
+        />
+      )}
+    </div>
+  );
+}
+
+/** CV-49 受控下拉原语。 */
+export function DialogSelect({
+  id,
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div style={{ display: "grid", gap: spacing.xs }}>
+      <label htmlFor={id} style={{ color: colors.inkMuted, fontSize: typeTokens.label }}>
+        {label}
+      </label>
+      <select
+        id={id}
+        data-testid={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        style={{
+          width: "100%",
+          boxSizing: "border-box",
+          background: colors.fieldBg,
+          border: `1px solid ${colors.ruleMid}`,
+          borderRadius: radius.control,
+          padding: spacing.md,
+          color: colors.inkUi,
+          fontFamily: "inherit",
+          fontSize: typeTokens.control,
+        }}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** CV-49 按钮原语：确认闸门按钮第一次点击改文案、第二次才执行。 */
+export function ArmedButton({
+  testId,
+  label,
+  armedLabel = "Confirm?",
+  onArmed,
+}: {
+  testId: string;
+  label: string;
+  armedLabel?: string;
+  onArmed: () => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      data-armed={armed ? "true" : "false"}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        onArmed();
+      }}
+      style={{
+        border: `1px solid ${armed ? colors.danger : colors.ruleMid}`,
+        borderRadius: radius.control,
+        padding: `${spacing.sm} ${spacing.lg}`,
+        background: armed ? colors.danger : "transparent",
+        color: armed ? colors.surfaceFloat : colors.inkUi,
+        cursor: "pointer",
+        fontSize: typeTokens.control,
+      }}
+    >
+      {armed ? armedLabel : label}
+    </button>
+  );
+}
+
 
 export function DialogField({ label, value, id }: { label: string; value: string; id?: string }) {
   return (
