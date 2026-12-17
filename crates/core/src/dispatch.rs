@@ -498,13 +498,21 @@ impl Core {
         let params = &request.params;
         let Some(year) = params.get("year").and_then(|value| value.as_i64()) else {
             return (
-                error(request.id, -32602, "marketing.calendar.list: year must be an integer"),
+                error(
+                    request.id,
+                    -32602,
+                    "marketing.calendar.list: year must be an integer",
+                ),
                 AfterResponse::Continue,
             );
         };
         if !(1970..=2100).contains(&year) {
             return (
-                error(request.id, -32602, "marketing.calendar.list: year out of range"),
+                error(
+                    request.id,
+                    -32602,
+                    "marketing.calendar.list: year out of range",
+                ),
                 AfterResponse::Continue,
             );
         }
@@ -512,25 +520,23 @@ impl Core {
 
         let selection = match params.get("selection") {
             None | Some(serde_json::Value::Null) => CalendarSelection::new(Region::US),
-            Some(serde_json::Value::String(encoded)) => {
-                match CalendarSelection::decode(encoded) {
-                    Some(selection) => selection,
-                    None => {
-                        return (
-                            ok(
-                                request.id,
-                                serde_json::json!({
-                                    "year": year,
-                                    "effective_regions": [],
-                                    "invalid_selection": true,
-                                    "events": [],
-                                }),
-                            ),
-                            AfterResponse::Continue,
-                        );
-                    }
+            Some(serde_json::Value::String(encoded)) => match CalendarSelection::decode(encoded) {
+                Some(selection) => selection,
+                None => {
+                    return (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "year": year,
+                                "effective_regions": [],
+                                "invalid_selection": true,
+                                "events": [],
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    );
                 }
-            }
+            },
             Some(_) => {
                 return (
                     error(
@@ -7182,7 +7188,11 @@ for raw in sys.stdin:
 
     // ---- CV-58 marketing.calendar.list (read-only store bridge) ----
 
-    fn marketing_request(id: u64, year: serde_json::Value, selection: Option<&str>) -> JsonRpcRequest {
+    fn marketing_request(
+        id: u64,
+        year: serde_json::Value,
+        selection: Option<&str>,
+    ) -> JsonRpcRequest {
         let mut params = serde_json::json!({ "year": year });
         if let Some(selection) = selection {
             params["selection"] = serde_json::json!(selection);
@@ -7200,14 +7210,22 @@ for raw in sys.stdin:
         assert_eq!(result["invalid_selection"], false);
         assert_eq!(result["year"], 2026);
 
-        let (unknown, _) = core.dispatch(&JsonRpcRequest::new(2, "no.such.method", serde_json::json!({})));
+        let (unknown, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "no.such.method",
+            serde_json::json!({}),
+        ));
         assert_eq!(unknown.error.unwrap().code, -32601);
     }
 
     #[test]
     fn marketing_calendar_list_invalid_year() {
         let mut core = Core::new();
-        for bad in [serde_json::Value::Null, serde_json::json!("x"), serde_json::json!(2200)] {
+        for bad in [
+            serde_json::Value::Null,
+            serde_json::json!("x"),
+            serde_json::json!(2200),
+        ] {
             let (response, _) = core.dispatch(&marketing_request(3, bad, None));
             assert_eq!(response.error.unwrap().code, -32602);
         }
@@ -7249,7 +7267,8 @@ for raw in sys.stdin:
     fn marketing_calendar_list_invalid_selection() {
         let mut core = Core::new();
         for bad in ["garbage", "default=ZZ|manual=", "default=US|manual=ZZ"] {
-            let (response, _) = core.dispatch(&marketing_request(7, serde_json::json!(2026), Some(bad)));
+            let (response, _) =
+                core.dispatch(&marketing_request(7, serde_json::json!(2026), Some(bad)));
             let result = response.result.unwrap();
             assert_eq!(result["invalid_selection"], true);
             assert_eq!(result["events"], serde_json::json!([]));
@@ -7260,18 +7279,32 @@ for raw in sys.stdin:
     #[test]
     fn marketing_calendar_list_does_not_touch_adapter_stats() {
         let mut core = Core::new();
-        let (before, _) = core.dispatch(&JsonRpcRequest::new(8, "adapter.status", serde_json::json!({})));
+        let (before, _) = core.dispatch(&JsonRpcRequest::new(
+            8,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
         let before = before.result.unwrap();
         for id in 9..12 {
             let (_, keep) = core.dispatch(&marketing_request(id, serde_json::json!(2026), None));
             assert_eq!(keep, AfterResponse::Continue);
         }
-        let (after, _) = core.dispatch(&JsonRpcRequest::new(12, "adapter.status", serde_json::json!({})));
+        let (after, _) = core.dispatch(&JsonRpcRequest::new(
+            12,
+            "adapter.status",
+            serde_json::json!({}),
+        ));
         let after = after.result.unwrap();
         assert_eq!(before["cli"]["calls"], after["cli"]["calls"]);
-        assert_eq!(before["cli"]["establishments"], after["cli"]["establishments"]);
+        assert_eq!(
+            before["cli"]["establishments"],
+            after["cli"]["establishments"]
+        );
         assert_eq!(before["mcp"]["calls"], after["mcp"]["calls"]);
-        assert_eq!(before["mcp"]["establishments"], after["mcp"]["establishments"]);
+        assert_eq!(
+            before["mcp"]["establishments"],
+            after["mcp"]["establishments"]
+        );
     }
 
     #[test]
