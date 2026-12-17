@@ -42,6 +42,7 @@ fn main() {
             commands::bridge_engine_list,
             commands::bridge_engine_config_save,
             commands::bridge_engine_secret_set,
+            commands::bridge_marketing_calendar_list,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
