@@ -441,10 +441,21 @@ pub fn probe_cli_installed(command: &str) -> (bool, Option<String>) {
     (false, None)
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
         Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    // Windows has no POSIX executable bit; a regular file is treated as
+    // executable so PATH probing does not guess wrong on existing binaries.
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file(),
         Err(_) => false,
     }
 }
@@ -501,22 +512,27 @@ pub fn find_engine(root: &Path, engine_id: &str) -> Result<Option<EngineEntry>, 
         .find(|e| e.engine_id == engine_id))
 }
 
-/// Param shape of `engine.secret.set` (SPEC §3.3 row 11).
+/// Param shape of `engine.secret.set` (SPEC §3.3 row 11 and §3.7 item 2).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EngineSecretSetParams {
     pub engine_id: String,
     pub key: String,
+    /// User passphrase that derives the master key (SPEC §3.7 item 2).
+    pub passphrase: String,
 }
 
-/// Apply `engine.secret.set`: encrypt and store the key, then wire the
-/// `keyRef` into the config. Response is `{"stored": true}` plus nothing
-/// else — zero key echo. The engine must be configured first (`-32001`
-/// method-aware: 「请先配置引擎」).
+/// Apply `engine.secret.set`: encrypt and store the key with the user
+/// passphrase, then wire the `keyRef` into the config. Response is
+/// `{"stored": true}` plus nothing else — zero key or passphrase echo. The
+/// engine must be configured first (`-32001` method-aware: 「请先配置引擎」).
 pub fn engine_secret_set(
     root: &Path,
     key_root: &secret::KeyRoot,
     params: &EngineSecretSetParams,
 ) -> Result<serde_json::Value, EngineError> {
+    if params.passphrase.is_empty() {
+        return Err(EngineError::InvalidParam("口令不能为空".into()));
+    }
     let engine = find_engine(root, &params.engine_id)?
         .ok_or_else(|| EngineError::NotConfigured(params.engine_id.clone()))?;
     if engine.kind != EngineKind::Api {
@@ -528,7 +544,7 @@ pub fn engine_secret_set(
     let key_ref = secret::store_key(
         key_root,
         &params.engine_id,
-        &params.key,
+        &params.passphrase,
         params.key.as_bytes(),
     )?;
     wire_key_ref(root, &params.engine_id, &key_ref)?;
@@ -552,6 +568,7 @@ mod tests {
     use tempfile::tempdir;
 
     const CANARY: &str = "sk-canary-canary-canary-0123456789";
+    const PASSPHRASE: &str = "correct horse battery staple";
 
     fn api_params(engine_id: &str) -> EngineConfigSaveParams {
         EngineConfigSaveParams {
@@ -671,6 +688,7 @@ mod tests {
             &EngineSecretSetParams {
                 engine_id: "e1".into(),
                 key: CANARY.into(),
+                passphrase: PASSPHRASE.into(),
             },
         )
         .unwrap();
@@ -694,6 +712,7 @@ mod tests {
             &EngineSecretSetParams {
                 engine_id: "ghost".into(),
                 key: "k".into(),
+                passphrase: PASSPHRASE.into(),
             },
         )
         .unwrap_err();
@@ -711,13 +730,15 @@ mod tests {
             &EngineSecretSetParams {
                 engine_id: "e1".into(),
                 key: CANARY.into(),
+                passphrase: PASSPHRASE.into(),
             },
         )
         .unwrap();
         assert_eq!(resp, serde_json::json!({ "stored": true }));
         assert!(!resp.to_string().contains(CANARY));
+        assert!(!resp.to_string().contains(PASSPHRASE));
 
-        // keyRef landed in the config; the key itself did not.
+        // keyRef landed in the config; neither the key nor the passphrase did.
         let config = load_engine_config(tmp.path()).unwrap();
         assert_eq!(
             config.engines[0].key_ref.as_deref(),
@@ -725,18 +746,29 @@ mod tests {
         );
         let config_text = std::fs::read_to_string(engine_config_path(tmp.path())).unwrap();
         assert!(!config_text.contains(CANARY), "config file leaked the key");
+        assert!(
+            !config_text.contains(PASSPHRASE),
+            "config file leaked the passphrase"
+        );
 
-        // The key decrypts with the passphrase-as-key contract.
-        let loaded = secret::load_key(&keys, "e1", CANARY).unwrap();
+        // The key decrypts with the independent user passphrase.
+        let loaded = secret::load_key(&keys, "e1", PASSPHRASE).unwrap();
         assert_eq!(loaded, CANARY.as_bytes());
+        // Using the key itself as the passphrase must not decrypt.
+        assert_eq!(
+            secret::load_key(&keys, "e1", CANARY).unwrap_err(),
+            SecretError::CorruptedOrWrongPassphrase
+        );
 
-        // Rotation keeps keyRef stable.
+        // Rotation with a new passphrase keeps keyRef stable and drops the
+        // old passphrase.
         let resp2 = engine_secret_set(
             tmp.path(),
             &keys,
             &EngineSecretSetParams {
                 engine_id: "e1".into(),
                 key: "rotated".into(),
+                passphrase: "new passphrase!".into(),
             },
         )
         .unwrap();
@@ -746,6 +778,36 @@ mod tests {
             config.engines[0].key_ref.as_deref(),
             Some("file://~/.crevv/keys/e1.key")
         );
+        assert_eq!(
+            secret::load_key(&keys, "e1", "new passphrase!").unwrap(),
+            b"rotated"
+        );
+        assert_eq!(
+            secret::load_key(&keys, "e1", PASSPHRASE).unwrap_err(),
+            SecretError::CorruptedOrWrongPassphrase
+        );
+    }
+
+    #[test]
+    fn secret_set_rejects_empty_passphrase_without_echo() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        save_engine_entry(tmp.path(), &api_params("e1")).unwrap();
+        let err = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: CANARY.into(),
+                passphrase: String::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, EngineError::InvalidParam(_)));
+        let text = err.to_string();
+        assert!(!text.contains(CANARY));
+        assert!(!text.contains("passphrase"));
+        assert!(!secret::has_key(&keys, "e1"));
     }
 
     #[test]
@@ -769,6 +831,7 @@ mod tests {
             &EngineSecretSetParams {
                 engine_id: "c1".into(),
                 key: "k".into(),
+                passphrase: PASSPHRASE.into(),
             },
         )
         .unwrap_err();

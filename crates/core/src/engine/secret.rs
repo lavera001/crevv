@@ -17,6 +17,7 @@
 //! appears in any response, error, log, or persisted config — this module
 //! returns only success booleans and `keyRef` strings.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,7 @@ pub fn store_key(
 ) -> Result<String, SecretError> {
     validate_engine_id(engine_id)?;
     let dir = key_root.dir();
+    #[cfg(unix)]
     let existed = dir.is_dir();
     std::fs::create_dir_all(dir).map_err(|_| SecretError::EncryptFailed)?;
 
@@ -144,21 +146,28 @@ pub fn store_key(
     // we just created (or inherited from a permissive umask) is tightened to
     // 0700 first; one that stays group/world-accessible after that is a real
     // error, not something to write into.
-    if !existed {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| SecretError::EncryptFailed)?;
-    }
-    let dir_mode = std::fs::metadata(dir)
-        .map_err(|_| SecretError::EncryptFailed)?
-        .permissions()
-        .mode()
-        & 0o777;
-    if dir_mode & 0o077 != 0 {
-        return Err(SecretError::BadPermission {
-            path: dir.display().to_string(),
-            actual: dir_mode,
-            required: 0o700,
-        });
+    //
+    // Windows has no POSIX mode bits; the directory inherits the ACL of the
+    // user profile, so the 0700 setup and stat check are skipped there rather
+    // than failing the write.
+    #[cfg(unix)]
+    {
+        if !existed {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| SecretError::EncryptFailed)?;
+        }
+        let dir_mode = std::fs::metadata(dir)
+            .map_err(|_| SecretError::EncryptFailed)?
+            .permissions()
+            .mode()
+            & 0o777;
+        if dir_mode & 0o077 != 0 {
+            return Err(SecretError::BadPermission {
+                path: dir.display().to_string(),
+                actual: dir_mode,
+                required: 0o700,
+            });
+        }
     }
 
     // Item 1: fresh salt + nonce per write, scrypt-derive the AES key.
@@ -190,19 +199,24 @@ pub fn store_key(
     // Item 4: atomic temp-fsync-rename write, then pin the file to 0600.
     let path = key_root.file_path(engine_id);
     write_atomic(&path, &blob).map_err(|_| SecretError::EncryptFailed)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|_| SecretError::EncryptFailed)?;
-    let mode = std::fs::metadata(&path)
-        .map_err(|_| SecretError::EncryptFailed)?
-        .permissions()
-        .mode()
-        & 0o777;
-    if mode != 0o600 {
-        return Err(SecretError::BadPermission {
-            path: path.display().to_string(),
-            actual: mode,
-            required: 0o600,
-        });
+    // Windows has no POSIX mode bits; the file inherits the ACL of the user
+    // profile, so the 0600 setup and stat check are skipped there.
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| SecretError::EncryptFailed)?;
+        let mode = std::fs::metadata(&path)
+            .map_err(|_| SecretError::EncryptFailed)?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode != 0o600 {
+            return Err(SecretError::BadPermission {
+                path: path.display().to_string(),
+                actual: mode,
+                required: 0o600,
+            });
+        }
     }
 
     Ok(key_ref_for(engine_id))
@@ -322,6 +336,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_and_dir_permissions_are_enforced() {
         let tmp = tempdir().unwrap();
@@ -337,6 +352,7 @@ mod tests {
         assert_eq!(dir_mode, 0o700);
     }
 
+    #[cfg(unix)]
     #[test]
     fn group_readable_directory_is_refused() {
         let tmp = tempdir().unwrap();
@@ -358,6 +374,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn fresh_directory_from_permissive_umask_is_tightened() {
         let tmp = tempdir().unwrap();
@@ -367,6 +384,16 @@ mod tests {
         store_key(&root, "e", PASSPHRASE, b"k").unwrap();
         let mode = std::fs::metadata(root.dir()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn store_and_load_skip_posix_mode_checks() {
+        let tmp = tempdir().unwrap();
+        let root = KeyRoot::under(tmp.path().join("keys"));
+        store_key(&root, "e", PASSPHRASE, CANARY_KEY.as_bytes()).unwrap();
+        let loaded = load_key(&root, "e", PASSPHRASE).unwrap();
+        assert_eq!(loaded, CANARY_KEY.as_bytes());
     }
 
     #[test]

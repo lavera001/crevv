@@ -319,11 +319,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|err| err.error)?;
-    if let Some(parent) = dir.parent() {
-        // Best effort: durable directory entry for the rename.
-        if let Ok(handle) = std::fs::File::open(parent) {
-            let _ = handle.sync_all();
-        }
+    // Best effort: durable directory entry for the rename.
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
     }
     Ok(())
 }
