@@ -21,7 +21,7 @@ use crate::draft::engine::{
 };
 use crate::draft::{
     build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
-    DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, TerminalSlot,
+    DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, FrameKind, TerminalSlot,
 };
 use crate::engine::secret::KeyRoot;
 use crate::engine::{
@@ -58,6 +58,9 @@ struct AttemptRecord {
     draft_id: String,
     shared: Arc<AttemptShared>,
     terminal: TerminalSlot,
+    /// Engine secret this attempt redacts with (defense-in-depth for the
+    /// `draft.status` face; empty for the CLI engine, which never sees it).
+    secret: String,
 }
 
 struct DraftRuntime {
@@ -152,22 +155,133 @@ enum DraftJob {
     Cli { program: String, args: Vec<String> },
 }
 
+/// Marker substituted for any occurrence of the api key (SPEC §3.7).
+const REDACTED: &str = "[redacted]";
+
 /// Sink wrapper that redacts the api key from streamed frames/text so even a
 /// malicious peer echoing the key can never reach progress frames or the
 /// persisted draft (SPEC §3.7 zero-echo surface).
+///
+/// Stateful across frames: a key split over any number of delta shards (down
+/// to one character per frame) is held back in `pending` until it either
+/// completes (replaced with [`REDACTED`]) or provably diverges (released in
+/// order). Invariant: any full key occurrence in the stream is fully
+/// contained in some processed buffer and replaced before any of its
+/// characters are released; the held tail is always at least as long as the
+/// longest suffix that still matches a proper key prefix, so an occurrence
+/// completing in a future frame is always caught. `finish` is inspected too,
+/// both for a full key and for a key completed across the text→finish
+/// boundary — a finish that carries key material is blanked wholesale
+/// (defensive: honest finish reasons like `stop` never trigger it). At
+/// stream end `Drop` releases the held tail: no future frame can complete a
+/// key, and any occurrence ending there was replaced while still held.
 struct RedactingSink<'a> {
     inner: &'a mut dyn FrameSink,
     secret: String,
+    /// Held tail: post-replacement text whose suffix still matches a proper
+    /// prefix of `secret` and could therefore complete with future frames.
+    /// Never contains a full key occurrence; at most `secret.len() - 1` chars.
+    pending: String,
+    /// Frame kind of the stream segment currently held (used at flush).
+    pending_kind: FrameKind,
+}
+
+impl RedactingSink<'_> {
+    /// Length (in chars) of the longest suffix of `text` that is a proper
+    /// prefix of `secret`.
+    fn held_suffix_len(text: &str, secret: &str) -> usize {
+        let secret_chars: Vec<char> = secret.chars().collect();
+        let text_chars: Vec<char> = text.chars().collect();
+        let max = secret_chars.len().saturating_sub(1).min(text_chars.len());
+        (1..=max)
+            .rev()
+            .find(|&k| text_chars[text_chars.len() - k..] == secret_chars[..k])
+            .unwrap_or(0)
+    }
+
+    /// Fold one text chunk into the held state; returns the prefix proven
+    /// safe to release (no full key, and no tail future frames could
+    /// complete into the key).
+    fn filter_text(&mut self, text: &str) -> String {
+        if self.secret.is_empty() {
+            return text.to_string();
+        }
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.push_str(text);
+        if buf.contains(&self.secret) {
+            buf = buf.replace(&self.secret, REDACTED);
+        }
+        let hold = Self::held_suffix_len(&buf, &self.secret);
+        let buf_chars: Vec<char> = buf.chars().collect();
+        let released = buf_chars.len() - hold;
+        self.pending = buf_chars[released..].iter().collect();
+        buf_chars[..released].iter().collect()
+    }
+
+    /// Fold one `finish` value into the held stream state. Returns the value
+    /// safe to surface now plus any held text prefix that is hereby proven
+    /// safe (it must leave through this frame's text field to stay in
+    /// order).
+    fn filter_finish(&mut self, finish: &str) -> (String, String) {
+        if self.secret.is_empty() {
+            return (finish.to_string(), String::new());
+        }
+        let pending_chars: Vec<char> = self.pending.chars().collect();
+        let mut probe = self.pending.clone();
+        probe.push_str(finish);
+        if probe.contains(&self.secret) {
+            // The key completed across the held-text → finish boundary (or
+            // sits inside finish). The held tail is key context: drop it
+            // whole — its own prefix may be a key prefix for self-
+            // overlapping keys, and only future frames could prove
+            // otherwise — and blank the finish defensively.
+            self.pending.clear();
+            return (REDACTED.to_string(), String::new());
+        }
+        let hold = Self::held_suffix_len(&probe, &self.secret);
+        let probe_chars: Vec<char> = probe.chars().collect();
+        let released = probe_chars.len() - hold;
+        let pending_len = pending_chars.len();
+        let spill: String = probe_chars[..released.min(pending_len)].iter().collect();
+        let finish_out: String = if released > pending_len {
+            probe_chars[pending_len..released].iter().collect()
+        } else {
+            String::new()
+        };
+        self.pending = probe_chars[released..].iter().collect();
+        (finish_out, spill)
+    }
 }
 
 impl FrameSink for RedactingSink<'_> {
     fn frame(&mut self, mut frame: DraftFrame) {
-        if !self.secret.is_empty() {
-            if let Some(text) = &mut frame.text {
-                if text.contains(&self.secret) {
-                    *text = text.replace(&self.secret, "[redacted]");
-                }
-            }
+        if self.secret.is_empty() {
+            self.inner.frame(frame);
+            return;
+        }
+        let mut out_text = String::new();
+        if let Some(text) = frame.text.take() {
+            out_text = self.filter_text(&text);
+        }
+        if let Some(finish) = frame.finish.take() {
+            let (finish_out, spill) = self.filter_finish(&finish);
+            out_text.push_str(&spill);
+            frame.finish = if finish_out.is_empty() {
+                None
+            } else {
+                Some(finish_out)
+            };
+        }
+        frame.text = if out_text.is_empty() {
+            None
+        } else {
+            Some(out_text)
+        };
+        if frame.text.is_none() && frame.finish.is_none() {
+            return;
+        }
+        if !self.pending.is_empty() {
+            self.pending_kind = frame.kind;
         }
         self.inner.frame(frame);
     }
@@ -181,11 +295,28 @@ impl FrameSink for RedactingSink<'_> {
     }
 }
 
+impl Drop for RedactingSink<'_> {
+    fn drop(&mut self) {
+        if self.secret.is_empty() || self.pending.is_empty() {
+            return;
+        }
+        // Stream end (success, failure, or cancel): no future frame can
+        // complete a key prefix, and any occurrence ending here was replaced
+        // while its prefix was still held. Release the tail verbatim.
+        let pending = std::mem::take(&mut self.pending);
+        self.inner.frame(DraftFrame {
+            kind: self.pending_kind,
+            text: Some(pending),
+            finish: None,
+        });
+    }
+}
+
 fn sanitize_secret(text: &str, secret: &str) -> String {
     if secret.is_empty() {
         text.to_string()
     } else {
-        text.replace(secret, "[redacted]")
+        text.replace(secret, REDACTED)
     }
 }
 
@@ -1320,13 +1451,15 @@ impl Core {
         };
 
         let registry = Arc::clone(&self.drafts.registry);
-        let job_secret = redact_secret;
+        let job_secret = redact_secret.clone();
         let job = move |sink: &mut dyn FrameSink| -> Result<(), DraftError> {
             match job {
                 DraftJob::Api(config) => {
                     let mut redacting = RedactingSink {
                         inner: sink,
                         secret: job_secret,
+                        pending: String::new(),
+                        pending_kind: crate::draft::FrameKind::Token,
                     };
                     run_generation(&config, &prompt, &mut redacting)
                 }
@@ -1397,6 +1530,7 @@ impl Core {
                 draft_id: draft_id.clone(),
                 shared,
                 terminal,
+                secret: redact_secret,
             },
         );
         (
@@ -1482,16 +1616,21 @@ impl Core {
         }
         let terminal = record.terminal.lock().expect("terminal poisoned").clone();
         let cancelled = record.shared.is_cancelled();
+        // Second redaction at the status boundary (Security Reviewer R3):
+        // the in-flight snapshot and the terminal text are sanitized again
+        // here so no read path can bypass the streaming sink, including any
+        // key a shard split reassembled across frames.
+        let secret = record.secret.as_str();
         let (state, text, kept_chars, error_text, done) = match terminal {
             Some(terminal) => (
                 terminal.state,
-                terminal.text,
+                sanitize_secret(&terminal.text, secret),
                 terminal.kept_chars,
-                terminal.error,
+                terminal.error.map(|err| sanitize_secret(&err, secret)),
                 true,
             ),
             None => {
-                let text = record.shared.text_snapshot();
+                let text = sanitize_secret(&record.shared.text_snapshot(), secret);
                 let kept_chars = text.chars().count();
                 let state = if cancelled {
                     DraftState::Cancelled
@@ -6187,6 +6326,504 @@ for raw in sys.stdin:
         assert!(!serde_json::to_string(&list2.result)
             .unwrap()
             .contains(CANARY));
+    }
+
+    // --- Zero-echo rework: chunked SSE delta / finish / draft.status (SPEC
+    // §3.7; Security Reviewer medium finding R1-R3). The stream is read the
+    // way a hostile reader would: every text and finish field concatenated
+    // in frame order, checked at every prefix so no "completable tail" can
+    // surface either. ---
+
+    /// Concatenate text and finish fields of the given frames in order.
+    fn assemble_frames(frames: &[serde_json::Value]) -> String {
+        let mut assembled = String::new();
+        for frame in frames {
+            if let Some(text) = frame["text"].as_str() {
+                assembled.push_str(text);
+            }
+            if let Some(finish) = frame["finish"].as_str() {
+                assembled.push_str(finish);
+            }
+        }
+        assembled
+    }
+
+    /// Assert the key never surfaces in any prefix of the assembled stream
+    /// (a key spanning a frame boundary shows up in some prefix).
+    fn assert_stream_never_contains(frames: &[serde_json::Value], key: &str) -> String {
+        let mut assembled = String::new();
+        for frame in frames {
+            if let Some(text) = frame["text"].as_str() {
+                assembled.push_str(text);
+            }
+            if let Some(finish) = frame["finish"].as_str() {
+                assembled.push_str(finish);
+            }
+            assert!(
+                !assembled.contains(key),
+                "key surfaced in stream prefix: {assembled:?}"
+            );
+        }
+        assembled
+    }
+
+    /// Drain `draft.progress` until the terminal marker, accumulating every
+    /// frame in queue order.
+    fn drain_progress_until_terminal(core: &mut Core, request_id: u64) -> Vec<serde_json::Value> {
+        let mut frames = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                960,
+                "draft.progress",
+                serde_json::json!({ "request_id": request_id }),
+            ));
+            let body = resp.result.expect("draft.progress result");
+            if let Some(batch) = body["frames"].as_array() {
+                frames.extend(batch.iter().cloned());
+            }
+            if body.get("terminal").is_some() {
+                return frames;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "draft {request_id} never reached terminal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// SSE chunks streaming `prefix`, the key in shards of `sizes` (cycled),
+    /// `suffix`, then a `stop` finish event.
+    fn shard_key_chunks(prefix: &str, suffix: &str, key: &str, sizes: &[usize]) -> Vec<String> {
+        let mut chunks = vec![serde_json::json!({
+            "choices":[{"delta":{"content": prefix}}]
+        })
+        .to_string()];
+        let mut offset = 0;
+        let mut i = 0;
+        while offset < key.len() {
+            let end = (offset + sizes[i % sizes.len()]).min(key.len());
+            chunks.push(
+                serde_json::json!({
+                    "choices":[{"delta":{"content": &key[offset..end]}}]
+                })
+                .to_string(),
+            );
+            offset = end;
+            i += 1;
+        }
+        chunks.push(
+            serde_json::json!({
+                "choices":[{"delta":{"content": suffix}}]
+            })
+            .to_string(),
+        );
+        chunks.push(
+            serde_json::json!({
+                "choices":[{"delta":{},"finish_reason":"stop"}]
+            })
+            .to_string(),
+        );
+        chunks
+    }
+
+    fn generate_via_api(
+        core: &mut Core,
+        request_id: u64,
+        base_url: &str,
+        key: &str,
+    ) -> serde_json::Value {
+        save_api_engine(core, "api1", base_url);
+        let stored = set_api_secret(core, "api1", key);
+        assert_eq!(stored.result, Some(serde_json::json!({ "stored": true })));
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api", "engine_id": "api1", "one_liner": "hi",
+                "request_id": request_id
+            }),
+        ));
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        ack.result.expect("generate ack")
+    }
+
+    #[test]
+    fn chunked_sse_delta_key_is_redacted_across_single_char_shards() {
+        const KEY: &str = "sk-canary-shard-0123456789";
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let chunks = shard_key_chunks("今天写一篇", "关于秋天的短文", KEY, &[1]);
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(30));
+        generate_via_api(&mut core, 401, &base_url, KEY);
+
+        // Poll draft.status DURING the streamed shards: every snapshot must
+        // be key-free — no full key, no tail a future frame could complete.
+        let mut polls = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (status, _) = core.dispatch(&JsonRpcRequest::new(
+                2,
+                "draft.status",
+                serde_json::json!({ "request_id": 401 }),
+            ));
+            let body = status.result.expect("draft.status result");
+            let text = body["text"].as_str().unwrap_or_default();
+            assert!(!text.contains(KEY), "status text echoed the key: {text:?}");
+            if body["done"] == serde_json::json!(true) {
+                break;
+            }
+            polls += 1;
+            assert!(std::time::Instant::now() < deadline, "never settled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(polls > 0, "stream settled before any mid-stream poll");
+
+        let frames = drain_progress_until_terminal(&mut core, 401);
+        let assembled = assert_stream_never_contains(&frames, KEY);
+        assert!(assembled.contains("今天写一篇"), "{assembled:?}");
+        assert!(assembled.contains("关于秋天的短文"), "{assembled:?}");
+        assert_eq!(assembled.matches("[redacted]").count(), 1, "{assembled:?}");
+
+        let done = wait_draft_done(&mut core, 401);
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["text"], "今天写一篇[redacted]关于秋天的短文");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn chunked_sse_delta_key_is_redacted_across_uneven_shards() {
+        const KEY: &str = "sk-canary-shard-0123456789";
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let chunks = shard_key_chunks("开头", "收尾", KEY, &[2, 3, 1]);
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(2));
+        generate_via_api(&mut core, 402, &base_url, KEY);
+
+        let frames = drain_progress_until_terminal(&mut core, 402);
+        let assembled = assert_stream_never_contains(&frames, KEY);
+        assert!(assembled.contains("开头"), "{assembled:?}");
+        assert!(assembled.contains("收尾"), "{assembled:?}");
+        assert_eq!(assembled.matches("[redacted]").count(), 1, "{assembled:?}");
+
+        let done = wait_draft_done(&mut core, 402);
+        assert_eq!(done["text"], "开头[redacted]收尾");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn finish_reason_carrying_full_key_is_redacted() {
+        const KEY: &str = "sk-canary-shard-0123456789";
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let chunks = vec![
+            serde_json::json!({"choices":[{"delta":{"content":"正文"}}]}).to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason": KEY}]}).to_string(),
+        ];
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        generate_via_api(&mut core, 403, &base_url, KEY);
+
+        let frames = drain_progress_until_terminal(&mut core, 403);
+        let assembled = assert_stream_never_contains(&frames, KEY);
+        assert!(assembled.contains("正文"), "{assembled:?}");
+        let finishes: Vec<&str> = frames.iter().filter_map(|f| f["finish"].as_str()).collect();
+        assert!(
+            finishes.contains(&"[redacted]"),
+            "malicious finish not blanked: {finishes:?}"
+        );
+
+        let done = wait_draft_done(&mut core, 403);
+        assert_eq!(done["text"], "正文");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn finish_completing_a_split_key_from_text_is_redacted() {
+        const KEY: &str = "sk-canary-shard-0123456789";
+        let (head, tail) = KEY.split_at(KEY.len() / 2);
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let chunks = vec![
+            serde_json::json!({
+                "choices":[{"delta":{"content": format!("正文{head}")}}]
+            })
+            .to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason": tail}]}).to_string(),
+        ];
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        generate_via_api(&mut core, 404, &base_url, KEY);
+
+        let frames = drain_progress_until_terminal(&mut core, 404);
+        let assembled = assert_stream_never_contains(&frames, KEY);
+        assert!(assembled.contains("正文"), "{assembled:?}");
+        assert!(
+            !assembled.contains(head),
+            "held key prefix leaked before finish: {assembled:?}"
+        );
+        let finishes: Vec<&str> = frames.iter().filter_map(|f| f["finish"].as_str()).collect();
+        assert!(
+            finishes.contains(&"[redacted]"),
+            "boundary-split finish not blanked: {finishes:?}"
+        );
+
+        let done = wait_draft_done(&mut core, 404);
+        assert_eq!(done["text"], "正文");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn normal_streaming_passes_through_and_single_frame_key_still_redacted() {
+        const KEY: &str = "sk-canary-shard-0123456789";
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let chunks = vec![
+            serde_json::json!({"choices":[{"delta":{"content":"第一句"}}]}).to_string(),
+            serde_json::json!({"choices":[{"delta":{"content": KEY}}]}).to_string(),
+            serde_json::json!({"choices":[{"delta":{"content":"尾句"}}]}).to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}).to_string(),
+        ];
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        generate_via_api(&mut core, 405, &base_url, KEY);
+
+        let frames = drain_progress_until_terminal(&mut core, 405);
+        let assembled = assert_stream_never_contains(&frames, KEY);
+        assert!(assembled.contains("第一句[redacted]尾句"), "{assembled:?}");
+
+        let done = wait_draft_done(&mut core, 405);
+        assert_eq!(done["text"], "第一句[redacted]尾句");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn redacting_sink_holds_shards_until_completion_or_divergence() {
+        #[derive(Default)]
+        struct Collect {
+            frames: Vec<DraftFrame>,
+        }
+        impl FrameSink for Collect {
+            fn frame(&mut self, frame: DraftFrame) {
+                self.frames.push(frame);
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn text(&self) -> String {
+                String::new()
+            }
+        }
+        const KEY: &str = "sk-canary-0123456789";
+        let mut sink = Collect::default();
+        {
+            let mut redacting = RedactingSink {
+                inner: &mut sink,
+                secret: KEY.to_string(),
+                pending: String::new(),
+                pending_kind: FrameKind::Token,
+            };
+            // The key, one char per frame, between normal words.
+            for ch in "前".chars() {
+                redacting.frame(DraftFrame {
+                    kind: FrameKind::Token,
+                    text: Some(ch.to_string()),
+                    finish: None,
+                });
+            }
+            for ch in KEY.chars() {
+                redacting.frame(DraftFrame {
+                    kind: FrameKind::Token,
+                    text: Some(ch.to_string()),
+                    finish: None,
+                });
+            }
+            for ch in "后".chars() {
+                redacting.frame(DraftFrame {
+                    kind: FrameKind::Token,
+                    text: Some(ch.to_string()),
+                    finish: None,
+                });
+            }
+        }
+        let assembled = assemble_frames(
+            &sink
+                .frames
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "text": f.text, "finish": f.finish,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(assembled, "前[redacted]后", "{assembled:?}");
+    }
+
+    #[test]
+    fn redacting_sink_releases_diverged_prefix_and_flushes_tail() {
+        #[derive(Default)]
+        struct Collect {
+            frames: Vec<DraftFrame>,
+        }
+        impl FrameSink for Collect {
+            fn frame(&mut self, frame: DraftFrame) {
+                self.frames.push(frame);
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn text(&self) -> String {
+                String::new()
+            }
+        }
+        const KEY: &str = "sk-canary-0123456789";
+        let mut sink = Collect::default();
+        {
+            let mut redacting = RedactingSink {
+                inner: &mut sink,
+                secret: KEY.to_string(),
+                pending: String::new(),
+                pending_kind: FrameKind::Token,
+            };
+            // "sk-ca" is a proper key prefix: held. "X" diverges it, so the
+            // held chars release in order. The real key then completes.
+            for chunk in ["sk-ca", "X", KEY] {
+                redacting.frame(DraftFrame {
+                    kind: FrameKind::Token,
+                    text: Some(chunk.to_string()),
+                    finish: None,
+                });
+            }
+            // A held tail that never completes must flush at stream end.
+            redacting.frame(DraftFrame {
+                kind: FrameKind::Token,
+                text: Some(KEY[..5].to_string()),
+                finish: None,
+            });
+        }
+        let assembled = assemble_frames(
+            &sink
+                .frames
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "text": f.text, "finish": f.finish,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert!(!assembled.contains(KEY), "{assembled:?}");
+        assert_eq!(assembled, "sk-caX[redacted]sk-ca", "{assembled:?}");
+    }
+
+    #[test]
+    fn redacting_sink_finish_completing_held_prefix_is_blanked() {
+        #[derive(Default)]
+        struct Collect {
+            frames: Vec<DraftFrame>,
+        }
+        impl FrameSink for Collect {
+            fn frame(&mut self, frame: DraftFrame) {
+                self.frames.push(frame);
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn text(&self) -> String {
+                String::new()
+            }
+        }
+        const KEY: &str = "sk-canary-0123456789";
+        let (head, tail) = KEY.split_at(7);
+        let mut sink = Collect::default();
+        {
+            let mut redacting = RedactingSink {
+                inner: &mut sink,
+                secret: KEY.to_string(),
+                pending: String::new(),
+                pending_kind: FrameKind::Token,
+            };
+            redacting.frame(DraftFrame {
+                kind: FrameKind::Token,
+                text: Some(format!("正文{head}")),
+                finish: None,
+            });
+            redacting.frame(DraftFrame {
+                kind: FrameKind::Progress,
+                text: None,
+                finish: Some(tail.to_string()),
+            });
+        }
+        let assembled = assemble_frames(
+            &sink
+                .frames
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "text": f.text, "finish": f.finish,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(assembled, "正文[redacted]", "{assembled:?}");
+    }
+
+    #[test]
+    fn redacting_sink_passthrough_with_empty_secret_and_repeated_keys() {
+        #[derive(Default)]
+        struct Collect {
+            frames: Vec<DraftFrame>,
+        }
+        impl FrameSink for Collect {
+            fn frame(&mut self, frame: DraftFrame) {
+                self.frames.push(frame);
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn text(&self) -> String {
+                String::new()
+            }
+        }
+        // Empty secret (CLI face): byte-for-byte passthrough.
+        let mut sink = Collect::default();
+        {
+            let mut redacting = RedactingSink {
+                inner: &mut sink,
+                secret: String::new(),
+                pending: String::new(),
+                pending_kind: FrameKind::Token,
+            };
+            redacting.frame(DraftFrame {
+                kind: FrameKind::Token,
+                text: Some("原文ABC".to_string()),
+                finish: Some("stop".to_string()),
+            });
+        }
+        assert_eq!(sink.frames.len(), 1);
+        assert_eq!(sink.frames[0].text.as_deref(), Some("原文ABC"));
+        assert_eq!(sink.frames[0].finish.as_deref(), Some("stop"));
+
+        // Two full keys inside one frame: both replaced.
+        const KEY: &str = "sk-canary-0123456789";
+        let mut sink = Collect::default();
+        {
+            let mut redacting = RedactingSink {
+                inner: &mut sink,
+                secret: KEY.to_string(),
+                pending: String::new(),
+                pending_kind: FrameKind::Token,
+            };
+            redacting.frame(DraftFrame {
+                kind: FrameKind::Token,
+                text: Some(format!("x{KEY}y{KEY}z")),
+                finish: None,
+            });
+        }
+        assert_eq!(sink.frames.len(), 1);
+        assert_eq!(
+            sink.frames[0].text.as_deref(),
+            Some("x[redacted]y[redacted]z")
+        );
     }
 
     #[test]
