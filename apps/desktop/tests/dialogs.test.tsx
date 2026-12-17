@@ -77,13 +77,18 @@ describe("dialog internals and global shortcuts", () => {
     expect(getByTestId("dialog-cmdkDialog")).toBeTruthy();
   });
 
+  // CV-49：dialog 现在从 store 读候选，独立渲染需包 Provider（断言不变）。
   it("picker shows the empty-library note", () => {
-    const { getByTestId } = render(<PickerDialog onClose={() => {}} empty />);
+    const { getByTestId } = render(
+      <WorkbenchProvider><PickerDialog onClose={() => {}} empty /></WorkbenchProvider>,
+    );
     expect(getByTestId("picker-empty").textContent).toContain("素材库为空，请先新建素材");
   });
 
   it("cmdk shows the no-match note", () => {
-    const { getByTestId } = render(<CmdkDialog onClose={() => {}} empty />);
+    const { getByTestId } = render(
+      <WorkbenchProvider><CmdkDialog onClose={() => {}} empty /></WorkbenchProvider>,
+    );
     expect(getByTestId("cmdk-empty").textContent).toBe("No matching commands.");
   });
 

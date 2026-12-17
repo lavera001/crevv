@@ -33,6 +33,17 @@ import type { DialogId } from "../dialogs/ids";
 /** 持久化 schema 版本；CV-52 逐版迁移用。 */
 export const WORKBENCH_SCHEMA_VERSION = 1 as const;
 
+/**
+ * CV-49：在冻结的 StudioState 上追加三个可选媒体引用 id（原型 studio.videoId/
+ * audioId/musicId）。冻结文件 bridge-contract.draft.ts 不改；只在本容器类型扩展，
+ * 字段只追加不改既有语义。all StudioState 值结构上兼容本类型（新增字段可选）。
+ */
+export interface StudioMediaState extends StudioState {
+  videoId?: string;
+  audioId?: string;
+  musicId?: string;
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -56,8 +67,8 @@ export interface WorkbenchData {
   chatAttachedIds: string[];
   homeLocalFiles: HomeLocalFile[];
   // Studio（按项目保存，切换项目时交换）
-  studio: StudioState;
-  studioByProject: Record<string, StudioState>;
+  studio: StudioMediaState;
+  studioByProject: Record<string, StudioMediaState>;
   // Canvas
   canvas: CanvasState;
   // Library
@@ -102,8 +113,8 @@ export interface HistoryEntry {
 export interface UndoSnapshot {
   activeProjectId: string;
   projects: Project[];
-  studio: StudioState;
-  studioByProject: Record<string, StudioState>;
+  studio: StudioMediaState;
+  studioByProject: Record<string, StudioMediaState>;
   canvas: CanvasState;
   library: LibraryAsset[];
   calendar: CalendarState;

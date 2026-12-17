@@ -20,6 +20,7 @@ import {
 } from "react";
 import { DIALOG_IDS, type DialogId } from "./ids";
 import type { DialogProps } from "./bits";
+import { useWorkbenchDispatchOptional, useWorkbenchUiOptional } from "../state/WorkbenchProvider";
 import { CmdkDialog } from "./cmdkDialog";
 import { WorkspaceDialog } from "./workspaceDialog";
 import { InviteDialog } from "./inviteDialog";
@@ -69,12 +70,25 @@ export function DialogHost({
   onSignOut?: () => void;
 }) {
   const [open, setOpen] = useState<DialogId | null>(null);
+  const [payload, setPayload] = useState<Record<string, unknown> | undefined>(undefined);
+  // CV-49：宿主在 Provider 内时订阅 store 的 ui.openDialog / dialogPayload，
+  // 使跨弹窗跳转（asset detail → schedule / plugin → settings 等）携带上下文；
+  // 脱离 Provider 独立渲染（单测空态）时降级为本地 state，零回归。
+  const storeUi = useWorkbenchUiOptional();
+  const storeDispatch = useWorkbenchDispatchOptional();
+
+  useEffect(() => {
+    if (!storeUi?.openDialog) return;
+    setOpen(storeUi.openDialog);
+    setPayload(storeUi.dialogPayload ?? undefined);
+  }, [storeUi?.openDialog, storeUi?.dialogPayload]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setOpen("cmdkDialog");
+        setPayload(undefined);
       }
     };
     document.addEventListener("keydown", handleKeyDown);
@@ -82,16 +96,32 @@ export function DialogHost({
   }, []);
 
   const openById = (id: string) => {
-    if ((DIALOG_IDS as readonly string[]).includes(id)) setOpen(id as DialogId);
+    if ((DIALOG_IDS as readonly string[]).includes(id)) {
+      setOpen(id as DialogId);
+      setPayload(undefined);
+    }
   };
-  const close = () => setOpen(null);
+  const close = () => {
+    setOpen(null);
+    setPayload(undefined);
+    // 同步 store，避免 ui.openDialog 残留导致下次打开错弹窗。
+    storeDispatch?.({ type: "ui/closeDialog" });
+  };
   const Active = open ? COMPONENTS[open] : null;
 
   return (
     <OpenDialogContext.Provider value={openById}>
       {children}
       {Active ? (
-        <Active onClose={close} onSignOut={onSignOut} onOpenDialog={openById} />
+        // payload 变化时强制重挂载：各 dialog 用 useState 从 payload 回填表单，
+        // 同一 dialog 带不同 editingId/pluginId 打开必须反映新上下文。
+        <Active
+          key={`${open}:${payload ? JSON.stringify(payload) : ""}`}
+          onClose={close}
+          onSignOut={onSignOut}
+          onOpenDialog={openById}
+          payload={payload}
+        />
       ) : null}
     </OpenDialogContext.Provider>
   );

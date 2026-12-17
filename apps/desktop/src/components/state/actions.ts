@@ -11,7 +11,12 @@
  * 页面只允许经 dispatch 修改状态。
  */
 
-import type { Workflow } from "../../bridge-contract.draft";
+import type {
+  CalendarEvent,
+  LibraryAsset,
+  Persona,
+  Workflow,
+} from "../../bridge-contract.draft";
 import type { PageId } from "../../nav";
 import type { DialogId } from "../dialogs/ids";
 import type { WorkbenchData } from "./types";
@@ -62,6 +67,27 @@ export type WorkbenchAction =
   | { type: "history/checkpoint"; label: string }
   | { type: "history/undo" }
   | { type: "history/redo" }
+  // CV-49 其余弹窗（SPEC-DESKTOP-DIALOGS-001；id 全部由调用方生成）
+  | { type: "persona/upsert"; persona: Persona; isNew: boolean }
+  | { type: "persona/delete"; personaId: string; fallbackId: string }
+  | { type: "calendar/upsertEvent"; event: CalendarEvent; createLibraryAsset: boolean }
+  | { type: "calendar/deleteEvent"; eventId: string }
+  | { type: "asset/create"; asset: LibraryAsset }
+  | { type: "asset/update"; assetId: string; patch: Partial<LibraryAsset> }
+  | { type: "asset/duplicate"; assetId: string; newId: string }
+  | { type: "asset/delete"; assetId: string }
+  | { type: "asset/attachToChat"; assetId: string }
+  | { type: "asset/toStudio"; assetId: string; slot: "pic" | "vid" | "aud" | "mus" }
+  | { type: "canvas/addNodeFromAsset"; boardId: string; assetId: string; nodeId: string; x: number; y: number }
+  /// CV-49 D02：cmdk 的 canvas-node 动作需选中节点并进 Canvas（原型 setCanvasBoardSelection）。
+  /// 选择态不入撤销栈（与原型一致）；sourceBoardId 由调用方传入，reducer 不生成 id。
+  | { type: "canvas/selectNodes"; boardId: string; nodeIds: string[] }
+  | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
+  | { type: "workflow/create"; workflow: Workflow }
+  | { type: "community/remix"; communityId: string }
+  | { type: "plugin/updateConfig"; pluginId: string; keyId: string; modeRule: string }
+  | { type: "plugin/uninstall"; pluginId: string }
+  | { type: "social/setAccount"; personaId: string; platformId: string; account: SocialAccountPatch; syncStudio: boolean }
   // 持久化边界（CV-52 调用）
   | { type: "persist/hydrate"; data: WorkbenchData }
   | { type: "persist/markSaved" };
@@ -69,3 +95,15 @@ export type WorkbenchAction =
 /// 与 StudioState["mode"] 对齐的本地别名（冻结文件里是 string，本别名只收窄
 /// 五种原型模式，供调用方提示；运行时不额外校验）。
 export type StudioMode = "write" | "picture" | "video" | "audio" | "music";
+
+/// CV-49 社媒账号写回片：普通平台只填前四字段；BYO webhook 额外带 endpoint/channel/byo。
+/// 结构对齐 bridge-contract.draft.ts Persona.accounts 的值形状。
+export interface SocialAccountPatch {
+  connected: boolean;
+  handle: string;
+  followers: string;
+  isDefault: boolean;
+  endpoint?: string;
+  channel?: string;
+  byo?: boolean;
+}
