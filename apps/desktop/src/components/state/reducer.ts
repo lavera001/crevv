@@ -761,6 +761,31 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       );
       return { ...store, data: { ...store.data, plugins } };
     }
+    // CV-60：筛选/搜索只写 ui；Install / 启停写 plugins[]，与 CV-49 plugin action 一样不入撤销栈。
+    case "plugins/setFilter":
+      return { ...store, ui: { ...store.ui, pluginsFilter: action.filter } };
+    case "plugins/setSearch":
+      return { ...store, ui: { ...store.ui, pluginsSearch: action.text } };
+    case "plugin/install": {
+      if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
+        warnInvalid(`plugin/install: unknown id "${action.pluginId}"`);
+        return store;
+      }
+      const plugins = store.data.plugins.map((x) =>
+        x.id === action.pluginId ? { ...x, installed: true, enabled: true } : x,
+      );
+      return { ...store, data: { ...store.data, plugins } };
+    }
+    case "plugin/setEnabled": {
+      if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
+        warnInvalid(`plugin/setEnabled: unknown id "${action.pluginId}"`);
+        return store;
+      }
+      const plugins = store.data.plugins.map((x) =>
+        x.id === action.pluginId ? { ...x, enabled: action.value } : x,
+      );
+      return { ...store, data: { ...store.data, plugins } };
+    }
     case "social/setAccount": {
       const persona = store.data.personas.find((p) => p.id === action.personaId);
       if (!persona) {

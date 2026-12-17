@@ -71,5 +71,7 @@ export function createInitialWorkbenchUi(): WorkbenchUi {
     selectedWireId: "",
     toast: null,
     pendingConfirms: {},
+    pluginsFilter: "all",
+    pluginsSearch: "",
   };
 }

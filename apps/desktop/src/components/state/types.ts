@@ -102,6 +102,9 @@ export interface WorkbenchUi {
   selectedWireId: string;
   toast: { id: number; text: string } | null;
   pendingConfirms: Record<string, number>;
+  /// CV-60 M06：Plugins 页分类筛选与搜索词（会话临时态，不入撤销栈、不持久化）。
+  pluginsFilter: string;
+  pluginsSearch: string;
 }
 
 export interface HistoryEntry {
