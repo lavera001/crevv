@@ -253,6 +253,28 @@ impl DraftStore {
         Ok(saved)
     }
 
+    /// Replace a draft's status and text on generation settle (terminal
+    /// persistence for the dispatch worker). Absent draft is an error.
+    pub fn finalize(
+        &self,
+        draft_id: &str,
+        status: DraftStatus,
+        text: &str,
+        new_updated_at: &str,
+    ) -> Result<DraftRecord, StoreError> {
+        let mut drafts = self.load()?;
+        let row = drafts
+            .iter_mut()
+            .find(|d| d.draft_id == draft_id)
+            .ok_or_else(|| StoreError::DraftNotFound(draft_id.to_string()))?;
+        row.status = status;
+        row.text = text.to_string();
+        row.updated_at = new_updated_at.to_string();
+        let saved = row.clone();
+        self.store(&drafts)?;
+        Ok(saved)
+    }
+
     /// Physical delete. Absent draft is an error (SPEC §3.3 row 8).
     pub fn delete(&self, draft_id: &str) -> Result<DraftRecord, StoreError> {
         let mut drafts = self.load()?;

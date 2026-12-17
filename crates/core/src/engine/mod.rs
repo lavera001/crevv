@@ -290,19 +290,20 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EngineConfigSaveParams {
     pub kind: EngineKind,
+    #[serde(alias = "engineId")]
     pub engine_id: String,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, alias = "baseURL", alias = "baseUrl")]
     pub base_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "keyRef")]
     pub key_ref: Option<String>,
     /// api engines: opt-in for private-network targets. Defaults to refuse.
-    #[serde(default)]
+    #[serde(default, alias = "allowPrivate")]
     pub allow_private: bool,
 }
 
@@ -515,6 +516,7 @@ pub fn find_engine(root: &Path, engine_id: &str) -> Result<Option<EngineEntry>, 
 /// Param shape of `engine.secret.set` (SPEC §3.3 row 11 and §3.7 item 2).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EngineSecretSetParams {
+    #[serde(alias = "engineId")]
     pub engine_id: String,
     pub key: String,
     /// User passphrase that derives the master key (SPEC §3.7 item 2).

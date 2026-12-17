@@ -22,7 +22,7 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 9] = [
+pub const BRIDGE_METHODS: [&str; 20] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -32,17 +32,39 @@ pub const BRIDGE_METHODS: [&str; 9] = [
     "adapter.config.list",
     "adapter.config.save",
     "shutdown",
+    "draft.generate",
+    "draft.cancel",
+    "draft.status",
+    "draft.progress",
+    "draft.list",
+    "draft.read",
+    "draft.save",
+    "draft.delete",
+    "engine.list",
+    "engine.config.save",
+    "engine.secret.set",
 ];
 
 /// Readable Chinese hint for a JSON-RPC error code, rendered by the UI.
 ///
 /// `-32602` invalid params, `-32002` MCP session not ready, `-32003` MCP
 /// peer protocol error; `-32000`/`-32004` are the bridge's own transport
-/// failure families; `-32005` probe failed/unauthorized (SPEC-TOOL-ACCESS-001).
-/// Unknown codes return `None` and the raw message shows.
-pub fn error_hint(code: i64) -> Option<&'static str> {
+/// failure families; `-32005` probe failed/unauthorized (SPEC-TOOL-ACCESS-001,
+/// probe only). `-32001` is method-aware (SPEC-CREATE-DRAFT-001 §3.4): the
+/// same "not found / not configured" code means different things per method
+/// face, so callers pass the originating method; `None` method keeps the
+/// adapter-era wording. Unknown codes return `None` and the raw message shows.
+pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
     match code {
         -32602 => Some("参数无效：请检查请求参数"),
+        -32001 => match method {
+            Some("draft.generate") => Some("引擎未配置或请求无效"),
+            Some("draft.cancel") => Some("请求 ID 无效或已结束"),
+            Some("draft.status") | Some("draft.progress") => Some("请求 ID 无效或已过期"),
+            Some("draft.read") | Some("draft.save") | Some("draft.delete") => Some("草稿未找到"),
+            Some("engine.secret.set") => Some("请先配置引擎"),
+            _ => Some("CLI 未就绪：请先在工具页完成接入"),
+        },
         -32002 => Some("MCP 会话未就绪：请先在工具页完成接入"),
         -32003 => Some("MCP 对端协议错误：请查看对端返回详情"),
         -32000 => Some("核心请求失败：请重试或重启核心"),
@@ -316,12 +338,73 @@ pub fn shutdown() -> BridgeResponse {
     forward("shutdown", serde_json::json!({}))
 }
 
+// --- M3 draft/engine surface (SPEC-CREATE-DRAFT-001 §3.3). Thin forwards
+// only: params pass through verbatim so the frozen wire shapes live in one
+// place (the core's dispatch structs), never re-shaped per layer.
+
+/// Start one generation; the ack (`request_id`/`draft_id`/`attempt_id`)
+/// returns immediately and frames arrive via `draft.progress`.
+pub fn draft_generate(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.generate", params)
+}
+
+/// Cancel an in-flight or finished attempt; idempotent per the core.
+pub fn draft_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.cancel", params)
+}
+
+/// Current terminal/prefix state of one attempt.
+pub fn draft_status(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.status", params)
+}
+
+/// Pull-drain the bounded frame queue for one attempt.
+pub fn draft_progress(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.progress", params)
+}
+
+/// One page of the local draft store (oldest first).
+pub fn draft_list(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.list", params)
+}
+
+/// Full text + metadata of one draft.
+pub fn draft_read(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.read", params)
+}
+
+/// Overwrite draft text with optional `updated_at` CAS.
+pub fn draft_save(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.save", params)
+}
+
+/// Physical delete of one draft.
+pub fn draft_delete(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.delete", params)
+}
+
+/// Configured CLI/api engines; zero key material in the response.
+pub fn engine_list() -> BridgeResponse {
+    forward("engine.list", serde_json::json!({}))
+}
+
+/// Validate + persist one engine entry (CLI command or api baseURL/model).
+pub fn engine_config_save(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.config.save", params)
+}
+
+/// Write-only api key path: encrypt + store, response `{"stored": true}`.
+pub fn engine_secret_set(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.secret.set", params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
+        assert_eq!(BRIDGE_METHODS.len(), 20);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -333,7 +416,18 @@ mod tests {
                 "adapter.probe",
                 "adapter.config.list",
                 "adapter.config.save",
-                "shutdown"
+                "shutdown",
+                "draft.generate",
+                "draft.cancel",
+                "draft.status",
+                "draft.progress",
+                "draft.list",
+                "draft.read",
+                "draft.save",
+                "draft.delete",
+                "engine.list",
+                "engine.config.save",
+                "engine.secret.set"
             ]
         );
     }
@@ -406,19 +500,23 @@ mod tests {
             (-32002, "MCP 会话未就绪：请先在工具页完成接入"),
             (-32003, "MCP 对端协议错误：请查看对端返回详情"),
         ] {
-            let mapped = error_hint(code).expect("known code must map");
+            let mapped = error_hint(code, None).expect("known code must map");
             assert_eq!(mapped, hint);
         }
-        assert_eq!(error_hint(-32000), Some("核心请求失败：请重试或重启核心"));
+        assert_eq!(error_hint(-32000, None), Some("核心请求失败：请重试或重启核心"));
         assert_eq!(
-            error_hint(-32004),
+            error_hint(-32004, None),
             Some("核心不可达：请确认 crevv-core 正在运行")
         );
         assert_eq!(
-            error_hint(-32005),
+            error_hint(-32005, None),
             Some("工具探测失败：请检查配置或先在工具页接入")
         );
-        assert_eq!(error_hint(-32601), None, "unknown codes fall through");
+        assert_eq!(
+            error_hint(-32601, None),
+            None,
+            "unknown codes fall through"
+        );
     }
 
     #[test]
@@ -436,6 +534,17 @@ mod tests {
             "bridge_adapter_config_list",
             "bridge_adapter_config_save",
             "bridge_shutdown",
+            "bridge_draft_generate",
+            "bridge_draft_cancel",
+            "bridge_draft_status",
+            "bridge_draft_progress",
+            "bridge_draft_list",
+            "bridge_draft_read",
+            "bridge_draft_save",
+            "bridge_draft_delete",
+            "bridge_engine_list",
+            "bridge_engine_config_save",
+            "bridge_engine_secret_set",
         ];
         let entries = [
             "ping",
@@ -447,25 +556,68 @@ mod tests {
             "adapter_config_list",
             "adapter_config_save",
             "shutdown",
+            "draft_generate",
+            "draft_cancel",
+            "draft_status",
+            "draft_progress",
+            "draft_list",
+            "draft_read",
+            "draft_save",
+            "draft_delete",
+            "engine_list",
+            "engine_config_save",
+            "engine_secret_set",
         ];
         assert_eq!(commands.len(), entries.len());
+        assert_eq!(commands.len(), BRIDGE_METHODS.len());
         for (command, entry) in commands.iter().zip(entries.iter()) {
             let expected: String = command.strip_prefix("bridge_").unwrap().chars().collect();
             assert_eq!(&expected, entry);
         }
         for method in BRIDGE_METHODS {
-            assert!([
-                "ping",
-                "adapter.status",
-                "adapter.mcp.ensure",
-                "adapter.mcp.tools",
-                "adapter.mcp.list_changed",
-                "adapter.probe",
-                "adapter.config.list",
-                "adapter.config.save",
-                "shutdown"
-            ]
-            .contains(&method));
+            let entry = method.replace('.', "_");
+            assert!(
+                entries.contains(&entry.as_str()),
+                "method {method} has no bridge entry point"
+            );
         }
+    }
+
+    #[test]
+    fn error_hint_is_method_aware_for_the_draft_faces() {
+        // -32001 means a different thing per method face (SPEC §3.4).
+        assert_eq!(
+            error_hint(-32001, Some("draft.generate")),
+            Some("引擎未配置或请求无效")
+        );
+        assert_eq!(
+            error_hint(-32001, Some("draft.cancel")),
+            Some("请求 ID 无效或已结束")
+        );
+        assert_eq!(
+            error_hint(-32001, Some("draft.status")),
+            Some("请求 ID 无效或已过期")
+        );
+        assert_eq!(
+            error_hint(-32001, Some("draft.progress")),
+            Some("请求 ID 无效或已过期")
+        );
+        assert_eq!(error_hint(-32001, Some("draft.read")), Some("草稿未找到"));
+        assert_eq!(error_hint(-32001, Some("draft.save")), Some("草稿未找到"));
+        assert_eq!(error_hint(-32001, Some("draft.delete")), Some("草稿未找到"));
+        assert_eq!(
+            error_hint(-32001, Some("engine.secret.set")),
+            Some("请先配置引擎")
+        );
+        assert_eq!(error_hint(-32001, Some("adapter.probe")), Some("CLI 未就绪：请先在工具页完成接入"));
+        // No method keeps the adapter-era wording (backward compatible).
+        assert_eq!(
+            error_hint(-32001, None),
+            Some("CLI 未就绪：请先在工具页完成接入")
+        );
+        assert_eq!(error_hint(-32001, Some("ping")), Some("CLI 未就绪：请先在工具页完成接入"));
+        // draft.list has no -32001 semantics, but if one ever surfaces the
+        // generic draft wording is still safer than the MCP face.
+        assert_eq!(error_hint(-32001, Some("draft.list")), Some("CLI 未就绪：请先在工具页完成接入"));
     }
 }
