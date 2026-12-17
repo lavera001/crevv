@@ -355,6 +355,9 @@ export interface CanvasNode {
   assetId?: string;
   aspectRatio?: string;
   shots?: CanvasShot[];
+  /** 画布内插件产物：指向输入节点；仅在 rendered=true 校验通过后写入。 */
+  source_node_id?: string;
+  artifactMeta?: Record<string, unknown>;
 }
 
 export interface CanvasWire {
@@ -592,6 +595,11 @@ export interface PluginEntry {
   keyId?: string;
   modeRule?: string;
   lastPing?: string;
+  /** 仅增可选字段：指向 lib/plugins.ts 的规范 id（旧 mock id 保留兼容）。 */
+  canonicalId?: string;
+  lowPriority?: boolean;
+  platformCapability?: boolean;
+  keyRequirement?: "image" | "none";
 }
 
 /// 顶层工作台快照：M1 假数据按此形状产出，M2 联调只换数据源。
@@ -1802,91 +1810,120 @@ export const MOCK_PLUGIN: PluginEntry = {
   status: "Ready",
 };
 
-// m1-ui-visual-b4 只增：原型 defaultState().plugins 6 条（Plugins 页卡片网格）。
+// 首批 16 项插件/能力：canonicalId 与 lib/plugins.ts 的 PLUGIN_DEFINITIONS 一一对应。
+// 旧 mock 键 plg-xhs 仅为受保护测试兼容，卡片名称已改为 Social Carousel。
 export const MOCK_PLUGINS: PluginEntry[] = [
   {
-    id: "plg-xhs",
-    name: "RedNote (XHS) Publisher",
-    kind: "plugin",
-    enabled: true,
-    status: "Enabled",
-    category: "Social Publishing",
-    desc: "Formats 4:5 cover carousels and posts through the account you connected in Persona.",
-    installed: true,
-    requiresAccess: "text",
-    keyId: "key-1",
-    modeRule: "Standard Formatting",
-    lastPing: "18ms · OK",
+    id: "plg-image-gen", canonicalId: "ai-image-gen", name: "AI Image Generator", kind: "plugin",
+    enabled: true, status: "Enabled", category: "AI Creation",
+    desc: "Turns a selected text node into image variants with your own image key.",
+    installed: true, requiresAccess: "image", keyId: "key-2", modeRule: "Standard Generation",
+    lastPing: "", keyRequirement: "image",
   },
   {
-    id: "plg-x",
-    name: "X Thread & Media Dispatcher",
-    kind: "plugin",
-    enabled: true,
-    status: "Enabled",
-    category: "Social Publishing",
-    desc: "Splits long essays into numbered 1/N threads with 2x2 photo grids.",
-    installed: true,
-    requiresAccess: "text",
-    keyId: "key-1",
-    modeRule: "1/N Thread Auto-Split",
-    lastPing: "22ms · OK",
+    id: "plg-audio-edit", canonicalId: "audio-editing", name: "Audio Editing", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Deterministic trim, speed and format changes on a selected audio node.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Default Safe Mode",
+    lastPing: "", lowPriority: true, keyRequirement: "none",
   },
   {
-    id: "plg-flux",
-    name: "Flux Carousel Restyler",
-    kind: "plugin",
-    enabled: true,
-    status: "Enabled",
-    category: "AI Creation",
-    desc: "Applies consistent lighting & color grades across multi-slide visuals.",
-    installed: true,
-    requiresAccess: "image",
-    keyId: "key-2",
-    modeRule: "Default Safe Mode",
-    lastPing: "31ms · OK",
+    id: "plg-audio-mix", canonicalId: "audio-mix", name: "Audio Mix", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Mixes voiceover and BGM nodes into one local audio node.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Ducking -12 dB",
+    lastPing: "", lowPriority: true, keyRequirement: "none",
   },
   {
-    id: "plg-tt",
-    name: "TikTok & Shorts Sync",
-    kind: "plugin",
-    enabled: false,
-    status: "Paused",
-    category: "Social Publishing",
-    desc: "Pushes 9:16 vertical cuts with -14 LUFS loudness & subtitle burn-in.",
-    installed: true,
-    requiresAccess: "text",
-    keyId: "key-2",
-    modeRule: "Default Safe Mode",
-    lastPing: "",
+    id: "plg-chart", canonicalId: "chart-visualization", name: "Chart Visualization", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Analytics",
+    desc: "Renders a data node into a chart PNG with a self-hosted fallback.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Golden-file Match",
+    lastPing: "", keyRequirement: "none",
   },
   {
-    id: "plg-an",
-    name: "48h Retention & Save Collector",
-    kind: "plugin",
-    enabled: true,
-    status: "Enabled",
-    category: "Analytics",
-    desc: "Feeds post saves and completion insights back into Workflows Stage 05.",
-    installed: true,
-    requiresAccess: "text",
-    keyId: "key-3",
-    modeRule: "Auto-Sync to Calendar",
-    lastPing: "15ms · OK",
+    id: "plg-remove-bg", canonicalId: "remove-bg", name: "Remove Background", kind: "plugin",
+    enabled: true, status: "Enabled", category: "AI Creation",
+    desc: "Produces a transparent PNG with verified alpha channel, in canvas.",
+    installed: true, requiresAccess: "image", keyId: "key-2", modeRule: "U2Net Local",
+    lastPing: "", keyRequirement: "none",
   },
   {
-    id: "plg-whisper",
-    name: "Whisper Caption & Chapter Hook",
-    kind: "plugin",
-    enabled: false,
-    status: "Not Installed",
-    category: "Automation",
-    desc: "Generates frame-aligned captions for Video & Audio Studio modes.",
-    installed: false,
-    requiresAccess: "audio",
-    keyId: "",
-    modeRule: "-16 LUFS Broadcast Master",
-    lastPing: "",
+    id: "plg-content-calendar", canonicalId: "skill-content-calendar-log", name: "Content Calendar Ledger", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Idempotent local ledger for content schedules; no key and no network.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Deduplicated Record",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-quote-card", canonicalId: "card-quote", name: "Quote Card", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Social Publishing",
+    desc: "Renders an English quote card in 1:1, 4:5 or 9:16 with a host audit.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Standard Formatting",
+    lastPing: "18ms · OK", keyRequirement: "none",
+  },
+  {
+    id: "plg-xhs", canonicalId: "social-carousel", name: "Social Carousel", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Social Publishing",
+    desc: "English 4:5 / 9:16 / 2:3 carousel decks; the old XHS card name is retired.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Strict Claim Checks",
+    lastPing: "22ms · OK", keyRequirement: "none",
+  },
+  {
+    id: "plg-comparison", canonicalId: "comparison-card", name: "Comparison Card", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Social Publishing",
+    desc: "A versus B comparison image with host-side render and overflow audit.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Default Safe Mode",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-data-report", canonicalId: "data-report", name: "Data Report", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Analytics",
+    desc: "Deterministic CSV to long-image report; HTML is only an intermediate.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Deterministic Render",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-doc-convert", canonicalId: "doc-convert", name: "Document Export", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Built-in PDF / long-image export; a platform capability, not a separate card.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Built-in Export",
+    lastPing: "", platformCapability: true, keyRequirement: "none",
+  },
+  {
+    id: "plg-mindmap", canonicalId: "mindmap", name: "Mind Map", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Host-rendered mind map from an outline; low priority, English template.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Markmap Host Render",
+    lastPing: "", lowPriority: true, keyRequirement: "none",
+  },
+  {
+    id: "plg-poster", canonicalId: "poster-hero", name: "Hero Poster", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Social Publishing",
+    desc: "Event poster in 1080x1920 / 1080x1350 / 1200x675 with a host audit.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Default Safe Mode",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-event-calendar", canonicalId: "skill-event-calendar", name: "Event Calendar", kind: "plugin",
+    enabled: true, status: "Enabled", category: "Automation",
+    desc: "Deterministic date engine with English-market holiday presets only.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Host Date Engine",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-subtitle", canonicalId: "subtitle-translate", name: "Subtitle & Translation", kind: "plugin",
+    enabled: false, status: "Paused", category: "Automation",
+    desc: "Bilingual SRT with untouched timecodes; translation is only one step.",
+    installed: true, requiresAccess: "text", keyId: "key-1", modeRule: "Timecode Preserved",
+    lastPing: "", keyRequirement: "none",
+  },
+  {
+    id: "plg-video-reframe", canonicalId: "video-reframe", name: "Video Reframe", kind: "plugin",
+    enabled: false, status: "Not Installed", category: "AI Creation",
+    desc: "One-click 9:16 reframe in canvas; subject tracking is not included.",
+    installed: false, requiresAccess: "video", keyId: "", modeRule: "Auto Crop 9:16",
+    lastPing: "", keyRequirement: "none",
   },
 ];
 
