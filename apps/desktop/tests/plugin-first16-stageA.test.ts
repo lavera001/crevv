@@ -3,3 +3,4 @@
 // 不修改 vitest.config.ts，不触碰任何已有测试文件。
 import "../src/lib/__tests__/pluginArtifact.test";
 import "../src/lib/__tests__/pluginPresets.test";
+import "../src/lib/__tests__/hostScript.test";
