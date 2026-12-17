@@ -35,6 +35,7 @@ use crevv_adapters::{
     LaunchSpec, ListChangedKind, LogLevel, McpCallRequest, McpEra, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
+use crevv_store::marketing_calendar::{CalendarSelection, Region};
 use crevv_store::{DraftListCursor, DraftRecord, DraftStatus, DraftStore, StoreError};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -479,11 +480,107 @@ impl Core {
             "engine.list" => self.engine_list(request),
             "engine.config.save" => self.engine_config_save(request),
             "engine.secret.set" => self.engine_secret_set(request),
+            "marketing.calendar.list" => self.marketing_calendar_list(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
                 AfterResponse::Continue,
             ),
         }
+    }
+
+    /// Read-only marketing calendar events for one year, filtered by the
+    /// caller's region selection. Pure store read: never touches the adapter
+    /// supervisor, so `calls`/`establishments` stay unchanged.
+    fn marketing_calendar_list(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let params = &request.params;
+        let Some(year) = params.get("year").and_then(|value| value.as_i64()) else {
+            return (
+                error(request.id, -32602, "marketing.calendar.list: year must be an integer"),
+                AfterResponse::Continue,
+            );
+        };
+        if !(1970..=2100).contains(&year) {
+            return (
+                error(request.id, -32602, "marketing.calendar.list: year out of range"),
+                AfterResponse::Continue,
+            );
+        }
+        let year = year as i32;
+
+        let selection = match params.get("selection") {
+            None | Some(serde_json::Value::Null) => CalendarSelection::new(Region::US),
+            Some(serde_json::Value::String(encoded)) => {
+                match CalendarSelection::decode(encoded) {
+                    Some(selection) => selection,
+                    None => {
+                        return (
+                            ok(
+                                request.id,
+                                serde_json::json!({
+                                    "year": year,
+                                    "effective_regions": [],
+                                    "invalid_selection": true,
+                                    "events": [],
+                                }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+            }
+            Some(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "marketing.calendar.list: selection must be a string",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        // A selection with an unknown region code decodes to None above; any
+        // other malformed shape also yields invalid_selection=true with no
+        // events. Valid selections resolve strictly from the store.
+        let effective_regions = selection
+            .effective_regions()
+            .iter()
+            .map(|region| region.code())
+            .collect::<Vec<_>>();
+        let events = selection
+            .list_events(year)
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "id": item.event.id,
+                    "name": item.event.name.en,
+                    "date": format!(
+                        "{:04}-{:02}-{:02}",
+                        item.date.year, item.date.month, item.date.day
+                    ),
+                    "category": item.event.category.code(),
+                    "content_angles": item.event.content_angles_en,
+                    "approximate": item.event.approximate,
+                })
+            })
+            .collect::<Vec<_>>();
+
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "year": year,
+                    "effective_regions": effective_regions,
+                    "invalid_selection": false,
+                    "events": events,
+                }),
+            ),
+            AfterResponse::Continue,
+        )
     }
 
     fn ensure_cli(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
@@ -7081,5 +7178,129 @@ for raw in sys.stdin:
         assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
         server_handle.join().unwrap();
         let _ = server.join();
+    }
+
+    // ---- CV-58 marketing.calendar.list (read-only store bridge) ----
+
+    fn marketing_request(id: u64, year: serde_json::Value, selection: Option<&str>) -> JsonRpcRequest {
+        let mut params = serde_json::json!({ "year": year });
+        if let Some(selection) = selection {
+            params["selection"] = serde_json::json!(selection);
+        }
+        JsonRpcRequest::new(id, "marketing.calendar.list", params)
+    }
+
+    #[test]
+    fn marketing_calendar_list_exists_and_unknown_method_still_32601() {
+        let mut core = Core::new();
+        let (response, keep) = core.dispatch(&marketing_request(1, serde_json::json!(2026), None));
+        assert_eq!(keep, AfterResponse::Continue);
+        let result = response.result.unwrap();
+        assert!(result["events"].is_array());
+        assert_eq!(result["invalid_selection"], false);
+        assert_eq!(result["year"], 2026);
+
+        let (unknown, _) = core.dispatch(&JsonRpcRequest::new(2, "no.such.method", serde_json::json!({})));
+        assert_eq!(unknown.error.unwrap().code, -32601);
+    }
+
+    #[test]
+    fn marketing_calendar_list_invalid_year() {
+        let mut core = Core::new();
+        for bad in [serde_json::Value::Null, serde_json::json!("x"), serde_json::json!(2200)] {
+            let (response, _) = core.dispatch(&marketing_request(3, bad, None));
+            assert_eq!(response.error.unwrap().code, -32602);
+        }
+    }
+
+    #[test]
+    fn marketing_calendar_list_effective_regions() {
+        let mut core = Core::new();
+        let (manual, _) = core.dispatch(&marketing_request(
+            4,
+            serde_json::json!(2026),
+            Some("default=US|manual=UK,CA"),
+        ));
+        assert_eq!(
+            manual.result.unwrap()["effective_regions"],
+            serde_json::json!(["UK", "CA"])
+        );
+        let (default, _) = core.dispatch(&marketing_request(
+            5,
+            serde_json::json!(2026),
+            Some("default=US|manual="),
+        ));
+        assert_eq!(
+            default.result.unwrap()["effective_regions"],
+            serde_json::json!(["US"])
+        );
+        let (dedup, _) = core.dispatch(&marketing_request(
+            6,
+            serde_json::json!(2026),
+            Some("default=US|manual=UK,UK,CA"),
+        ));
+        assert_eq!(
+            dedup.result.unwrap()["effective_regions"],
+            serde_json::json!(["UK", "CA"])
+        );
+    }
+
+    #[test]
+    fn marketing_calendar_list_invalid_selection() {
+        let mut core = Core::new();
+        for bad in ["garbage", "default=ZZ|manual=", "default=US|manual=ZZ"] {
+            let (response, _) = core.dispatch(&marketing_request(7, serde_json::json!(2026), Some(bad)));
+            let result = response.result.unwrap();
+            assert_eq!(result["invalid_selection"], true);
+            assert_eq!(result["events"], serde_json::json!([]));
+            assert_eq!(result["effective_regions"], serde_json::json!([]));
+        }
+    }
+
+    #[test]
+    fn marketing_calendar_list_does_not_touch_adapter_stats() {
+        let mut core = Core::new();
+        let (before, _) = core.dispatch(&JsonRpcRequest::new(8, "adapter.status", serde_json::json!({})));
+        let before = before.result.unwrap();
+        for id in 9..12 {
+            let (_, keep) = core.dispatch(&marketing_request(id, serde_json::json!(2026), None));
+            assert_eq!(keep, AfterResponse::Continue);
+        }
+        let (after, _) = core.dispatch(&JsonRpcRequest::new(12, "adapter.status", serde_json::json!({})));
+        let after = after.result.unwrap();
+        assert_eq!(before["cli"]["calls"], after["cli"]["calls"]);
+        assert_eq!(before["cli"]["establishments"], after["cli"]["establishments"]);
+        assert_eq!(before["mcp"]["calls"], after["mcp"]["calls"]);
+        assert_eq!(before["mcp"]["establishments"], after["mcp"]["establishments"]);
+    }
+
+    #[test]
+    fn marketing_calendar_list_dto_shape() {
+        let mut core = Core::new();
+        let (response, _) = core.dispatch(&marketing_request(
+            13,
+            serde_json::json!(2026),
+            Some("default=US|manual="),
+        ));
+        let result = response.result.unwrap();
+        let events = result["events"].as_array().unwrap();
+        let black_friday = events
+            .iter()
+            .find(|item| item["id"] == "black_friday")
+            .expect("black_friday must be present for US in 2026");
+        assert_eq!(black_friday["date"], "2026-11-27");
+        assert_eq!(black_friday["category"], "shopping");
+        assert!(black_friday["content_angles"].as_array().unwrap().len() >= 2);
+        for item in events {
+            let date = item["date"].as_str().unwrap();
+            assert!(date.starts_with("2026-"), "unexpected date: {date}");
+            assert_eq!(date.len(), 10);
+            assert!(item.get("date_rule").is_none());
+            assert!(item.get("zh").is_none());
+            assert!(item.get("reveal_date").is_none());
+            assert!(item.get("regions").is_none());
+            assert!(item.get("lead_days").is_none());
+            assert!(item.get("calendar_system").is_none());
+        }
     }
 }
