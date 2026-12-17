@@ -1,0 +1,287 @@
+{
+  "lexicon_version": "en-1.0.0",
+  "language": "en",
+  "source_note": "Descriptive starting point referencing public write-ups of common AI-writing surface patterns. Hints are for editorial review only; a hit is never a verdict about who or what wrote the text.",
+  "entries": [
+    {
+      "hint_id": "en.phrase.delve",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "delve",
+      "case_sensitive": false,
+      "reason": "This word shows up often in templated writing and can feel vague.",
+      "suggestion": "Consider a more specific verb, or add one concrete fact."
+    },
+    {
+      "hint_id": "en.phrase.tapestry",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "tapestry",
+      "case_sensitive": false,
+      "reason": "Metaphors like this are common filler in templated writing.",
+      "suggestion": "Consider describing the specifics you actually mean instead of the metaphor."
+    },
+    {
+      "hint_id": "en.phrase.testament",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "testament",
+      "case_sensitive": false,
+      "reason": "\"A testament to\" is a stock praise phrase that adds little information.",
+      "suggestion": "Consider stating the evidence you have in mind instead."
+    },
+    {
+      "hint_id": "en.phrase.leverage",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "leverage",
+      "case_sensitive": false,
+      "reason": "Buzzword that often replaces a plain verb like \"use\".",
+      "suggestion": "Consider the plainer verb that names the actual action."
+    },
+    {
+      "hint_id": "en.phrase.robust",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "robust",
+      "case_sensitive": false,
+      "reason": "Praise adjective that often substitutes for specifics.",
+      "suggestion": "Consider naming what specifically makes it sturdy or reliable."
+    },
+    {
+      "hint_id": "en.phrase.seamlessly",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "seamlessly",
+      "case_sensitive": false,
+      "reason": "Adverb that usually asserts smoothness without showing it.",
+      "suggestion": "Consider describing the actual steps or what the reader does."
+    },
+    {
+      "hint_id": "en.phrase.landscape",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "landscape",
+      "case_sensitive": false,
+      "reason": "\"The ... landscape\" is a stock framing that can feel generic.",
+      "suggestion": "Consider naming the specific people, tools or facts you mean."
+    },
+    {
+      "hint_id": "en.phrase.elevate",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "elevate",
+      "case_sensitive": false,
+      "reason": "Stock verb that asserts improvement without evidence.",
+      "suggestion": "Consider what concretely changes, for whom."
+    },
+    {
+      "hint_id": "en.phrase.unleash",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "unleash",
+      "case_sensitive": false,
+      "reason": "Hype verb common in templated marketing copy.",
+      "suggestion": "Consider the plain action it stands in for."
+    },
+    {
+      "hint_id": "en.phrase.embark",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "embark",
+      "case_sensitive": false,
+      "reason": "\"Embark on a journey\" is a stock opener phrase in templated writing.",
+      "suggestion": "Consider starting from the concrete fact or decision at hand."
+    },
+    {
+      "hint_id": "en.phrase.game-changer",
+      "category": "phrase",
+      "match": "word",
+      "pattern": "game-changer",
+      "case_sensitive": false,
+      "reason": "Hype noun that asserts importance without evidence.",
+      "suggestion": "Consider what actually changed, with a number or example."
+    },
+    {
+      "hint_id": "en.phrase.in-todays-world",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "in today's world",
+      "case_sensitive": false,
+      "reason": "Stock throat-clearing opener that delays the point.",
+      "suggestion": "Consider cutting straight to the specific claim or scene."
+    },
+    {
+      "hint_id": "en.phrase.in-fast-paced-world",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "in today's fast-paced world",
+      "case_sensitive": false,
+      "reason": "Stock throat-clearing opener that delays the point.",
+      "suggestion": "Consider opening with the concrete situation instead."
+    },
+    {
+      "hint_id": "en.phrase.its-worth-noting",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "it's worth noting that",
+      "case_sensitive": false,
+      "reason": "Filler lead-in that adds no information.",
+      "suggestion": "Consider deleting the lead-in and stating the point directly."
+    },
+    {
+      "hint_id": "en.phrase.its-important-to-note",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "it is important to note that",
+      "case_sensitive": false,
+      "reason": "Filler lead-in that adds no information.",
+      "suggestion": "Consider deleting the lead-in and stating the point directly."
+    },
+    {
+      "hint_id": "en.phrase.at-the-end-of-the-day",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "at the end of the day",
+      "case_sensitive": false,
+      "reason": "Stock closer phrase that often restates the previous sentence.",
+      "suggestion": "Consider ending on the specific takeaway or next step."
+    },
+    {
+      "hint_id": "en.phrase.in-conclusion",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "in conclusion",
+      "case_sensitive": false,
+      "reason": "Essay-template closer marker.",
+      "suggestion": "Consider a closing line that carries your own judgement instead."
+    },
+    {
+      "hint_id": "en.phrase.navigate-the-complexities",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "navigate the complexities",
+      "case_sensitive": false,
+      "reason": "Stock collocation that sounds substantive but is vague.",
+      "suggestion": "Consider naming the specific difficulty you actually faced."
+    },
+    {
+      "hint_id": "en.phrase.unlock-the-power",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "unlock the power of",
+      "case_sensitive": false,
+      "reason": "Hype collocation common in templated copy.",
+      "suggestion": "Consider the concrete capability or outcome you mean."
+    },
+    {
+      "hint_id": "en.phrase.when-it-comes-to",
+      "category": "phrase",
+      "match": "phrase",
+      "pattern": "when it comes to",
+      "case_sensitive": false,
+      "reason": "Filler connector that can usually be replaced by \"for\" or \"in\".",
+      "suggestion": "Consider the shorter connector, or restructure the sentence."
+    }
+  ],
+  "openers": [
+    {
+      "hint_id": "en.opener.in-an-era",
+      "category": "opener",
+      "match": "phrase",
+      "pattern": "in an era where",
+      "case_sensitive": false,
+      "reason": "Template essay opening, rarely how a person starts a real post.",
+      "suggestion": "Consider starting from a concrete scene, number, or your own take."
+    },
+    {
+      "hint_id": "en.opener.lets-face-it",
+      "category": "opener",
+      "match": "phrase",
+      "pattern": "let's face it",
+      "case_sensitive": false,
+      "reason": "Stock conversational opener that often precedes a generic claim.",
+      "suggestion": "Consider opening with the specific observation you want to make."
+    },
+    {
+      "hint_id": "en.opener.in-the-realm-of",
+      "category": "opener",
+      "match": "phrase",
+      "pattern": "in the realm of",
+      "case_sensitive": false,
+      "reason": "Template framing opener that keeps the reader at a distance.",
+      "suggestion": "Consider naming the actual field, product, or people."
+    }
+  ],
+  "closers": [
+    {
+      "hint_id": "en.closer.as-we-continue",
+      "category": "closer",
+      "match": "phrase",
+      "pattern": "as we continue to",
+      "case_sensitive": false,
+      "reason": "Template ending that gestures at the future instead of concluding.",
+      "suggestion": "Consider closing with your own conclusion or a concrete next step."
+    },
+    {
+      "hint_id": "en.closer.only-time-will-tell",
+      "category": "closer",
+      "match": "phrase",
+      "pattern": "only time will tell",
+      "case_sensitive": false,
+      "reason": "Stock ending that avoids committing to a point.",
+      "suggestion": "Consider stating what you expect and why."
+    },
+    {
+      "hint_id": "en.closer.at-the-forefront",
+      "category": "closer",
+      "match": "phrase",
+      "pattern": "at the forefront of",
+      "case_sensitive": false,
+      "reason": "Stock praise framing common in templated endings.",
+      "suggestion": "Consider the specific position or contribution you mean."
+    }
+  ],
+  "structures": [
+    {
+      "hint_id": "en.structure.not-only-but-also",
+      "category": "structure",
+      "match": "regex",
+      "pattern": "\\bnot only\\b[^.!?]{0,80}?\\bbut also\\b",
+      "case_sensitive": false,
+      "reason": "The paired construction is a common template rhythm.",
+      "suggestion": "Consider whether both halves carry weight; often one concrete claim is stronger."
+    },
+    {
+      "hint_id": "en.structure.its-not-just-its",
+      "category": "structure",
+      "match": "regex",
+      "pattern": "\\bit'?s not just\\b[^.!?]{0,80}?\\b(it'?s|it is)\\b",
+      "case_sensitive": false,
+      "reason": "The \"not just X, it's Y\" pivot is a common template rhythm.",
+      "suggestion": "Consider stating Y directly, or why the contrast matters to you."
+    },
+    {
+      "hint_id": "en.structure.whether-or",
+      "category": "structure",
+      "match": "regex",
+      "pattern": "\\bwhether you are\\b[^.!?]{0,100}?\\bor\\b",
+      "case_sensitive": false,
+      "reason": "The \"whether you are ... or ...\" sweep is a common template move.",
+      "suggestion": "Consider addressing the reader you actually have in mind."
+    },
+    {
+      "hint_id": "en.structure.rule-of-three",
+      "category": "structure",
+      "match": "regex",
+      "pattern": "\\b\\w+[^,;.]{0,40}, \\w+[^,;.]{0,40}, and \\w+",
+      "case_sensitive": false,
+      "reason": "Three-part parallel lists are a common template rhythm.",
+      "suggestion": "Consider whether all three items earn their place; two specific items may be stronger."
+    }
+  ],
+  "sentence_rhythm": {
+    "min_run": 4,
+    "max_len_delta_ratio": 0.15
+  }
+}
