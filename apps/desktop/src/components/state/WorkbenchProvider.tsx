@@ -77,6 +77,18 @@ export function useWorkbenchDispatch(): React.Dispatch<WorkbenchAction> {
   return dispatch;
 }
 
+/**
+ * CV-49：宿主层（DialogHost）可能脱离 Provider 单独渲染，提供不抛错的可选读法。
+ * 有 Provider 时返回真实 ui/dispatch，无 Provider 时返回 null，调用方自行降级。
+ */
+export function useWorkbenchUiOptional(): WorkbenchUi | null {
+  return useContext(UiContext);
+}
+
+export function useWorkbenchDispatchOptional(): React.Dispatch<WorkbenchAction> | null {
+  return useContext(DispatchContext);
+}
+
 /** 完整 store（历史栈、dirty、hydrated——Undo/Redo 按钮与 CV-52 用）。 */
 export function useWorkbenchStore(): WorkbenchStore {
   const store = useContext(StoreContext);
