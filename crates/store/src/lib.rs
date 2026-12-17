@@ -15,6 +15,7 @@
 
 pub mod brand_pack;
 pub mod marketing_calendar;
+pub mod x_pricing;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
