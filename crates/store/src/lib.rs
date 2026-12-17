@@ -13,6 +13,7 @@
 //! `dev-data` feature selects the development directory, and a build without
 //! that feature selects the everyday-use directory.
 
+pub mod marketing_calendar;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
