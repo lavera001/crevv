@@ -12,7 +12,16 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock（日历事件 + 两条 plan）。
  */
 
+import { useEffect, useState } from "react";
 import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
+import {
+  MARKETING_CALENDAR_DEFAULT_SELECTION,
+  MARKETING_CALENDAR_STORAGE_KEY,
+  type MarketingCalendarEventDto,
+  type MarketingCalendarListResult,
+} from "../../bridge-contract.draft";
+import { callBridge } from "../../bridge";
+import { parseSelection } from "../../marketingCalendarSelection";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -156,6 +165,38 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   });
   const filteredEvents = cal.statusFilter && cal.statusFilter !== "all" ? scopedEvents.filter((ev) => ev.status === cal.statusFilter) : scopedEvents;
 
+  // CV-58: read the persisted region selection and fetch marketing marks
+  // read-only. A malformed stored value falls back to the default selection
+  // before the request; a failed bridge call leaves the page unchanged.
+  const [marketingEvents, setMarketingEvents] = useState<MarketingCalendarEventDto[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const stored =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(MARKETING_CALENDAR_STORAGE_KEY)
+        : null;
+    const selection =
+      stored && parseSelection(stored) ? stored : MARKETING_CALENDAR_DEFAULT_SELECTION;
+    callBridge("bridge_marketing_calendar_list", { year: cal.year, selection })
+      .then((response) => {
+        if (!alive) return;
+        const result = response as MarketingCalendarListResult;
+        setMarketingEvents(result && Array.isArray(result.events) ? result.events : []);
+      })
+      .catch(() => {
+        if (alive) setMarketingEvents([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cal.year]);
+  const marksByDate = new Map<string, MarketingCalendarEventDto[]>();
+  for (const event of marketingEvents) {
+    const bucket = marksByDate.get(event.date);
+    if (bucket) bucket.push(event);
+    else marksByDate.set(event.date, [event]);
+  }
+
   // 原型 month 视图：首日偏移 + 每日格（含 Today 高亮与按时间排序的事件 chip）。
   const firstDay = new Date(cal.year, cal.month, 1).getDay();
   const daysInMonth = new Date(cal.year, cal.month + 1, 0).getDate();
@@ -293,6 +334,20 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                   {cell.dayEvs.map((ev) => (
                     <EventChip key={ev.id} ev={ev} testid={`cal-event-${ev.id.replace("ev-", "")}`} />
                   ))}
+                  {(marksByDate.get(cell.iso) ?? []).map((mark) => {
+                    const title = `${mark.name} — ${mark.content_angles.join(" · ")}`;
+                    return (
+                      <span
+                        key={`mkt-${mark.id}`}
+                        className="badge-pill badge-amber"
+                        data-testid={`cal-mkt-${mark.id}-${mark.date}`}
+                        title={title}
+                        style={{ fontSize: "10.5px", padding: "1px 6px" }}
+                      >
+                        {mark.name}
+                      </span>
+                    );
+                  })}
                 </div>
               ),
             )}

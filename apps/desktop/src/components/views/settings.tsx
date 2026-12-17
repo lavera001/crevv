@@ -19,12 +19,19 @@ import { useState, type CSSProperties } from "react";
 import {
   AVAILABLE_CLI_CATALOG,
   BYOK_PROVIDERS,
+  MARKETING_CALENDAR_REGIONS,
+  MARKETING_CALENDAR_STORAGE_KEY,
   MEDIA_COMING_SOON,
   MEDIA_PROVIDERS,
   MOCK_SETTINGS,
   MOCK_WORKBENCH,
   type SettingsState,
 } from "../../bridge-contract.draft";
+import {
+  formatSelection,
+  parseSelection,
+  type RegionCode,
+} from "../../marketingCalendarSelection";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -105,6 +112,40 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
   const installedClis = s.installedClis ?? [];
   const apiKeys = s.apiKeys ?? [];
+
+  // CV-58: marketing calendar regions. Stored as the raw encode() string in
+  // an independent localStorage key; malformed values fall back to the default.
+  const [mktDefault, setMktDefault] = useState<RegionCode>(() => {
+    const stored =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(MARKETING_CALENDAR_STORAGE_KEY)
+        : null;
+    return (stored && parseSelection(stored)?.default_region) || "US";
+  });
+  const [mktManual, setMktManual] = useState<RegionCode[]>(() => {
+    const stored =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(MARKETING_CALENDAR_STORAGE_KEY)
+        : null;
+    return (stored && parseSelection(stored)?.manual_regions) || [];
+  });
+  const [mktSaved, setMktSaved] = useState(false);
+  const saveMarketingRegions = () => {
+    const encoded = formatSelection({
+      default_region: mktDefault,
+      manual_regions: mktManual,
+    });
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MARKETING_CALENDAR_STORAGE_KEY, encoded);
+    }
+    setMktSaved(true);
+  };
+  const toggleManualRegion = (code: RegionCode) => {
+    setMktSaved(false);
+    setMktManual((current) =>
+      current.includes(code) ? current.filter((r) => r !== code) : [...current, code],
+    );
+  };
 
   // ---- Settings → Models: local-cli pane（原型 buildLocalCliPaneHtml L6737-6825）----
   const localCliPane = () => {
@@ -523,6 +564,53 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><select className="select" id="setDateFormat" defaultValue={s.general?.dateFormat}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
               <div><label className="field-label" htmlFor="setDensitySelect">Layout Density</label><select className="select" id="setDensitySelect" defaultValue={s.general?.density === "compact" ? "compact" : "standard"}><option value="standard">Standard (Spacious)</option><option value="compact">Compact</option></select></div>
               <div><label className="field-label" htmlFor="setFontScaleSelect">Text Size</label><select className="select" id="setFontScaleSelect" defaultValue={s.general?.fontScale === "large" ? "large" : "standard"}><option value="standard">Standard (15px)</option><option value="large">Large (16px)</option></select></div>
+            </div>
+            <div className="card-subtle od-stack" style={{ "--od-gap": "7px" } as CSSProperties} data-testid="settings-mkt-regions">
+              <strong style={{ fontSize: "13.5px" }}>Marketing Calendar Regions</strong>
+              <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Default region is used when no manual regions are selected; manual selections win otherwise.</span>
+              <div className="od-cluster" style={{ "--od-gap": "8px" } as CSSProperties}>
+                {MARKETING_CALENDAR_REGIONS.map((code) => (
+                  <label key={`default-${code}`} className="od-cluster" style={{ "--od-gap": "3px" } as CSSProperties}>
+                    <input
+                      type="radio"
+                      name="settings-mkt-default"
+                      value={code}
+                      checked={mktDefault === code}
+                      onChange={() => {
+                        setMktSaved(false);
+                        setMktDefault(code);
+                      }}
+                    />
+                    <span style={{ fontSize: "12px" }}>{code} (default)</span>
+                  </label>
+                ))}
+              </div>
+              <div className="od-cluster" style={{ "--od-gap": "8px" } as CSSProperties}>
+                {MARKETING_CALENDAR_REGIONS.map((code) => (
+                  <label key={`manual-${code}`} className="od-cluster" style={{ "--od-gap": "3px" } as CSSProperties}>
+                    <input
+                      type="checkbox"
+                      data-testid={`settings-mkt-region-${code}`}
+                      checked={mktManual.includes(code)}
+                      onChange={() => toggleManualRegion(code)}
+                    />
+                    <span style={{ fontSize: "12px" }}>{code}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+                <button
+                  type="button"
+                  className="pill-btn pill-dark pill-sm"
+                  data-testid="settings-mkt-save"
+                  onClick={saveMarketingRegions}
+                >
+                  Save Regions
+                </button>
+                {mktSaved ? (
+                  <span data-testid="settings-mkt-saved" style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Saved</span>
+                ) : null}
+              </div>
             </div>
             <div className="card-subtle od-stack" style={{ "--od-gap": "6px", background: "var(--sky-soft)", borderColor: "var(--sky-selected)" } as CSSProperties}>
               <div className="od-cluster" style={{ "--od-gap": "7px" } as CSSProperties}>
