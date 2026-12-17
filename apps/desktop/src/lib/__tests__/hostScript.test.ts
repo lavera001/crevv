@@ -126,6 +126,12 @@ describe("15 个宿主脚本映射（成功路径之外不得生成节点）", (
       .rejects.toMatchObject({ code: "audit_failed", message: expect.stringContaining("card_audit") });
   });
 
+  it("script_version 缺失：抛带脚本名的 missing_version 错误", async () => {
+    setScriptInvoker(invokerReturning(okReply({ script_version: undefined })));
+    await expect(runHostScript("card_audit", { source_node_id: "n8" }))
+      .rejects.toMatchObject({ code: "missing_version", message: expect.stringContaining("card_audit") });
+  });
+
   it("未知脚本拒绝执行", async () => {
     await expect(runHostScript("not_a_script", { source_node_id: "n1" }))
       .rejects.toMatchObject({ code: "unknown_script", message: expect.stringContaining("not_a_script") });
@@ -188,6 +194,41 @@ describe("BYOK image_gen（唯一 key: image）", () => {
       variants: [{ output_path: "/tmp/v0.png", metadata: { model: "flux" } }],
     })));
     await expect(runImageGenVariants({ source_node_id: "n5" }, { apiKey: "test-key-from-env", n: 2 }))
+      .rejects.toMatchObject({ code: "invalid_variants", message: expect.stringContaining("image_gen") });
+  });
+
+  it("F1 回归：n=2 但回包无 variants 数组时必须抛错，不得静默返回 1 个节点", async () => {
+    setScriptInvoker(invokerReturning(okReply({ metadata: { model: "flux" } })));
+    let caught: unknown;
+    try {
+      await runImageGenVariants({ source_node_id: "n6" }, { apiKey: "test-key-from-env", n: 2 });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(HostScriptError);
+    const typed = caught as HostScriptError;
+    expect(typed.code).toBe("invalid_variants");
+    expect(typed.message).toContain("image_gen");
+    expect(typed.message).toContain("期望 2");
+  });
+
+  it("n=1 且回包无 variants 数组：正常返回恰好 1 个节点", async () => {
+    setScriptInvoker(invokerReturning(okReply({ metadata: { model: "flux" } })));
+    const results = await runImageGenVariants({ source_node_id: "n7" }, { apiKey: "test-key-from-env", n: 1 });
+    expect(results).toHaveLength(1);
+    expect(results[0].metadata.variant_index).toBe(0);
+    expect(results[0].metadata.model).toBe("flux");
+  });
+
+  it("n=1 但回包 variants>1：明确拒绝，不静默产出多余节点", async () => {
+    setScriptInvoker(invokerReturning(okReply({
+      metadata: { model: "flux" },
+      variants: [
+        { output_path: "/tmp/v0.png", metadata: { model: "flux" } },
+        { output_path: "/tmp/v1.png", metadata: { model: "flux" } },
+      ],
+    })));
+    await expect(runImageGenVariants({ source_node_id: "n9" }, { apiKey: "test-key-from-env", n: 1 }))
       .rejects.toMatchObject({ code: "invalid_variants", message: expect.stringContaining("image_gen") });
   });
 });

@@ -224,16 +224,26 @@ async function runScriptOnce(
 
   const result: HostScriptResult = { output_path: reply.output_path as string, metadata };
 
-  if (Array.isArray(reply.variants)) {
-    const expected = Number(params.n ?? reply.variants.length);
-    if (expected >= 2 && reply.variants.length !== expected) {
+  // exactly-n 是硬门禁：n 显式给出时必须核对实际变体数，回包缺 variants
+  // 数组时按单变体计；否则 n=2 会静默退化成 1 个节点。
+  const variants = Array.isArray(reply.variants) ? reply.variants : undefined;
+  if (spec.category === "byok-image" && params.n !== undefined) {
+    const expected = Number(params.n);
+    if (!Number.isInteger(expected) || expected < 1) {
+      throw new HostScriptError(scriptName, "invalid_variants", `变体数必须为正整数，实际收到 ${params.n}`);
+    }
+    const actual = variants?.length ?? 1;
+    if (actual !== expected) {
       throw new HostScriptError(
         scriptName,
         "invalid_variants",
-        `变体数量不符：期望 ${expected}，实际 ${reply.variants.length}`,
+        `变体数量不符：期望 ${expected}，实际 ${actual}${variants ? "" : "（回包缺少 variants 数组）"}`,
       );
     }
-    result.variants = reply.variants.map((variant, index) => {
+  }
+
+  if (variants) {
+    result.variants = variants.map((variant, index) => {
       const candidate = {
         ...(isRecord(variant.metadata) ? variant.metadata : {}),
         ...metadata,
