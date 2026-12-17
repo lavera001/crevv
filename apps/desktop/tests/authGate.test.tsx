@@ -121,6 +121,10 @@ describe("authGate visual and fake sign-in (§4)", () => {
     const { getByTestId } = render(<AppWithAuth />);
     await clickEl(getByTestId("auth-demo-alex"));
     await completeSignIn();
+    // CV-48: the login chip opens the account flyout; "Profile & Plan Details"
+    // opens the account dialog (prototype openAccountModal path).
+    await clickEl(getByTestId("personalAccountBtn"));
+    expect(getByTestId("accountFlyout")).toBeTruthy();
     await clickEl(getByTestId("flyoutProfileBtn"));
     expect(getByTestId("dialog-accountDialog")).toBeTruthy();
     await clickEl(getByTestId("accSignOutBtn"));

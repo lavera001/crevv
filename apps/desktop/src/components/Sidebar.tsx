@@ -7,7 +7,9 @@
  * 存在理由：外壳是 12 页共用，DOM 结构与类名必须与原型一致，皮肤（暗色修正、
  * 折叠态）才能靠级联生效；测试契约 testid 全部保留：
  *   nav-group-<id> / nav-<id> / nav-projects / nav-workspace / mascot /
- *   openCmdkBtn / flyoutProfileBtn / notifyBtn。
+ *   openCmdkBtn / personalAccountBtn / notifyBtn（CV-48：flyoutProfileBtn 更名
+ *   为 personalAccountBtn——与原型 id 1:1，flyoutProfileBtn 归还浮层内
+ *   "Profile & Plan Details" 行）。
  * 契约与原型的两处对齐（原型侧栏没有对应可见控件）：
  *   - nav-project：原型 Project 页从 "Projects in space" 列表进入，这里把列表第一项
  *     作为该 testid；
@@ -15,12 +17,14 @@
  *     是中文 nav 契约，二者做 sr-only 钩子，视觉上不出现。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NAV_BOTTOM, NAV_GROUPS, type PageId } from "../nav";
-import { MOCK_CALENDAR, MOCK_STUDIO, MOCK_WORKBENCH } from "../bridge-contract.draft";
 import { readAuthState } from "./AuthGate";
+import { onAuthChanged } from "./authBus";
+import { AccountFlyout } from "./AccountFlyout";
 import { BrandLockup, BrandMascot } from "./BrandLockup";
 import { useOpenDialog } from "./dialogs/DialogHost";
+import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "./state/WorkbenchProvider";
 import { registerNavigator } from "./navigate";
 import { NavIcon, UiIcon } from "./icons";
 
@@ -43,17 +47,23 @@ const HIDDEN_NAV_IDS = new Set(["project", "settings"]);
 
 export function Sidebar({ active, onNavigate }: Props) {
   const open = useOpenDialog();
+  const dispatch = useWorkbenchDispatch();
+  const data = useWorkbenchData();
+  const flyoutOpen = useWorkbenchUi().accountFlyoutOpen;
   registerNavigator(onNavigate);
   const [collapsed, setCollapsed] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(true);
+  // 账户浮层经 authBus 改写 localStorage 后（Switch account / Save Profile），
+  // 重读用户显示（原型 renderSidebar 的等价物）。
+  const [, bumpAuth] = useState(0);
+  useEffect(() => onAuthChanged(() => bumpAuth((v) => v + 1)), []);
 
   const user = readAuthState().user;
-  const workspace =
-    MOCK_WORKBENCH.workspaces.find((ws) => ws.id === MOCK_WORKBENCH.activeWorkspaceId) ?? MOCK_WORKBENCH.workspaces[0];
-  const unread = (MOCK_WORKBENCH.notifications ?? []).filter((n) => n.unread).length;
-  const scheduled = MOCK_CALENDAR.events.filter((ev) => ev.status === "scheduled").length;
-  const wsProjects = MOCK_WORKBENCH.projects.filter((p) => p.workspaceId === MOCK_WORKBENCH.activeWorkspaceId);
-  const visibleProjects = wsProjects.length ? wsProjects : MOCK_WORKBENCH.projects;
+  const workspace = data.workspaces.find((ws) => ws.id === data.activeWorkspaceId) ?? data.workspaces[0];
+  const unread = data.notifications.filter((n) => n.unread).length;
+  const scheduled = data.calendar.events.filter((ev) => ev.status === "scheduled").length;
+  const wsProjects = data.projects.filter((p) => p.workspaceId === data.activeWorkspaceId);
+  const visibleProjects = wsProjects.length ? wsProjects : data.projects;
 
   return (
     <aside className={`sidebar${collapsed ? " sidebar-collapsed" : ""}`} data-testid="sidebar" aria-label="Main navigation">
@@ -113,7 +123,7 @@ export function Sidebar({ active, onNavigate }: Props) {
                         <span className="nav-text">{item.label}</span>
                       </span>
                       {item.id === "studio" ? (
-                        <span className="nav-pill-count">{TYPE_LABELS[MOCK_STUDIO.mode] ?? MOCK_STUDIO.mode}</span>
+                        <span className="nav-pill-count">{TYPE_LABELS[data.studio.mode] ?? data.studio.mode}</span>
                       ) : null}
                       {item.id === "calendar" ? <span className="nav-pill-count">{scheduled}</span> : null}
                     </button>
@@ -147,7 +157,7 @@ export function Sidebar({ active, onNavigate }: Props) {
           </div>
           <div className="recent-list" hidden={!recentExpanded}>
             {visibleProjects.map((project, index) => {
-              const isActive = project.id === MOCK_WORKBENCH.activeProjectId;
+              const isActive = project.id === data.activeProjectId;
               return (
                 <button
                   key={project.id}
@@ -192,7 +202,14 @@ export function Sidebar({ active, onNavigate }: Props) {
         </div>
 
         <div className="user-footer-row">
-          <button type="button" className="user-login-btn" data-testid="flyoutProfileBtn" title="Account & Quick Preferences" onClick={() => open("accountDialog")}>
+          <button
+            type="button"
+            className="user-login-btn"
+            data-testid="personalAccountBtn"
+            title="Account & Quick Preferences"
+            aria-expanded={flyoutOpen ? "true" : "false"}
+            onClick={() => dispatch({ type: "ui/setAccountFlyout", open: !flyoutOpen })}
+          >
             <span className="user-avatar-badge">{user.initial}</span>
             <span className="user-meta">
               <span className="user-name">{user.name}</span>
@@ -218,6 +235,9 @@ export function Sidebar({ active, onNavigate }: Props) {
         <button type="button" className="sr-only" data-testid="nav-workspace" onClick={() => open("inviteDialog")}>
           {NAV_BOTTOM.workspace}
         </button>
+
+        {/* 账户浮层（参考 #accountFlyout：sidebar-bottom-stack 内、fixed 定位弹出）。 */}
+        <AccountFlyout />
       </div>
     </aside>
   );

@@ -7,6 +7,9 @@
  * 不负责：localStorage、桥接、时间戳（由调用方传入）；按钮接线（CV-50）。
  * 存在理由：CV-47 只交付状态层——所有页面共享同一份可测、可回放、可撤销
  * 的迁移逻辑，CV-48～CV-52 按动作格式扩展即可，不再各页造状态。
+ * CV-48 追加：workspace/project 增删改、workspace/invite、notification
+ * 已读、settings density/autoSave（均不入撤销栈，与参考一致）；
+ * ui/openDialog 同时关账户浮层（弹层互斥）。
  */
 
 import type { WorkbenchAction } from "./actions";
@@ -110,6 +113,178 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (target.id === store.data.activePersonaId) return store;
       return { ...store, data: { ...store.data, activePersonaId: target.id } };
     }
+
+    // ------------------------------------------------------------------
+    // CV-48 侧栏底部四块（F01 F13–F18 F24 F25 F05 F06）
+    // 参考侧：workspace/project 增删改名不入撤销栈（原型 pushUndoSnapshot
+    // 只用于 Canvas/Studio/Library），notifications 与 settings 也不入栈。
+    // ------------------------------------------------------------------
+    case "workspace/create": {
+      const name = action.name.trim();
+      if (!name) return store;
+      const wsId = `ws-${Date.now()}`;
+      const workspace = {
+        id: wsId,
+        name,
+        initial: name[0].toUpperCase(),
+        kind: "Team",
+        // 与 mock 数据同约定（bridge-contract.draft.ts 的 inviteCode 无 scheme；
+        // ui.test 禁止 src/** 出现 http(s) 字面量），仅展示用，不做真实请求。
+        inviteCode: `crevv.studio/invite/${wsId.slice(-5)}`,
+        members: [{ name: action.ownerName, email: action.ownerEmail, role: "Owner" }],
+      };
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          workspaces: [...store.data.workspaces, workspace],
+          activeWorkspaceId: wsId,
+        },
+      };
+    }
+    case "project/create": {
+      const name = action.name.trim();
+      if (!name) return store;
+      const ts = Date.now();
+      const prjId = `prj-${ts}`;
+      const workspaceId = store.data.activeWorkspaceId;
+      const threadId = `th-${ts}`;
+      const boardId = `brd-${ts}`;
+      const project = {
+        id: prjId,
+        workspaceId,
+        name,
+        icon: "edit",
+        updated: "Just now",
+        threadId,
+        boardId,
+        habit: "text-pics",
+        brief: `Project workspace for ${name}`,
+      };
+      const thread = { id: threadId, workspaceId, title: name, updated: "Just now", messages: [] };
+      const board = {
+        id: boardId,
+        workspaceId,
+        name: `${name} Board`,
+        panX: 40,
+        panY: 40,
+        zoom: 0.92,
+        tool: "select",
+        snapToGrid: true,
+        nodes: [],
+        wires: [],
+        frames: [],
+        selectedNodeIds: [],
+      };
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          projects: [project, ...store.data.projects],
+          chatThreads: [thread, ...store.data.chatThreads],
+          canvas: { ...store.data.canvas, boards: [board, ...store.data.canvas.boards] },
+          activeThreadId: threadId,
+          activeProjectId: prjId,
+          activeNav: "project",
+        },
+      };
+    }
+    case "project/rename": {
+      const index = store.data.projects.findIndex((p) => p.id === action.projectId);
+      if (index < 0) {
+        warnInvalid(`project/rename: unknown projectId "${action.projectId}"`);
+        return store;
+      }
+      // 参考：input handler 用 `p.name = t.value || p.name`——空值保留旧名。
+      const nextName = action.name || store.data.projects[index].name;
+      if (store.data.projects[index].name === nextName) return store;
+      const projects = [...store.data.projects];
+      projects[index] = { ...projects[index], name: nextName };
+      return { ...store, data: { ...store.data, projects } };
+    }
+    case "project/delete": {
+      const d = store.data;
+      const target = d.projects.find((p) => p.id === action.projectId);
+      if (!target) {
+        warnInvalid(`project/delete: unknown projectId "${action.projectId}"`);
+        return store;
+      }
+      const wsProjects = d.projects.filter((p) => p.workspaceId === target.workspaceId);
+      if (wsProjects.length <= 1) return store;
+      const projects = d.projects.filter((p) => p.id !== action.projectId);
+      const studioByProject = { ...d.studioByProject };
+      delete studioByProject[action.projectId];
+      let nextData = { ...d, projects, studioByProject };
+      if (d.activeProjectId === action.projectId) {
+        const fallback = projects.find((p) => p.workspaceId === target.workspaceId);
+        if (fallback) {
+          nextData = {
+            ...nextData,
+            studioByProject: { ...nextData.studioByProject, [d.activeProjectId]: d.studio },
+            studio: nextData.studioByProject[fallback.id] ?? d.studio,
+            activeProjectId: fallback.id,
+            activeNav: "project",
+          };
+        }
+      }
+      return { ...store, data: nextData };
+    }
+    case "workspace/invite": {
+      const email = action.email.trim();
+      if (!email) return store;
+      const index = store.data.workspaces.findIndex((ws) => ws.id === action.workspaceId);
+      if (index < 0) {
+        warnInvalid(`workspace/invite: unknown workspaceId "${action.workspaceId}"`);
+        return store;
+      }
+      const ws = store.data.workspaces[index];
+      const member = { name: email.split("@")[0] || email, email, role: "Editor" };
+      const workspaces = [...store.data.workspaces];
+      workspaces[index] = { ...ws, members: [...ws.members, member] };
+      return { ...store, data: { ...store.data, workspaces } };
+    }
+    case "notification/read": {
+      const target = store.data.notifications.find((n) => n.id === action.id);
+      if (!target || !target.unread) return store;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          notifications: store.data.notifications.map((n) => (n.id === action.id ? { ...n, unread: false } : n)),
+        },
+      };
+    }
+    case "notification/readAll": {
+      if (!store.data.notifications.some((n) => n.unread)) return store;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          notifications: store.data.notifications.map((n) => ({ ...n, unread: false })),
+        },
+      };
+    }
+    case "settings/setDensity": {
+      if (store.data.settings.general.density === action.density) return store;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          settings: { ...store.data.settings, general: { ...store.data.settings.general, density: action.density } },
+        },
+      };
+    }
+    case "settings/toggleAutoSave":
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          settings: {
+            ...store.data.settings,
+            general: { ...store.data.settings.general, autoSave: !store.data.settings.general.autoSave },
+          },
+        },
+      };
 
     // ------------------------------------------------------------------
     // Home（H06 H13；入栈范围不含 Home 草稿——spec §6 第 1 条清单无 Home）
@@ -242,9 +417,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     // UI 临时态（不入栈）
     // ------------------------------------------------------------------
     case "ui/openDialog":
+      // 打开任何弹窗时先关账户浮层（参考所有入口先 accountFlyoutOpen=false），
+      // 避免浮层与 top-layer modal 同时存在造成弹层重叠。
       return {
         ...store,
-        ui: { ...store.ui, openDialog: action.id, dialogPayload: action.payload ?? null },
+        ui: {
+          ...store.ui,
+          openDialog: action.id,
+          dialogPayload: action.payload ?? null,
+          accountFlyoutOpen: false,
+        },
       };
     case "ui/closeDialog":
       return { ...store, ui: { ...store.ui, openDialog: null, dialogPayload: null } };

@@ -3,7 +3,9 @@
  *
  * 负责：WorkbenchAction 联合类型的唯一事实源；覆盖 CV-46 清单 17 项中归属
  * CV-47 的写回动作（S06 H06 H11 H13 P03 P07 P08 T06 G03 W06 W13 E10）、
- * 导航/外壳、UI 临时态、历史栈与 CV-52 的持久化边界。
+ * 导航/外壳、UI 临时态、历史栈与 CV-52 的持久化边界；CV-48 追加侧栏底部
+ * 四块与账户浮层的写回动作（workspace/project 增删改、通知已读、density、
+ * autoSave）。
  * 不负责：reducer 实现（reducer.ts）；按钮接线（CV-50）。
  * 存在理由：CV-48～CV-51 追加 action 时按同样格式扩展本联合，不另建 store；
  * 页面只允许经 dispatch 修改状态。
@@ -23,6 +25,18 @@ export type WorkbenchAction =
   | { type: "project/switch"; projectId: string; nav?: PageId }
   | { type: "workspace/switch"; workspaceId: string }
   | { type: "persona/setActive"; personaId: string }
+  // CV-48 侧栏底部四块（F01 F13–F18：Spaces & Projects）
+  | { type: "workspace/create"; name: string; ownerName: string; ownerEmail: string }
+  | { type: "project/create"; name: string }
+  | { type: "project/rename"; projectId: string; name: string }
+  | { type: "project/delete"; projectId: string }
+  | { type: "workspace/invite"; workspaceId: string; email: string }
+  // CV-48 通知（F24 F25）
+  | { type: "notification/read"; id: string }
+  | { type: "notification/readAll" }
+  // CV-48 账户浮层 quick preferences（F05 F06）
+  | { type: "settings/setDensity"; density: string }
+  | { type: "settings/toggleAutoSave" }
   // Home
   | { type: "home/setComposerDraft"; text: string }
   | { type: "home/setIntent"; intent: "quick" | "project" }
