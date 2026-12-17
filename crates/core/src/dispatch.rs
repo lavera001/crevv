@@ -6498,7 +6498,7 @@ for raw in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let mut core = core_with_config(dir.path());
         let chunks = shard_key_chunks("开头", "收尾", KEY, &[2, 3, 1]);
-        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(2));
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(30));
         generate_via_api(&mut core, 402, &base_url, KEY);
 
         let frames = drain_progress_until_terminal(&mut core, 402);
@@ -6521,7 +6521,7 @@ for raw in sys.stdin:
             serde_json::json!({"choices":[{"delta":{"content":"正文"}}]}).to_string(),
             serde_json::json!({"choices":[{"delta":{},"finish_reason": KEY}]}).to_string(),
         ];
-        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(30));
         generate_via_api(&mut core, 403, &base_url, KEY);
 
         let frames = drain_progress_until_terminal(&mut core, 403);
@@ -6551,7 +6551,7 @@ for raw in sys.stdin:
             .to_string(),
             serde_json::json!({"choices":[{"delta":{},"finish_reason": tail}]}).to_string(),
         ];
-        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(30));
         generate_via_api(&mut core, 404, &base_url, KEY);
 
         let frames = drain_progress_until_terminal(&mut core, 404);
@@ -6583,7 +6583,7 @@ for raw in sys.stdin:
             serde_json::json!({"choices":[{"delta":{"content":"尾句"}}]}).to_string(),
             serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}).to_string(),
         ];
-        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(1));
+        let (base_url, _hit, server) = start_api_mock(chunks, std::time::Duration::from_millis(30));
         generate_via_api(&mut core, 405, &base_url, KEY);
 
         let frames = drain_progress_until_terminal(&mut core, 405);
