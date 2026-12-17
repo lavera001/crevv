@@ -46,6 +46,14 @@ describe("error code → readable Chinese hint (AC-DSK-5)", () => {
     expect(errorHint(-32004)).toBe("核心不可达：请确认 crevv-core 正在运行");
   });
 
+  // CV-61: -32005 is probe-only (bridge-contract.draft.ts:100-104). The
+  // frozen wording wins over the raw message so an off-contract peer string
+  // cannot leak into the UI.
+  it("maps the probe-only -32005 hint", () => {
+    expect(errorHint(-32005)).toBe("工具探测失败：请检查配置或先在工具页接入");
+    expect(errorHint(-32005, "raw", "adapter.probe")).toBe("工具探测失败：请检查配置或先在工具页接入");
+  });
+
   it("falls back to the raw message for unknown codes", () => {
     expect(errorHint(-32601, "method not found")).toBe("method not found");
     expect(errorHint(undefined)).toBe("核心请求失败：未知错误");
@@ -78,6 +86,12 @@ describe("callBridge forwards command + args to the Tauri invoke", () => {
   it("throws the readable hint when the bridge answers not-ok", async () => {
     setInvoke(async () => ({ ok: false, code: -32004, message: "unreachable" }));
     await expect(callPing()).rejects.toThrow("核心不可达：请确认 crevv-core 正在运行");
+  });
+
+  // CV-61: a raw peer message must not override the frozen probe wording.
+  it("throws the frozen probe hint on -32005, not the raw message", async () => {
+    setInvoke(async () => ({ ok: false, code: -32005, message: "x" }));
+    await expect(callAdapterProbe("cli:zed")).rejects.toThrow("工具探测失败：请检查配置或先在工具页接入");
   });
 
   it("passes the method through so method-aware hints render", async () => {
