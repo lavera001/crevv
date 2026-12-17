@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, type ComponentType } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
+// CV-48: the sidebar reads the workbench store, so <App/> renders need the provider.
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { LibraryView } from "../src/components/views/library";
 import { CalendarView } from "../src/components/views/calendar";
 import { CampaignsView } from "../src/components/views/campaigns";
@@ -46,7 +48,7 @@ describe("batch 2b — library", () => {
   });
 
   it("is reachable by clicking nav-library", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-library"));
     expect(getByTestId("page-library")).toBeTruthy();
   });
@@ -67,7 +69,7 @@ describe("batch 2b — calendar", () => {
   });
 
   it("is reachable by clicking nav-calendar", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-calendar"));
     expect(getByTestId("page-calendar")).toBeTruthy();
   });
@@ -103,7 +105,7 @@ describe("batch 2b — campaigns", () => {
   });
 
   it("is reachable by clicking nav-campaigns", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-campaigns"));
     expect(getByTestId("page-campaigns")).toBeTruthy();
   });
@@ -140,7 +142,7 @@ describe("batch 2b — persona", () => {
   });
 
   it("is reachable by clicking nav-persona", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-persona"));
     expect(getByTestId("page-persona")).toBeTruthy();
   });

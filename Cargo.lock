@@ -415,10 +415,12 @@ version = "0.0.0"
 name = "crevv-store"
 version = "0.0.0"
 dependencies = [
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]

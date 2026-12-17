@@ -22,8 +22,12 @@ import {
   signOut,
   type AuthSnapshot,
 } from "./AuthGate";
+import { onAuthChanged } from "./authBus";
 import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../tokens";
 import { DialogHost } from "./dialogs/DialogHost";
+import { WorkbenchToast } from "./workbenchToast";
+import { WorkbenchSkin } from "./workbenchSkin";
+import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvider";
 
 export function AppWithAuth() {
   const [auth, setAuth] = useState<AuthSnapshot>(() => readAuthState());
@@ -33,6 +37,10 @@ export function AppWithAuth() {
   useEffect(() => {
     if (auth.signedIn) shellRef.current?.focus();
   }, [auth.signedIn]);
+
+  // 账户浮层经 authBus 改写 localStorage（Switch account / Sign Out / Save
+  // Profile）后重读登录态，与参考的 renderAll 等价。
+  useEffect(() => onAuthChanged(() => setAuth(readAuthState())), []);
 
   const handleSignIn = (next: AuthSnapshot, storageOk: boolean) => {
     setAuth(next);
@@ -50,31 +58,42 @@ export function AppWithAuth() {
 
   return (
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
-      {toast ? (
-        <div
-          role="status"
-          data-testid="auth-storage-toast"
-          style={{
-            position: "fixed",
-            left: "50%",
-            top: spacing.md,
-            transform: "translateX(-50%)",
-            zIndex: 11,
-            background: colors.toastBg,
-            color: colors.inkUi,
-            borderRadius: radius.chip,
-            padding: `${spacing.sm} ${spacing.xl}`,
-            fontFamily: fonts.ui,
-            fontSize: typeTokens.caption,
-            boxShadow: shadow.hud,
-          }}
-        >
-          {toast}
-        </div>
-      ) : null}
-      <DialogHost onSignOut={handleSignOut}>
-        <App />
-      </DialogHost>
+      <WorkbenchProvider>
+        <WorkbenchHotkeys />
+        <WorkbenchSkin />
+          {toast ? (
+          <div
+            role="status"
+            data-testid="auth-storage-toast"
+            style={{
+              position: "fixed",
+              left: "50%",
+              top: spacing.md,
+              transform: "translateX(-50%)",
+              zIndex: 11,
+              background: colors.toastBg,
+              color: colors.inkUi,
+              borderRadius: radius.chip,
+              padding: `${spacing.sm} ${spacing.xl}`,
+              fontFamily: fonts.ui,
+              fontSize: typeTokens.caption,
+              boxShadow: shadow.hud,
+            }}
+          >
+            {toast}
+          </div>
+        ) : null}
+        <DialogHost onSignOut={handleSignOut}>
+          <App />
+        </DialogHost>
+        <WorkbenchToast />
+      </WorkbenchProvider>
     </div>
   );
+}
+
+/// ⌘Z / ⌘⇧Z 全局监听（Provider 内部组件，避免 AppWithAuth 顶层多一个 hook 依赖）。
+function WorkbenchHotkeys() {
+  useWorkbenchHotkeys();
+  return null;
 }

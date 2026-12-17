@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, type ComponentType } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
+// CV-48: the sidebar reads the workbench store, so <App/> renders need the provider.
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { HomeView } from "../src/components/views/home";
 import { ProjectView } from "../src/components/views/project";
 import { CanvasView } from "../src/components/views/canvas";
@@ -46,7 +48,7 @@ describe("batch 2a — home", () => {
   });
 
   it("is reachable by clicking nav-home", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-home"));
     expect(getByTestId("page-home")).toBeTruthy();
   });
@@ -66,7 +68,7 @@ describe("batch 2a — project", () => {
   });
 
   it("is reachable by clicking nav-project", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-project"));
     expect(getByTestId("page-project")).toBeTruthy();
   });
@@ -87,7 +89,7 @@ describe("batch 2a — canvas", () => {
   });
 
   it("is reachable by clicking nav-canvas", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
   });
@@ -108,7 +110,7 @@ describe("batch 2a — studio", () => {
   });
 
   it("is reachable by clicking nav-studio", async () => {
-    const { getByTestId } = render(<App />);
+    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
     await click(getByTestId("nav-studio"));
     expect(getByTestId("page-studio")).toBeTruthy();
   });
