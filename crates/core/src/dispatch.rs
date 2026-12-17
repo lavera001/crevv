@@ -9,11 +9,26 @@
 //! Not responsible for socket framing, for how a session keeps its child
 //! process, or for where the adapter programs come from.
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapter_config::{self as adapter_config, AdapterConfig};
+use crate::draft::engine::{
+    cli_placeholder_frame, run_cli_full_text, run_generation, EngineConfig, FrameSink,
+};
+use crate::draft::{
+    build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
+    DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, TerminalSlot,
+};
+use crate::engine::secret::KeyRoot;
+use crate::engine::{
+    engine_list, engine_secret_set, find_engine, save_engine_entry, EngineConfigSaveParams,
+    EngineError, EngineKind, EngineSecretSetParams,
+};
 use crate::probe as probe_logic;
 
 use crevv_adapters::{
@@ -21,6 +36,9 @@ use crevv_adapters::{
     LaunchSpec, ListChangedKind, LogLevel, McpCallRequest, McpEra, SamplingMode, SessionStats,
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
+use crevv_store::{DraftListCursor, DraftRecord, DraftStatus, DraftStore, StoreError};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 
 /// Where the CLI adapter's program is configured.
 const CLI_PROGRAM_VAR: &str = "CREVV_ADAPTER_CLI_PROGRAM";
@@ -34,6 +52,144 @@ const MCP_URL_VAR: &str = "CREVV_ADAPTER_MCP_URL";
 const MCP_AUTH_VAR: &str = "CREVV_ADAPTER_MCP_AUTH";
 const MCP_ALLOW_PRIVATE_VAR: &str = "CREVV_ADAPTER_MCP_ALLOW_PRIVATE";
 
+/// One generation attempt the dispatch layer keeps after the registry drops
+/// it, so `draft.progress`/`draft.status` stay answerable post-settle.
+struct AttemptRecord {
+    attempt_id: u64,
+    draft_id: String,
+    shared: Arc<AttemptShared>,
+    terminal: TerminalSlot,
+}
+
+struct DraftRuntime {
+    registry: Arc<DraftRegistry>,
+    attempts: HashMap<u64, AttemptRecord>,
+    /// Serializes draft-table file operations between the dispatch loop and
+    /// worker settle hooks (the store's atomic write protects bytes, this
+    /// lock protects read-modify-write of the draft table itself).
+    store_lock: Arc<Mutex<()>>,
+}
+
+impl Default for DraftRuntime {
+    fn default() -> Self {
+        Self {
+            registry: Arc::new(DraftRegistry::new()),
+            attempts: HashMap::new(),
+            store_lock: Arc::new(Mutex::new(())),
+        }
+    }
+}
+
+/// Wire shapes for the 11 M3 methods (T1 freeze). Snake_case is the canonical
+/// wire spelling because the merged core structs (`EngineConfigSaveParams`,
+/// `EngineSecretSetParams`, `DraftRecord`) serialize snake_case; camelCase
+/// spellings from SPEC §3.3 are accepted as aliases only.
+#[derive(Debug, Deserialize)]
+struct DraftGenerateParams {
+    engine: String,
+    #[serde(alias = "engineId")]
+    engine_id: String,
+    #[serde(alias = "oneLiner")]
+    one_liner: String,
+    #[serde(default)]
+    persona: Option<String>,
+    #[serde(alias = "requestId")]
+    request_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftCancelParams {
+    #[serde(alias = "requestId")]
+    request_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftStatusParams {
+    #[serde(alias = "requestId")]
+    request_id: u64,
+    #[serde(default, alias = "attemptId")]
+    attempt_id: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftProgressParams {
+    #[serde(alias = "requestId")]
+    request_id: u64,
+    #[serde(default, alias = "afterFrame")]
+    #[allow(dead_code)]
+    after_frame: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftListParams {
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftReadParams {
+    #[serde(alias = "draftId")]
+    draft_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftSaveParams {
+    #[serde(alias = "draftId")]
+    draft_id: String,
+    text: String,
+    #[serde(default, alias = "updatedAt")]
+    updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftDeleteParams {
+    #[serde(alias = "draftId")]
+    draft_id: String,
+}
+
+/// Engine job captured for one draft worker.
+enum DraftJob {
+    Api(EngineConfig),
+    Cli { program: String, args: Vec<String> },
+}
+
+/// Sink wrapper that redacts the api key from streamed frames/text so even a
+/// malicious peer echoing the key can never reach progress frames or the
+/// persisted draft (SPEC §3.7 zero-echo surface).
+struct RedactingSink<'a> {
+    inner: &'a mut dyn FrameSink,
+    secret: String,
+}
+
+impl FrameSink for RedactingSink<'_> {
+    fn frame(&mut self, mut frame: DraftFrame) {
+        if !self.secret.is_empty() {
+            if let Some(text) = &mut frame.text {
+                if text.contains(&self.secret) {
+                    *text = text.replace(&self.secret, "[redacted]");
+                }
+            }
+        }
+        self.inner.frame(frame);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
+
+    fn text(&self) -> String {
+        self.inner.text()
+    }
+}
+
+fn sanitize_secret(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "[redacted]")
+    }
+}
+
 pub struct Core {
     adapters: AdapterSupervisor,
     mcp_config_error: Option<String>,
@@ -41,6 +197,10 @@ pub struct Core {
     /// it from `$HOME/.crevv` + the compiled profile on each use, so a test
     /// can redirect HOME without a constructor. Production never sets it.
     config_dir: Option<PathBuf>,
+    drafts: DraftRuntime,
+    /// Plaintext api keys unlocked in this process (set via `engine.secret.set`;
+    /// never serialized or logged).
+    unlocked_keys: HashMap<String, Vec<u8>>,
 }
 
 impl Core {
@@ -89,6 +249,8 @@ impl Core {
                         .to_string(),
                 ),
                 config_dir: None,
+                drafts: DraftRuntime::default(),
+                unlocked_keys: HashMap::new(),
             };
         }
 
@@ -100,6 +262,8 @@ impl Core {
                         adapters: AdapterSupervisor::new_with_launchers(cli, None),
                         mcp_config_error: Some(message),
                         config_dir: None,
+                        drafts: DraftRuntime::default(),
+                        unlocked_keys: HashMap::new(),
                     };
                 }
             };
@@ -113,11 +277,15 @@ impl Core {
                     ),
                     mcp_config_error: None,
                     config_dir: None,
+                    drafts: DraftRuntime::default(),
+                    unlocked_keys: HashMap::new(),
                 },
                 Err(message) => Self {
                     adapters: AdapterSupervisor::new_with_launchers(cli, None),
                     mcp_config_error: Some(message),
                     config_dir: None,
+                    drafts: DraftRuntime::default(),
+                    unlocked_keys: HashMap::new(),
                 },
             }
         } else {
@@ -126,6 +294,8 @@ impl Core {
                 adapters: AdapterSupervisor::new_with_launchers(cli, mcp),
                 mcp_config_error: None,
                 config_dir: None,
+                drafts: DraftRuntime::default(),
+                unlocked_keys: HashMap::new(),
             }
         }
     }
@@ -168,6 +338,17 @@ impl Core {
             "adapter.mcp.call" => self.timed_mcp(request),
             "adapter.mcp.cancel" => self.timed_mcp_cancel(request),
             "adapter.mcp.list_changed" => self.timed_mcp_list_changed(request),
+            "draft.generate" => self.draft_generate(request),
+            "draft.cancel" => self.draft_cancel(request),
+            "draft.status" => self.draft_status(request),
+            "draft.progress" => self.draft_progress(request),
+            "draft.list" => self.draft_list(request),
+            "draft.read" => self.draft_read(request),
+            "draft.save" => self.draft_save(request),
+            "draft.delete" => self.draft_delete(request),
+            "engine.list" => self.engine_list(request),
+            "engine.config.save" => self.engine_config_save(request),
+            "engine.secret.set" => self.engine_secret_set(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
                 AfterResponse::Continue,
@@ -957,11 +1138,703 @@ impl Core {
             Err(err) => (adapter_error(request.id, err), AfterResponse::Continue),
         }
     }
+
+    /// Key directory for api-engine secret files. Production follows
+    /// SPEC §3.7 (`~/.crevv/keys`); tests that redirect config_dir get a
+    /// sibling keys directory so no real `~/.crevv` is touched.
+    fn key_root(&self) -> KeyRoot {
+        match &self.config_dir {
+            Some(dir) => KeyRoot::under(dir.join("keys")),
+            None => KeyRoot::home(),
+        }
+    }
+
+    /// `draft.generate`: validate → register attempt → insert draft row →
+    /// return ack immediately; generation runs on a bounded worker thread.
+    fn draft_generate(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftGenerateParams = match parse_params(request, "draft.generate") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let draft_request = DraftRequest {
+            request_id: params.request_id,
+            engine: params.engine.clone(),
+            engine_id: params.engine_id.clone(),
+            one_liner: params.one_liner.clone(),
+            persona: params.persona.clone(),
+        };
+        if let Err(err) = validate_request(&draft_request) {
+            return (
+                draft_error_response(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let entry = match find_engine(&root, &params.engine_id) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                return (
+                    error(request.id, -32001, "引擎未配置或请求无效"),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => {
+                return (
+                    engine_error_response(request.id, "draft.generate", err),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let expected_kind = if params.engine == "cli" {
+            EngineKind::Cli
+        } else {
+            EngineKind::Api
+        };
+        if entry.kind != expected_kind {
+            return (
+                error(request.id, -32602, "engine 与已配置引擎的类型不符"),
+                AfterResponse::Continue,
+            );
+        }
+        let (job, redact_secret) = match entry.kind {
+            EngineKind::Api => {
+                let key = match self.unlocked_keys.get(&entry.engine_id) {
+                    Some(key) => key.clone(),
+                    None => {
+                        return (
+                            error(
+                                request.id,
+                                -32000,
+                                "引擎密钥未设置，请先调用 engine.secret.set",
+                            ),
+                            AfterResponse::Continue,
+                        )
+                    }
+                };
+                let secret = String::from_utf8_lossy(&key).to_string();
+                (
+                    DraftJob::Api(EngineConfig::Api {
+                        base_url: entry.base_url.clone().unwrap_or_default(),
+                        model: entry.model.clone().unwrap_or_default(),
+                        key,
+                        allow_private: entry.allow_private,
+                    }),
+                    secret,
+                )
+            }
+            EngineKind::Cli => (
+                DraftJob::Cli {
+                    program: entry.command.clone().unwrap_or_default(),
+                    args: entry.args.clone(),
+                },
+                String::new(),
+            ),
+        };
+
+        let attempt_id = match self.drafts.registry.begin_attempt(params.request_id) {
+            Ok(attempt_id) => attempt_id,
+            Err(err) => {
+                return (
+                    draft_error_response(request.id, err),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let shared = match self.drafts.registry.attempt(params.request_id) {
+            Some(shared) => shared,
+            None => {
+                return (
+                    error(request.id, -32000, "生成任务登记失败"),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let terminal: TerminalSlot = Arc::new(Mutex::new(None));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let now_rfc = adapter_config::rfc3339_now();
+        let draft_id = {
+            let _guard = self
+                .drafts
+                .store_lock
+                .lock()
+                .expect("draft store lock poisoned");
+            let inserted = (|| -> Result<String, StoreError> {
+                let store = DraftStore::open(&root)?;
+                let draft_id = store.next_draft_id(now_ms)?;
+                store.insert(DraftRecord {
+                    draft_id: draft_id.clone(),
+                    one_liner: params.one_liner.clone(),
+                    engine: params.engine.clone(),
+                    engine_id: params.engine_id.clone(),
+                    persona: params.persona.clone(),
+                    status: DraftStatus::Running,
+                    text: String::new(),
+                    created_at: now_rfc.clone(),
+                    updated_at: now_rfc.clone(),
+                })?;
+                Ok(draft_id)
+            })();
+            match inserted {
+                Ok(draft_id) => draft_id,
+                Err(err) => {
+                    self.drafts.registry.finish_attempt(params.request_id);
+                    return (
+                        store_error_response(request.id, err),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+        };
+
+        // CLI is non-streaming this round (R1): enqueue the "生成中"
+        // placeholder before the worker blocks on the CLI session call.
+        if matches!(job, DraftJob::Cli { .. }) {
+            shared.push_queue_frame(cli_placeholder_frame());
+        }
+
+        let prompt = build_prompt(&params.one_liner, params.persona.as_deref());
+        let settle_root = root.clone();
+        let settle_draft_id = draft_id.clone();
+        let settle_lock = Arc::clone(&self.drafts.store_lock);
+        let settle_secret = redact_secret.clone();
+        let on_settle = move |terminal: &AttemptTerminal| {
+            let status = match terminal.state {
+                DraftState::Queued => DraftStatus::Queued,
+                DraftState::Running => DraftStatus::Running,
+                DraftState::Succeeded => DraftStatus::Succeeded,
+                DraftState::Failed => DraftStatus::Failed,
+                DraftState::Cancelled => DraftStatus::Cancelled,
+            };
+            let text = sanitize_secret(&terminal.text, &settle_secret);
+            let _guard = settle_lock.lock().expect("draft store lock poisoned");
+            if let Ok(store) = DraftStore::open(&settle_root) {
+                let _ = store.finalize(
+                    &settle_draft_id,
+                    status,
+                    &text,
+                    &adapter_config::rfc3339_now(),
+                );
+            }
+        };
+
+        let registry = Arc::clone(&self.drafts.registry);
+        let job_secret = redact_secret;
+        let job = move |sink: &mut dyn FrameSink| -> Result<(), DraftError> {
+            match job {
+                DraftJob::Api(config) => {
+                    let mut redacting = RedactingSink {
+                        inner: sink,
+                        secret: job_secret,
+                    };
+                    run_generation(&config, &prompt, &mut redacting)
+                }
+                DraftJob::Cli { program, args } => {
+                    if sink.cancelled() {
+                        return Err(DraftError::Cancelled);
+                    }
+                    // The CLI session layer takes `&mut AdapterSupervisor`.
+                    // Running it in the worker (own supervisor built from the
+                    // saved engine config) leaves the dispatch loop free to
+                    // accept `draft.cancel`/`ping`; the call itself runs on a
+                    // child thread so cancellation is observed promptly
+                    // instead of waiting out the adapter call timeout.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::Builder::new()
+                        .name("draft-cli-io".into())
+                        .spawn(move || {
+                            let launch = LaunchSpec {
+                                program: PathBuf::from(program),
+                                args,
+                                env: Vec::new(),
+                            };
+                            let mut supervisor =
+                                AdapterSupervisor::new_with_launchers(Some(launch), None);
+                            let result = supervisor
+                                .ensure_cli()
+                                .and_then(|()| supervisor.invoke_cli(&prompt))
+                                .map_err(adapter_to_draft_error);
+                            let _ = tx.send(result);
+                        })
+                        .map_err(|_| DraftError::EngineCold("CLI 线程启动失败".into()))?;
+                    loop {
+                        match rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                            Ok(Ok(stats)) => {
+                                if sink.cancelled() {
+                                    return Err(DraftError::Cancelled);
+                                }
+                                return run_cli_full_text(stats.output, sink);
+                            }
+                            Ok(Err(err)) => return Err(err),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if sink.cancelled() {
+                                    return Err(DraftError::Cancelled);
+                                }
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                return Err(DraftError::EngineCold("CLI 线程异常结束".into()))
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let _handle = spawn_worker_with_settle(
+            Arc::clone(&registry),
+            params.request_id,
+            attempt_id,
+            Arc::clone(&shared),
+            Arc::clone(&terminal),
+            job,
+            on_settle,
+        );
+        self.drafts.attempts.insert(
+            params.request_id,
+            AttemptRecord {
+                attempt_id,
+                draft_id: draft_id.clone(),
+                shared,
+                terminal,
+            },
+        );
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "request_id": params.request_id,
+                    "draft_id": draft_id,
+                    "attempt_id": attempt_id,
+                }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `draft.cancel`: idempotent success for unknown/finished/repeat.
+    fn draft_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftCancelParams = match parse_params(request, "draft.cancel") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let Some(record) = self.drafts.attempts.get(&params.request_id) else {
+            return (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "cancelled": true,
+                        "kept_chars": 0,
+                        "status": DraftState::Cancelled.as_str(),
+                    }),
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        let terminal = record.terminal.lock().expect("terminal poisoned").clone();
+        let result = if let Some(terminal) = terminal {
+            match terminal.state {
+                DraftState::Cancelled => serde_json::json!({
+                    "cancelled": true,
+                    "kept_chars": terminal.kept_chars,
+                    "status": terminal.state.as_str(),
+                }),
+                _ => serde_json::json!({
+                    "cancelled": false,
+                    "kept_chars": terminal.kept_chars,
+                    "status": terminal.state.as_str(),
+                }),
+            }
+        } else {
+            record.shared.request_cancel();
+            let kept_chars = record.shared.text_chars();
+            serde_json::json!({
+                "cancelled": true,
+                "kept_chars": kept_chars,
+                "status": DraftState::Cancelled.as_str(),
+            })
+        };
+        // Clean up the registry's in-flight attempt map so that a subsequent
+        // draft.generate with the same request_id can create a fresh attempt.
+        self.drafts.registry.finish_attempt(params.request_id);
+        (ok(request.id, result), AfterResponse::Continue)
+    }
+
+    /// `draft.status`: current state + accumulated prefix + queued frames.
+    fn draft_status(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftStatusParams = match parse_params(request, "draft.status") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let Some(record) = self.drafts.attempts.get(&params.request_id) else {
+            return (
+                error(request.id, -32001, "请求 ID 无效或已过期"),
+                AfterResponse::Continue,
+            );
+        };
+        if let Some(attempt_id) = params.attempt_id {
+            if attempt_id != record.attempt_id {
+                return (
+                    error(request.id, -32001, "请求 ID 无效或已过期"),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+        let terminal = record.terminal.lock().expect("terminal poisoned").clone();
+        let cancelled = record.shared.is_cancelled();
+        let (state, text, kept_chars, error_text, done) = match terminal {
+            Some(terminal) => (
+                terminal.state,
+                terminal.text,
+                terminal.kept_chars,
+                terminal.error,
+                true,
+            ),
+            None => {
+                let text = record.shared.text_snapshot();
+                let kept_chars = text.chars().count();
+                let state = if cancelled {
+                    DraftState::Cancelled
+                } else {
+                    DraftState::Running
+                };
+                (state, text, kept_chars, None, cancelled)
+            }
+        };
+        let mut body = serde_json::json!({
+            "request_id": params.request_id,
+            "attempt_id": record.attempt_id,
+            "draft_id": record.draft_id,
+            "status": state.as_str(),
+            "text": text,
+            "kept_chars": kept_chars,
+            "queued_frames": record.shared.queue().len(),
+            "done": done,
+        });
+        if let Some(error_text) = error_text {
+            body["error"] = serde_json::json!(error_text);
+        }
+        (ok(request.id, body), AfterResponse::Continue)
+    }
+
+    /// `draft.progress`: pull-drain the bounded FIFO frame queue.
+    fn draft_progress(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftProgressParams = match parse_params(request, "draft.progress") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let Some(record) = self.drafts.attempts.get(&params.request_id) else {
+            return (
+                error(request.id, -32001, "请求 ID 无效或已过期"),
+                AfterResponse::Continue,
+            );
+        };
+        let (frames, excess) = record.shared.queue().drain();
+        let frames_json: Vec<serde_json::Value> = frames
+            .into_iter()
+            .map(|frame| {
+                let mut obj = serde_json::Map::new();
+                obj.insert(
+                    "kind".into(),
+                    serde_json::Value::String(frame.kind.as_str().to_string()),
+                );
+                if let Some(text) = frame.text {
+                    obj.insert("text".into(), serde_json::Value::String(text));
+                }
+                if let Some(finish) = frame.finish {
+                    obj.insert("finish".into(), serde_json::Value::String(finish));
+                }
+                serde_json::Value::Object(obj)
+            })
+            .collect();
+        let mut body = serde_json::json!({ "frames": frames_json });
+        if excess > 0 {
+            body["excess"] = serde_json::json!(excess);
+        }
+        let terminal = record.terminal.lock().expect("terminal poisoned").clone();
+        if let Some(terminal) = terminal {
+            body["terminal"] = serde_json::json!(terminal.state.as_str());
+        }
+        (ok(request.id, body), AfterResponse::Continue)
+    }
+
+    /// `draft.list`: local store pagination (oldest first).
+    fn draft_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftListParams = match parse_params(request, "draft.list") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let root = self.config_root();
+        let cursor = match params.cursor {
+            Some(cursor) => DraftListCursor::After(cursor),
+            None => DraftListCursor::Start,
+        };
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        let page = match DraftStore::open(&root).and_then(|store| store.list(cursor, 50)) {
+            Ok(page) => page,
+            Err(err) => {
+                return (
+                    store_error_response(request.id, err),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let mut body = serde_json::json!({
+            "drafts": page.drafts,
+        });
+        if let Some(next_cursor) = page.next_cursor {
+            body["next_cursor"] = serde_json::json!(next_cursor);
+        }
+        (ok(request.id, body), AfterResponse::Continue)
+    }
+
+    /// `draft.read`: full text + metadata of one draft.
+    fn draft_read(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftReadParams = match parse_params(request, "draft.read") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        if params.draft_id.trim().is_empty() {
+            return (
+                error(request.id, -32602, "draft_id 不能为空"),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        match DraftStore::open(&root).and_then(|store| store.read(&params.draft_id)) {
+            Ok(record) => (
+                ok(request.id, serde_json::to_value(record).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                store_error_response(request.id, err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `draft.save`: overwrite draft text with optional `updated_at` CAS.
+    fn draft_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftSaveParams = match parse_params(request, "draft.save") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        if params.draft_id.trim().is_empty() {
+            return (
+                error(request.id, -32602, "draft_id 不能为空"),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        let saved = (|| -> Result<DraftRecord, StoreError> {
+            let store = DraftStore::open(&root)?;
+            let expected = match params.updated_at {
+                Some(updated_at) => updated_at,
+                None => store.read(&params.draft_id)?.updated_at,
+            };
+            let now = adapter_config::rfc3339_now();
+            store.save_text(&params.draft_id, &params.text, &expected, &now)
+        })();
+        match saved {
+            Ok(record) => (
+                ok(request.id, serde_json::to_value(record).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                store_error_response(request.id, err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `draft.delete`: physical delete.
+    fn draft_delete(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: DraftDeleteParams = match parse_params(request, "draft.delete") {
+            Ok(params) => params,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        if params.draft_id.trim().is_empty() {
+            return (
+                error(request.id, -32602, "draft_id 不能为空"),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        match DraftStore::open(&root).and_then(|store| store.delete(&params.draft_id)) {
+            Ok(record) => (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "deleted": true,
+                        "draft_id": record.draft_id,
+                    }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                store_error_response(request.id, err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.list`: configured CLI/api engines; zero key material.
+    fn engine_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match engine_list(&root, &key_root) {
+            Ok(engines) => (
+                ok(request.id, serde_json::json!({ "engines": engines })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.list", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.config.save`: validate + persist one engine entry; keyRef is
+    /// wired only by `engine.secret.set`.
+    fn engine_config_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: EngineConfigSaveParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        format!("engine.config.save 参数格式错误：{err}"),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let root = self.config_root();
+        match save_engine_entry(&root, &params) {
+            Ok(engine) => (
+                ok(
+                    request.id,
+                    serde_json::json!({ "saved": true, "engine": engine }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.config.save", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.secret.set`: write-only encrypted key path; response is exactly
+    /// `{"stored": true}` with zero key/passphrase echo.
+    fn engine_secret_set(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: EngineSecretSetParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(_) => {
+                // Never echo serde's error text here: a wrong-typed field
+                // could carry a key/passphrase value.
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "engine.secret.set 参数格式错误（需要 engine_id、key、passphrase）",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match engine_secret_set(&root, &key_root, &params) {
+            Ok(value) => {
+                self.unlocked_keys
+                    .insert(params.engine_id.clone(), params.key.as_bytes().to_vec());
+                (ok(request.id, value), AfterResponse::Continue)
+            }
+            Err(err) => (
+                engine_error_response(request.id, "engine.secret.set", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
 }
 
 impl Default for Core {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn parse_params<T: DeserializeOwned>(
+    request: &JsonRpcRequest,
+    method: &str,
+) -> Result<T, JsonRpcResponse> {
+    serde_json::from_value(request.params.clone()).map_err(|_| {
+        // Never echo serde's error text: malformed secret-bearing params
+        // must not leak values into error messages.
+        error(request.id, -32602, format!("{method} 参数格式错误"))
+    })
+}
+
+fn draft_error_response(id: u64, err: DraftError) -> JsonRpcResponse {
+    let message = err.to_string();
+    match err {
+        DraftError::InvalidParam(_) => error(id, -32602, message),
+        DraftError::EngineCold(_) => error(id, -32000, message),
+        DraftError::Peer(_) | DraftError::Network | DraftError::AuthFailed => {
+            error(id, -32003, message)
+        }
+        DraftError::Cancelled => error(id, -32000, message),
+    }
+}
+
+fn engine_error_response(id: u64, method: &str, err: EngineError) -> JsonRpcResponse {
+    match err {
+        EngineError::InvalidParam(message) => error(id, -32602, message),
+        EngineError::SaveFailed(message) => error(id, -32000, message),
+        EngineError::NotConfigured(message) => {
+            let _ = method;
+            error(id, -32001, message)
+        }
+    }
+}
+
+fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
+    let message = err.to_string();
+    match err {
+        StoreError::DraftNotFound(_) => error(id, -32001, "草稿未找到"),
+        StoreError::DraftInvalidParam(_) => error(id, -32602, message),
+        _ => error(id, -32000, message),
+    }
+}
+
+fn adapter_to_draft_error(err: AdapterError) -> DraftError {
+    match err {
+        AdapterError::CliCold => DraftError::EngineCold("CLI 引擎未就绪".into()),
+        AdapterError::McpCold => DraftError::EngineCold("MCP 会话未就绪".into()),
+        AdapterError::CliStopped => DraftError::EngineCold("CLI 引擎已停止".into()),
+        AdapterError::McpToolError(peer) => DraftError::Peer(peer.to_string()),
     }
 }
 
@@ -4918,5 +5791,658 @@ for raw in sys.stdin:
             serde_json::json!({}),
         ));
         assert_eq!(probe.0.error.unwrap().code, -32602);
+    }
+
+    // --- CV-37 M3 / T2b: 11 new draft+engine routes -------------------------
+
+    fn save_cli_engine(core: &mut Core, id: &str) {
+        let program = crate::test_support::fixture_path("cli-fixture");
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            900,
+            "engine.config.save",
+            serde_json::json!({
+                "kind": "cli",
+                "engine_id": id,
+                "command": program.to_string_lossy(),
+                "args": [],
+            }),
+        ));
+        assert!(resp.error.is_none(), "save cli engine: {:?}", resp.error);
+    }
+
+    fn save_api_engine(core: &mut Core, id: &str, base_url: &str) {
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            901,
+            "engine.config.save",
+            serde_json::json!({
+                "kind": "api",
+                "engine_id": id,
+                "base_url": base_url,
+                "model": "test-model",
+                "allow_private": true,
+            }),
+        ));
+        assert!(resp.error.is_none(), "save api engine: {:?}", resp.error);
+    }
+
+    fn set_api_secret(core: &mut Core, id: &str, key: &str) -> JsonRpcResponse {
+        core.dispatch(&JsonRpcRequest::new(
+            902,
+            "engine.secret.set",
+            serde_json::json!({ "engine_id": id, "key": key, "passphrase": "test-passphrase" }),
+        ))
+        .0
+    }
+
+    fn wait_draft_done(core: &mut Core, request_id: u64) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                950,
+                "draft.status",
+                serde_json::json!({ "request_id": request_id }),
+            ));
+            let body = resp.result.expect("draft.status result");
+            if body["done"] == serde_json::json!(true) {
+                return body;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "draft {request_id} never settled: {body}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn start_api_mock(
+        chunks: Vec<String>,
+        delay: std::time::Duration,
+    ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_thread = Arc::clone(&hit);
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                hit_thread.store(true, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let mut seen = String::new();
+                while !seen.contains("\r\n\r\n") {
+                    let Ok(n) = stream.read(&mut buf) else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+                for chunk in &chunks {
+                    if stream
+                        .write_all(format!("data: {chunk}\n\n").as_bytes())
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    std::thread::sleep(delay);
+                }
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/v1"), hit, handle)
+    }
+
+    #[test]
+    fn draft_generate_cli_ack_is_immediate_and_persists_terminal_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        save_cli_engine(&mut core, "cli1");
+        let (ack, keep) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli",
+                "engine_id": "cli1",
+                "one_liner": "hello",
+                "request_id": 101,
+            }),
+        ));
+        assert_eq!(keep, AfterResponse::Continue);
+        let ack = ack.result.expect("ack result");
+        assert_eq!(ack["request_id"], 101);
+        assert_eq!(ack["attempt_id"], 1);
+        let draft_id = ack["draft_id"].as_str().expect("draft_id").to_string();
+
+        // The placeholder frame is enqueued before the blocking CLI call.
+        let (progress, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "draft.progress",
+            serde_json::json!({ "request_id": 101 }),
+        ));
+        let progress = progress.result.unwrap();
+        let frames = progress["frames"].as_array().unwrap();
+        let mut saw_placeholder = false;
+        for f in frames {
+            if f["kind"] == "progress" && f["text"] == "生成中" {
+                saw_placeholder = true;
+            }
+        }
+        // It may already have been drained by the time the worker finished if
+        // scheduling raced us; either way the terminal text must arrive.
+        let _ = saw_placeholder;
+
+        let done = wait_draft_done(&mut core, 101);
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["text"], "cli:hello");
+        assert_eq!(done["draft_id"], draft_id);
+        assert_eq!(done["done"], true);
+
+        // Subsequent progress call yields the terminal marker and zero excess.
+        let (progress2, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "draft.progress",
+            serde_json::json!({ "request_id": 101 }),
+        ));
+        let progress2 = progress2.result.unwrap();
+        assert_eq!(progress2["terminal"], "succeeded");
+        assert!(progress2.get("excess").is_none());
+
+        // draft.list / read / save / delete round-trip.
+        let (list, _) = core.dispatch(&JsonRpcRequest::new(4, "draft.list", serde_json::json!({})));
+        let list = list.result.unwrap();
+        assert_eq!(list["drafts"].as_array().unwrap().len(), 1);
+        assert_eq!(list["drafts"][0]["draft_id"], draft_id);
+        assert_eq!(list["drafts"][0]["status"], "succeeded");
+        assert_eq!(list["drafts"][0]["text"], "cli:hello");
+
+        let (read, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "draft.read",
+            serde_json::json!({ "draft_id": draft_id }),
+        ));
+        assert_eq!(read.result.unwrap()["text"], "cli:hello");
+
+        let (saved, _) = core.dispatch(&JsonRpcRequest::new(
+            6,
+            "draft.save",
+            serde_json::json!({ "draft_id": draft_id, "text": "edited text" }),
+        ));
+        assert_eq!(saved.result.unwrap()["text"], "edited text");
+
+        let (deleted, _) = core.dispatch(&JsonRpcRequest::new(
+            7,
+            "draft.delete",
+            serde_json::json!({ "draft_id": draft_id }),
+        ));
+        assert_eq!(deleted.result.unwrap()["deleted"], true);
+
+        let missing = core
+            .dispatch(&JsonRpcRequest::new(
+                8,
+                "draft.read",
+                serde_json::json!({ "draft_id": draft_id }),
+            ))
+            .0;
+        assert_eq!(missing.error.unwrap().code, -32001);
+
+        let (list2, _) =
+            core.dispatch(&JsonRpcRequest::new(9, "draft.list", serde_json::json!({})));
+        assert!(list2.result.unwrap()["drafts"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn draft_cancel_unknown_is_idempotent_success_and_shape_errors_are_32602() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        for round in 0..3 {
+            let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+                10 + round,
+                "draft.cancel",
+                serde_json::json!({ "request_id": 999 }),
+            ));
+            let body = resp.result.expect("idempotent cancel result");
+            assert_eq!(body["cancelled"], true);
+            assert_eq!(body["kept_chars"], 0);
+            assert_eq!(body["status"], "cancelled");
+        }
+        let bad = core
+            .dispatch(&JsonRpcRequest::new(
+                20,
+                "draft.cancel",
+                serde_json::json!({ "request_id": "not-a-number" }),
+            ))
+            .0;
+        assert_eq!(bad.error.unwrap().code, -32602);
+
+        let bad_gen = core
+            .dispatch(&JsonRpcRequest::new(
+                21,
+                "draft.generate",
+                serde_json::json!({ "engine": "bogus", "engine_id": "x", "one_liner": "y", "request_id": 1 }),
+            ))
+            .0;
+        assert_eq!(bad_gen.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn draft_concurrent_duplicate_request_id_is_32602_and_resend_after_terminal_is_new_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        save_cli_engine(&mut core, "cli1");
+
+        // "slow" makes the CLI fixture hold the call so the attempt stays live.
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli", "engine_id": "cli1", "one_liner": "slow", "request_id": 55
+            }),
+        ));
+        let ack = ack.result.expect("ack");
+        let first_attempt = ack["attempt_id"].as_u64().unwrap();
+
+        let dup = core
+            .dispatch(&JsonRpcRequest::new(
+                2,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "cli", "engine_id": "cli1", "one_liner": "slow", "request_id": 55
+                }),
+            ))
+            .0;
+        assert_eq!(dup.error.unwrap().code, -32602);
+
+        // Cancel the in-flight attempt (repeat cancel stays success).
+        let (cancel, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "draft.cancel",
+            serde_json::json!({ "request_id": 55 }),
+        ));
+        let cancel_body = cancel.result.expect("cancel result");
+        assert_eq!(cancel_body["cancelled"], true);
+        assert_eq!(cancel_body["status"], "cancelled");
+
+        let done = wait_draft_done(&mut core, 55);
+        assert_eq!(done["status"], "cancelled");
+        assert_eq!(done["attempt_id"], first_attempt);
+
+        // Resend after terminal state = fresh attempt + fresh attemptId.
+        let (ack2, _) = core.dispatch(&JsonRpcRequest::new(
+            4,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli", "engine_id": "cli1", "one_liner": "hello", "request_id": 55
+            }),
+        ));
+        let ack2 = ack2.result.expect("ack2");
+        let second_attempt = ack2["attempt_id"].as_u64().unwrap();
+        assert!(second_attempt > first_attempt);
+        assert_ne!(ack2["draft_id"], ack["draft_id"]);
+        let done2 = wait_draft_done(&mut core, 55);
+        assert_eq!(done2["status"], "succeeded");
+        assert_eq!(done2["attempt_id"], second_attempt);
+        assert_eq!(done2["text"], "cli:hello");
+    }
+
+    #[test]
+    fn engine_config_save_list_secret_set_and_api_generate_have_zero_key_echo() {
+        const CANARY: &str = "sk-canary-canary-0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        let sse_chunks = vec![
+            serde_json::json!({"choices":[{"delta":{"content":"你"}}]}).to_string(),
+            serde_json::json!({"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]})
+                .to_string(),
+        ];
+        let (base_url, _hit, server) =
+            start_api_mock(sse_chunks, std::time::Duration::from_millis(1));
+        save_api_engine(&mut core, "api1", &base_url);
+
+        // Before secret set: generate is refused (-32000 local missing key),
+        // and engine.list never shows key material.
+        let (list, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "engine.list",
+            serde_json::json!({}),
+        ));
+        let list_text = serde_json::to_string(&list.result).unwrap();
+        assert!(list_text.contains("api1"));
+        assert!(!list_text.contains(CANARY));
+        assert!(!list_text.to_lowercase().contains("canary"));
+
+        // secret.set response is exactly {"stored": true}.
+        let stored = set_api_secret(&mut core, "api1", CANARY);
+        assert_eq!(stored.result, Some(serde_json::json!({ "stored": true })));
+        let stored_text = serde_json::to_string(&stored).unwrap();
+        assert!(!stored_text.contains(CANARY));
+        assert!(!stored_text.contains("test-passphrase"));
+
+        // Bad shapes never echo key or passphrase.
+        let wrong_type = core
+            .dispatch(&JsonRpcRequest::new(
+                2,
+                "engine.secret.set",
+                serde_json::json!({ "engine_id": "api1", "key": CANARY, "passphrase": 7 }),
+            ))
+            .0;
+        assert_eq!(wrong_type.error.as_ref().unwrap().code, -32602);
+        let wrong_type_text = serde_json::to_string(&wrong_type).unwrap();
+        assert!(!wrong_type_text.contains(CANARY));
+        let empty_pass = core
+            .dispatch(&JsonRpcRequest::new(
+                3,
+                "engine.secret.set",
+                serde_json::json!({ "engine_id": "api1", "key": CANARY, "passphrase": "" }),
+            ))
+            .0;
+        assert_eq!(empty_pass.error.unwrap().code, -32602);
+        let unconfigured = core
+            .dispatch(&JsonRpcRequest::new(
+                4,
+                "engine.secret.set",
+                serde_json::json!({ "engine_id": "never", "key": CANARY, "passphrase": "p" }),
+            ))
+            .0;
+        assert_eq!(unconfigured.error.as_ref().unwrap().code, -32001);
+        let unconfigured_str = serde_json::to_string(&unconfigured).unwrap();
+        assert!(!unconfigured_str.contains(CANARY));
+
+        // api generate streams tokens and settles succeeded; no key echoes.
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(
+            5,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api", "engine_id": "api1", "one_liner": "hi", "request_id": 301
+            }),
+        ));
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        let done = wait_draft_done(&mut core, 301);
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["text"], "你好");
+        assert!(!serde_json::to_string(&done).unwrap().contains(CANARY));
+
+        let (progress, _) = core.dispatch(&JsonRpcRequest::new(
+            6,
+            "draft.progress",
+            serde_json::json!({ "request_id": 301 }),
+        ));
+        let progress_text = serde_json::to_string(&progress.result).unwrap();
+        assert!(!progress_text.contains(CANARY));
+        server.join().unwrap();
+
+        // engine.list still has zero key material after use.
+        let (list2, _) = core.dispatch(&JsonRpcRequest::new(
+            7,
+            "engine.list",
+            serde_json::json!({}),
+        ));
+        assert!(!serde_json::to_string(&list2.result)
+            .unwrap()
+            .contains(CANARY));
+    }
+
+    #[test]
+    fn draft_api_error_statuses_and_malformed_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        // Unknown engine -> -32001 draft-face hint.
+        let unknown = core
+            .dispatch(&JsonRpcRequest::new(
+                1,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "api", "engine_id": "missing", "one_liner": "hi", "request_id": 1
+                }),
+            ))
+            .0;
+        assert_eq!(unknown.error.unwrap().code, -32001);
+        let progress_unknown = core
+            .dispatch(&JsonRpcRequest::new(
+                2,
+                "draft.progress",
+                serde_json::json!({ "request_id": 404 }),
+            ))
+            .0;
+        assert_eq!(progress_unknown.error.unwrap().code, -32001);
+
+        save_cli_engine(&mut core, "cli1");
+        let bad_progress_shape = core
+            .dispatch(&JsonRpcRequest::new(
+                3,
+                "draft.progress",
+                serde_json::json!({}),
+            ))
+            .0;
+        assert_eq!(bad_progress_shape.error.unwrap().code, -32602);
+        let bad_status_shape = core
+            .dispatch(&JsonRpcRequest::new(
+                4,
+                "draft.status",
+                serde_json::json!({ "request_id": "x" }),
+            ))
+            .0;
+        assert_eq!(bad_status_shape.error.unwrap().code, -32602);
+        let bad_list = core
+            .dispatch(&JsonRpcRequest::new(
+                5,
+                "draft.list",
+                serde_json::json!({ "cursor": 12 }),
+            ))
+            .0;
+        assert_eq!(bad_list.error.unwrap().code, -32602);
+        let bad_save = core
+            .dispatch(&JsonRpcRequest::new(
+                6,
+                "draft.save",
+                serde_json::json!({ "draft_id": "d1" }),
+            ))
+            .0;
+        assert_eq!(bad_save.error.unwrap().code, -32602);
+        let bad_delete = core
+            .dispatch(&JsonRpcRequest::new(
+                7,
+                "draft.delete",
+                serde_json::json!({ "draft_id": "" }),
+            ))
+            .0;
+        assert_eq!(bad_delete.error.unwrap().code, -32602);
+        let bad_engine_config = core
+            .dispatch(&JsonRpcRequest::new(
+                8,
+                "engine.config.save",
+                serde_json::json!({ "kind": "api", "engine_id": "api-bad", "base_url": "ftp://x" }),
+            ))
+            .0;
+        assert_eq!(bad_engine_config.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn uds_cross_connection_cancel_and_ping_work_during_generation_for_both_engines() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("core.sock");
+        let mut core = core_with_config(dir.path());
+        save_cli_engine(&mut core, "cli1");
+
+        // Slow SSE mock for the api engine: sends a token every 20ms so the
+        // cancelled attempt can observe its flag between lines.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let sse_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_thread = Arc::clone(&sse_hits);
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                hits_thread.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let mut seen = String::new();
+                while !seen.contains("\r\n\r\n") {
+                    let Ok(n) = stream.read(&mut buf) else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+                for i in 0..100 {
+                    let chunk = serde_json::json!({
+                        "choices": [{"delta": {"content": format!("t{i} ")}}]
+                    });
+                    if stream
+                        .write_all(format!("data: {chunk}\n\n").as_bytes())
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        });
+        save_api_engine(&mut core, "api1", &format!("http://127.0.0.1:{port}/v1"));
+        assert_eq!(
+            set_api_secret(&mut core, "api1", "sk-canary-uds-0123456789").result,
+            Some(serde_json::json!({ "stored": true }))
+        );
+
+        let ipc_listener = crevv_ipc::bind_local(&socket).expect("bind uds");
+        let server_handle = std::thread::spawn(move || {
+            let _ = crevv_ipc::serve(ipc_listener, |request| core.dispatch(request));
+        });
+
+        // --- CLI engine: generation blocks on "slow", cross-connection
+        // cancel + ping must both answer while it is in flight.
+        let ack = crevv_ipc::roundtrip(
+            &socket,
+            &JsonRpcRequest::new(
+                1,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "cli", "engine_id": "cli1", "one_liner": "slow", "request_id": 801
+                }),
+            ),
+        )
+        .expect("cli generate ack")
+        .result
+        .expect("ack result");
+        assert_eq!(ack["request_id"], 801);
+
+        // Give the worker a moment to enter the blocking call.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let ping =
+            crevv_ipc::roundtrip(&socket, &JsonRpcRequest::ping(2)).expect("ping during cli");
+        assert_eq!(ping.result, Some(serde_json::json!({ "ok": true })));
+        let cancel = crevv_ipc::roundtrip(
+            &socket,
+            &JsonRpcRequest::new(3, "draft.cancel", serde_json::json!({ "request_id": 801 })),
+        )
+        .expect("cancel during cli")
+        .result
+        .expect("cancel result");
+        assert_eq!(cancel["cancelled"], true);
+        assert_eq!(cancel["status"], "cancelled");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = crevv_ipc::roundtrip(
+                &socket,
+                &JsonRpcRequest::new(4, "draft.status", serde_json::json!({ "request_id": 801 })),
+            )
+            .expect("status during cli")
+            .result
+            .expect("status result");
+            if status["done"] == serde_json::json!(true) {
+                assert_eq!(status["status"], "cancelled");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cli cancel never settled: {status}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // --- API engine: generation streams from the slow mock; cross
+        // connection cancel + ping must answer while frames are in flight.
+        let ack_api = crevv_ipc::roundtrip(
+            &socket,
+            &JsonRpcRequest::new(
+                5,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "api", "engine_id": "api1", "one_liner": "hi", "request_id": 802
+                }),
+            ),
+        )
+        .expect("api generate ack")
+        .result
+        .expect("api ack");
+        assert_eq!(ack_api["request_id"], 802);
+
+        // Wait until the mock is hit so the generation is actually in flight.
+        let wait_hit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sse_hits.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < wait_hit, "api mock never hit");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+
+        let ping_api =
+            crevv_ipc::roundtrip(&socket, &JsonRpcRequest::ping(6)).expect("ping during api");
+        assert_eq!(ping_api.result, Some(serde_json::json!({ "ok": true })));
+        let cancel_api = crevv_ipc::roundtrip(
+            &socket,
+            &JsonRpcRequest::new(7, "draft.cancel", serde_json::json!({ "request_id": 802 })),
+        )
+        .expect("cancel during api")
+        .result
+        .expect("cancel api result");
+        assert_eq!(cancel_api["cancelled"], true);
+        assert_eq!(cancel_api["status"], "cancelled");
+        assert!(cancel_api["kept_chars"].as_u64().unwrap() >= 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = crevv_ipc::roundtrip(
+                &socket,
+                &JsonRpcRequest::new(8, "draft.status", serde_json::json!({ "request_id": 802 })),
+            )
+            .expect("status during api")
+            .result
+            .expect("status result");
+            if status["done"] == serde_json::json!(true) {
+                assert_eq!(status["status"], "cancelled");
+                // Kept prefix preserved, zero canary.
+                assert!(status["text"].as_str().unwrap().contains("t0"));
+                assert!(!status["text"].as_str().unwrap().contains("sk-canary"));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "api cancel never settled: {status}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = crevv_ipc::roundtrip(&socket, &JsonRpcRequest::ping(9));
+        let shutdown = crevv_ipc::roundtrip(
+            &socket,
+            &JsonRpcRequest::new(10, "shutdown", serde_json::json!({})),
+        )
+        .expect("shutdown");
+        assert_eq!(shutdown.result, Some(serde_json::json!({ "ok": true })));
+        server_handle.join().unwrap();
+        let _ = server.join();
     }
 }

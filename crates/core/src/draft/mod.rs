@@ -205,6 +205,34 @@ impl AttemptShared {
             text: Mutex::new(String::new()),
         }
     }
+
+    /// The bounded frame queue arc, kept by the dispatch layer so progress
+    /// stays readable after the registry removes a finished attempt.
+    pub(crate) fn queue(&self) -> Arc<BoundedFrameQueue> {
+        Arc::clone(&self.queue)
+    }
+
+    /// Enqueue a frame without accumulating its text as generated content.
+    /// Used for the CLI "生成中" placeholder, which is UI status only.
+    pub(crate) fn push_queue_frame(&self, frame: DraftFrame) {
+        self.queue.push(frame);
+    }
+
+    pub(crate) fn text_snapshot(&self) -> String {
+        self.text.lock().expect("text poisoned").clone()
+    }
+
+    pub(crate) fn text_chars(&self) -> usize {
+        self.text.lock().expect("text poisoned").chars().count()
+    }
+
+    pub(crate) fn request_cancel(&self) -> bool {
+        !self.cancel.swap(true, Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 /// Outcome of a cancel call on a registered attempt.
@@ -348,6 +376,33 @@ pub(crate) fn spawn_worker(
         + Send
         + 'static,
 ) -> std::thread::JoinHandle<()> {
+    spawn_worker_with_settle(
+        registry,
+        request_id,
+        attempt_id,
+        shared,
+        terminal_out,
+        job,
+        |_terminal| {},
+    )
+}
+
+/// Same worker, with a settle hook the dispatch layer uses to persist the
+/// draft row before the terminal becomes observable. The hook runs on the
+/// worker thread after the job returns and before the terminal frame/slot
+/// are published, so `draft.progress`/`draft.status` never expose a settled
+/// attempt before its draft row is final.
+pub(crate) fn spawn_worker_with_settle(
+    registry: Arc<DraftRegistry>,
+    request_id: u64,
+    attempt_id: u64,
+    shared: Arc<AttemptShared>,
+    terminal_out: Arc<Mutex<Option<AttemptTerminal>>>,
+    job: impl FnOnce(&mut dyn crate::draft::engine::FrameSink) -> Result<(), DraftError>
+        + Send
+        + 'static,
+    on_settle: impl FnOnce(&AttemptTerminal) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name(format!("draft-{request_id}-{attempt_id}"))
         .spawn(move || {
@@ -363,6 +418,16 @@ pub(crate) fn spawn_worker(
                 Err(_err) if cancelled => (DraftState::Cancelled, None),
                 Err(err) => (DraftState::Failed, Some(err.to_string())),
             };
+            let terminal = AttemptTerminal {
+                request_id,
+                attempt_id,
+                state,
+                text,
+                kept_chars,
+                error,
+            };
+            // Persist the draft row before any reader can observe settle.
+            on_settle(&terminal);
             // Terminal frame into the queue so the drain sees the settle, and
             // remove the attempt from the registry so a retry of the same
             // requestId starts a fresh attempt.
@@ -373,14 +438,7 @@ pub(crate) fn spawn_worker(
             });
             shared.queue.close();
             registry.finish_attempt(request_id);
-            *terminal_out.lock().expect("terminal poisoned") = Some(AttemptTerminal {
-                request_id,
-                attempt_id,
-                state,
-                text,
-                kept_chars,
-                error,
-            });
+            *terminal_out.lock().expect("terminal poisoned") = Some(terminal);
         })
         .expect("spawn draft worker")
 }
