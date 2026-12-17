@@ -60,6 +60,9 @@ MOCK_DESTINATIONS（原型 PLATFORMS 41 项，Home 脚注计数用）；
  * method-aware hint 表（§3.4）；字段名以已合入 core 的
  * dispatch.rs:88-148 / engine/mod.rs:291,518 实现为准，snake_case 主名 +
  * camelCase 别名；既有内容零改动；待 lead review。
+ *   2026-12-18 cv58  ai-coding-coach (Tencent Hunyuan Hy / hy4flash-free) — 只增：
+ *   CV-58 marketing.calendar.list 命令常量、入参/响应类型与选区常量；M1/M2/M3
+ *   既有条目与取值零改动。规格 `_specs/spec-cv41-ui-marketing-calendar-r2.md`（GO）。
  *
  * 独立性：本文件故意不 import bridge.ts。DraftBridgeResult 与 BridgeResult
  * 形状对齐，但草案自持类型，避免 M1 起草期与 M2 冻结期互相耦合；冻结时由
@@ -2423,3 +2426,44 @@ export const HINT_32001_BY_METHOD: Readonly<Record<string, string>> = {
 
 /// 未命中本表的 -32001（adapter 面）沿用既有文案。
 export const HINT_32001_ADAPTER_DEFAULT = "CLI 未就绪：请先在工具页完成接入";
+
+// ---------------------------------------------------------------------------
+// CV-58: marketing.calendar.list (只读营销日历，规格 r2 GO)
+// ---------------------------------------------------------------------------
+
+/// CV-58 只读营销日历命令；不并入 M1/M2/M3 既有命令表。
+export const CV58_BRIDGE_COMMANDS = {
+  marketingCalendarList: "bridge_marketing_calendar_list",
+} as const;
+
+export type Cv58BridgeCommand = (typeof CV58_BRIDGE_COMMANDS)[keyof typeof CV58_BRIDGE_COMMANDS];
+
+/// 入参：year 必填 1970..=2100；selection 为 CalendarSelection::encode() 原始串。
+export interface MarketingCalendarListArgs {
+  year: number;
+  selection?: string;
+}
+
+/// 单条事件 DTO：字段 snake_case，与 Rust serde 默认一致。
+export interface MarketingCalendarEventDto {
+  id: string;
+  name: string;
+  date: string;
+  category: string;
+  content_angles: string[];
+  approximate: boolean;
+}
+
+/// 响应：非法 selection 走 invalid_selection=true + 空结果（不抛错）。
+export interface MarketingCalendarListResult {
+  year: number;
+  effective_regions: string[];
+  invalid_selection: boolean;
+  events: MarketingCalendarEventDto[];
+}
+
+/// 地区选区（镜像 store 的 encode/decode 语法，纯函数见 marketingCalendarSelection.ts）。
+export const MARKETING_CALENDAR_REGIONS = ["US", "UK", "CA", "AU"] as const;
+export type MarketingRegion = (typeof MARKETING_CALENDAR_REGIONS)[number];
+export const MARKETING_CALENDAR_STORAGE_KEY = "crevv_v3_marketing_calendar_regions";
+export const MARKETING_CALENDAR_DEFAULT_SELECTION = "default=US|manual=";

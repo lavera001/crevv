@@ -22,7 +22,7 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 20] = [
+pub const BRIDGE_METHODS: [&str; 21] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -43,6 +43,7 @@ pub const BRIDGE_METHODS: [&str; 20] = [
     "engine.list",
     "engine.config.save",
     "engine.secret.set",
+    "marketing.calendar.list",
 ];
 
 /// Readable Chinese hint for a JSON-RPC error code, rendered by the UI.
@@ -398,13 +399,18 @@ pub fn engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     forward("engine.secret.set", params)
 }
 
+/// Read-only marketing calendar events for one year, filtered by region.
+pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
+    forward("marketing.calendar.list", params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 20);
+        assert_eq!(BRIDGE_METHODS.len(), 21);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -427,7 +433,8 @@ mod tests {
                 "draft.delete",
                 "engine.list",
                 "engine.config.save",
-                "engine.secret.set"
+                "engine.secret.set",
+                "marketing.calendar.list"
             ]
         );
     }
@@ -545,6 +552,7 @@ mod tests {
             "bridge_engine_list",
             "bridge_engine_config_save",
             "bridge_engine_secret_set",
+            "bridge_marketing_calendar_list",
         ];
         let entries = [
             "ping",
@@ -567,6 +575,7 @@ mod tests {
             "engine_list",
             "engine_config_save",
             "engine_secret_set",
+            "marketing_calendar_list",
         ];
         assert_eq!(commands.len(), entries.len());
         assert_eq!(commands.len(), BRIDGE_METHODS.len());

@@ -8,7 +8,7 @@ use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
     adapter_mcp_tools, adapter_probe, adapter_status, draft_cancel, draft_delete, draft_generate,
     draft_list, draft_progress, draft_read, draft_save, draft_status, engine_config_save,
-    engine_list, engine_secret_set, ping, shutdown, BridgeResponse,
+    engine_list, engine_secret_set, marketing_calendar_list, ping, shutdown, BridgeResponse,
 };
 
 #[tauri::command]
@@ -111,4 +111,9 @@ pub fn bridge_engine_config_save(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     engine_secret_set(params)
+}
+
+#[tauri::command]
+pub fn bridge_marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
+    marketing_calendar_list(params)
 }
