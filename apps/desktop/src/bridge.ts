@@ -178,45 +178,45 @@ export function draftGenerate(params: {
   persona?: string;
   request_id: number;
 }): Promise<unknown> {
-  return callBridge("bridge_draft_generate", params, "draft.generate");
+  return callBridge("bridge_draft_generate", { params }, "draft.generate");
 }
 
 /// Cancel an in-flight or finished attempt (idempotent); resolves with
 /// { cancelled, kept_chars, status }.
 export function draftCancel(params: { request_id: number }): Promise<unknown> {
-  return callBridge("bridge_draft_cancel", params, "draft.cancel");
+  return callBridge("bridge_draft_cancel", { params }, "draft.cancel");
 }
 
 /// Current state of one attempt: { request_id, attempt_id, draft_id, status,
 /// text, kept_chars, queued_frames, done, error? }.
 export function draftStatus(params: { request_id: number; attempt_id?: number }): Promise<unknown> {
-  return callBridge("bridge_draft_status", params, "draft.status");
+  return callBridge("bridge_draft_status", { params }, "draft.status");
 }
 
 /// Pull-drain the bounded frame queue: { frames: [{kind, text?, finish?}],
 /// excess?, terminal? }.
 export function draftProgress(params: { request_id: number }): Promise<unknown> {
-  return callBridge("bridge_draft_progress", params, "draft.progress");
+  return callBridge("bridge_draft_progress", { params }, "draft.progress");
 }
 
 /// One page of the draft store (oldest first): { drafts, next_cursor? }.
 export function draftList(params?: { cursor?: string }): Promise<unknown> {
-  return callBridge("bridge_draft_list", params, "draft.list");
+  return callBridge("bridge_draft_list", { params: params ?? {} }, "draft.list");
 }
 
 /// Full text + metadata of one draft (the DraftRecord row).
 export function draftRead(params: { draft_id: string }): Promise<unknown> {
-  return callBridge("bridge_draft_read", params, "draft.read");
+  return callBridge("bridge_draft_read", { params }, "draft.read");
 }
 
 /// Overwrite draft text; pass the read row's updated_at for CAS.
 export function draftSave(params: { draft_id: string; text: string; updated_at?: string }): Promise<unknown> {
-  return callBridge("bridge_draft_save", params, "draft.save");
+  return callBridge("bridge_draft_save", { params }, "draft.save");
 }
 
 /// Physically delete one draft: { deleted: true, draft_id }.
 export function draftDelete(params: { draft_id: string }): Promise<unknown> {
-  return callBridge("bridge_draft_delete", params, "draft.delete");
+  return callBridge("bridge_draft_delete", { params }, "draft.delete");
 }
 
 /// Configured CLI/api engines; zero key material in the response.
@@ -235,7 +235,7 @@ export function engineConfigSave(params: {
   key_ref?: string;
   allow_private?: boolean;
 }): Promise<unknown> {
-  return callBridge("bridge_engine_config_save", params, "engine.config.save");
+  return callBridge("bridge_engine_config_save", { params }, "engine.config.save");
 }
 
 /// Write-only api key path; resolves exactly { stored: true }.
@@ -244,5 +244,5 @@ export function engineSecretSet(params: {
   key: string;
   passphrase: string;
 }): Promise<unknown> {
-  return callBridge("bridge_engine_secret_set", params, "engine.secret.set");
+  return callBridge("bridge_engine_secret_set", { params }, "engine.secret.set");
 }

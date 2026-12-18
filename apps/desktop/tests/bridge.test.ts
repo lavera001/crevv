@@ -54,6 +54,30 @@ describe("error code → readable Chinese hint (AC-DSK-5)", () => {
     expect(errorHint(-32005, "raw", "adapter.probe")).toBe("工具探测失败：请检查配置或先在工具页接入");
   });
 
+  // CV-65 probe-only supplement (test-only; errorHint semantics unchanged).
+  // -32005 is emitted only on the adapter.probe failure path. Its frozen text
+  // is byte-for-byte fixed and wins over any raw peer string, on every method
+  // face — it must never borrow a -32001 draft/engine wording and never leak
+  // the raw message into the UI.
+  it("keeps -32005 byte-exact, method-agnostic and free of raw-message leakage (probe-only)", () => {
+    const frozen = "工具探测失败：请检查配置或先在工具页接入";
+    const canary = "RAW-PEER-MESSAGE-MUST-NOT-LEAK-9f3c";
+    // Exact wording, including the full-width colon, on the probe face.
+    expect(errorHint(-32005, canary, "adapter.probe")).toBe(frozen);
+    // Method-agnostic: -32005 is not part of the -32001 per-method family.
+    expect(errorHint(-32005, canary, "draft.generate")).toBe(frozen);
+    expect(errorHint(-32005, canary, "engine.secret.set")).toBe(frozen);
+    expect(errorHint(-32005)).toBe(frozen);
+    // No raw message escapes on any face.
+    for (const method of ["adapter.probe", "draft.generate", "engine.secret.set"] as const) {
+      expect(errorHint(-32005, canary, method)).not.toContain(canary);
+      expect(errorHint(-32005, canary, method)).not.toContain("RAW-PEER-MESSAGE");
+    }
+    // The frozen probe text is distinct from every -32001 draft/engine face.
+    expect(frozen).not.toBe(errorHint(-32001, undefined, "draft.generate"));
+    expect(frozen).not.toBe(errorHint(-32001, undefined, "engine.secret.set"));
+  });
+
   it("falls back to the raw message for unknown codes", () => {
     expect(errorHint(-32601, "method not found")).toBe("method not found");
     expect(errorHint(undefined)).toBe("核心请求失败：未知错误");
@@ -92,6 +116,23 @@ describe("callBridge forwards command + args to the Tauri invoke", () => {
   it("throws the frozen probe hint on -32005, not the raw message", async () => {
     setInvoke(async () => ({ ok: false, code: -32005, message: "x" }));
     await expect(callAdapterProbe("cli:zed")).rejects.toThrow("工具探测失败：请检查配置或先在工具页接入");
+  });
+
+  // CV-65 probe-only supplement: -32005 travels through callBridge on the
+  // probe path; the thrown message is exactly the frozen wording and the raw
+  // message never appears, byte-for-byte.
+  it("callBridge -32005 probe failure throws byte-exact frozen hint, never raw (CV-65)", async () => {
+    const canary = "RAW-PROBE-PEER-MESSAGE-MUST-NOT-LEAK-77ab";
+    setInvoke(async () => ({ ok: false, code: -32005, message: canary }));
+    let caught: unknown;
+    try {
+      await callAdapterProbe("cli:any");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("工具探测失败：请检查配置或先在工具页接入");
+    expect((caught as Error).message).not.toContain(canary);
   });
 
   it("passes the method through so method-aware hints render", async () => {
@@ -170,18 +211,55 @@ describe("the 20-command surface", () => {
       "bridge_engine_config_save",
       "bridge_engine_secret_set",
     ]);
-    expect(captured[0].args).toEqual({ engine: "cli", engine_id: "cli-zed", one_liner: "写周报", request_id: 7 });
-    expect(captured[1].args).toEqual({ request_id: 7 });
-    expect(captured[4].args).toBeUndefined();
-    expect(captured[5].args).toEqual({ cursor: "d1" });
-    expect(captured[7].args).toEqual({ draft_id: "d1", text: "正文" });
-    expect(captured[10].args).toEqual({
-      kind: "api",
-      engine_id: "kimi",
-      base_url: "https://api.example.com/v1",
-      model: "k2",
+    expect(captured[0].args).toEqual({
+      params: { engine: "cli", engine_id: "cli-zed", one_liner: "写周报", request_id: 7 },
     });
-    expect(captured[11].args).toEqual({ engine_id: "kimi", key: "sk-canary", passphrase: "口令" });
+    expect(captured[1].args).toEqual({ params: { request_id: 7 } });
+    // draftList() with no arg still carries a top-level { params } key holding
+    // an empty object — never undefined — so Tauri sees the required `params`
+    // command arg and the core's parse_params<DraftListParams> accepts `{}`.
+    expect(captured[4].args).toEqual({ params: {} });
+    expect(captured[5].args).toEqual({ params: { cursor: "d1" } });
+    expect(captured[7].args).toEqual({ params: { draft_id: "d1", text: "正文" } });
+    expect(captured[10].args).toEqual({
+      params: {
+        kind: "api",
+        engine_id: "kimi",
+        base_url: "https://api.example.com/v1",
+        model: "k2",
+      },
+    });
+    expect(captured[11].args).toEqual({
+      params: { engine_id: "kimi", key: "sk-canary", passphrase: "口令" },
+    });
+  });
+
+  // CV-65 core regression guard: every M3 wrapper that carries params must hand
+  // Tauri a single top-level `params` key. Checking Object.keys — not just the
+  // nested value — catches a partial nest (some fields inside, some flat) or a
+  // stray flat key riding alongside `params`, both of which break the real host.
+  it("M3 wrappers nest every param under exactly one top-level {params} key (CV-65)", async () => {
+    captureOk({ stored: true });
+    await draftGenerate({ engine: "cli", engine_id: "e", one_liner: "x", request_id: 1 });
+    await draftCancel({ request_id: 1 });
+    await draftStatus({ request_id: 1 });
+    await draftProgress({ request_id: 1 });
+    await draftList();
+    await draftList({ cursor: "c" });
+    await draftRead({ draft_id: "d" });
+    await draftSave({ draft_id: "d", text: "t" });
+    await draftDelete({ draft_id: "d" });
+    await engineConfigSave({ kind: "cli", engine_id: "e", command: "c" });
+    await engineSecretSet({ engine_id: "e", key: "k", passphrase: "p" });
+
+    // 11 param-bearing calls cover all 10 wrappers; draftList appears twice
+    // (no-arg + cursor). engineList carries no params and is intentionally absent.
+    expect(captured).toHaveLength(11);
+    for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      expect(Object.keys(captured[i].args ?? {}), `captured[${i}] ${captured[i].command} top-level keys`)
+        .toEqual(["params"]);
+    }
+    expect(captured[4].args).toEqual({ params: {} });
   });
 
   it("resolves with the core's result payload", async () => {
