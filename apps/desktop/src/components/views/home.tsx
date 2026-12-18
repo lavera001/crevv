@@ -13,9 +13,15 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
-import { useState } from "react";
+import { useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type ChatThread, type HomeEngine } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type HomeEngine, type Project } from "../../bridge-contract.draft";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
+import type { ChatThreadWithExtra } from "../state/types";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -53,18 +59,55 @@ function SkeletonHome() {
 type Popover = "plus" | "atref" | "engine" | null;
 
 export function HomeView({ state = "populated" }: { state?: ViewState }) {
-  const wb = MOCK_WORKBENCH;
+  // CV-50：有 Provider 时读写共享 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  // CV-50：有 Provider 读 store；无 Provider（纯视觉单测）降级为 MOCK 本身，
+  // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
+  // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
+  const engines = (MOCK_WORKBENCH as unknown as { homeEngines: HomeEngine[] }).homeEngines ?? [];
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
+  const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
-  const [activePersonaId, setActivePersonaId] = useState(per.id);
-  const [activeThreadId, setActiveThreadId] = useState(wb.projects[0]?.threadId ?? "");
-  const engines = wb.homeEngines ?? [];
   const eng: HomeEngine = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
   const [popover, setPopover] = useState<Popover>(null);
-  const [intent, setIntent] = useState<"quick" | "project">("quick");
 
   const wsThreads = (wb.chatThreads ?? []).filter((t) => !t.workspaceId || t.workspaceId === wb.activeWorkspaceId);
   const visibleThreads = wsThreads.length ? wsThreads : wb.chatThreads ?? [];
-  const thread: ChatThread | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
+  const activeThreadId = wb.activeThreadId || visibleThreads[0]?.id || "";
+  // MOCK 容器不含 homeComposerIntent；无 Provider 时回退原型默认 quick，外观零漂移。
+  const intent = wb.homeComposerIntent ?? "quick";
+  const [renameOpen, setRenameOpen] = useState(false);
+  const thread: ChatThreadWithExtra | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
+
+  /// H14/H15：Enter 与 Send 共用。intent=project 时按原型创建项目空间。
+  function sendMessage() {
+    if (!dispatch || !thread) return;
+    const text = (wb.homeComposerDraft ?? "").trim();
+    if (!text) return;
+    const msg = { id: `m-${Date.now()}`, role: "user" as const, text };
+    act({
+      type: "chat/send",
+      message: msg,
+      intent,
+      project:
+        intent === "project"
+          ? ({
+              id: `prj-${Date.now()}`,
+              name: text.slice(0, 40),
+              threadId: thread.id,
+              workspaceId: wb.activeWorkspaceId,
+              brief: text,
+              icon: "folder",
+              updated: "Just now",
+              boardId: "",
+              habit: "write",
+            } satisfies Project)
+          : undefined,
+    });
+  }
   const studio = wb.studio;
   const personaAccounts = per.accounts ?? {};
   const connectedPlats = Object.keys(personaAccounts).filter((id) => personaAccounts[id]?.connected);
@@ -91,23 +134,73 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 key={th.id}
                 className={`thread-chip${thread?.id === th.id ? " active" : ""}`}
                 data-testid={thread?.id === th.id ? "home-thread-active" : `home-thread-${th.id}`}
-                onClick={() => setActiveThreadId(th.id)}
+                onClick={() => act({ type: "home/selectThread", threadId: th.id })}
               >
                 <span>{th.title}</span>
                 {linkedPrj ? <span className="badge-pill badge-sky thread-chip-badge">Project</span> : null}
               </button>
             );
           })}
-          <button type="button" className="pill-btn pill-light pill-sm">
+          <button
+            type="button"
+            className="pill-btn pill-light pill-sm"
+            data-testid="homeNewThreadBtn"
+            onClick={() => {
+              if (!dispatch) return;
+              const id = `th-${Date.now()}`;
+              act({
+                type: "chat/threadCreate",
+                thread: {
+                  id,
+                  workspaceId: wb.activeWorkspaceId,
+                  title: `New Draft ${wb.chatThreads.length + 1}`,
+                  updated: "Just now",
+                  messages: [{ id: `m-${Date.now()}`, role: "ai", text: "New conversation started." }],
+                },
+              });
+            }}
+          >
             <UiIcon name="plus" size={12} /> New Thread
           </button>
         </div>
+        {renameOpen && thread ? (
+          <div className="od-cluster home-thread-actions" data-testid="homeRenameRow">
+            <input
+              className="input"
+              data-testid="homeRenameThreadInput"
+              defaultValue={thread.title}
+              aria-label="Rename thread"
+            />
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              data-testid="homeSaveThreadNameBtn"
+              onClick={() => {
+                const input = document.querySelector<HTMLInputElement>('[data-testid="homeRenameThreadInput"]');
+                const title = input?.value.trim() ?? "";
+                if (title) act({ type: "chat/threadRename", threadId: thread.id, title });
+                setRenameOpen(false);
+              }}
+            >
+              Save
+            </button>
+          </div>
+        ) : null}
         <div className="od-cluster home-thread-actions">
-          <button type="button" className="pill-btn pill-light pill-sm">
+          <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeRenameThreadBtn" onClick={() => setRenameOpen(true)}>
             <UiIcon name="edit" size={12} /> Rename
           </button>
           {visibleThreads.length > 1 ? (
-            <button type="button" className="pill-btn pill-outline pill-sm">
+            <button
+              type="button"
+              className="pill-btn pill-outline pill-sm"
+              data-testid="homeDeleteThreadBtn"
+              onClick={() => {
+                if (!thread || !dispatch) return;
+                const fallback = visibleThreads.find((t) => t.id !== thread.id);
+                if (fallback) act({ type: "chat/threadDelete", threadId: thread.id, fallbackId: fallback.id });
+              }}
+            >
               <UiIcon name="trash" size={12} /> Delete
             </button>
           ) : null}
@@ -120,8 +213,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             <button
               type="button"
               key={p.id}
-              className={`pill-btn pill-sm home-persona-pill ${p.id === activePersonaId ? "pill-dark" : "pill-light"}`}
-              onClick={() => setActivePersonaId(p.id)}
+              className={`pill-btn pill-sm home-persona-pill ${p.id === wb.activePersonaId ? "pill-dark" : "pill-light"}`}
+              onClick={() => act({ type: "persona/setActive", personaId: p.id })}
             >
               <span className="persona-chip-dot">{p.initial ?? p.name.slice(0, 1)}</span>
               <span>{p.name}</span>
@@ -131,7 +224,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         <h2 className="home-hero-title">Your Publishing Workbench</h2>
         <p className="home-hero-sub">Connect your own CLIs and your own API keys. Keys stay on this device. Create, send to your channels, then turn the steps into a workflow you own.</p>
         <div className="home-path" data-testid="home-path">
-          <button type="button" className="home-path-node" data-testid="home-step-tools" data-home-step="connect">
+          <button type="button" className="home-path-node" data-testid="home-step-tools" data-home-step="connect" onClick={() => act({ type: "nav/set", nav: "settings" })}>
             <span className="home-path-head">
               <span className="home-path-num">1</span>
               <span className="home-path-label">{HOME_STEPS[0].label}</span>
@@ -142,7 +235,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </button>
           <span className="home-path-link" aria-hidden="true"></span>
-          <button type="button" className="home-path-node" data-testid="home-step-draft" data-home-step="create">
+          <button
+            type="button"
+            className="home-path-node"
+            data-testid="home-step-draft"
+            data-home-step="create"
+            onClick={() => {
+              act({ type: "studio/setRightTab", tab: "distribute" });
+              go("studio");
+            }}
+          >
             <span className="home-path-head">
               <span className="home-path-num">2</span>
               <span className="home-path-label">{typeLabel("write")}</span>
@@ -153,7 +255,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </button>
           <span className="home-path-link" aria-hidden="true"></span>
-          <button type="button" className="home-path-node" data-testid="home-step-destinations" data-home-step="distribute">
+          <button
+            type="button"
+            className="home-path-node"
+            data-testid="home-step-destinations"
+            data-home-step="distribute"
+            onClick={() => {
+              act({ type: "studio/setRightTab", tab: "distribute" });
+              go("studio");
+            }}
+          >
             <span className="home-path-head">
               <span className="home-path-num">3</span>
               <span className="home-path-label">Destinations</span>
@@ -174,7 +285,31 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               <span className="home-path-label">Finalise</span>
               <span className="badge-pill badge-active home-final-badge">Manual approval</span>
             </span>
-            <button type="button" className="pill-btn pill-dark pill-sm home-publish-btn" disabled={!homeTargets.length}>
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm home-publish-btn"
+              disabled={!homeTargets.length}
+              data-testid="homePublishBtn"
+              onClick={() => {
+                const planId = `plan-${Date.now()}`;
+                act({
+                  type: "campaign/create",
+                  campaign: {
+                    id: planId,
+                    name: studio.title || "Untitled post",
+                    kind: "distribution",
+                    startDate: new Date().toISOString().slice(0, 10),
+                    days: 1,
+                    perDay: 1,
+                    platforms: homeTargets,
+                    personaId: per.id,
+                    autoApprove: Boolean((studio as { autoApprove?: boolean }).autoApprove),
+                    status: "scheduled",
+                    assetIds: [],
+                  },
+                });
+              }}
+            >
               <UiIcon name="bolt" size={12} /> Confirm &amp; Publish
             </button>
             <span className="home-path-foot">
@@ -190,7 +325,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         <div className="od-cluster home-studio-quick">
           <span className="home-studio-quick-label">Or start in Studio:</span>
           {(["write", "picture", "video", "music"] as const).map((mode) => (
-            <button type="button" key={mode} className="pill-btn pill-light pill-sm home-quick-pill" onClick={() => navigateTo("studio")}>
+            <button
+              type="button"
+              key={mode}
+              className="pill-btn pill-light pill-sm home-quick-pill"
+              data-testid={`homeQuickStudio-${mode}`}
+              onClick={() => {
+                act({ type: "studio/setMode", mode: mode as "write" | "picture" | "video" | "audio" | "music", rightTab: "previews" });
+                go("studio");
+              }}
+            >
               <UiIcon name={mode === "write" ? "edit" : mode === "picture" ? "image" : mode === "video" ? "film" : "music"} size={12} />
               {/* 原型这里手写 Draft / Images / Video / Audio，不走 typeLabel()。 */}
               {mode === "write" ? "Draft" : mode === "picture" ? "Images" : mode === "video" ? "Video" : "Audio"}
@@ -200,22 +344,138 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       </div>
 
       <div className="chat-stream" data-testid="chat-stream">
-        {(thread?.messages ?? []).map((msg, index) => (
-          <div key={msg.id} className={`chat-msg ${msg.role}`}>
-            <div className="chat-bubble od-stack" data-testid={`chat-bubble-${index + 1}`}>
-              <div>{msg.text}</div>
+        {(thread?.messages ?? []).map((msg, index) => {
+          const qp = (msg as { quickPost?: { title: string; body: string; hashtags: string[]; mediaId: string; platforms: string[]; published: boolean } }).quickPost;
+          const patchQp = (patch: Partial<NonNullable<typeof qp>>) => {
+            if (!qp) return;
+            act({ type: "quickpost/update", messageId: msg.id, patch: { quickPost: { ...qp, ...patch } } });
+          };
+          return (
+            <div key={msg.id} className={`chat-msg ${msg.role}`}>
+              <div className="chat-bubble od-stack" data-testid={`chat-bubble-${index + 1}`}>
+                <div>{msg.text}</div>
+                {qp ? (
+                  <div className="quickpost-card od-stack" data-testid={`quickpost-card-${msg.id}`}>
+                    <input
+                      className="input"
+                      data-testid={`qp-title-${msg.id}`}
+                      value={qp.title}
+                      onChange={(e) => patchQp({ title: e.target.value })}
+                      aria-label="Quick post title"
+                    />
+                    <textarea
+                      className="textarea"
+                      data-testid={`qp-body-${msg.id}`}
+                      rows={3}
+                      value={qp.body}
+                      onChange={(e) => patchQp({ body: e.target.value })}
+                      aria-label="Quick post copy"
+                    />
+                    <div className="od-cluster">
+                      {qp.hashtags.map((tag) => (
+                        <span key={tag} className="hashtag-pill">
+                          {tag}
+                          <button
+                            type="button"
+                            aria-label="Remove hashtag"
+                            data-testid={`qp-rm-tag-${msg.id}-${tag}`}
+                            onClick={() => patchQp({ hashtags: qp.hashtags.filter((t) => t !== tag) })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        className="input"
+                        data-testid={`qp-tag-input-${msg.id}`}
+                        placeholder="+ #tag"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            const value = e.currentTarget.value.trim();
+                            if (value) patchQp({ hashtags: [...qp.hashtags, value.startsWith("#") ? value : `#${value}`] });
+                            e.currentTarget.value = "";
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="od-cluster">
+                      {qp.platforms.map((pid) => (
+                        <button
+                          key={pid}
+                          type="button"
+                          className={`pill-btn pill-sm ${qp.published ? "pill-dark" : "pill-light"}`}
+                          data-testid={`qp-toggle-plat-${msg.id}-${pid}`}
+                          onClick={() => patchQp({ platforms: qp.platforms.filter((p) => p !== pid) })}
+                        >
+                          {pid}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="od-cluster">
+                      <button
+                        type="button"
+                        className="pill-btn pill-dark pill-sm"
+                        data-testid={`qp-publish-${msg.id}`}
+                        onClick={() => {
+                          const connected = qp.platforms.filter((pid) => per.accounts?.[pid]?.connected);
+                          if (!connected.length) return;
+                          patchQp({ published: true });
+                        }}
+                      >
+                        Confirm &amp; Publish
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn pill-sky pill-sm"
+                        data-testid={`qp-schedule-${msg.id}`}
+                        onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { title: qp.title, body: qp.body } })}
+                      >
+                        Schedule
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {msg.angles?.map((ang, ai) => (
+                  <button
+                    key={ai}
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid={`reply-angle-${msg.id}-${ai}`}
+                    onClick={() =>
+                      act({
+                        type: "reply/toQuickPost",
+                        id: `qp-${Date.now()}-${ai}`,
+                        messageId: msg.id,
+                        quickPost: { title: ang.label, body: ang.body, hashtags: [], mediaId: "", platforms: ["instagram", "x"], published: false },
+                      })
+                    }
+                  >
+                    {ang.label} → Quick Post
+                  </button>
+                )) ?? null}
+                {!qp ? (
+                  <div className="od-cluster">
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`reply-to-studio-${msg.id}`} onClick={() => act({ type: "reply/toStudio", messageId: msg.id })}>
+                      Draft in Studio
+                    </button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`reply-to-canvas-${msg.id}`} onClick={() => act({ type: "reply/toCanvas", messageId: msg.id })}>
+                      Send to Canvas
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="composer-card" data-testid="composer-card">
         <div className="home-intent-bar">
           <div className="seg-tabs home-intent-tabs">
-            <button type="button" className={`seg-tab${intent === "quick" ? " active" : ""}`} onClick={() => setIntent("quick")}>
+            <button type="button" className={`seg-tab${intent === "quick" ? " active" : ""}`} data-testid="homeIntentQuick" onClick={() => act({ type: "home/setIntent", intent: "quick" })}>
               <UiIcon name="bolt" size={13} /> Quick Post
             </button>
-            <button type="button" className={`seg-tab${intent === "project" ? " active" : ""}`} onClick={() => setIntent("project")}>
+            <button type="button" className={`seg-tab${intent === "project" ? " active" : ""}`} data-testid="homeIntentProject" onClick={() => act({ type: "home/setIntent", intent: "project" })}>
               <UiIcon name="workflow" size={13} /> Start New Project
             </button>
           </div>
@@ -226,13 +486,35 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           </span>
         </div>
 
-        {/* 原型的附件行：有已关联工具 / 附件时才渲染（默认态带一条 MCP）。 */}
-        {(wb.homeLinkedTools ?? []).length ? (
+        {/* 原型的附件行：有已关联工具 / 附件时才渲染（默认态带一条 MCP）。
+            CV-50：local file chip 复用同一行，保持 composer-card 子元素顺序
+            home-intent-bar → od-cluster → composer-textarea 零漂移。 */}
+        {((wb.homeLocalFiles ?? []).length || (wb.homeLinkedTools ?? []).length) ? (
           <div className="od-cluster home-attach-row" data-testid="home-attach-row">
+            {(wb.homeLocalFiles ?? []).map((f) => (
+              <span key={f.id} className="attach-chip" data-testid={`homeLocalFile-${f.id}`}>
+                <UiIcon name="upload" size={12} /> {f.name}
+                <button
+                  type="button"
+                  aria-label="Remove file"
+                  data-testid={`homeRemoveLocalFile-${f.id}`}
+                  onClick={() => act({ type: "chat/removeLocalFile", id: f.id })}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
             {(wb.homeLinkedTools ?? []).map((tl) => (
               <span key={`${tl.kind}:${tl.id}`} className="attach-chip home-linked-tool">
                 <UiIcon name="plug" size={12} /> {tl.name}
-                <button type="button" aria-label="Unlink tool">×</button>
+                <button
+                  type="button"
+                  aria-label="Unlink tool"
+                  data-testid={`homeUnlinkTool-${tl.kind}-${tl.id}`}
+                  onClick={() => act({ type: "chat/unlinkTool", kind: tl.kind, id: tl.id })}
+                >
+                  ×
+                </button>
               </span>
             ))}
           </div>
@@ -244,6 +526,20 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           rows={2}
           /* 原型用 innerHTML 拼属性，占位文案里的半角引号把 placeholder 属性截断在 "(e.g. "；基线截图即为此截断文案，原样照搬。 */
           placeholder={intent === "project" ? "Describe a campaign, article series, novel chapter, or video to start a new project..." : "Draft a quick post idea (e.g. "}
+          value={wb.homeComposerDraft ?? ""}
+          onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "home/setComposerDraft", text: e.target.value })}
+          onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              sendMessage();
+            }
+          }}
+          onDragOver={(e: DragEvent<HTMLTextAreaElement>) => e.preventDefault()}
+          onDrop={(e: DragEvent<HTMLTextAreaElement>) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files[0];
+            if (file) act({ type: "chat/addLocalFile", file: { id: `lf-${Date.now()}`, name: file.name, previewUrl: "", kind: file.type || "file" } });
+          }}
         ></textarea>
 
         <div className="composer-toolbar">
@@ -255,17 +551,41 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               {popover === "plus" ? (
                 <div className="composer-popover">
                   <div className="field-label popover-label">Files &amp; Assets</div>
-                  <button type="button" className="popover-option">
+                  <button
+                    type="button"
+                    className="popover-option"
+                    data-testid="homeUploadComputerBtn"
+                    onClick={() => document.getElementById("homeLocalFileInput")?.click()}
+                  >
                     <span><UiIcon name="upload" size={14} /> Upload from computer...</span>
                     <span className="kbd-chip">Local</span>
                   </button>
+                  <input
+                    type="file"
+                    id="homeLocalFileInput"
+                    data-testid="homeLocalFileInput"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      Array.from(e.target.files ?? []).forEach((file, i) =>
+                        act({ type: "chat/addLocalFile", file: { id: `lf-${Date.now()}-${i}`, name: file.name, previewUrl: "", kind: file.type || "file" } }),
+                      );
+                      e.target.value = "";
+                    }}
+                  />
                   <DialogTrigger id="pickerDialog" testid="homePickLibraryBtn" className="popover-option">
                     <span><UiIcon name="folder" size={14} /> Attach from Library...</span>
                     <span className="kbd-chip">{wb.library.length}</span>
                   </DialogTrigger>
                   <div className="field-label popover-label popover-label-gap">MCP Servers &amp; Plugins</div>
                   {mcpServers.map((m) => (
-                    <button type="button" key={m.id} className="popover-option">
+                    <button
+                      type="button"
+                      key={m.id}
+                      className="popover-option"
+                      data-testid={`homeLinkTool-${m.id}`}
+                      onClick={() => act({ type: "chat/linkTool", tool: { kind: "mcp", id: m.id, name: m.name } })}
+                    >
                       <span>{m.name}</span>
                       <span className="badge-pill badge-neutral">Link</span>
                     </button>
@@ -294,7 +614,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 <div className="composer-popover">
                   <div className="field-label popover-label">Quick @ Reference Library Assets &amp; Skills</div>
                   {wb.library.slice(0, 6).map((it) => (
-                    <button type="button" key={it.id} className="popover-option">
+                    <button
+                      type="button"
+                      key={it.id}
+                      className="popover-option"
+                      data-testid={`homeInsertRef-${it.id}`}
+                      onClick={() => {
+                        act({ type: "chat/attachAsset", assetId: it.id });
+                        setPopover(null);
+                      }}
+                    >
                       <span className="od-truncate">@{it.title}</span>
                       <span className="badge-pill badge-neutral">{typeLabel(it.type)}</span>
                     </button>
@@ -320,7 +649,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 <div className="composer-popover align-right">
                   <div className="field-label popover-label">Choose CLI Runner or LLM ({engines.length} available)</div>
                   {engines.map((e) => (
-                    <button type="button" key={e.id} className={`popover-option${e.id === eng?.id ? " active" : ""} engine-option`} onClick={() => setPopover(null)}>
+                    <button
+                      type="button"
+                      key={e.id}
+                      className={`popover-option${e.id === eng?.id ? " active" : ""} engine-option`}
+                      data-testid={`homeEngineOption-${e.id}`}
+                      onClick={() => {
+                        act({ type: "home/setEngine", engineId: e.id });
+                        setPopover(null);
+                      }}
+                    >
                       <div className="od-row engine-option-head">
                         <strong>{e.name}</strong>
                         <span className={`badge-pill ${e.kind === "CLI" ? "badge-sky" : "badge-active"}`}>{e.kind} · {e.tag}</span>
@@ -331,7 +669,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               ) : null}
             </span>
-            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="homeSendBtn">
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="homeSendBtn" onClick={sendMessage}>
               {intent === "project" ? "Start New Project ›" : "Draft Quick Post"}
             </button>
           </div>

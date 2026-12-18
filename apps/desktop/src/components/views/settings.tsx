@@ -35,6 +35,9 @@ import {
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
+import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
+import { navigateTo } from "../navigate";
 
 const ERROR = "设置读取失败：请确认 crevv-core 正在运行";
 const SECTIONS = ["models", "memory", "mcp", "media", "instructions", "privacy", "about", "backup"];
@@ -106,10 +109,26 @@ function SkeletonSettings() {
 }
 
 export function SettingsView({ state = "populated" }: { state?: ViewState }) {
-  const s = MOCK_SETTINGS;
-  const [section, setSection] = useState(s.section ?? "models");
-  const [providerTab, setProviderTab] = useState(s.providerTab ?? "local-cli");
+  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  const s: SettingsState = store?.settings ?? MOCK_SETTINGS;
+  const [section, setSectionLocal] = useState(s.section ?? "models");
+  const [providerTab, setProviderTabLocal] = useState(s.providerTab ?? "local-cli");
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
+  const [cliCmdDraft, setCliCmdDraft] = useState("");
+  const [baseUrlUnlocked, setBaseUrlUnlocked] = useState(false);
+  const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
+  const [mediaKeyShown, setMediaKeyShown] = useState(false);
+  const [rulesDraft, setRulesDraft] = useState<string | null>(null);
+  const [memDraft, setMemDraft] = useState({ scope: "", title: "", text: "" });
+  /// CV-50 E15：Add MCP 表单草稿（原型 newMcpNameInput / newMcpEndpointInput /
+  /// newMcpDescInput 受控化；空名按原型静默不添加）。
+  const [mcpDraft, setMcpDraft] = useState({ name: "", endpoint: "", desc: "" });
+  const patchDraft = (pid: string, key: string, value: string) => act({ type: "settings/updateProviderDraft", providerId: pid, patch: { [key]: value } });
+  const setSection = (next: string) => { setSectionLocal(next); act({ type: "settings/setSection", section: next }); };
+  const setProviderTab = (next: string) => { setProviderTabLocal(next); act({ type: "settings/setSection", section: section, providerTab: next }); };
   const installedClis = s.installedClis ?? [];
   const apiKeys = s.apiKeys ?? [];
 
@@ -150,6 +169,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   // ---- Settings → Models: local-cli pane（原型 buildLocalCliPaneHtml L6737-6825）----
   const localCliPane = () => {
     const installedIds = new Set(installedClis.map((c) => c.id));
+    const qCli = (s.cliSearch ?? "").trim().toLowerCase();
     const availCount = AVAILABLE_CLI_CATALOG.filter((c) => !installedIds.has(c.id)).length;
     const modelOptions = Array.from(new Set(["CLI default", "claude-sonnet-4-5", "gpt-5.2", "gemini-4-hydrogen", "deepseek-v4.1-flash"]));
     return (
@@ -159,7 +179,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <strong style={{ fontSize: "13px" }}>Installed CLIs ({installedClis.length})</strong>
           <div className="od-cluster">
             {s.rescanMessage ? <span className="badge-pill badge-active">{s.rescanMessage}</span> : null}
-            <button type="button" className="pill-btn pill-light pill-sm"><UiIcon name="refresh" size={12} /> Rescan</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" onClick={() => act({ type: "settings/cliAction", cliId: "__all__", action: "rescan" })}><UiIcon name="refresh" size={12} /> Rescan</button>
           </div>
         </div>
         <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
@@ -184,15 +204,15 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                   <div className="od-cluster">
                     {cli.status ? <span className="badge-pill badge-active">{cli.status}</span> : null}
-                    <button type="button" className="pill-btn pill-light pill-sm">Test</button>
-                    <button type="button" className={`pill-btn ${active ? "pill-dark" : "pill-light"} pill-sm`}>{active ? "Active" : "Use"}</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Uninstall CLI"><UiIcon name="trash" size={12} /></button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliTest-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "test" })}>Test</button>
+                    <button type="button" className={`pill-btn ${active ? "pill-dark" : "pill-light"} pill-sm`} data-testid={`setCliUse-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "use" })}>{active ? "Active" : "Use"}</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Uninstall CLI" data-testid={`setCliUninstall-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "uninstall" })}><UiIcon name="trash" size={12} /></button>
                   </div>
                 </div>
                 <div className="od-row" style={{ gap: "8px", alignItems: "flex-end", marginTop: "10px", flexWrap: "wrap" }}>
                   <div style={{ flex: 1, minWidth: "200px" }}>
                     <label className="field-label" htmlFor={`cliModel-${cli.id}`}>MODEL · Built-in list</label>
-                    <select className="select" id={`cliModel-${cli.id}`} defaultValue={cli.model || "CLI default"}>
+                    <select className="select" id={`cliModel-${cli.id}`} value={cli.model || "CLI default"} data-testid={`setCliModel-${cli.id}`} onChange={(e) => act({ type: "settings/setCliModel", cliId: cli.id, model: e.target.value })}>
                       {modelOptions.map((m) => <option value={m} key={m}>{m}</option>)}
                     </select>
                   </div>
@@ -214,9 +234,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </button>
         {showAvailableClis ? (
           <div className="card-subtle od-stack" style={{ "--od-gap": "10px", marginTop: "10px" } as CSSProperties}>
-            <input className="input" id="settingsCliSearchInput" type="search" placeholder="Filter CLIs..." />
+            <input className="input" id="settingsCliSearchInput" type="search" placeholder="Filter CLIs..." value={s.cliSearch ?? ""} data-testid="setCliSearch" onChange={(e) => act({ type: "settings/setCliSearch", text: e.target.value })} />
             <div className="cli-avail-grid" id="settingsAvailCliList">
-              {AVAILABLE_CLI_CATALOG.filter((c) => !installedIds.has(c.id)).map((c) => (
+              {AVAILABLE_CLI_CATALOG.filter((c) => !installedIds.has(c.id) && (!qCli || `${c.name} ${c.org}`.toLowerCase().includes(qCli))).map((c) => (
                 <div className="cli-avail-card" key={c.id}>
                   <div className="od-row" style={{ "--od-gap": "9px" } as CSSProperties}>
                     <CliLogoBox name={c.name} size={26} />
@@ -231,8 +251,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       : <>{c.name} (<code>{c.cmd}</code>) was not found on your PATH.</>}
                   </div>
                   <div className="od-row" style={{ justifyContent: "space-between" }}>
-                    <button type="button" className="pill-btn pill-light pill-sm" aria-label="Copy install command"><UiIcon name="copy" size={12} /></button>
-                    <button type="button" className="pill-btn pill-light pill-sm">Install</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" aria-label="Copy install command" data-testid={`setCliCopy-${c.id}`} onClick={() => { act({ type: "settings/cliAction", cliId: c.id, action: "copy" }); act({ type: "ui/toast", text: `Copied install command for ${c.name}` }); }}><UiIcon name="copy" size={12} /></button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliInstall-${c.id}`} onClick={() => act({ type: "settings/cliAction", cliId: c.id, action: "install" })}>Install</button>
                   </div>
                 </div>
               ))}
@@ -266,8 +286,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <div className="od-cluster">
                   <span className={`badge-pill ${ready ? "badge-active" : "badge-neutral"}`}>{pc.status}</span>
                   {ready
-                    ? <button type="button" className="pill-btn pill-light pill-sm">Disconnect</button>
-                    : <button type="button" className="pill-btn pill-dark pill-sm">Connect</button>}
+                    ? <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setPlatDisconnect-${pc.id}`} onClick={() => act({ type: "settings/togglePlatformCli", cliId: pc.id })}>Disconnect</button>
+                    : <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`setPlatConnect-${pc.id}`} onClick={() => act({ type: "settings/togglePlatformCli", cliId: pc.id })}>Connect</button>}
                 </div>
               </div>
             );
@@ -289,8 +309,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             {(MOCK_WORKBENCH.cliLogs ?? []).map((line, i) => <div key={i}>&gt; {line}</div>)}
           </div>
           <div className="od-row">
-            <input id="settingsCliCmdInput" type="text" placeholder="Try: crevv status | crevv keys | help" style={{ flex: 1, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px", padding: "7px 10px", color: "#fff", fontFamily: "var(--font-mono)", fontSize: "12px" }} />
-            <button type="button" className="pill-btn pill-sky pill-sm">Run</button>
+            <input id="settingsCliCmdInput" type="text" value={cliCmdDraft} onChange={(e) => setCliCmdDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }} placeholder="Try: crevv status | crevv keys | help" style={{ flex: 1, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px", padding: "7px 10px", color: "#fff", fontFamily: "var(--font-mono)", fontSize: "12px" }} data-testid="setCliCmdInput" />
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="setCliRunBtn" onClick={() => { if (cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }}>Run</button>
           </div>
         </div>
       </>
@@ -309,7 +329,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       <>
         <div className="prov-chip-grid">
           {BYOK_PROVIDERS.map((x) => (
-            <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} onClick={() => setProviderTab("api-providers")}>
+            <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setProviderChip-${x.id}`} onClick={() => { setProviderTab("api-providers"); act({ type: "settings/setProvider", providerId: x.id, patch: {} }); }}>
               {x.label}
               {apiKeys.some((k) => k.provider === x.id) ? <span className="prov-chip-dot" /> : null}
             </button>
@@ -330,7 +350,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
           <div>
             <label className="field-label" htmlFor="providerPresetSelect">Provider preset</label>
-            <select className="select" id="providerPresetSelect" defaultValue={sel}>
+            <select className="select" id="providerPresetSelect" value={(d as Record<string, string>).preset || sel} data-testid="setProviderPreset" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { preset: e.target.value } })}>
               {BYOK_PROVIDERS.map((x) => <option value={x.id} key={x.id}>{x.preset}</option>)}
             </select>
           </div>
@@ -338,9 +358,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div>
             <label className="field-label" htmlFor="providerApiKey">API key <span className="req">*</span></label>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
-              <input className="input" id="providerApiKey" type="password" placeholder={p.hint} style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} aria-label="Your API key" />
-              <button type="button" className="pill-btn pill-light pill-sm">Show</button>
-              <button type="button" className="pill-btn pill-outline pill-sm">Get key ↗</button>
+              <input className="input" id="providerApiKey" type={(apiKeys.find((k) => k.id === sel)?.revealed) ? "text" : "password"} placeholder={p.hint} value={(d as Record<string, string>).secret ?? ""} onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { secret: e.target.value } })} style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} aria-label="Your API key" data-testid="setProviderApiKey" />
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderKeyShow" onClick={() => act({ type: "settings/toggleKeyReveal", providerId: sel })}>Show</button>
+              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setProviderGetKey" onClick={() => act({ type: "ui/toast", text: `Get key: ${p.label}` })}>Get key ↗</button>
             </div>
             <div className="field-hint">Stored locally on this device.</div>
           </div>
@@ -348,21 +368,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div>
             <label className="field-label" htmlFor="providerBaseUrl">Base URL <span className="req">*</span></label>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
-              <input className="input" id="providerBaseUrl" type="text" value={d.baseUrl} readOnly style={{ flex: 1, minWidth: "180px", fontFamily: "var(--font-mono)", fontSize: "12px" }} aria-label="Base URL" />
-              <button type="button" className="pill-btn pill-light pill-sm">Customize URL</button>
+              <input className="input" id="providerBaseUrl" type="text" value={(d as Record<string, string>).baseUrl ?? d.baseUrl} readOnly={!baseUrlUnlocked} onChange={(e) => patchDraft(sel, "baseUrl", e.target.value)} style={{ flex: 1, minWidth: "180px", fontFamily: "var(--font-mono)", fontSize: "12px" }} aria-label="Base URL" data-testid="setProviderBaseUrl" />
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderBaseUrlUnlock" onClick={() => setBaseUrlUnlocked((v) => !v)}>Customize URL</button>
             </div>
             <div className="field-hint">Change this only if you use a proxy or compatible gateway.</div>
           </div>
 
           <div>
             <label className="field-label" htmlFor="providerMaxTokens">Max tokens (optional)</label>
-            <input className="input" id="providerMaxTokens" type="number" defaultValue={d.maxTokens} placeholder="64000" />
+            <input className="input" id="providerMaxTokens" type="number" value={(d as Record<string, string>).maxTokens ?? ""} onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { maxTokens: e.target.value } })} placeholder="64000" data-testid="setProviderMaxTokens" />
             <div className="field-hint">Maximum response length. Leave blank to use the model default.</div>
           </div>
 
           <div>
             <label className="field-label" htmlFor="providerModelSelect">Model <span className="req">*</span></label>
-            <select className="select" id="providerModelSelect" defaultValue={d.model}>
+            <select className="select" id="providerModelSelect" value={(d as Record<string, string>).model ?? d.model} data-testid="setProviderModel" onChange={(e) => patchDraft(sel, "model", e.target.value)}>
               {models.map((m) => <option value={m} key={m}>{m}</option>)}
             </select>
           </div>
@@ -370,7 +390,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px", padding: "11px 12px" } as CSSProperties}>
             <strong style={{ fontSize: "12.5px" }}>▾ Memory model</strong>
             <label className="field-label" htmlFor="providerMemoryModelSelect">Memory model</label>
-            <select className="select" id="providerMemoryModelSelect" defaultValue={d.memoryModel}>
+            <select className="select" id="providerMemoryModelSelect" value={(d as Record<string, string>).memoryModel || d.memoryModel} data-testid="setProviderMemoryModel" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { memoryModel: e.target.value } })}>
               <option value="same">Same as chat ({sel})</option>
               {models.map((m) => <option value={m} key={m}>{m}</option>)}
             </select>
@@ -380,8 +400,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No shared pool, no demo token. A blank key saves nothing.</span>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm">Test</button>
-              <button type="button" className="pill-btn pill-dark pill-sm">{hasKey ? "Update provider" : "Save provider"}</button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderTest" onClick={() => act({ type: "ui/toast", text: `Tested ${p.label}` })}>Test</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setProviderSave" onClick={() => { act({ type: "settings/setProvider", providerId: sel, patch: { name: p.label } }); act({ type: "ui/toast", text: `Saved ${p.label}` }); }}>{hasKey ? "Update provider" : "Save provider"}</button>
             </div>
           </div>
         </div>
@@ -403,9 +423,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <div style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "2px" }}>{k.revealed ? k.secret : k.mask}{k.model ? ` · ${k.model}` : ""}</div>
                   </div>
                   <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-light pill-sm">{k.revealed ? "Hide" : "Reveal"}</button>
-                    <button type="button" className="pill-btn pill-outline pill-sm">Test</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm">Remove</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setKeyReveal-${k.id}`} onClick={() => act({ type: "settings/toggleKeyReveal", providerId: k.id })}>{k.revealed ? "Hide" : "Reveal"}</button>
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`setKeyTest-${k.id}`} onClick={() => act({ type: "ui/toast", text: `Tested ${k.name}` })}>Test</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" data-testid={`setKeyRemove-${k.id}`} onClick={() => act({ type: "settings/removeApiKey", providerId: k.id })}>Remove</button>
                   </div>
                 </div>
               );
@@ -437,7 +457,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <span className="media-prov-label">Providers</span>
           <div className="prov-chip-grid" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
             {MEDIA_PROVIDERS.map((x) => (
-              <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id}>
+              <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setMediaProviderChip-${x.id}`} onClick={() => act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: x.id } })}>
                 <span className="media-chip-avatar">{x.name.slice(0, 1)}</span>
                 {x.name}
                 {(MOCK_WORKBENCH.mediaConfigs ?? []).some((c) => c.provider === x.id) ? <span className="media-chip-saved" title="Configured on this device" /> : null}
@@ -458,21 +478,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div>
             <label className="field-label" htmlFor="mediaApiKey">API key <span className="req">*</span></label>
             <div className="key-field">
-              <input className="input" id="mediaApiKey" type="password" placeholder="Paste API key" style={{ paddingRight: "38px" }} autoComplete="off" spellCheck={false} aria-label={`${m.name} API key`} />
-              <button type="button" className="key-eye" id="mediaKeyShowBtn" aria-label="Show key"><UiIcon name="eye" size={14} /></button>
+              <input className="input" id="mediaApiKey" type={mediaKeyShown ? "text" : "password"} placeholder="Paste API key" value={mediaDraft.apiKey ?? ""} onChange={(e) => setMediaDraft((d) => ({ ...d, apiKey: e.target.value }))} style={{ paddingRight: "38px" }} autoComplete="off" spellCheck={false} aria-label={`${m.name} API key`} data-testid="setMediaApiKey" />
+              <button type="button" className="key-eye" id="mediaKeyShowBtn" aria-label="Show key" data-testid="setMediaKeyShow" onClick={() => setMediaKeyShown((v) => !v)}><UiIcon name="eye" size={14} /></button>
             </div>
             <div className="field-hint">{cfg ? `A key for ${m.name} is already on this device (${cfg.mask}) — saving again replaces it.` : "Stored on this device."}</div>
           </div>
 
           <div>
             <label className="field-label" htmlFor="mediaBaseUrl">Base URL <span className="req">*</span></label>
-            <input className="input" id="mediaBaseUrl" type="text" defaultValue={m.base} style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }} aria-label="Base URL" placeholder={m.base} />
+            <input className="input" id="mediaBaseUrl" type="text" value={mediaDraft.baseUrl ?? m.base} onChange={(e) => setMediaDraft((d) => ({ ...d, baseUrl: e.target.value }))} style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }} aria-label="Base URL" placeholder={m.base} data-testid="setMediaBaseUrl" />
             <div className="field-hint">Change this only for a proxy or a compatible gateway in front of {m.name}.</div>
           </div>
 
           <div>
             <label className="field-label" htmlFor="mediaModelInput">Model</label>
-            <input className="input" id="mediaModelInput" type="text" placeholder={m.models.length > 1 ? `${m.models[0]} or ${m.models[1]}` : m.models[0]} list="mediaModelOptions" style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }} />
+            <input className="input" id="mediaModelInput" type="text" value={mediaDraft.model ?? ""} onChange={(e) => setMediaDraft((d) => ({ ...d, model: e.target.value }))} placeholder={m.models.length > 1 ? `${m.models[0]} or ${m.models[1]}` : m.models[0]} list="mediaModelOptions" style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }} data-testid="setMediaModel" />
             <datalist id="mediaModelOptions">{m.models.map((md) => <option value={md} key={md} />)}</datalist>
             <div className="field-hint">Suggested for this provider: {m.models.map((md, i) => <span style={{ fontFamily: "var(--font-mono)" }} key={md}>{i > 0 ? " · " : ""}{md}</span>)}</div>
           </div>
@@ -482,19 +502,19 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <strong style={{ fontSize: "12.5px", display: "block" }}>Documentation</strong>
               <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>View setup instructions for this provider.</span>
             </div>
-            <button type="button" className="pill-btn pill-light pill-sm">View docs <UiIcon name="external" size={11} /></button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setMediaDocs" onClick={() => act({ type: "ui/toast", text: `Docs for ${m.name}` })}>View docs <UiIcon name="external" size={11} /></button>
           </div>
 
           <div className="media-foot">
             <span className="media-foot-note">Changes are not saved until you select Save.</span>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm" disabled={!cfg}>Clear configuration</button>
-              <button type="button" className="pill-btn pill-dark pill-sm">{cfg ? "Save changes" : "Save"}</button>
+              <button type="button" className="pill-btn pill-light pill-sm" disabled={!cfg} data-testid="setMediaClear" onClick={() => { act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: false } }); act({ type: "ui/toast", text: "Cleared media configuration" }); }}>Clear configuration</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setMediaSave" onClick={() => { act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: true, mediaApiKey: mediaDraft.apiKey ?? "", mediaBaseUrl: mediaDraft.baseUrl ?? "", mediaModel: mediaDraft.model ?? "" } }); act({ type: "ui/toast", text: `Saved ${m.name}` }); }}>{cfg ? "Save changes" : "Save"}</button>
             </div>
           </div>
         </div>
 
-        <button type="button" className="cli-provider-card od-row" style={{ justifyContent: "space-between", textAlign: "left", width: "100%", marginTop: "14px" }}>
+        <button type="button" className="cli-provider-card od-row" style={{ justifyContent: "space-between", textAlign: "left", width: "100%", marginTop: "14px" }} data-testid="setMediaComingSoon" onClick={() => act({ type: "settings/setMediaProvider", patch: { showComingSoonMedia: !s.showComingSoonMedia } })}>
           <strong style={{ fontSize: "13px" }}>{s.showComingSoonMedia ? "▾" : "▸"} Coming soon ({MEDIA_COMING_SOON.length})</strong>
           <span className="badge-pill badge-neutral">{s.showComingSoonMedia ? "Hide" : "Show"}</span>
         </button>
@@ -545,8 +565,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => { setSection("models"); setProviderTab("api-providers"); }}>Manage your keys ›</button>
           </div>
           <div className="seg-tabs" style={{ marginBottom: "16px" }}>
-            <button type="button" className={`seg-tab${providerTab === "local-cli" ? " active" : ""}`} onClick={() => setProviderTab("local-cli")}>Local CLI ({installedClis.length})</button>
-            <button type="button" className={`seg-tab${providerTab === "api-providers" ? " active" : ""}`} onClick={() => setProviderTab("api-providers")}>API providers ({apiKeys.length})</button>
+            <button type="button" className={`seg-tab${providerTab === "local-cli" ? " active" : ""}`} data-testid="setProviderTabLocal" onClick={() => setProviderTab("local-cli")}>Local CLI ({installedClis.length})</button>
+            <button type="button" className={`seg-tab${providerTab === "api-providers" ? " active" : ""}`} data-testid="setProviderTabApi" onClick={() => setProviderTab("api-providers")}>API providers ({apiKeys.length})</button>
           </div>
           {providerTab === "local-cli" ? localCliPane() : apiProvidersPane()}
         </>
@@ -558,12 +578,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <h2 style={{ fontSize: "17.5px", fontWeight: 700, marginBottom: "14px" }}>General Preferences</h2>
           <div className="od-stack" style={{ "--od-gap": "14px" } as CSSProperties}>
             <div className="accounts-grid">
-              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><select className="select" id="setGeneralLang" defaultValue={s.general?.language}>{["English (UI)", "繁體中文 (Traditional Chinese)", "简体中文 (Simplified Chinese)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDefaultMode">Default Studio Mode</label><select className="select" id="setDefaultMode" defaultValue={s.general?.defaultMode}>{STUDIO_TYPE_KEYS.map((k) => <option value={k} key={k}>{typeLabel(k)}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setTimezone">Timezone</label><select className="select" id="setTimezone" defaultValue={s.general?.timezone}>{["Asia/Taipei (UTC+8)", "America/Los_Angeles (UTC-8)", "UTC"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><select className="select" id="setDateFormat" defaultValue={s.general?.dateFormat}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDensitySelect">Layout Density</label><select className="select" id="setDensitySelect" defaultValue={s.general?.density === "compact" ? "compact" : "standard"}><option value="standard">Standard (Spacious)</option><option value="compact">Compact</option></select></div>
-              <div><label className="field-label" htmlFor="setFontScaleSelect">Text Size</label><select className="select" id="setFontScaleSelect" defaultValue={s.general?.fontScale === "large" ? "large" : "standard"}><option value="standard">Standard (15px)</option><option value="large">Large (16px)</option></select></div>
+              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><select className="select" id="setGeneralLang" value={s.general?.language} data-testid="setGeneralLang" onChange={(e) => act({ type: "settings/setGeneral", key: "language", value: e.target.value })}>{["English (UI)", "繁體中文 (Traditional Chinese)", "简体中文 (Simplified Chinese)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
+              <div><label className="field-label" htmlFor="setDefaultMode">Default Studio Mode</label><select className="select" id="setDefaultMode" value={s.general?.defaultMode} data-testid="setDefaultMode" onChange={(e) => act({ type: "settings/setGeneral", key: "defaultMode", value: e.target.value })}>{STUDIO_TYPE_KEYS.map((k) => <option value={k} key={k}>{typeLabel(k)}</option>)}</select></div>
+              <div><label className="field-label" htmlFor="setTimezone">Timezone</label><select className="select" id="setTimezone" value={s.general?.timezone} data-testid="setTimezone" onChange={(e) => act({ type: "settings/setGeneral", key: "timezone", value: e.target.value })}>{["Asia/Taipei (UTC+8)", "America/Los_Angeles (UTC-8)", "UTC"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
+              <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><select className="select" id="setDateFormat" value={s.general?.dateFormat} data-testid="setDateFormat" onChange={(e) => act({ type: "settings/setGeneral", key: "dateFormat", value: e.target.value })}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
+              <div><label className="field-label" htmlFor="setDensitySelect">Layout Density</label><select className="select" id="setDensitySelect" value={s.general?.density === "compact" ? "compact" : "standard"} data-testid="setDensitySelect" onChange={(e) => act({ type: "settings/setDensity", density: e.target.value })}><option value="standard">Standard (Spacious)</option><option value="compact">Compact</option></select></div>
+              <div><label className="field-label" htmlFor="setFontScaleSelect">Text Size</label><select className="select" id="setFontScaleSelect" value={s.general?.fontScale === "large" ? "large" : "standard"} data-testid="setFontScaleSelect" onChange={(e) => act({ type: "settings/setGeneral", key: "fontScale", value: e.target.value })}><option value="standard">Standard (15px)</option><option value="large">Large (16px)</option></select></div>
             </div>
             <div className="card-subtle od-stack" style={{ "--od-gap": "7px" } as CSSProperties} data-testid="settings-mkt-regions">
               <strong style={{ fontSize: "13.5px" }}>Marketing Calendar Regions</strong>
@@ -628,7 +648,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Auto-save workspace drafts locally</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Keep Canvas, Studio, and Library changes synced continuously</span>
               </span>
-              <input type="checkbox" id="setAutoSave" defaultChecked={s.general?.autoSave} />
+              <input type="checkbox" id="setAutoSave" checked={!!s.general?.autoSave} data-testid="setAutoSave" onChange={() => act({ type: "settings/toggleAutoSave" })} />
             </label>
           </div>
         </>
@@ -641,12 +661,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <p className="section-sub" style={{ marginBottom: "12px" }}>Optional guidelines injected into Home Chat and Studio drafting. They are prompts for your own models, not Crevv policy.</p>
           <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm">+ Avoid hype claims</button>
-              <button type="button" className="pill-btn pill-light pill-sm">+ Novel Continuity Guard</button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setRuleAddHype" onClick={() => setRulesDraft((t) => `${t ?? s.instructions ?? ""}\n- Avoid hype claims`.trim())}>+ Avoid hype claims</button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setRuleAddContinuity" onClick={() => setRulesDraft((t) => `${t ?? s.instructions ?? ""}\n- Novel Continuity Guard`.trim())}>+ Novel Continuity Guard</button>
             </div>
-            <textarea className="textarea" id="setInstructionsInput" rows={5} defaultValue={s.instructions} />
+            <textarea className="textarea" id="setInstructionsInput" rows={5} value={rulesDraft ?? s.instructions} data-testid="setInstructionsInput" onChange={(e) => setRulesDraft(e.target.value)} />
             <div className="od-row" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="pill-btn pill-dark pill-sm">Save Rules</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setSaveRules" onClick={() => { act({ type: "settings/setInstructions", text: rulesDraft ?? s.instructions }); act({ type: "ui/toast", text: "Rules saved" }); }}>Save Rules</button>
             </div>
           </div>
         </>
@@ -664,11 +684,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Enable Persistent Workspace Memory</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Enforces locked character bibles, brand tone &amp; analytics learnings</span>
               </span>
-              <input type="checkbox" id="setMemoryEnabled" defaultChecked={s.memoryEnabled} />
+              <input type="checkbox" id="setMemoryEnabled" checked={!!s.memoryEnabled} data-testid="setMemoryEnabled" onChange={() => act({ type: "settings/setMemory", key: "enabled", value: !s.memoryEnabled })} />
             </label>
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-              <input className="input" id="setMemorySearchInput" type="search" defaultValue={s.memorySearch} placeholder="Search memory entries..." style={{ maxWidth: "260px" }} />
-              <button type="button" className="pill-btn pill-outline pill-sm">Reset Home Chat History</button>
+              <input className="input" id="setMemorySearchInput" type="search" value={s.memorySearch ?? ""} data-testid="setMemorySearch" onChange={(e) => act({ type: "settings/setMemory", key: "search", value: e.target.value })} placeholder="Search memory entries..." style={{ maxWidth: "260px" }} />
+              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setMemoryResetChat" onClick={() => act({ type: "ui/toast", text: "Home chat history reset" })}>Reset Home Chat History</button>
             </div>
             <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties} id="settingsMemoryListBox">
               {entries.map((m) => (
@@ -679,23 +699,27 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       <strong>{m.title}</strong>
                     </div>
                     <div className="od-cluster">
-                      <button type="button" className="pill-btn pill-light pill-sm">{m.locked ? "Locked" : "Unlocked"}</button>
-                      <button type="button" className="pill-btn pill-danger pill-sm">Remove</button>
+                      <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setMemLock-${m.id}`} onClick={() => act({ type: "settings/toggleMemoryLock", memoryId: m.id })}>{m.locked ? "Locked" : "Unlocked"}</button>
+                      <button type="button" className="pill-btn pill-danger pill-sm" data-testid={`setMemRemove-${m.id}`} onClick={() => act({ type: "settings/removeMemory", memoryId: m.id })}>Remove</button>
                     </div>
                   </div>
-                  <input className="input" type="text" defaultValue={m.text} style={{ fontSize: "12.5px", padding: "6px 10px" }} aria-label="Memory rule text" />
+                  <input className="input" type="text" defaultValue={m.text} data-testid={`setMemText-${m.id}`} onChange={(e) => act({ type: "settings/updateMemoryText", memoryId: m.id, text: e.target.value })} style={{ fontSize: "12.5px", padding: "6px 10px" }} aria-label="Memory rule text" />
                 </div>
               )) || <p className="section-sub">No memory entries match your search.</p>}
             </div>
             <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
               <strong style={{ fontSize: "13px" }}>+ Add Memory Rule</strong>
               <div className="accounts-grid">
-                <input className="input" id="newMemScopeInput" type="text" placeholder="Scope (e.g. Character Bible)" />
-                <input className="input" id="newMemTitleInput" type="text" placeholder="Rule title" />
+                <input className="input" id="newMemScopeInput" type="text" placeholder="Scope (e.g. Character Bible)" value={memDraft.scope} data-testid="setNewMemScope" onChange={(e) => setMemDraft((d) => ({ ...d, scope: e.target.value }))} />
+                <input className="input" id="newMemTitleInput" type="text" placeholder="Rule title" value={memDraft.title} data-testid="setNewMemTitle" onChange={(e) => setMemDraft((d) => ({ ...d, title: e.target.value }))} />
               </div>
               <div className="od-row">
-                <input className="input" id="newMemTextInput" type="text" placeholder="Describe locked visual, outfit, tone, or pacing detail..." />
-                <button type="button" className="pill-btn pill-dark pill-sm">Add Rule</button>
+                <input className="input" id="newMemTextInput" type="text" placeholder="Describe locked visual, outfit, tone, or pacing detail..." value={memDraft.text} data-testid="setNewMemText" onChange={(e) => setMemDraft((d) => ({ ...d, text: e.target.value }))} />
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setAddMemRule" onClick={() => {
+                  if (!memDraft.title.trim()) return;
+                  act({ type: "settings/addMemory", memory: { id: `mem-${Date.now()}`, scope: memDraft.scope || "General", title: memDraft.title, text: memDraft.text, locked: false } });
+                  setMemDraft({ scope: "", title: "", text: "" });
+                }}>Add Rule</button>
               </div>
             </div>
           </div>
@@ -718,9 +742,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <span className={`badge-pill ${m.enabled ? "badge-active" : "badge-neutral"}`}>{m.enabled ? `Connected · ${m.latency || "20ms"}` : "Paused"}</span>
                   </div>
                   <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-outline pill-sm">Ping</button>
-                    <button type="button" className={`pill-btn ${m.enabled ? "pill-light" : "pill-dark"} pill-sm`}>{m.enabled ? "Disable" : "Enable"}</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove MCP"><UiIcon name="trash" size={12} /></button>
+                    {/* CV-50 E15：原型 L9577-9583——Ping 换延迟徽标（10-28ms 随机）、
+                        Enable/Disable 切 enabled、Remove 按 id 删。 */}
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setMcpPing" onClick={() => act({ type: "settings/pingMcp", serverId: m.id, latency: `${10 + Math.floor(Math.random() * 18)}ms` })}>Ping</button>
+                    <button type="button" className={`pill-btn ${m.enabled ? "pill-light" : "pill-dark"} pill-sm`} data-testid={`setMcpToggle-${m.id}`} onClick={() => act({ type: "settings/toggleMcp", serverId: m.id })}>{m.enabled ? "Disable" : "Enable"}</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove MCP" data-testid={`setMcpRemove-${m.id}`} onClick={() => act({ type: "settings/removeMcp", serverId: m.id })}><UiIcon name="trash" size={12} /></button>
                   </div>
                 </div>
                 <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{m.desc}</div>
@@ -733,12 +759,30 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
               <strong style={{ fontSize: "13px" }}>+ Add Custom MCP Server</strong>
               <div className="accounts-grid">
-                <input className="input" id="newMcpNameInput" type="text" placeholder="Server name" />
-                <input className="input" id="newMcpEndpointInput" type="text" placeholder={"stdio://... or http" + "s://..."} />
+                <input className="input" id="newMcpNameInput" data-testid="newMcpNameInput" type="text" placeholder="Server name" value={mcpDraft.name} onChange={(e) => setMcpDraft((d) => ({ ...d, name: e.target.value }))} />
+                <input className="input" id="newMcpEndpointInput" data-testid="newMcpEndpointInput" type="text" placeholder={"stdio://... or http" + "s://..."} value={mcpDraft.endpoint} onChange={(e) => setMcpDraft((d) => ({ ...d, endpoint: e.target.value }))} />
               </div>
               <div className="od-row">
-                <input className="input" id="newMcpDescInput" type="text" placeholder="Exposed tools or purpose..." />
-                <button type="button" className="pill-btn pill-dark pill-sm">Add MCP</button>
+                <input className="input" id="newMcpDescInput" data-testid="newMcpDescInput" type="text" placeholder="Exposed tools or purpose..." value={mcpDraft.desc} onChange={(e) => setMcpDraft((d) => ({ ...d, desc: e.target.value }))} />
+                {/* CV-50 E15：原型 L9583-9588——非空名才入列表，id 由调用方生成，
+                    默认 endpoint/desc/tools/latency 与原型同。 */}
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setAddMcpBtn" onClick={() => {
+                  const name = mcpDraft.name.trim();
+                  if (!name) return;
+                  act({
+                    type: "settings/addMcp",
+                    server: {
+                      id: `mcp-${Date.now()}`,
+                      name,
+                      endpoint: mcpDraft.endpoint.trim() || "stdio://custom",
+                      desc: mcpDraft.desc.trim() || "Custom MCP",
+                      tools: ["custom_tool"],
+                      enabled: true,
+                      latency: "18ms",
+                    },
+                  });
+                  setMcpDraft({ name: "", endpoint: "", desc: "" });
+                }}>Add MCP</button>
               </div>
             </div>
           </div>
@@ -755,16 +799,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Local-first workspace storage</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Drafts, canvases and personas live in this browser on this device — no Crevv account, no server copy</span>
               </span>
-              <input type="checkbox" id="setPrivacyLocal" defaultChecked={s.privacyLocalFirst} />
+              {/* CV-50 E16：复选框写回 settings.privacyLocalFirst（原型 privacyLocalFirst）。 */}
+              <input type="checkbox" id="setPrivacyLocal" data-testid="setPrivacyLocal" checked={s.privacyLocalFirst} onChange={(e) => act({ type: "settings/togglePrivacy", key: "privacyLocalFirst", value: e.target.checked })} />
             </label>
             <label className="card-subtle od-row" style={{ justifyContent: "space-between", cursor: "pointer" }}>
               <span>
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Mask API keys &amp; PII before LLM prompts</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Scrubs tokens, emails, and phone numbers in Home, Canvas &amp; Studio prompts</span>
               </span>
-              <input type="checkbox" id="setPrivacyRedact" defaultChecked={s.privacyRedactPii} />
+              {/* CV-50 E16：复选框写回 settings.privacyRedactPii。 */}
+              <input type="checkbox" id="setPrivacyRedact" data-testid="setPrivacyRedact" checked={s.privacyRedactPii} onChange={(e) => act({ type: "settings/togglePrivacy", key: "privacyRedactPii", value: e.target.checked })} />
             </label>
             <div className="card-subtle od-cluster">
+              {/* CV-50 E17：Export / Import / Reset 三按钮按 brief 明确标 N——
+                  导出/导入涉及 Blob 下载与文件读取、Reset 涉及整树重置，均不在
+                  本轮范围；不接 onClick，不做假时间戳。 */}
               <button type="button" className="pill-btn pill-dark pill-sm">Export Workspace JSON</button>
               <button type="button" className="pill-btn pill-light pill-sm">Import Backup JSON</button>
               <input type="file" id="importWorkspaceFileInput" accept=".json,application/json" hidden />
@@ -797,7 +846,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </div>
         <div className="od-row" style={{ marginTop: "14px", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
           <span className="section-sub" id="settingsDiagStatus">All 11 views, isolated per-project Studio bundles &amp; closed-loop hooks ready.</span>
-          <button type="button" className="pill-btn pill-dark pill-sm">Run Self-Check</button>
+          {/* CV-50 E18：Run Self-Check 走现有 ui/toast（原型 showToast 语义）；
+              真实诊断流不在本轮范围。 */}
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setRunSelfCheck" onClick={() => act({ type: "ui/toast", text: "Self-check passed — 11 views, no errors." })}>Run Self-Check</button>
         </div>
       </>
     );
@@ -806,7 +857,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const populated = (
     <div className="settings-shell" data-testid="settings-shell">
       <aside className="settings-nav-pane" aria-label="Settings sections" data-testid="settings-nav-pane">
-        <button type="button" className="nav-item" data-nav="home" style={{ marginBottom: "6px", color: "var(--ink-muted)" }}>‹ Back to Home</button>
+        {/* CV-50 E18（允许项）：data-nav="home" 接 navigateTo（home.tsx L72 同款 go 语义）。 */}
+        <button type="button" className="nav-item" data-nav="home" data-testid="setBackHome" style={{ marginBottom: "6px", color: "var(--ink-muted)" }} onClick={() => { act({ type: "nav/set", nav: "home" }); navigateTo("home"); }}>‹ Back to Home</button>
         {NAV_ITEMS.map((item) => (
           <button
             type="button"

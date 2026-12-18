@@ -13,6 +13,7 @@ import type {
   CalendarState,
   Campaign,
   CanvasState,
+  ChatMessage,
   ChatThread,
   ClosedLoopState,
   CommunityTemplate,
@@ -42,7 +43,31 @@ export interface StudioMediaState extends StudioState {
   videoId?: string;
   audioId?: string;
   musicId?: string;
+  // CV-50 T20/T21：分发计划名与自动批准开关（原型 studio.distributionPlan.name/autoApprove）。
+  planName?: string;
+  autoApprove?: boolean;
 }
+
+/**
+ * CV-50：ChatMessage 的 Quick Post 结果卡扩展。冻结的 ChatMessage 只有 id/role/text，
+ * 本扩展只在容器内追加可选字段（与 StudioMediaState 同理），不改冻结契约。
+ */
+export interface ChatMessageExtra {
+  quickPost?: {
+    title: string;
+    body: string;
+    hashtags: string[];
+    mediaId: string;
+    platforms: string[];
+    published: boolean;
+  };
+  angles?: Array<{ label: string; body: string }>;
+}
+
+export type ChatMessageWithExtra = ChatMessage & ChatMessageExtra;
+
+/** CV-50：线程消息的 messages 数组元素带 Quick Post / angles 扩展。 */
+export type ChatThreadWithExtra = Omit<ChatThread, "messages"> & { messages: ChatMessageWithExtra[] };
 
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
@@ -58,7 +83,7 @@ export interface WorkbenchData {
   activeProjectId: string;
   activePersonaId: string;
   // Home
-  chatThreads: ChatThread[];
+  chatThreads: ChatThreadWithExtra[];
   activeThreadId: string;
   homeComposerDraft: string;
   homeComposerIntent: "quick" | "project";
@@ -75,8 +100,14 @@ export interface WorkbenchData {
   library: LibraryAsset[];
   libraryProjectFilter: string;
   libraryViewMode: "grid" | "list";
+  libraryFilter: string;
+  libraryScheduleFilter: string;
+  libraryPinnedOnly: boolean;
   librarySearch: string;
   librarySelectedIds: string[];
+  /// CV-50 L12：当前试听中的音频/乐谱资产 id（null=未在播；与原型 libAuditionId
+  /// 单实例语义一致——同一 id 再点即停，换 id 即切换）。
+  libraryPlayingId: string | null;
   // Calendar / Campaigns / Workflows
   calendar: CalendarState;
   plans: Campaign[];
@@ -87,6 +118,10 @@ export interface WorkbenchData {
   closedLoop: ClosedLoopState;
   // Community / Plugins / Settings
   community: CommunityTemplate[];
+  communityFilter: string;
+  communitySearch: string;
+  communitySavedOnly: boolean;
+  communitySort: "remixes" | "newest";
   plugins: PluginEntry[];
   settings: SettingsState;
   notifications: NotificationEntry[];
@@ -105,6 +140,8 @@ export interface WorkbenchUi {
   /// CV-60 M06：Plugins 页分类筛选与搜索词（会话临时态，不入撤销栈、不持久化）。
   pluginsFilter: string;
   pluginsSearch: string;
+  /// CV-50 W07：工作流「更多」菜单开合（会话临时态，不入撤销栈）。
+  workflowMoreOpen: boolean;
 }
 
 export interface HistoryEntry {

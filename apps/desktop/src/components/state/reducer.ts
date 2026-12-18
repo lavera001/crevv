@@ -18,6 +18,12 @@ import type { HistoryEntry, UndoSnapshot, WorkbenchStore } from "./types";
 type LibraryAssetT = WorkbenchStore["data"]["library"][number];
 type CanvasNodeT = NonNullable<WorkbenchStore["data"]["canvas"]["boards"][number]["nodes"]>[number];
 type StudioPictureFrameT = WorkbenchStore["data"]["studio"]["pictureGallery"][number];
+type CalendarEventT = WorkbenchStore["data"]["calendar"]["events"][number];
+type WorkflowStepT = WorkbenchStore["data"]["workflows"][number]["steps"][number];
+/// CV-50：provider 草稿字段不在冻结的 SettingsState 契约内，用局部形状 cast 读写。
+type SettingsStateLike = WorkbenchStore["data"]["settings"] & {
+  providerDrafts?: Record<string, Record<string, string>>;
+};
 
 /** 参考原型 undoStack 上限同值（spec §6 第 4 条）。 */
 export const UNDO_LIMIT = 25;
@@ -428,18 +434,22 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, ...history, data: { ...store.data, workflows } };
     }
     case "settings/updateProviderDraft": {
-      const provider = store.data.settings.apiKeys?.find((k) => k.id === action.providerId);
-      if (!provider) {
-        warnInvalid(`settings/updateProviderDraft: unknown providerId "${action.providerId}"`);
-        return store;
-      }
-      // provider 预设草稿字段（预设 / 模型 / Max tokens）落 provider 对象上的
-      // 可选字段（model 已有；preset / maxTokens 由 CV-50 按需以字符串写入）。
+      // 兼容双写：apiKeys（历史测试/既有消费方按 provider.id 取 model/maxTokens）
+      // + providerDrafts（CV-50 UI 的 providerDraftFor() 派生源）。两处互不干扰。
       const apiKeys = (store.data.settings.apiKeys ?? []).map((k) =>
         k.id === action.providerId ? { ...k, ...(action.patch as Partial<typeof k>) } : k,
       );
-      // settings 不在撤销快照范围（spec §6 第 1 条），不入栈。
-      return { ...store, data: { ...store.data, settings: { ...store.data.settings, apiKeys } } };
+      const providerDrafts = {
+        ...((store.data.settings as SettingsStateLike).providerDrafts ?? {}),
+        [action.providerId]: {
+          ...(((store.data.settings as SettingsStateLike).providerDrafts ?? {})[action.providerId] ?? {}),
+          ...action.patch,
+        },
+      };
+      return {
+        ...store,
+        data: { ...store.data, settings: { ...store.data.settings, apiKeys, providerDrafts } as WorkbenchStore["data"]["settings"] },
+      };
     }
 
     // ------------------------------------------------------------------
@@ -798,6 +808,721 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       );
       const next = { ...store.data, personas };
       return { ...store, data: action.syncStudio ? syncStudioPlatforms(next) : next };
+    }
+
+    // ------------------------------------------------------------------
+    // CV-50 页面按钮 / 可编辑输入写回（纯 reducer；id 由调用方生成）
+    // ------------------------------------------------------------------
+    // Home
+    case "chat/threadCreate": {
+      if (store.data.chatThreads.some((t) => t.id === action.thread.id)) {
+        warnInvalid(`chat/threadCreate: duplicate id "${action.thread.id}"`);
+        return store;
+      }
+      return {
+        ...store,
+        ...pushHistory(store, "New thread"),
+        data: { ...store.data, chatThreads: [action.thread, ...store.data.chatThreads], activeThreadId: action.thread.id },
+        dirty: true,
+      };
+    }
+    case "chat/threadRename": {
+      const title = action.title.trim().slice(0, 42);
+      if (!title) return store;
+      if (!store.data.chatThreads.some((t) => t.id === action.threadId)) {
+        warnInvalid(`chat/threadRename: unknown threadId "${action.threadId}"`);
+        return store;
+      }
+      return {
+        ...store,
+        data: { ...store.data, chatThreads: store.data.chatThreads.map((t) => (t.id === action.threadId ? { ...t, title } : t)) },
+        dirty: true,
+      };
+    }
+    case "chat/threadDelete": {
+      if (store.data.chatThreads.length <= 1) return store;
+      if (!store.data.chatThreads.some((t) => t.id === action.threadId)) return store;
+      const fallback = store.data.chatThreads.find((t) => t.id === action.fallbackId);
+      if (!fallback) {
+        warnInvalid(`chat/threadDelete: unknown fallbackId "${action.fallbackId}"`);
+        return store;
+      }
+      return {
+        ...store,
+        ...pushHistory(store, "Delete thread"),
+        data: {
+          ...store.data,
+          chatThreads: store.data.chatThreads.filter((t) => t.id !== action.threadId),
+          activeThreadId: fallback.id,
+        },
+        dirty: true,
+      };
+    }
+    case "home/setEngine": {
+      if (action.engineId === store.data.homeEngineId) return store;
+      return { ...store, data: { ...store.data, homeEngineId: action.engineId }, dirty: true };
+    }
+    case "chat/linkTool": {
+      const exists = store.data.homeLinkedTools.some((t) => t.kind === action.tool.kind && t.id === action.tool.id);
+      if (exists) return store;
+      return {
+        ...store,
+        data: { ...store.data, homeLinkedTools: [...store.data.homeLinkedTools, action.tool] },
+        dirty: true,
+      };
+    }
+    case "chat/unlinkTool": {
+      const next = store.data.homeLinkedTools.filter((t) => !(t.kind === action.kind && t.id === action.id));
+      if (next.length === store.data.homeLinkedTools.length) return store;
+      return { ...store, data: { ...store.data, homeLinkedTools: next }, dirty: true };
+    }
+    case "chat/attachAsset": {
+      if (store.data.chatAttachedIds.includes(action.assetId)) return store;
+      return {
+        ...store,
+        data: { ...store.data, chatAttachedIds: [...store.data.chatAttachedIds, action.assetId] },
+        dirty: true,
+      };
+    }
+    case "chat/detachAsset": {
+      const next = store.data.chatAttachedIds.filter((id) => id !== action.assetId);
+      if (next.length === store.data.chatAttachedIds.length) return store;
+      return { ...store, data: { ...store.data, chatAttachedIds: next }, dirty: true };
+    }
+    case "chat/addLocalFile": {
+      if (store.data.homeLocalFiles.some((f) => f.id === action.file.id)) return store;
+      return {
+        ...store,
+        data: { ...store.data, homeLocalFiles: [...store.data.homeLocalFiles, action.file] },
+        dirty: true,
+      };
+    }
+    case "chat/removeLocalFile": {
+      const next = store.data.homeLocalFiles.filter((f) => f.id !== action.id);
+      if (next.length === store.data.homeLocalFiles.length) return store;
+      return { ...store, data: { ...store.data, homeLocalFiles: next }, dirty: true };
+    }
+    case "chat/send": {
+      const thread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
+      if (!thread) {
+        warnInvalid("chat/send: no active thread");
+        return store;
+      }
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          chatThreads: store.data.chatThreads.map((t) =>
+            t.id === thread.id ? { ...t, messages: [...t.messages, action.message] } : t,
+          ),
+          homeComposerDraft: "",
+          projects: action.project ? [...store.data.projects, action.project] : store.data.projects,
+        },
+        dirty: true,
+      };
+    }
+    case "quickpost/update": {
+      if (!action.messageId) return store;
+      const threads = store.data.chatThreads.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => {
+          if (m.id !== action.messageId) return m;
+          const next = { ...m };
+          if (action.patch.text !== undefined) next.text = action.patch.text;
+          if (action.patch.quickPost !== undefined) next.quickPost = action.patch.quickPost;
+          return next;
+        }),
+      }));
+      return { ...store, data: { ...store.data, chatThreads: threads }, dirty: true };
+    }
+    case "reply/toQuickPost": {
+      const thread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
+      if (!thread) return store;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          chatThreads: store.data.chatThreads.map((t) =>
+            t.id === thread.id
+              ? { ...t, messages: [...t.messages, { id: action.id, role: "ai", text: "Quick Post prepared", quickPost: action.quickPost }] }
+              : t,
+          ),
+        },
+        dirty: true,
+      };
+    }
+    case "reply/toProject": {
+      const exists = store.data.projects.some((p) => p.id === action.project.id);
+      if (!exists) return { ...store, data: { ...store.data, projects: [...store.data.projects, action.project] }, dirty: true };
+      return store;
+    }
+    case "reply/toStudio": {
+      const thread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
+      const msg = thread?.messages.find((m) => m.id === action.messageId);
+      if (!msg) return store;
+      return {
+        ...store,
+        data: { ...store.data, studio: { ...store.data.studio, title: msg.quickPost?.title ?? msg.text.slice(0, 40), body: msg.quickPost?.body ?? msg.text } },
+        dirty: true,
+      };
+    }
+    case "reply/toCanvas": {
+      // 只把草稿带入 Studio 内容（Canvas 节点创建属 CV-51，本卡不碰 Canvas 组件）。
+      return workbenchReducer(store, { type: "reply/toStudio", messageId: action.messageId });
+    }
+    // Project
+    case "project/setBrief": {
+      if (!store.data.projects.some((p) => p.id === action.projectId)) {
+        warnInvalid(`project/setBrief: unknown projectId "${action.projectId}"`);
+        return store;
+      }
+      // brief 不在冻结 Project 契约中——写入 studio.body（原型按项目存 studioByProject）。
+      const current = store.data.activeProjectId === action.projectId ? store.data.studio : store.data.studioByProject[action.projectId] ?? store.data.studio;
+      const updated = { ...current, body: action.brief };
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          studio: store.data.activeProjectId === action.projectId ? updated : store.data.studio,
+          studioByProject: { ...store.data.studioByProject, [action.projectId]: updated },
+        },
+        dirty: true,
+      };
+    }
+    // Studio
+    case "studio/setTitle": {
+      const studio = { ...store.data.studio, title: action.title, lastChecks: null };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setBody": {
+      const studio = { ...store.data.studio, body: action.body, lastChecks: null };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setPlanName": {
+      const studio = { ...store.data.studio, planName: action.name };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setAutoApprove": {
+      const studio = { ...store.data.studio, autoApprove: action.value };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setHashtags": {
+      const studio = { ...store.data.studio, hashtags: action.hashtags };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setPlatforms": {
+      const studio = syncStudioPlatforms({ ...store.data, studio: { ...store.data.studio, selectedPlatforms: action.platforms } });
+      return { ...store, data: studio, dirty: true };
+    }
+    case "studio/clearContent": {
+      const studio = { ...store.data.studio, title: "", body: "", hashtags: [], lastChecks: null };
+      return { ...store, ...pushHistory(store, "Clear content"), data: { ...store.data, studio }, dirty: true };
+    }
+    // Studio T04–T19：模式内容与展开态（后两类为临时态，不入撤销栈）。
+    case "studio/setScenario":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, writeScenario: action.scenario } }, dirty: true };
+    case "studio/toggleLayer": {
+      const layers = { ...store.data.studio.bundleLayers, [action.layer]: !store.data.studio.bundleLayers[action.layer] };
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, bundleLayers: layers } }, dirty: true };
+    }
+    case "studio/toggleFormatPinned":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, formatPinned: !store.data.studio.formatPinned } }, dirty: true };
+    case "studio/toggleFormatsOpen":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, formatsOpen: !store.data.studio.formatsOpen } }, dirty: true };
+    case "studio/toggleCraftOpen":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, writeCraftOpen: !store.data.studio.writeCraftOpen } }, dirty: true };
+    case "studio/setVideoShots":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, videoShots: action.shots } }, dirty: true };
+    case "studio/setAudioTranscript":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, audioTranscript: action.text } }, dirty: true };
+    case "studio/setMusicParams":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, ...action.patch } }, dirty: true };
+    case "studio/setLastChecks":
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, lastChecks: action.checks } }, dirty: true };
+    // Library
+    case "library/setSearch": {
+      if (action.text === store.data.librarySearch) return store;
+      return { ...store, data: { ...store.data, librarySearch: action.text } };
+    }
+    case "library/setFilter": {
+      const patch = action.key === "type" ? { libraryFilter: action.value }
+        : action.key === "schedule" ? { libraryScheduleFilter: action.value }
+        : {};
+      return { ...store, data: { ...store.data, ...patch } };
+    }
+    case "library/setPinnedOnly":
+      return { ...store, data: { ...store.data, libraryPinnedOnly: action.value } };
+    case "library/setViewMode": {
+      if (action.mode === store.data.libraryViewMode) return store;
+      return { ...store, data: { ...store.data, libraryViewMode: action.mode } };
+    }
+    case "library/toggleSelect": {
+      const has = store.data.librarySelectedIds.includes(action.assetId);
+      const ids = has ? store.data.librarySelectedIds.filter((id) => id !== action.assetId) : [...store.data.librarySelectedIds, action.assetId];
+      return { ...store, data: { ...store.data, librarySelectedIds: ids } };
+    }
+    case "library/selectVisible": {
+      const merged = Array.from(new Set([...store.data.librarySelectedIds, ...action.ids]));
+      return { ...store, data: { ...store.data, librarySelectedIds: merged } };
+    }
+    case "library/clearSelection": {
+      if (!store.data.librarySelectedIds.length) return store;
+      return { ...store, data: { ...store.data, librarySelectedIds: [] } };
+    }
+    case "library/togglePin": {
+      const library = store.data.library.map((a) => (a.id === action.assetId ? { ...a, pinned: !a.pinned } : a));
+      return { ...store, data: { ...store.data, library }, dirty: true };
+    }
+    // CV-50 L12：试听单实例开关（原型 libAuditionId：同 id 再点即停，异 id 切换）。
+    case "library/togglePlaying": {
+      const exists = store.data.library.some((a) => a.id === action.assetId);
+      if (!exists) {
+        warnInvalid(`library/togglePlaying: unknown assetId "${action.assetId}"`);
+        return store;
+      }
+      const next = store.data.libraryPlayingId === action.assetId ? null : action.assetId;
+      if (next === store.data.libraryPlayingId) return store;
+      return { ...store, data: { ...store.data, libraryPlayingId: next } };
+    }
+    // Calendar
+    case "calendar/setView": {
+      if (action.viewMode === store.data.calendar.viewMode) return store;
+      return {
+        ...store,
+        data: { ...store.data, calendar: { ...store.data.calendar, viewMode: action.viewMode } },
+      };
+    }
+    case "calendar/setFilter": {
+      const calendar = { ...store.data.calendar, [action.key]: action.value };
+      return { ...store, data: { ...store.data, calendar } };
+    }
+    case "calendar/setMonth": {
+      const calendar = { ...store.data.calendar, year: action.year, month: action.month };
+      return { ...store, data: { ...store.data, calendar } };
+    }
+    case "calendar/moveEvent": {
+      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) {
+        warnInvalid(`calendar/moveEvent: unknown eventId "${action.eventId}"`);
+        return store;
+      }
+      const calendar = {
+        ...store.data.calendar,
+        events: store.data.calendar.events.map((e) => (e.id === action.eventId ? { ...e, date: action.date } : e)),
+      };
+      return { ...store, data: { ...store.data, calendar }, dirty: true };
+    }
+    case "calendar/publishEvent": {
+      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) return store;
+      const calendar = {
+        ...store.data.calendar,
+        events: store.data.calendar.events.map((e) => (e.id === action.eventId ? { ...e, status: "published" } : e)),
+      };
+      return { ...store, data: { ...store.data, calendar }, dirty: true };
+    }
+    case "calendar/copyEvent": {
+      const src = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!src) return store;
+      if (store.data.calendar.events.some((e) => e.id === action.newId)) {
+        warnInvalid(`calendar/copyEvent: duplicate id "${action.newId}"`);
+        return store;
+      }
+      return {
+        ...store,
+        data: { ...store.data, calendar: { ...store.data.calendar, events: [...store.data.calendar.events, { ...src, id: action.newId }] } },
+        dirty: true,
+      };
+    }
+    case "calendar/writePlanSlots": {
+      if (!store.data.plans.some((p) => p.id === action.planId)) {
+        warnInvalid(`calendar/writePlanSlots: unknown planId "${action.planId}"`);
+        return store;
+      }
+      const ids = new Set(action.events.map((e) => e.id));
+      if (ids.size !== action.events.length || store.data.calendar.events.some((e) => ids.has(e.id))) {
+        warnInvalid("calendar/writePlanSlots: duplicate generated event id");
+        return store;
+      }
+      const made: CalendarEventT[] = action.events.map((e) => ({
+        id: e.id,
+        planId: action.planId,
+        date: e.date,
+        time: e.time,
+        title: e.title,
+        body: e.body,
+        status: action.status,
+        personaId: e.personaId,
+        platforms: e.platforms,
+        hashtags: [],
+        bundleSummary: `Plan slot · ${e.title}`,
+        projectId: store.data.activeProjectId,
+        assetIds: e.assetIds,
+      }));
+      const events = made.concat(store.data.calendar.events.filter((ev) => ev.planId !== action.planId));
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, preparedAt: action.preparedAt } : p));
+      return {
+        ...store,
+        data: { ...store.data, plans, calendar: { ...store.data.calendar, events } },
+        dirty: true,
+      };
+    }
+    case "calendar/loadStudioDraft": {
+      // C13：仅写 UI 临时态（打开 dialog + 预填 payload），不入撤销栈。
+      return { ...store, ui: { ...store.ui, openDialog: "calendarDialog", dialogPayload: action.payload } };
+    }
+    // Campaigns
+    case "campaign/create": {
+      if (store.data.plans.some((p) => p.id === action.campaign.id)) return store;
+      return {
+        ...store,
+        data: { ...store.data, plans: [...store.data.plans, action.campaign], activePlanId: action.campaign.id },
+        dirty: true,
+      };
+    }
+    case "campaign/setActive": {
+      if (!store.data.plans.some((p) => p.id === action.planId)) {
+        warnInvalid(`campaign/setActive: unknown planId "${action.planId}"`);
+        return store;
+      }
+      return { ...store, data: { ...store.data, activePlanId: action.planId } };
+    }
+    case "campaign/delete": {
+      if (store.data.plans.length <= 1) return store;
+      const next = store.data.plans.filter((p) => p.id !== action.planId);
+      if (next.length === store.data.plans.length) return store;
+      return {
+        ...store,
+        data: { ...store.data, plans: next, activePlanId: next[0]?.id ?? store.data.activePlanId },
+        dirty: true,
+      };
+    }
+    case "campaign/setParams": {
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, ...action.patch } : p));
+      return { ...store, data: { ...store.data, plans }, dirty: true };
+    }
+    case "campaign/setAutoApprove": {
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, autoApprove: action.value } : p));
+      return { ...store, data: { ...store.data, plans }, dirty: true };
+    }
+    case "campaign/toggleExpand": {
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, expanded: !p.expanded } : p));
+      return { ...store, data: { ...store.data, plans } };
+    }
+    case "campaign/togglePlatform": {
+      const plans = store.data.plans.map((p) =>
+        p.id === action.planId
+          ? { ...p, platforms: p.platforms.includes(action.platform) ? p.platforms.filter((x) => x !== action.platform) : [...p.platforms, action.platform] }
+          : p,
+      );
+      return { ...store, data: { ...store.data, plans }, dirty: true };
+    }
+    case "campaign/setStatus": {
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, status: action.status } : p));
+      return { ...store, data: { ...store.data, plans }, dirty: true };
+    }
+    // Workflows
+    case "workflow/setActive": {
+      if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
+      return { ...store, data: { ...store.data, activeWorkflowId: action.workflowId } };
+    }
+    case "workflow/togglePause": {
+      const workflows = store.data.workflows.map((w) => (w.id === action.workflowId ? { ...w, paused: !w.paused } : w));
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/addStep": {
+      const workflows = store.data.workflows.map((w) =>
+        w.id === action.workflowId ? { ...w, steps: [...w.steps, action.step] } : w,
+      );
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/moveStep": {
+      const workflows = store.data.workflows.map((w) => {
+        if (w.id !== action.workflowId) return w;
+        const idx = w.steps.findIndex((s) => s.id === action.stepId);
+        const target = action.direction === "up" ? idx - 1 : idx + 1;
+        if (idx < 0 || target < 0 || target >= w.steps.length) return w;
+        const steps = [...w.steps];
+        [steps[idx], steps[target]] = [steps[target], steps[idx]];
+        return { ...w, steps };
+      });
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/removeStep": {
+      const workflows = store.data.workflows.map((w) =>
+        w.id === action.workflowId ? { ...w, steps: w.steps.filter((s) => s.id !== action.stepId) } : w,
+      );
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/runStep": {
+      return { ...store, data: { ...store.data, workflowRunStep: action.step } };
+    }
+    case "workflow/setRunStep": {
+      return { ...store, data: { ...store.data, workflowRunStep: action.step } };
+    }
+    case "workflow/approve": {
+      const workflows = store.data.workflows.map((w) =>
+        w.id === action.workflowId
+          ? {
+              ...w,
+              awaitingApproval: false,
+              approvedAt: new Date(0).toISOString(),
+              ...(action.receipt ? { lastRunReceipt: action.receipt } : {}),
+            }
+          : w,
+      );
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/openReceiptAsset": {
+      // 原型 L8830-8837：land on that exact asset, filters cleared.
+      // libraryOriginFilter 在 CV-50 状态层无字段，故不写。
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          activeNav: "library",
+          libraryFilter: "all",
+          libraryProjectFilter: "all",
+          libraryScheduleFilter: "any",
+          libraryPinnedOnly: false,
+          librarySearch: action.assetTitle,
+          libraryViewMode: "grid",
+        },
+        ui: { ...store.ui, openDialog: null, dialogPayload: null },
+      };
+    }
+    case "workflow/openReceiptEvent": {
+      // 原型 L6527 data-lib-schedule-open：打开该事件编辑弹窗（payload.editingId）。
+      return {
+        ...store,
+        data: { ...store.data, activeNav: "calendar" },
+        ui: {
+          ...store.ui,
+          openDialog: "calendarDialog",
+          dialogPayload: { editingId: action.eventId },
+        },
+      };
+    }
+    case "workflow/keepDrafts": {
+      const workflows = store.data.workflows.map((w) =>
+        w.id === action.workflowId ? { ...w, awaitingApproval: false } : w,
+      );
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/toggleMoreMenu":
+      return { ...store, ui: { ...store.ui, workflowMoreOpen: !store.ui.workflowMoreOpen } };
+    case "workflow/restoreGate": {
+      const workflows = store.data.workflows.map((w) => {
+        if (w.id !== action.workflowId) return w;
+        const gate = { id: "step-04a", kind: "approval", title: "04a User approval", detail: "You approve before Distribute", provider: "you", enabled: true };
+        if (w.steps.some((s) => s.id === gate.id)) return { ...w, steps: w.steps.map((s) => (s.id === gate.id ? { ...s, enabled: true } : s)) };
+        return { ...w, steps: [...w.steps, gate as WorkflowStepT] };
+      });
+      return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "closedLoop/setStage":
+      return { ...store, data: { ...store.data, closedLoop: { ...store.data.closedLoop, activeStageTab: action.tab } } };
+    case "closedLoop/selectSignal":
+      return { ...store, data: { ...store.data, closedLoop: { ...store.data.closedLoop, selectedSignalId: action.signalId } } };
+    case "closedLoop/addSignal":
+      if (store.data.closedLoop.signals.some((s) => s.id === action.signal.id)) return store;
+      return {
+        ...store,
+        data: { ...store.data, closedLoop: { ...store.data.closedLoop, signals: [action.signal, ...store.data.closedLoop.signals] } },
+        dirty: true,
+      };
+    case "closedLoop/applyInsight":
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          closedLoop: { ...store.data.closedLoop, analytics: store.data.closedLoop.analytics.map((a) => (a.id === action.insightId ? { ...a, applied: true } : a)) },
+        },
+        dirty: true,
+      };
+    case "closedLoop/pullSignals": {
+      if (!action.signals.length) return store;
+      const known = new Set(store.data.closedLoop.signals.map((s) => s.id));
+      const fresh = action.signals.filter((s) => !known.has(s.id));
+      return {
+        ...store,
+        data: { ...store.data, closedLoop: { ...store.data.closedLoop, signals: [...fresh, ...store.data.closedLoop.signals] } },
+        dirty: true,
+      };
+    }
+    // Community
+    case "community/toggleSaved": {
+      const community = store.data.community.map((c) =>
+        c.id === action.communityId ? { ...c, saved: !c.saved } : c,
+      );
+      return { ...store, data: { ...store.data, community }, dirty: true };
+    }
+    // Community M01/M05：筛选/搜索/排序/收藏开关为临时态（不入撤销栈）；Share 写回 community[]。
+    case "community/setFilter":
+      return { ...store, data: { ...store.data, communityFilter: action.filter } };
+    case "community/setSearch":
+      return { ...store, data: { ...store.data, communitySearch: action.text } };
+    case "community/setSavedOnly":
+      return { ...store, data: { ...store.data, communitySavedOnly: action.value } };
+    case "community/setSort":
+      return { ...store, data: { ...store.data, communitySort: action.sort } };
+    case "community/share":
+      return {
+        ...store,
+        data: { ...store.data, community: [action.template, ...store.data.community] },
+        dirty: true,
+      };
+    // Settings
+    case "settings/setGeneral": {
+      // general 子字段（language/defaultMode/timezone/dateFormat/fontScale）在 settings.general 下。
+      const general = { ...store.data.settings.general, [action.key]: action.value };
+      const settings = { ...store.data.settings, general };
+      return { ...store, data: { ...store.data, settings }, dirty: true };
+    }
+    case "settings/setInstructions": {
+      const settings = { ...store.data.settings, instructions: action.text };
+      return { ...store, data: { ...store.data, settings }, dirty: true };
+    }
+    case "settings/togglePrivacy": {
+      const settings = { ...store.data.settings, [action.key]: action.value };
+      return { ...store, data: { ...store.data, settings }, dirty: true };
+    }
+    case "settings/setProvider": {
+      const apiKeys = (store.data.settings.apiKeys ?? []).map((p) =>
+        p.id === action.providerId ? { ...p, ...action.patch } : p,
+      );
+      const settings = { ...store.data.settings, apiKeys, selectedProviderId: action.providerId };
+      return { ...store, data: { ...store.data, settings }, dirty: true };
+    }
+    // Settings E05–E14：分区/CLI/平台/key/媒体/记忆写回（settings 不入撤销栈）。
+    case "settings/setSection":
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          settings: {
+            ...store.data.settings,
+            section: action.section,
+            ...(action.providerTab ? { providerTab: action.providerTab } : {}),
+          },
+        },
+      };
+    case "settings/cliAction": {
+      const installedClis = (store.data.settings.installedClis ?? []).map((c) => {
+        if (c.id !== action.cliId) return c;
+        if (action.action === "use") return { ...c, status: "Active" };
+        if (action.action === "test") return { ...c, status: c.status || "Tested" };
+        if (action.action === "rescan") return c;
+        if (action.action === "uninstall") return { ...c, status: "Removed" };
+        if (action.action === "run") return { ...c, status: action.value || "Ran" };
+        return c;
+      });
+      const installed =
+        action.action === "install"
+          ? [...installedClis, { id: action.cliId, name: action.cliId, badge: "", ver: "", model: "CLI default", status: "Installed", cmd: "" }]
+          : installedClis.filter((c) => c.status !== "Removed");
+      const settings = {
+        ...store.data.settings,
+        installedClis: installed,
+        activeCliId: action.action === "use" ? action.cliId : store.data.settings.activeCliId,
+        rescanMessage:
+          action.action === "rescan" ? "Rescanned"
+          : action.action === "run" ? `ran: ${action.value ?? ""}`
+          : action.action === "copy" ? "Copied install command"
+          : store.data.settings.rescanMessage,
+      };
+      return { ...store, data: { ...store.data, settings }, dirty: true };
+    }
+    case "settings/setCliModel": {
+      const installedClis = (store.data.settings.installedClis ?? []).map((c) =>
+        c.id === action.cliId ? { ...c, model: action.model } : c,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, installedClis } }, dirty: true };
+    }
+    case "settings/setCliSearch":
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, cliSearch: action.text } } };
+    case "settings/togglePlatformCli": {
+      const platformClis = (store.data.settings.platformClis ?? []).map((pc) =>
+        pc.id === action.cliId ? { ...pc, status: pc.status === "Ready" ? "Disconnected" : "Ready" } : pc,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, platformClis } }, dirty: true };
+    }
+    case "settings/toggleKeyReveal": {
+      const apiKeys = (store.data.settings.apiKeys ?? []).map((p) =>
+        p.id === action.providerId ? { ...p, revealed: !p.revealed } : p,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, apiKeys } } };
+    }
+    case "settings/removeApiKey": {
+      const apiKeys = (store.data.settings.apiKeys ?? []).filter((p) => p.id !== action.providerId);
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, apiKeys } }, dirty: true };
+    }
+    case "settings/setMediaProvider":
+      return {
+        ...store,
+        data: { ...store.data, settings: { ...store.data.settings, ...action.patch } },
+        dirty: true,
+      };
+    case "settings/setMemory": {
+      if (action.key === "enabled") {
+        return { ...store, data: { ...store.data, settings: { ...store.data.settings, memoryEnabled: action.value as boolean } }, dirty: true };
+      }
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, memorySearch: action.value as string } } };
+    }
+    case "settings/toggleMemoryLock": {
+      const memoryEntries = (store.data.settings.memoryEntries ?? []).map((m) =>
+        m.id === action.memoryId ? { ...m, locked: !m.locked } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, memoryEntries } }, dirty: true };
+    }
+    case "settings/removeMemory": {
+      const memoryEntries = (store.data.settings.memoryEntries ?? []).filter((m) => m.id !== action.memoryId);
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, memoryEntries } }, dirty: true };
+    }
+    case "settings/updateMemoryText": {
+      const memoryEntries = (store.data.settings.memoryEntries ?? []).map((m) =>
+        m.id === action.memoryId ? { ...m, text: action.text } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, memoryEntries } }, dirty: true };
+    }
+    case "settings/addMemory":
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          settings: { ...store.data.settings, memoryEntries: [action.memory, ...(store.data.settings.memoryEntries ?? [])] },
+        },
+        dirty: true,
+      };
+    // CV-50 E15：MCP Ping（延迟徽标，调用方传值）/ Enable-Disable / Remove / Add。
+    case "settings/pingMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).map((m) =>
+        m.id === action.serverId ? { ...m, latency: action.latency } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/toggleMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).map((m) =>
+        m.id === action.serverId ? { ...m, enabled: !m.enabled } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/removeMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).filter((m) => m.id !== action.serverId);
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/addMcp": {
+      if (!action.server || !action.server.id || !action.server.name.trim()) {
+        warnInvalid("settings/addMcp: missing id or name");
+        return store;
+      }
+      if ((store.data.settings.mcpServers ?? []).some((m) => m.id === action.server.id)) {
+        warnInvalid(`settings/addMcp: duplicate id "${action.server.id}"`);
+        return store;
+      }
+      return {
+        ...store,
+        data: { ...store.data, settings: { ...store.data.settings, mcpServers: [...(store.data.settings.mcpServers ?? []), action.server] } },
+        dirty: true,
+      };
     }
 
     // ------------------------------------------------------------------

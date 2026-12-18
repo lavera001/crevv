@@ -13,9 +13,15 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock（wb.library 8 项 + 日历事件）。
  */
 
-import { useState } from "react";
+import { useState, type ChangeEvent, type DragEvent } from "react";
 import { MOCK_CALENDAR, MOCK_WORKBENCH, type LibraryAsset } from "../../bridge-contract.draft";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
+import { navigateTo } from "../navigate";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
 import { projectIcon } from "./project";
@@ -90,7 +96,7 @@ function ScheduleChip({ sched }: { sched: ReturnType<typeof assetSchedule> }) {
 /// 原型 buildLibraryCardsHtml() 的三种卡面。媒体加载失败回退贴原型脚本行为
 /// （L2972 全局 error → img.img-missing + 宿主 media-missing）：stock 相对路径
 /// 在本应用内天然 404，落点即原型回退后的空炭底画布形态。
-function CardStage({ item, playing = false }: { item: LibraryAsset; playing?: boolean }) {
+function CardStage({ item, playing = false, onPlayToggle }: { item: LibraryAsset; playing?: boolean; onPlayToggle?: (id: string) => void }) {
   const [missing, setMissing] = useState(false);
   if (item.imageSrc) {
     return (
@@ -123,7 +129,16 @@ function CardStage({ item, playing = false }: { item: LibraryAsset; playing?: bo
           </span>
         </div>
         <div className="od-row" style={{ gap: "8px" }}>
-          <button type="button" className={`pill-btn ${playing ? "pill-sky" : "pill-dark"} pill-sm`} style={{ padding: "7px 11px" }} aria-label={playing ? "Pause audio" : "Preview audio"}>
+          {/* CV-50 L12：试听按钮写回顶层 libraryPlayingId（原型 libAuditionId
+              单实例语义）；playing 由父层按 id 传入，未接线时按钮静默。 */}
+          <button
+            type="button"
+            className={`pill-btn ${playing ? "pill-sky" : "pill-dark"} pill-sm`}
+            style={{ padding: "7px 11px" }}
+            aria-label={playing ? "Pause audio" : "Preview audio"}
+            data-testid={`libAudition-${item.id}`}
+            onClick={onPlayToggle ? () => onPlayToggle(item.id) : undefined}
+          >
             <UiIcon name={playing ? "pause" : "play"} size={12} />
           </button>
           <div className="lib-wave-mini" style={{ flex: 1 }}>
@@ -174,8 +189,22 @@ function SkeletonLibrary() {
 }
 
 export function LibraryView({ state = "populated" }: { state?: ViewState }) {
-  const wb = MOCK_WORKBENCH;
+  // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
   const library = wb.library;
+  /// CV-50 L12：试听状态在 store 顶层（libraryPlayingId，单实例）；未接线
+  /// （无 Provider）时回退本地 useState，外观零漂移。
+  const [localPlayingId, setLocalPlayingId] = useState<string | null>(null);
+  const playingId = store ? (store.libraryPlayingId ?? null) : localPlayingId;
+  const togglePlaying = (id: string) =>
+    store ? act({ type: "library/togglePlaying", assetId: id }) : setLocalPlayingId((cur) => (cur === id ? null : id));
+  const [libTab, setLibTab] = useState<"assets" | "setups">("assets");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [scheduleFilter, setScheduleFilter] = useState("any");
+  const [sortMode, setSortMode] = useState("recent");
   const cats = ["all", "write", "picture", "video", "audio", "music"];
   const counts: Record<string, number> = { all: library.length };
   cats.slice(1).forEach((c) => {
@@ -183,12 +212,24 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   });
   const cal = MOCK_CALENDAR;
 
+  /// CV-50：筛选/搜索写回共享 store 后，卡片区必须随之变化（默认全 all/false 时零漂移）。
+  const q = (wb.librarySearch ?? "").trim().toLowerCase();
+  const visibleLibrary = library.filter((item) => {
+    if ((wb.libraryFilter ?? "all") !== "all" && item.type !== wb.libraryFilter) return false;
+    if (q && !`${item.title} ${item.body} ${(item.tags || []).join(" ")}`.toLowerCase().includes(q)) return false;
+    const pf = wb.libraryProjectFilter ?? "all";
+    if (pf === "unassigned" ? item.projectId : pf !== "all" && item.projectId !== pf) return false;
+    if (wb.libraryPinnedOnly && !item.pinned) return false;
+    if ((wb.libraryScheduleFilter ?? "any") !== "any" && assetSchedule(item.id, cal.events, cal.todayIso).kind !== wb.libraryScheduleFilter) return false;
+    return true;
+  });
+
   const populated = (
     <div className="od-stack lib-shell" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="card lib-mode-card" data-testid="lib-mode-card">
         <div className="seg-tabs">
-          <button type="button" className="seg-tab active" data-lib-tab="assets">Assets ({library.length})</button>
-          <button type="button" className="seg-tab" data-lib-tab="setups">
+          <button type="button" className={`seg-tab${libTab === "assets" ? " active" : ""}`} data-lib-tab="assets" onClick={() => setLibTab("assets")}>Assets ({library.length})</button>
+          <button type="button" className={`seg-tab${libTab === "setups" ? " active" : ""}`} data-lib-tab="setups" onClick={() => setLibTab("setups")}>
             Workflow &amp; adapter setups ({wb.workflows.length + wb.settings.platformClis.length})
           </button>
         </div>
@@ -197,67 +238,79 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
         <div className="lib-toolbar-row">
           <div className="seg-tabs">
             {cats.map((c) => (
-              <button type="button" key={c} className={`seg-tab${(wb.libraryFilter ?? "all") === c ? " active" : ""}`} data-lib-filter={c}>
+              <button type="button" key={c} className={`seg-tab${(wb.libraryFilter ?? "all") === c ? " active" : ""}`} data-lib-filter={c} onClick={() => act({ type: "library/setFilter", key: "type", value: c })}>
                 {c === "all" ? "All" : typeLabel(c)} ({counts[c]})
               </button>
             ))}
           </div>
           <div className="lib-toolbar-tools">
-            <input className="input" id="libSearchInput" type="search" value={wb.librarySearch ?? ""} placeholder="Search assets" style={{ padding: "7px 11px" }} readOnly />
-            <select className="select" id="libProjectFilterSelect" aria-label="Filter by project" defaultValue="all">
+            <input className="input" id="libSearchInput" type="search" value={wb.librarySearch ?? ""} placeholder="Search assets" style={{ padding: "7px 11px" }} data-testid="libSearchInput" onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "library/setSearch", text: e.target.value })} />
+            <select className="select" id="libProjectFilterSelect" aria-label="Filter by project" value={wb.libraryProjectFilter ?? "all"} data-testid="libProjectFilterSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => act({ type: "library/setProjectFilter", projectId: e.target.value })}>
               <option value="all">All Projects</option>
               {wb.projects.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
               <option value="unassigned">Unassigned</option>
             </select>
-            <select className="select" id="libSortSelect" aria-label="Sort assets" defaultValue="recent">
+            <select className="select" id="libSortSelect" aria-label="Sort assets" value={sortMode} data-testid="libSortSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => setSortMode(e.target.value)}>
               <option value="recent">Recent</option>
               <option value="pinned">Pinned First</option>
               <option value="alpha">Title A–Z</option>
               <option value="type">By Modality</option>
             </select>
             <div className="seg-tabs lib-view-toggle" role="group" aria-label="Layout">
-              <button type="button" className="seg-tab active" data-lib-view="grid" aria-label="Grid view" title="Grid view">
+              <button type="button" className={`seg-tab${wb.libraryViewMode === "grid" ? " active" : ""}`} data-lib-view="grid" data-testid="libViewGrid" aria-label="Grid view" title="Grid view" onClick={() => act({ type: "library/setViewMode", mode: "grid" })}>
                 <UiIcon name="grid" size={13} />
               </button>
-              <button type="button" className="seg-tab" data-lib-view="list" aria-label="List view" title="List view">
+              <button type="button" className={`seg-tab${wb.libraryViewMode === "list" ? " active" : ""}`} data-lib-view="list" data-testid="libViewList" aria-label="List view" title="List view" onClick={() => act({ type: "library/setViewMode", mode: "list" })}>
                 <UiIcon name="rows" size={13} />
               </button>
             </div>
-            <button type="button" className="pill-btn pill-outline pill-sm lib-filter-btn" aria-expanded="false" aria-controls="libFilterPanel">
+            <button type="button" className="pill-btn pill-outline pill-sm lib-filter-btn" aria-expanded={filtersOpen} aria-controls="libFilterPanel" data-testid="libFiltersBtn" onClick={() => setFiltersOpen(!filtersOpen)}>
               <UiIcon name="filter" size={12} /> Filters
             </button>
-            <button type="button" className="pill-btn pill-light pill-sm" id="libUploadBtn">
+            <button type="button" className="pill-btn pill-light pill-sm" id="libUploadBtn" data-testid="libUploadBtn" onClick={() => document.getElementById("libLocalFileInput")?.click()}>
               <UiIcon name="upload" size={13} /> Upload
             </button>
+            <input type="file" id="libLocalFileInput" data-testid="libLocalFileInput" multiple hidden onChange={(e) => {
+              Array.from(e.target.files ?? []).forEach((file, i) => act({ type: "asset/create", asset: {
+                id: `asset-upload-${Date.now()}-${i}`, title: file.name, type: "picture", body: "", projectId: "", author: "You", updated: "Just now", imageSrc: "", w: 0, h: 0, alt: "", tags: [], pinned: false,
+              } }));
+              e.target.value = "";
+            }} />
             <DialogTrigger id="assetDialog" testid="libNewAssetBtn" className="pill-btn pill-dark pill-sm">
               <UiIcon name="plus" size={13} /> New Asset
             </DialogTrigger>
           </div>
         </div>
-        <div className="lib-filter-panel" id="libFilterPanel" hidden>
+        <div className="lib-filter-panel" id="libFilterPanel" hidden={!filtersOpen} data-testid="libFilterPanel">
           <div className="lib-filter-group">
             <span className="lib-filter-label">Status</span>
             <div className="seg-tabs">
               {([["any", "Any"], ["scheduled", "Scheduled"], ["draft", "Draft slots"], ["published", "Published"], ["none", "Unscheduled"]] as const).map(([k, lbl]) => (
-                <button type="button" key={k} className={`seg-tab${k === "any" ? " active" : ""}`} style={{ padding: "4px 9px", fontSize: "11.5px" }}>
+                <button type="button" key={k} className={`seg-tab${scheduleFilter === k ? " active" : ""}`} style={{ padding: "4px 9px", fontSize: "11.5px" }} data-testid={`libStatusFilter-${k}`} onClick={() => { setScheduleFilter(k); act({ type: "library/setFilter", key: "schedule", value: k }); }}>
                   {lbl} ({k === "any" ? library.length : library.filter((it) => assetSchedule(it.id, cal.events, cal.todayIso).kind === k).length})
                 </button>
               ))}
             </div>
-            <button type="button" className="pill-btn pill-light pill-sm" style={{ marginLeft: "auto" }} aria-pressed="false">
+            <button type="button" className="pill-btn pill-light pill-sm" style={{ marginLeft: "auto" }} aria-pressed={wb.libraryPinnedOnly ?? false} data-testid="libPinnedOnly" onClick={() => act({ type: "library/setPinnedOnly", value: !wb.libraryPinnedOnly })}>
               <UiIcon name="pin" size={12} /> Pinned only
             </button>
           </div>
         </div>
       </div>
-      <div className="lib-hint-row lib-assets-only" data-testid="lib-hint-row">
+      <div className="lib-hint-row lib-assets-only" data-testid="lib-hint-row" onDragOver={(e: DragEvent<HTMLDivElement>) => e.preventDefault()} onDrop={(e: DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        Array.from(e.dataTransfer.files ?? []).forEach((file, i) => act({ type: "asset/create", asset: {
+          id: `asset-drop-${Date.now()}-${i}`, title: file.name, type: "picture", body: "", projectId: "", author: "You", updated: "Just now", imageSrc: "", w: 0, h: 0, alt: "", tags: [], pinned: false,
+        } }));
+      }}>
         <span>Drop images, audio, video or text anywhere here to import.</span>
-        <button type="button" className="pill-btn pill-light pill-sm">Select visible</button>
+        <button type="button" className="pill-btn pill-light pill-sm" data-testid="libSelectVisible" onClick={() => act({ type: "library/selectVisible", ids: visibleLibrary.map((it) => it.id) })}>Select visible</button>
+        <button type="button" className="pill-btn pill-light pill-sm" data-testid="libClearSelection" onClick={() => act({ type: "library/clearSelection" })}>Clear selection</button>
       </div>
-      <div className="cards-3col lib-assets-only" id="libCardsGrid" data-testid="libCardsGrid">
-        {library.map((item, idx) => {
+      <div className="cards-3col lib-assets-only" id="libCardsGrid" data-testid="libCardsGrid" style={{ display: libTab === "setups" ? "none" : undefined }}>
+        {visibleLibrary.map((item, idx) => {
           const prj = item.projectId ? wb.projects.find((p) => p.id === item.projectId) : null;
           const sched = assetSchedule(item.id, cal.events, cal.todayIso);
           return (
@@ -270,20 +323,20 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
                 <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
                   <div className="od-cluster" style={{ "--od-gap": "5px", flexWrap: "wrap", minWidth: 0 } as React.CSSProperties}>
-                    <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} aria-label="Select asset">○</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} aria-label="Select asset" data-testid={`libSelect-${item.id}`} onClick={() => act({ type: "library/toggleSelect", assetId: item.id })}>{wb.librarySelectedIds?.includes(item.id) ? "●" : "○"}</button>
                     <span className="badge-pill badge-neutral">{typeLabel(item.type)}</span>
                     {prj ? (
-                      <button type="button" className="badge-pill badge-neutral" style={{ cursor: "pointer", gap: "4px" }}>
-                        <UiIcon name={projectIcon(prj)} size={10} /> {prj.name.slice(0, 18)}
-                      </button>
+                  <button type="button" className="badge-pill badge-neutral" style={{ cursor: "pointer" }} data-testid={`libProjectBadge-${item.id}`} onClick={() => act({ type: "library/setProjectFilter", projectId: item.projectId! })}>
+                    <UiIcon name={projectIcon(prj)} size={10} /> {prj.name.slice(0, 18)}
+                  </button>
                     ) : null}
                     <ScheduleChip sched={sched} />
                   </div>
-                  <button type="button" className={`pill-btn ${item.pinned ? "pill-sky" : "pill-light"} pill-sm`} style={{ padding: "3px 8px", fontSize: "11px" }} aria-label="Pin favorite">
+                  <button type="button" className={`pill-btn ${item.pinned ? "pill-sky" : "pill-light"} pill-sm`} style={{ padding: "3px 8px", fontSize: "11px" }} aria-label="Pin favorite" data-testid={`libPin-${item.id}`} onClick={() => act({ type: "library/togglePin", assetId: item.id })}>
                     <UiIcon name="pin" size={11} />
                   </button>
                 </div>
-                <CardStage item={item} />
+                <CardStage item={item} playing={playingId === item.id} onPlayToggle={togglePlaying} />
                 <div>
                   <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer", lineHeight: 1.3 }}>{item.title}</h3>
                   <div style={{ fontSize: "11px", color: "var(--ink-subtle)", marginTop: "2px" }}>
@@ -292,7 +345,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                 </div>
                 <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
                   {(item.tags || []).slice(0, 3).map((tag) => (
-                    <button type="button" key={tag} className="badge-pill badge-neutral" style={{ cursor: "pointer" }}>
+                    <button type="button" key={tag} className="badge-pill badge-neutral" style={{ cursor: "pointer" }} data-testid={`libTag-${item.id}-${tag}`} onClick={() => act({ type: "library/setSearch", text: tag })}>
                       #{tag.replace(/^#/, "")}
                     </button>
                   ))}
@@ -300,26 +353,82 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               </div>
               <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
                 <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                  <button type="button" className="pill-btn pill-light pill-sm">Inspect</button>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDialog", payload: { assetId: item.id } })}>Inspect</button>
                   {sched.kind === "none" ? (
-                    <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "5px 8px" }} title="Schedule this asset">
+                    <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "5px 8px" }} title="Schedule this asset" data-testid={`libSchedule-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { assetId: item.id } })}>
                       <UiIcon name="calendar" size={12} />
                     </button>
                   ) : (
-                    <button type="button" className={`pill-btn ${sched.kind === "scheduled" ? "pill-sky" : "pill-light"} pill-sm`} style={{ padding: "5px 8px" }} title={`${sched.label} — open in Calendar`}>
+                    <button type="button" className={`pill-btn ${sched.kind === "scheduled" ? "pill-sky" : "pill-light"} pill-sm`} style={{ padding: "5px 8px" }} title={`${sched.label} — open in Calendar`} data-testid={`libSchedule-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { assetId: item.id } })}>
                       <UiIcon name="calendar" size={12} />
                     </button>
                   )}
                 </div>
                 <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-                  <button type="button" className="pill-btn pill-outline pill-sm">+ Canvas</button>
-                  <button type="button" className="pill-btn pill-dark pill-sm">Studio</button>
+                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`libCanvas-${item.id}`} onClick={() => {
+                    const board = wb.canvas.boards[0];
+                    if (board) act({ type: "canvas/addNodeFromAsset", boardId: board.id, assetId: item.id, nodeId: `node-${Date.now()}`, x: 80, y: 80 });
+                  }}>+ Canvas</button>
+                  <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libStudio-${item.id}`} onClick={() => act({ type: "asset/toStudio", assetId: item.id, slot: item.type === "video" ? "vid" : item.type === "audio" ? "aud" : item.type === "music" ? "mus" : "pic" })}>Studio</button>
                 </div>
               </div>
             </article>
           );
         })}
       </div>
+      {/* CV-50 L16：setups tab 内容面板（原型 L5915 libSetupsGrid + L5796
+          buildLibrarySetupsHtml）——workflow 卡（Open workflow / Use as template）
+          与平台 CLI 卡。Use as template 走现有 workflow/create 复制语义（原型
+          L8765-8773：新 id、": Copy" 后缀、lastRun 归零、awaitingApproval false）。 */}
+      {libTab === "setups" ? (
+        <div className="cards-3col" id="libSetupsGrid" data-testid="libSetupsGrid">
+          {wb.workflows.map((wf) => (
+            <article key={wf.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                <span className="badge-pill badge-sky">Workflow setup</span>
+                <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>{wf.autoApprove ? "Auto-approve on" : "Manual approval"}</span>
+              </div>
+              <strong style={{ fontSize: "14px" }}>{wf.name}</strong>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{wf.steps.length} steps · {wf.schedule}</span>
+              <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenWf-${wf.id}`} onClick={() => { act({ type: "workflow/setActive", workflowId: wf.id }); act({ type: "nav/set", nav: "workflows" }); navigateTo("workflows"); }}>Open workflow</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libUseTemplate-${wf.id}`} onClick={() => {
+                  const copyId = `wf-copy-${Date.now()}`;
+                  act({
+                    type: "workflow/create",
+                    workflow: {
+                      ...wf,
+                      id: copyId,
+                      name: `${wf.name.split(":")[0].trim() || wf.name}: Copy`,
+                      lastRun: "Never run",
+                      approvedAt: undefined,
+                      lastRunReceipt: undefined,
+                      blockedNoGate: undefined,
+                      awaitingApproval: false,
+                      steps: wf.steps.map((st, si) => ({ ...st, id: `${copyId}-st-${si}` })),
+                    },
+                  });
+                  act({ type: "nav/set", nav: "workflows" });
+                  navigateTo("workflows");
+                }}>Use as template</button>
+              </div>
+            </article>
+          ))}
+          {wb.settings.platformClis.map((cli) => (
+            <article key={cli.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                <span className="badge-pill badge-neutral">Adapter setup</span>
+                <span className={`badge-pill ${cli.status === "connected" ? "badge-active" : "badge-neutral"}`}>{cli.status}</span>
+              </div>
+              <strong style={{ fontSize: "14px" }}>{cli.name}</strong>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{cli.destination}</span>
+              <div className="od-row" style={{ paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenAdapter-${cli.id}`} onClick={() => { act({ type: "settings/setSection", section: "mcp" }); navigateTo("settings"); }}>Open in Settings</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 

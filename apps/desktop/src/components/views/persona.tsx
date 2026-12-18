@@ -19,6 +19,8 @@
  */
 
 import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type Persona } from "../../bridge-contract.draft";
+import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -42,7 +44,7 @@ function platformHasAdapter(platId: string): boolean {
 }
 
 /// 原型 renderDestCard()（L6293）：单张目的地卡。
-function DestCard({ per, pid }: { per: Persona; pid: string }) {
+function DestCard({ per, pid, act }: { per: Persona; pid: string; act: (a: WorkbenchAction) => void }) {
   const acc = per.accounts?.[pid] ?? { connected: false, handle: "", followers: "" };
   const canConnect = platformHasAdapter(pid);
   const isByo = BYO_PLATFORMS.has(pid);
@@ -55,14 +57,14 @@ function DestCard({ per, pid }: { per: Persona; pid: string }) {
     badgeText = "Connected";
     sub = `${acc.handle || "connected"}${acc.followers ? ` · ${acc.followers}` : ""}`;
     action = (
-      <button type="button" className="pill-btn pill-light pill-sm">Manage</button>
+      <button type="button" className="pill-btn pill-light pill-sm" data-testid={`personaManage-${pid}`} onClick={() => act({ type: "ui/openDialog", id: "socialAuthDialog", payload: { platformId: pid, personaId: per.id, manage: true } })}>Manage</button>
     );
   } else if (canConnect) {
     badgeCls = "badge-neutral";
     badgeText = "Not linked";
     sub = isByo ? "You supply the webhook or token" : "No handle connected yet";
     action = (
-      <button type="button" className="pill-btn pill-dark pill-sm">Connect</button>
+      <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`personaConnect-${pid}`} onClick={() => act({ type: "ui/openDialog", id: "socialAuthDialog", payload: { platformId: pid, personaId: per.id } })}>Connect</button>
     );
   }
   return (
@@ -83,7 +85,7 @@ function DestCard({ per, pid }: { per: Persona; pid: string }) {
 }
 
 /// 原型 renderDestSection()（L6317）：组头 + accounts-grid；组空即不渲染。
-function DestSection({ label, sub, list, per, testid }: { label: string; sub: string; list: string[]; per: Persona; testid: string }) {
+function DestSection({ label, sub, list, per, testid, act }: { label: string; sub: string; list: string[]; per: Persona; testid: string; act: (a: WorkbenchAction) => void }) {
   if (!list.length) return null;
   return (
     <>
@@ -96,7 +98,7 @@ function DestSection({ label, sub, list, per, testid }: { label: string; sub: st
       </div>
       <div className="accounts-grid" data-testid={testid}>
         {list.map((pid) => (
-          <DestCard key={pid} per={per} pid={pid} />
+          <DestCard key={pid} per={per} pid={pid} act={act} />
         ))}
       </div>
     </>
@@ -134,8 +136,13 @@ function isGlobal(pid: string): boolean {
 }
 
 export function PersonaView({ state = "populated" }: { state?: ViewState }) {
-  const personas = MOCK_WORKBENCH.personas;
-  const per = personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ?? personas[0];
+  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  const personas = store?.personas ?? MOCK_WORKBENCH.personas;
+  const per = personas.find((p) => p.id === wb.activePersonaId) ?? personas[0];
   const linked = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected);
   const connectable = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && platformHasAdapter(p.id));
   const unbuilt = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && !platformHasAdapter(p.id));
@@ -161,15 +168,15 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="persona-chips">
         <div className="od-cluster">
           {personas.map((p) => (
-            <button type="button" key={p.id} className={`pill-btn ${p.id === per.id ? "pill-dark" : "pill-outline"}`}>
+            <button type="button" key={p.id} className={`pill-btn ${p.id === per.id ? "pill-dark" : "pill-outline"}`} data-testid={`personaChip-${p.id}`} onClick={() => act({ type: "persona/setActive", personaId: p.id })}>
               <span className="persona-chip-dot">{p.initial ?? p.name.slice(0, 1)}</span>
               <span>{p.name}</span>
             </button>
           ))}
         </div>
         <div className="od-cluster">
-          <button type="button" className="pill-btn pill-light pill-sm" id="editCurrentPersonaBtn"><UiIcon name="edit" size={13} /> Edit Persona</button>
-          <button type="button" className="pill-btn pill-dark pill-sm" id="newPersonaBtn"><UiIcon name="plus" size={13} /> New Persona</button>
+          <button type="button" className="pill-btn pill-light pill-sm" id="editCurrentPersonaBtn" data-testid="personaEditBtn" onClick={() => act({ type: "ui/openDialog", id: "personaDialog", payload: { editingId: per.id } })}><UiIcon name="edit" size={13} /> Edit Persona</button>
+          <button type="button" className="pill-btn pill-dark pill-sm" id="newPersonaBtn" data-testid="personaNewBtn" onClick={() => act({ type: "ui/openDialog", id: "personaDialog", payload: { editingId: "__new__" } })}><UiIcon name="plus" size={13} /> New Persona</button>
         </div>
       </div>
       <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="persona-profile">
@@ -203,7 +210,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
         {sections.map((s, i) => (
-          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} testid={s.testid} />
+          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} testid={s.testid} act={act} />
         ))}
       </div>
     </div>

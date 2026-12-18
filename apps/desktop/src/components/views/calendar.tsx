@@ -22,6 +22,11 @@ import {
 } from "../../bridge-contract.draft";
 import { callBridge } from "../../bridge";
 import { parseSelection } from "../../marketingCalendarSelection";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -32,6 +37,15 @@ const ERROR = "日历数据加载失败：请确认 crevv-core 正在运行";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/// 原型 planTimes()：计划发布时间槽（perDay 个，均匀分布）。
+function planTimes(plan: Campaign): string[] {
+  const n = Math.max(1, Number(plan.perDay) || 1);
+  return Array.from({ length: n }, (_, i) => {
+    const hour = 9 + Math.round((i * 11) / Math.max(1, n - 1 || 1));
+    return `${String(Math.min(23, hour)).padStart(2, "0")}:00`;
+  });
+}
 
 /// 原型 planDateList()：startDate 起逐日 ISO 列表。
 function planDateList(plan: Campaign): string[] {
@@ -73,7 +87,7 @@ function formatDisplayTime(timeStr: string): string {
 }
 
 /// 原型 buildCalendarKpiHtml()：三张状态卡。
-function KpiStrip({ events, statusFilter }: { events: CalendarEvent[]; statusFilter: string }) {
+function KpiStrip({ events, statusFilter, onFilter }: { events: CalendarEvent[]; statusFilter: string; onFilter?: (key: string) => void }) {
   const cnt = (st: string) => events.filter((e) => e.status === st).length;
   const cards: Array<{ key: string; label: string; value: number; badgeCls: string; badge: string }> = [
     { key: "scheduled", label: "Scheduled Queue", value: cnt("scheduled"), badgeCls: "badge-sky", badge: statusFilter === "scheduled" ? "Filtered" : "Upcoming" },
@@ -83,7 +97,7 @@ function KpiStrip({ events, statusFilter }: { events: CalendarEvent[]; statusFil
   return (
     <>
       {cards.map((c) => (
-        <button type="button" key={c.key} className={`card cal-kpi-btn od-row${statusFilter === c.key ? " active" : ""}`} style={{ justifyContent: "space-between", padding: "12px 16px" }}>
+        <button type="button" key={c.key} data-testid={`calKpi-${c.key}`} className={`card cal-kpi-btn od-row${statusFilter === c.key ? " active" : ""}`} style={{ justifyContent: "space-between", padding: "12px 16px" }} onClick={() => onFilter?.(c.key)}>
           <div>
             <div style={{ fontSize: "11.5px", color: "var(--ink-muted)", fontWeight: 600 }}>{c.label}</div>
             <strong style={{ fontSize: "20px" }}>{c.value}</strong>
@@ -96,10 +110,43 @@ function KpiStrip({ events, statusFilter }: { events: CalendarEvent[]; statusFil
 }
 
 /// 原型 month 视图的事件 chip。
-function EventChip({ ev, testid }: { ev: CalendarEvent; testid: string }) {
+function EventChip({
+  ev,
+  testid,
+  onOpen,
+  onPublish,
+  onMove,
+  onStudio,
+  onCopy,
+  onDragDay,
+}: {
+  ev: CalendarEvent;
+  testid: string;
+  onOpen?: () => void;
+  onPublish?: () => void;
+  onMove?: () => void;
+  onStudio?: () => void;
+  onCopy?: () => void;
+  onDragDay?: (iso: string) => void;
+}) {
   const published = ev.status === "published";
   return (
-    <div className={`cal-ev-chip ${ev.status}`} draggable data-testid={testid}>
+    <div
+      className={`cal-ev-chip ${ev.status}`}
+      draggable
+      data-testid={testid}
+      data-cal-drag-ev={ev.id}
+      onClick={onOpen}
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", ev.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={(e) => {
+        // 真实拖放由目标格的 onDrop 处理（见下）；这里只兼容从 DOM 位置推断的旧路径。
+        const iso = e.dataTransfer.getData("application/x-crevv-calendar-date");
+        if (iso && iso !== ev.date) onDragDay?.(iso);
+      }}
+    >
       <div className="od-row" style={{ justifyContent: "space-between", gap: "4px", width: "100%" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontFamily: "var(--font-mono)", fontSize: "10px" }}>
           <span className="dot-status" style={{ background: published ? "rgba(255,255,255,0.38)" : "var(--sky-accent)" }}></span>
@@ -111,19 +158,20 @@ function EventChip({ ev, testid }: { ev: CalendarEvent; testid: string }) {
           ))}
         </span>
       </div>
-      <button type="button" className="od-truncate" style={{ width: "100%", textAlign: "left", fontWeight: 700 }}>
-        {ev.title}
-      </button>
+        <button type="button" className="od-truncate" data-testid={`${testid}-title`} style={{ width: "100%", textAlign: "left", fontWeight: 700 }} onClick={(e) => { e.stopPropagation(); onOpen?.(); }}>
+          {ev.title}
+        </button>
       <div className="cal-chip-actions">
         {published ? (
           <span style={{ fontSize: "10.5px", opacity: 0.75 }}>Live</span>
         ) : (
-          <button type="button" style={{ fontSize: "10.5px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-publish`}>
+          <button type="button" style={{ fontSize: "10.5px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-publish`} onClick={(e) => { e.stopPropagation(); onPublish?.(); }}>
             Publish
           </button>
         )}
-        <button type="button" style={{ fontSize: "10.5px", fontWeight: 700 }} title="Move +1 day">+1d</button>
-        <button type="button" style={{ fontSize: "10.5px", fontWeight: 700 }}>Studio ›</button>
+        <button type="button" style={{ fontSize: "10.5px", fontWeight: 700 }} title="Move +1 day" data-testid={`${testid}-move`} onClick={(e) => { e.stopPropagation(); onMove?.(); }}>+1d</button>
+        <button type="button" style={{ fontSize: "10.5px", fontWeight: 700 }} data-testid={`${testid}-copy`} title="Copy event" onClick={(e) => { e.stopPropagation(); onCopy?.(); }}>Copy</button>
+        <button type="button" style={{ fontSize: "10.5px", fontWeight: 700 }} data-testid={`${testid}-studio`} onClick={(e) => { e.stopPropagation(); onStudio?.(); }}>Studio ›</button>
       </div>
     </div>
   );
@@ -153,9 +201,37 @@ function SkeletonCalendar() {
 }
 
 export function CalendarView({ state = "populated" }: { state?: ViewState }) {
-  const wb = MOCK_WORKBENCH;
-  const cal = MOCK_CALENDAR;
-  const plans = wb.campaigns;
+  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  // CV-58 营销标记热区（marksByDate / bridge_marketing_calendar_list / 地区多选）本卡不改。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  const cal = wb.calendar;
+  const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
+  const stamp = () => Date.now().toString(36);
+
+  /// C12：原型 writePlanSlots() —— 按 startDate × days × perDay 生成计划槽，
+  /// 先清除该计划旧槽，再写回共享日历（id 由调用方生成，reducer 纯函数）。
+  const writePlanSlots = (plan: Campaign, status: "draft" | "published") => {
+    const times = planTimes(plan);
+    const events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }> = [];
+    planDateList(plan).forEach((iso, di) => {
+      times.forEach((time, ti) => {
+        events.push({
+          id: `ev-${plan.id}-${di}-${ti}-${stamp()}`,
+          date: iso,
+          time,
+          title: `${plan.name} · ${String(di + 1).padStart(2, "0")}.${ti + 1}`,
+          body: `Batch slot from “${plan.name}” — ${plan.perDay}/day for ${plan.days} days.`,
+          personaId: plan.personaId,
+          platforms: [...(plan.platforms || [])],
+          assetIds: [...(plan.assetIds || [])],
+        });
+      });
+    });
+    act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: status === "draft" ? "Prepared just now" : "Sent just now" });
+  };
   const scopedEvents = cal.events.filter((ev) => {
     const perOk = (cal.personaFilter ?? "all") === "all" || ev.personaId === cal.personaFilter;
     const platOk = !cal.platformFilter || cal.platformFilter === "all" || (ev.platforms || []).includes(cal.platformFilter);
@@ -228,7 +304,12 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           </button>
         </div>
         {plans.map((plan) => {
-          const counts = { draft: 0, published: 0, total: 0 }; // 原型 planSlots 默认未写入
+          const planSlots = cal.events.filter((ev) => ev.planId === plan.id);
+          const counts = {
+            draft: planSlots.filter((ev) => ev.status === "draft").length,
+            published: planSlots.filter((ev) => ev.status === "published").length,
+            total: planSlots.length,
+          };
           const ch = planChannelSummary(plan);
           return (
             <div className="cal-plan-row" key={plan.id} data-testid={`cal-plan-${plan.id}`}>
@@ -257,51 +338,54 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               </div>
               <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
-                <button type="button" className="pill-btn pill-light pill-sm">Prepare schedule</button>
-                <button type="button" className="pill-btn pill-dark pill-sm">Confirm &amp; Publish</button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-plan-prepare-${plan.id}`} onClick={() => writePlanSlots(plan, "draft")}>Prepare schedule</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-plan-publish-${plan.id}`} onClick={() => writePlanSlots(plan, "published")}>Confirm &amp; Publish</button>
               </div>
             </div>
           );
         })}
       </div>
       <div className="cal-kpi-strip" data-testid="cal-kpi-strip">
-        <KpiStrip events={cal.events} statusFilter={cal.statusFilter ?? "all"} />
+        <KpiStrip events={cal.events} statusFilter={cal.statusFilter ?? "all"} onFilter={(key) => act({ type: "calendar/setFilter", key: "statusFilter", value: key })} />
       </div>
       <div className="card" style={{ padding: "14px 16px" }}>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="od-cluster">
-            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Previous">‹</button>
+            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Previous" data-testid="calPrevMonth" onClick={() => act({ type: "calendar/setMonth", year: cal.month === 0 ? cal.year - 1 : cal.year, month: cal.month === 0 ? 11 : cal.month - 1 })}>‹</button>
             <strong style={{ fontSize: "15px", minWidth: "155px", textAlign: "center" }} data-testid="cal-month-label">{headerLabel}</strong>
-            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Next">›</button>
-            <button type="button" className="pill-btn pill-outline pill-sm">Today</button>
+            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Next" data-testid="calNextMonth" onClick={() => act({ type: "calendar/setMonth", year: cal.month === 11 ? cal.year + 1 : cal.year, month: cal.month === 11 ? 0 : cal.month + 1 })}>›</button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="calToday" onClick={() => act({ type: "calendar/setMonth", year: Number(cal.todayIso.slice(0, 4)), month: Number(cal.todayIso.slice(5, 7)) - 1 })}>Today</button>
             <div className="seg-tabs">
-              <button type="button" className={`seg-tab${cal.viewMode === "month" ? " active" : ""}`} data-testid="cal-view-month">Month</button>
-              <button type="button" className={`seg-tab${cal.viewMode === "week" ? " active" : ""}`}>Week</button>
-              <button type="button" className={`seg-tab${cal.viewMode === "agenda" ? " active" : ""}`}>Agenda</button>
+              <button type="button" className={`seg-tab${cal.viewMode === "month" ? " active" : ""}`} data-testid="cal-view-month" onClick={() => act({ type: "calendar/setView", viewMode: "month" })}>Month</button>
+              <button type="button" className={`seg-tab${cal.viewMode === "week" ? " active" : ""}`} data-testid="cal-view-week" onClick={() => act({ type: "calendar/setView", viewMode: "week" })}>Week</button>
+              <button type="button" className={`seg-tab${cal.viewMode === "agenda" ? " active" : ""}`} data-testid="cal-view-agenda" onClick={() => act({ type: "calendar/setView", viewMode: "agenda" })}>Agenda</button>
             </div>
           </div>
           <div className="od-cluster">
-            <input className="input" type="search" value={cal.searchQuery ?? ""} placeholder="Search posts..." style={{ width: "140px", padding: "6px 10px" }} readOnly />
-            <select className="select" aria-label="Filter by Persona" style={{ width: "auto", padding: "6px 10px" }} defaultValue={cal.personaFilter ?? "all"}>
+            <input className="input" type="search" value={cal.searchQuery ?? ""} placeholder="Search posts..." style={{ width: "140px", padding: "6px 10px" }} data-testid="calSearch" onChange={(e) => act({ type: "calendar/setFilter", key: "searchQuery", value: e.target.value })} />
+            <select className="select" aria-label="Filter by Persona" style={{ width: "auto", padding: "6px 10px" }} value={cal.personaFilter ?? "all"} data-testid="calPersonaFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "personaFilter", value: e.target.value })}>
               <option value="all">All Personas</option>
               {wb.personas.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
-            <select className="select" aria-label="Filter by Channel" style={{ width: "auto", padding: "6px 10px" }} defaultValue={cal.platformFilter ?? "all"}>
+            <select className="select" aria-label="Filter by Channel" style={{ width: "auto", padding: "6px 10px" }} value={cal.platformFilter ?? "all"} data-testid="calPlatformFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "platformFilter", value: e.target.value })}>
               <option value="all">All Channels</option>
               {MOCK_DESTINATIONS.map((d) => (
                 <option key={d.id} value={d.id}>{PLATFORM_NAME[d.id] ?? d.id}</option>
               ))}
             </select>
-            <select className="select" aria-label="Filter by Status" style={{ width: "auto", padding: "6px 10px" }} defaultValue={cal.statusFilter ?? "all"}>
+            <select className="select" aria-label="Filter by Status" style={{ width: "auto", padding: "6px 10px" }} value={cal.statusFilter ?? "all"} data-testid="calStatusFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "statusFilter", value: e.target.value })}>
               <option value="all">All Statuses</option>
               <option value="scheduled">Scheduled</option>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
             </select>
-            <button type="button" className="pill-btn pill-sky pill-sm">
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="calAutoSlot" onClick={() => act({ type: "ui/toast", text: "Auto-Slot (demo — real scheduling belongs to CV-54)" })}>
               <UiIcon name="sparkles" size={12} /> Auto-Slot
+            </button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="calLoadStudioDraft" onClick={() => act({ type: "calendar/loadStudioDraft", payload: { studioDraft: true, from: "calendar" } })}>
+              Load Studio Draft
             </button>
             <DialogTrigger id="calendarDialog" testid="calNewPostBtn" className="pill-btn pill-dark pill-sm">
               <UiIcon name="plus" size={13} /> Schedule Post
@@ -321,20 +405,46 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
               cell === null ? (
                 <div className="cal-cell muted" key={`muted-${i}`}></div>
               ) : (
-                <div className={`cal-cell${cell.iso === cal.todayIso ? " today" : ""}`} data-cal-cell-date={cell.iso} key={cell.iso}>
+                <div
+                  className={`cal-cell${cell.iso === cal.todayIso ? " today" : ""}`}
+                  data-cal-cell-date={cell.iso}
+                  key={cell.iso}
+                  onDragOver={(e) => { e.preventDefault(); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const id = e.dataTransfer.getData("text/plain");
+                    const dragged = cal.events.find((ev) => ev.id === id);
+                    if (dragged && dragged.date !== cell.iso) act({ type: "calendar/moveEvent", eventId: id, date: cell.iso });
+                  }}
+                >
                   <div className="od-row" style={{ justifyContent: "space-between" }}>
                     <button type="button" className="cal-cell-date">
                       {cell.day} <span className="cal-cell-weekday-mobile">{DAY_LABELS[cell.wdIdx]}</span>
                     </button>
                     <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
                       {cell.iso === cal.todayIso ? <span className="badge-pill badge-sky cal-today-badge">Today</span> : null}
-                      <button type="button" className="cal-cell-add" aria-label={`Schedule on ${cell.iso}`}>
+                      <button type="button" className="cal-cell-add" aria-label={`Schedule on ${cell.iso}`} data-testid={`calAdd-${cell.iso}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { date: cell.iso } })}>
                         <UiIcon name="plus" size={12} />
                       </button>
                     </div>
                   </div>
                   {cell.dayEvs.map((ev) => (
-                    <EventChip key={ev.id} ev={ev} testid={`cal-event-${ev.id.replace("ev-", "")}`} />
+                    <EventChip
+                      key={ev.id}
+                      ev={ev}
+                      testid={`cal-event-${ev.id.replace("ev-", "")}`}
+      onOpen={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id } })}
+      onPublish={() => act({ type: "calendar/publishEvent", eventId: ev.id })}
+      onMove={() => {
+        const [y, m, d] = ev.date.split("-").map(Number);
+        const dt = new Date(y, m - 1, d + 1);
+        const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        act({ type: "calendar/moveEvent", eventId: ev.id, date: iso });
+      }}
+      onCopy={() => act({ type: "calendar/copyEvent", eventId: ev.id, newId: `ev-copy-${ev.id.replace(/^ev-/, "")}-${stamp()}` })}
+      onStudio={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id, openStudio: true } })}
+      onDragDay={(iso) => act({ type: "calendar/moveEvent", eventId: ev.id, date: iso })}
+                    />
                   ))}
                   {(marksByDate.get(cell.iso) ?? []).map((mark) => {
                     const title = `${mark.name} — ${mark.content_angles.join(" · ")}`;
