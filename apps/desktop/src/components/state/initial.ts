@@ -43,6 +43,9 @@ export function createInitialWorkbenchData(): WorkbenchData {
     library: wb.library,
     libraryProjectFilter: wb.libraryProjectFilter,
     libraryViewMode: wb.libraryViewMode,
+    libraryFilter: wb.libraryFilter ?? "all",
+    libraryScheduleFilter: "any",
+    libraryPinnedOnly: wb.libraryPinnedOnly ?? false,
     librarySearch: wb.librarySearch ?? "",
     librarySelectedIds: wb.librarySelectedIds ?? [],
     // Calendar / Campaigns / Workflows
@@ -55,6 +58,10 @@ export function createInitialWorkbenchData(): WorkbenchData {
     closedLoop: wb.closedLoop,
     // Community / Plugins / Settings
     community: wb.community,
+    communityFilter: "all",
+    communitySearch: "",
+    communitySavedOnly: false,
+    communitySort: "remixes",
     plugins: wb.plugins,
     settings: wb.settings,
     notifications: wb.notifications ?? [],
@@ -73,5 +80,6 @@ export function createInitialWorkbenchUi(): WorkbenchUi {
     pendingConfirms: {},
     pluginsFilter: "all",
     pluginsSearch: "",
+    workflowMoreOpen: false,
   };
 }

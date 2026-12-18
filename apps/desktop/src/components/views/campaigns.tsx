@@ -21,6 +21,9 @@ import {
   type Persona,
 } from "../../bridge-contract.draft";
 import { layout, spacing } from "../../tokens";
+import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
+import { navigateTo } from "../navigate";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -97,13 +100,13 @@ function planChannelState(plan: Campaign, pid: string): { label: string; cls: st
 }
 
 /// 原型 planSlots()：该计划的日历槽位。
-function planSlots(plan: Campaign) {
-  return MOCK_WORKBENCH.calendar.events.filter((ev) => ev.planId === plan.id);
+function planSlots(plan: Campaign, events: typeof MOCK_WORKBENCH.calendar.events = MOCK_WORKBENCH.calendar.events) {
+  return events.filter((ev) => ev.planId === plan.id);
 }
 
 /// 原型 planSlotCounts()。
-function planSlotCounts(plan: Campaign) {
-  const slots = planSlots(plan);
+function planSlotCounts(plan: Campaign, events?: typeof MOCK_WORKBENCH.calendar.events) {
+  const slots = planSlots(plan, events);
   return {
     draft: slots.filter((s) => s.status === "draft").length,
     scheduled: slots.filter((s) => s.status === "scheduled").length,
@@ -133,21 +136,53 @@ function approvalBadgeLabel(auto: boolean): string {
 }
 
 export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
-  const plans = MOCK_WORKBENCH.campaigns;
-  const plan = plans.find((p) => p.id === "plan-1") ?? plans[0];
+  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  const go = (nav: Parameters<typeof navigateTo>[0]) => {
+    act({ type: "nav/set", nav });
+    navigateTo(nav);
+  };
+  const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
+  const activePlanId = store?.activePlanId ?? "plan-1";
+  const plan = plans.find((p) => p.id === activePlanId) ?? plans[0];
   const per = planPersona(plan);
   const total = planTotal(plan);
-  const counts = planSlotCounts(plan);
+  const counts = planSlotCounts(plan, store?.calendar.events);
   const ch = planChannelSummary(plan);
   const statusBadge =
     plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
   const dates = planDateList(plan);
   const visibleDays = plan.expanded ? Math.min(dates.length, 31) : Math.min(dates.length, 5);
   const slotsByDate: Record<string, typeof MOCK_WORKBENCH.calendar.events> = {};
-  planSlots(plan).forEach((sl) => {
+  planSlots(plan, store?.calendar.events).forEach((sl) => {
     (slotsByDate[sl.date] = slotsByDate[sl.date] || []).push(sl);
   });
   const times = planTimes(plan);
+  /// G08：原型 writePlanSlots() —— 与 Calendar C12 同一语义写回共享日历。
+  const writePlanSlots = (target: Campaign, status: "draft" | "published") => {
+    const events = planDateList(target).flatMap((iso, di) =>
+      planTimes(target).map((time, ti) => ({
+        id: `ev-${target.id}-${di}-${ti}-${Date.now()}`,
+        date: iso,
+        time,
+        title: `${target.name} · ${String(di + 1).padStart(2, "0")}.${ti + 1}`,
+        body: `Batch slot from “${target.name}” — ${target.perDay}/day for ${target.days} days.`,
+        personaId: target.personaId,
+        platforms: [...(target.platforms || [])],
+        assetIds: [...(target.assetIds || [])],
+      })),
+    );
+    act({
+      type: "calendar/writePlanSlots",
+      planId: target.id,
+      status,
+      events,
+      preparedAt: status === "draft" ? "Prepared just now" : "Sent just now",
+    });
+  };
   const activeCli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === MOCK_WORKBENCH.settings.activeCliId);
   const runsOnName = activeCli?.name ?? "Crevv CLI";
   const personaConnectedCount = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected).length;
@@ -165,12 +200,35 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
       <aside className="campaign-list od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="campaign-list">
         <div className="od-row" style={{ justifyContent: "space-between" }}>
           <strong style={{ fontSize: "12.5px" }}>Batch plans</strong>
-          <button type="button" className="pill-btn pill-light pill-sm" id="planNewBtn">
+          <button
+            type="button"
+            className="pill-btn pill-light pill-sm"
+            id="planNewBtn"
+            data-testid="campNewPlanBtn"
+            onClick={() => {
+              const id = `plan-${Date.now()}`;
+              act({
+                type: "campaign/create",
+                campaign: {
+                  id, name: "New batch plan", kind: "batch", startDate: MOCK_WORKBENCH.calendar.todayIso,
+                  days: 7, perDay: 2, platforms: [], personaId: wb.activePersonaId, autoApprove: false,
+                  status: "draft", assetIds: [], source: "", preparedAt: "", dryRunAt: "", expanded: false, lastAction: "Not prepared yet",
+                },
+              });
+            }}
+          >
             <UiIcon name="plus" size={12} />
           </button>
         </div>
         {plans.map((p) => (
-          <button type="button" key={p.id} className={`camp-plan-card${p.id === plan.id ? " active" : ""}`}>
+          <button
+            type="button"
+            key={p.id}
+            className={`camp-plan-card${p.id === plan.id ? " active" : ""}`}
+            data-testid={`campPlan-${p.id}`}
+            onClick={() => act({ type: "campaign/setActive", planId: p.id })}
+            aria-label={`Select plan ${p.name}`}
+          >
             <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
               <strong className="od-truncate" style={{ fontSize: "13px" }}>{p.name}</strong>
               <span className={`badge-pill ${p.status === "published" ? "badge-active" : p.status === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
@@ -188,7 +246,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
         <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties} data-testid="campaign-head">
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-              <input className="input" id="planNameInput" type="text" defaultValue={plan.name} aria-label="Plan name" style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", minWidth: "240px" }} />
+              <input className="input" id="planNameInput" data-testid="campPlanNameInput" type="text" value={plan.name} aria-label="Plan name" onChange={(e) => act({ type: "plan/rename", planId: plan.id, name: e.target.value })} style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", minWidth: "240px" }} />
               <span className={`badge-pill ${statusBadge[0]}`}>{statusBadge[1]}</span>
               <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`}>
                 <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
@@ -196,10 +254,23 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <label className="pill-btn pill-light pill-sm" style={{ cursor: "pointer" }}>
-                Auto-approve <input type="checkbox" style={{ marginLeft: "6px" }} defaultChecked={plan.autoApprove} />
+                Auto-approve <input
+                  type="checkbox"
+                  data-testid="campAutoApprove"
+                  style={{ marginLeft: "6px" }}
+                  checked={plan.autoApprove}
+                  onChange={(e) => act({ type: "campaign/setAutoApprove", planId: plan.id, value: e.target.checked })}
+                />
               </label>
               {plans.length > 1 ? (
-                <button type="button" className="pill-btn pill-danger pill-sm" id="planDeleteBtn" aria-label="Delete plan">
+                <button
+                  type="button"
+                  className="pill-btn pill-danger pill-sm"
+                  id="planDeleteBtn"
+                  data-testid="campDeletePlanBtn"
+                  aria-label="Delete plan"
+                  onClick={() => act({ type: "campaign/delete", planId: plan.id })}
+                >
                   <UiIcon name="trash" size={12} />
                 </button>
               ) : null}
@@ -225,7 +296,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
           <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
             <div className="od-row" style={{ justifyContent: "space-between" }}>
               <strong style={{ fontSize: "13px" }}>01 · Sources &amp; assets</strong>
-              <button type="button" className="pill-btn pill-light pill-sm">Library ›</button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="campOpenLibraryBtn" onClick={() => { act({ type: "library/setProjectFilter", projectId: wb.activeProjectId }); go("library"); }}>Library ›</button>
             </div>
             <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
               {assetChips.length ? (
@@ -242,11 +313,11 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <div className="plan-inputs">
               <label>
                 Start
-                <input className="input" id="planStartDate" type="date" defaultValue={plan.startDate} />
+                <input className="input" id="planStartDate" data-testid="campStartDate" type="date" value={plan.startDate} onChange={(e) => act({ type: "campaign/setParams", planId: plan.id, patch: { startDate: e.target.value } })} />
               </label>
               <label>
                 Days
-                <select className="select" id="planDays" defaultValue={String(plan.days)}>
+                <select className="select" id="planDays" data-testid="campDays" value={String(plan.days)} onChange={(e) => act({ type: "campaign/setParams", planId: plan.id, patch: { days: Number(e.target.value) } })}>
                   {[3, 7, 15, 30, 60, 90].map((d) => (
                     <option key={d} value={d}>{d}</option>
                   ))}
@@ -254,7 +325,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               </label>
               <label>
                 Per day
-                <select className="select" id="planPerDay" defaultValue={String(plan.perDay)}>
+                <select className="select" id="planPerDay" data-testid="campPerDay" value={String(plan.perDay)} onChange={(e) => act({ type: "campaign/setParams", planId: plan.id, patch: { perDay: Number(e.target.value) } })}>
                   {[1, 2, 3, 4, 6].map((d) => (
                     <option key={d} value={d}>{d}</option>
                   ))}
@@ -276,7 +347,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                 <span className="badge-pill badge-sky">{counts.scheduled} scheduled</span>
                 <span className="badge-pill badge-active">{counts.published} sent</span>
                 {dates.length > 5 ? (
-                  <button type="button" className="pill-btn pill-light pill-sm" id="planExpandBtn">
+                  <button type="button" className="pill-btn pill-light pill-sm" id="planExpandBtn" data-testid="campExpandBtn" onClick={() => act({ type: "campaign/toggleExpand", planId: plan.id })}>
                     {plan.expanded ? "Show less" : `Show all ${dates.length} days`}
                   </button>
                 ) : null}
@@ -336,7 +407,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                     <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
                       <span className={`badge-pill ${st.cls}`}>{st.label}</span>
-                      <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px" }} aria-label="Remove channel">×</button>
+                      <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px" }} aria-label="Remove channel" data-testid={`campRemoveChannel-${pid}`} onClick={() => act({ type: "campaign/togglePlatform", planId: plan.id, platform: pid })}>×</button>
                     </div>
                   </div>
                 );
@@ -346,11 +417,11 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && per.accounts?.[p.id]?.connected)
                 .slice(0, 6)
                 .map((p) => (
-                  <button type="button" key={p.id} className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id}>
+                  <button type="button" key={p.id} className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id} data-testid={`campAddChannel-${p.id}`} onClick={() => act({ type: "campaign/togglePlatform", planId: plan.id, platform: p.id })}>
                     + <PlatformMark id={p.id} size={10} /> {PLATFORM_SHORT[p.id] ?? p.id}
                   </button>
                 ))}
-              <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }}>Connect more ›</button>
+              <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} data-testid="campConnectMoreBtn" onClick={() => go("persona")}>Connect more ›</button>
             </div>
             <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Connect a CLI or webhook to move these to Ready.</span>
           </div>
@@ -369,10 +440,18 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn">Dry run</button>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn"><UiIcon name="calendar" size={12} /> Prepare schedule</button>
-            <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn"><UiIcon name="workflow" size={12} /> Save as Workflow</button>
-            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn"><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn" data-testid="campDryRunBtn" onClick={() => { writePlanSlots(plan, "draft"); act({ type: "campaign/setStatus", planId: plan.id, status: "prepared" }); }}>Dry run</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn" data-testid="campPrepareBtn" onClick={() => { writePlanSlots(plan, "draft"); act({ type: "campaign/setStatus", planId: plan.id, status: "prepared" }); }}><UiIcon name="calendar" size={12} /> Prepare schedule</button>
+            <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn" data-testid="campSaveWorkflowBtn" onClick={() => {
+              const wf: import("../../bridge-contract.draft").Workflow = {
+                id: `wf-plan-${plan.id}`, name: plan.name, schedule: `${plan.perDay}/day × ${plan.days}d`,
+                platforms: [...(plan.platforms || [])], autoApprove: plan.autoApprove, paused: false,
+                steps: [], lastRun: "", frozenRules: [], sourceBoardId: "", awaitingApproval: false,
+              } as import("../../bridge-contract.draft").Workflow;
+              act({ type: "workflow/create", workflow: wf });
+              go("workflows");
+            }}><UiIcon name="workflow" size={12} /> Save as Workflow</button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" onClick={() => { writePlanSlots(plan, "published"); act({ type: "campaign/setStatus", planId: plan.id, status: "published" }); }}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
           </div>
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
             Confirm &amp; Publish goes live{plan.autoApprove ? " · Auto-approve on" : ""}. {counts.total ? `${counts.total} draft slot(s) in Calendar.` : ""}

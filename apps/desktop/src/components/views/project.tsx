@@ -13,6 +13,13 @@
  */
 
 import { MOCK_CALENDAR, MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
+import { useState, type ChangeEvent, type KeyboardEvent } from "react";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
+import type { ChatMessageWithExtra } from "../state/types";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon, type UiIconName } from "../icons";
@@ -56,10 +63,16 @@ function SkeletonProject() {
 }
 
 export function ProjectView({ state = "populated" }: { state?: ViewState }) {
-  const wb = MOCK_WORKBENCH;
-  const prj = wb.projects.find((p) => p.id === wb.activeProjectId) ?? wb.projects[0];
+  // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
+  const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
+  const prj = wb.projects.find((p: Project) => p.id === wb.activeProjectId) ?? wb.projects[0];
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
-  const engines = wb.homeEngines ?? [];
+  const engines = (MOCK_WORKBENCH as unknown as { homeEngines: Array<{ id: string; kind: string; name: string }> }).homeEngines ?? [];
   const eng = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
   const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? wb.chatThreads?.[0];
   const board = wb.canvas.boards.find((b) => b.id === prj.boardId) ?? wb.canvas.boards[0];
@@ -75,16 +88,24 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const isScheduledOrPub = MOCK_CALENDAR.events.some((ev) => ev.title.toLowerCase().includes((s.title || prj.name).slice(0, 16).toLowerCase()));
   const shots = s.videoShots ?? [];
   const milestones = [
-    { label: "Brief", done: prj.brief.trim().length > 10, nav: "project" },
-    { label: typeLabel("write"), done: countWords(s.body) >= 20, nav: "studio" },
-    { label: "Visuals", done: s.pictureGallery.length > 0, nav: "studio" },
-    { label: "Motion/Audio", done: shots.length > 0 && shots.every((sh) => sh.stable) && Boolean(s.audioTranscript || s.musicPrompt), nav: "studio" },
-    { label: "Checks", done: Boolean(s.lastChecks && s.lastChecks.complianceOk && s.lastChecks.driftOk), nav: "studio" },
-    { label: "Scheduled", done: isScheduledOrPub, nav: "calendar" },
+    { label: "Brief", done: prj.brief.trim().length > 10, nav: "project", mode: "" },
+    { label: typeLabel("write"), done: countWords(s.body) >= 20, nav: "studio", mode: "write" },
+    { label: "Visuals", done: s.pictureGallery.length > 0, nav: "studio", mode: "picture" },
+    { label: "Motion/Audio", done: shots.length > 0 && shots.every((sh) => sh.stable) && Boolean(s.audioTranscript || s.musicPrompt), nav: "studio", mode: "video" },
+    { label: "Checks", done: Boolean(s.lastChecks && s.lastChecks.complianceOk && s.lastChecks.driftOk), nav: "studio", mode: "" },
+    { label: "Scheduled", done: isScheduledOrPub, nav: "calendar", mode: "" },
   ];
   const doneMilestones = milestones.filter((m) => m.done).length;
-  const projectAssets = wb.library.filter((x) => x.projectId === prj.id);
+  const projectAssets = wb.library.filter((x: { projectId?: string }) => x.projectId === prj.id);
   const projectEvents = MOCK_CALENDAR.events.filter((e) => e.projectId === prj.id);
+  // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回线程。
+  const [copilotDraft, setCopilotDraft] = useState("");
+  function sendCopilot(text: string) {
+    const value = text.trim();
+    if (!value || !thread) return;
+    act({ type: "chat/send", message: { id: `m-${Date.now()}`, role: "user", text: value }, intent: "quick" });
+    setCopilotDraft("");
+  }
 
   const populated = (
     <div className="project-space-grid" data-testid="project-space-grid">
@@ -98,16 +119,23 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                 <span className="badge-pill badge-active">{board?.nodes?.length ?? 0} Canvas nodes · {lockedNodesCount} locked</span>
                 <span className={`badge-pill ${preflightBadge.cls}`}>{preflightBadge.label}</span>
               </div>
-              <input className="input prj-title-input" type="text" value={prj.name} readOnly aria-label="Project title" />
+              <input
+                className="input prj-title-input"
+                type="text"
+                data-testid="prjTitleInput"
+                value={prj.name}
+                onChange={(e) => act({ type: "project/rename", projectId: prj.id, name: e.target.value })}
+                aria-label="Project title"
+              />
             </div>
             <div className="od-cluster project-head-actions">
-              <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => navigateTo("library")}>
+              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="prjProjectAssetsBtn" onClick={() => { act({ type: "library/setProjectFilter", projectId: prj.id }); go("library"); }}>
                 <UiIcon name="folder" size={13} /> Project Assets
               </button>
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjOpenCanvasBtn" onClick={() => navigateTo("canvas")}>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjOpenCanvasBtn" onClick={() => go("canvas")}>
                 <UiIcon name="canvas" size={13} /> Open Canvas
               </button>
-              <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => navigateTo("studio")}>
+              <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => go("studio")}>
                 <UiIcon name="edit" size={13} /> Open Studio
               </button>
               <DialogTrigger id="promoteWorkflowDialog" testid="prjPromoteWfBtn" className="pill-btn pill-sky pill-sm">
@@ -117,7 +145,14 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div>
             <label className="field-label" htmlFor="prjBriefInput">Project Brief &amp; Creative Direction</label>
-            <textarea className="textarea" id="prjBriefInput" rows={2} readOnly value={prj.brief}></textarea>
+            <textarea
+              className="textarea"
+              id="prjBriefInput"
+              data-testid="prjBriefInput"
+              rows={2}
+              value={prj.brief}
+              onChange={(e) => act({ type: "project/setBrief", projectId: prj.id, brief: e.target.value })}
+            ></textarea>
           </div>
           <div className="od-stack project-readiness">
             <div className="od-row project-readiness-head">
@@ -126,7 +161,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="od-cluster">
               {milestones.map((ms) => (
-                <button type="button" key={ms.label} className={`pill-btn pill-sm prj-milestone ${ms.done ? "pill-sky" : "pill-outline"}`} onClick={() => navigateTo(ms.nav)}>
+                <button type="button" key={ms.label} data-testid={`prjMilestone-${ms.label}`} className={`pill-btn pill-sm prj-milestone ${ms.done ? "pill-sky" : "pill-outline"}`} onClick={() => { if (ms.mode) act({ type: "studio/setMode", mode: ms.mode as "write" | "picture" | "video" }); go(ms.nav as "project" | "studio" | "calendar"); }}>
                   {ms.done ? "✓" : "○"} {ms.label}
                 </button>
               ))}
@@ -145,25 +180,25 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-row project-card-head"><strong><UiIcon name="edit" size={14} /> Draft Layer</strong><span className="badge-pill badge-neutral">{countWords(s.body)} words</span></div>
             <div className="prj-card-title">{s.title}</div>
             <p className="od-clamp-3 prj-card-sub">{s.body}</p>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Craft &amp; Check in Studio ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Craft &amp; Check in Studio ›</button>
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="image" size={14} /> Image carousel</strong><span className="badge-pill badge-sky">{s.pictureGallery.length} frame(s)</span></div>
             {/* fix1 B1-F3：按钮紧跟卡片标题，图片 / 占位区在按钮之下（与原型基线截图的可见顺序一致）。 */}
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Generate / replace photos ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Generate / replace photos ›</button>
             {activePic ? <div className="prj-carousel-img" role="img" aria-label={activePic.alt || activePic.title}></div> : null}
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="film" size={14} /> Video Storyboard</strong><span className="badge-pill badge-neutral">{shots.length} shots</span></div>
             <div className="prj-card-sub">{shots.filter((sh) => sh.stable).length}/{shots.length} shots stable · Outfit &amp; Face locks active</div>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Edit Shots &amp; Re-roll ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Edit Shots &amp; Re-roll ›</button>
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="music" size={14} /> Audio &amp; Hashtags</strong><span className="badge-pill badge-active">{s.musicBpm} BPM</span></div>
             <div className="hashtag-bar">
               {s.hashtags.slice(0, 4).map((tag) => <span key={tag} className="hashtag-pill prj-tag">{tag}</span>)}
             </div>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("studio")}>Edit Score &amp; Tags ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Edit Score &amp; Tags ›</button>
           </div>
         </div>
 
@@ -171,7 +206,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           <div className="card od-stack">
             <div className="od-row project-card-head">
               <strong><UiIcon name="folder" size={14} /> Linked Assets ({projectAssets.length})</strong>
-              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => navigateTo("library")}>Manage ›</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("library")}>Manage ›</button>
             </div>
             <div className="od-stack">
               {projectAssets.slice(0, 3).map((it) => (
@@ -180,7 +215,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                     <span className="badge-pill badge-sky">{typeLabel(it.type)}</span>
                     <span className="od-truncate prj-row-title">{it.title}</span>
                   </div>
-                  <button type="button" className="pill-btn pill-light pill-sm prj-row-btn" onClick={() => navigateTo("studio")}>Studio</button>
+                  <button type="button" className="pill-btn pill-light pill-sm prj-row-btn" onClick={() => go("studio")}>Studio</button>
                 </div>
               ))}
               {projectAssets.length === 0 ? <span className="section-sub prj-empty-note">No assets tagged to this project yet.</span> : null}
@@ -193,7 +228,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="od-stack">
               {projectEvents.slice(0, 3).map((ev) => (
-                <button type="button" key={ev.id} className="card-subtle od-row prj-row prj-row-btn-wide">
+                <button type="button" key={ev.id} data-testid={`prjScheduleRow-${ev.id}`} className="card-subtle od-row prj-row prj-row-btn-wide" onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { eventId: ev.id, title: ev.title } })}>
                   <span className="od-truncate prj-row-title">{ev.title}</span>
                   <span className={`badge-pill prj-date-badge ${ev.status === "published" ? "badge-active" : "badge-sky"}`}>{ev.date}</span>
                 </button>
@@ -213,21 +248,32 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           <span className="badge-pill badge-sky">{eng?.kind}</span>
         </div>
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
-          {(thread?.messages ?? []).map((m) => (
+          {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => (
             <div key={m.id} className={`copilot-msg ${m.role}`}>
-              <div className="copilot-msg-author">{m.role === "user" ? wb.auth.user.name : eng?.name}</div>
+              <div className="copilot-msg-author">{m.role === "user" ? (MOCK_WORKBENCH.auth?.user?.name ?? "You") : eng?.name}</div>
               <div className="copilot-msg-text">{m.text}</div>
             </div>
           ))}
         </div>
         <div className="od-cluster">
           {["Sharpen Hook", "Suggest #Tags", "Gen Visual", "3 Video Shots"].map((label) => (
-            <button type="button" key={label} className="pill-btn pill-light pill-sm copilot-chip">{label}</button>
+            <button type="button" key={label} data-testid={`prjCopilotChip-${label}`} className="pill-btn pill-light pill-sm copilot-chip" onClick={() => sendCopilot(label)}>{label}</button>
           ))}
         </div>
         <div className="od-row copilot-input-row">
-          <input className="input" type="text" placeholder="Ask Copilot to refine draft, visuals, or storyboard..." aria-label="Project Copilot input" />
-          <button type="button" className="pill-btn pill-dark pill-sm">Send</button>
+          <input
+            className="input"
+            type="text"
+            data-testid="prjCopilotInput"
+            placeholder="Ask Copilot to refine draft, visuals, or storyboard..."
+            aria-label="Project Copilot input"
+            value={copilotDraft}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setCopilotDraft(e.target.value)}
+            onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+              if (e.key === "Enter") { e.preventDefault(); sendCopilot(copilotDraft); }
+            }}
+          />
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="prjCopilotSendBtn" onClick={() => sendCopilot(copilotDraft)}>Send</button>
         </div>
       </div>
     </div>

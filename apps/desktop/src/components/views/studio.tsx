@@ -14,7 +14,13 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
-import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH } from "../../bridge-contract.draft";
+import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type StudioState } from "../../bridge-contract.draft";
+import { useState, type ChangeEvent, type KeyboardEvent } from "react";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
+import type { StudioMode, WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PLATFORM_SHORT, PlatformMark, UiIcon } from "../icons";
@@ -102,8 +108,15 @@ function SkeletonStudio() {
 }
 
 export function StudioView({ state = "populated" }: { state?: ViewState }) {
-  const wb = MOCK_WORKBENCH;
-  const s = wb.studio;
+  // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  // CV-50 T11：图片槽选择是会话临时态（原型 s.activePicIdx 存 state，容器字段未冻结扩展）。
+  const [activePicIdx, setActivePicIdx] = useState(0);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const s: StudioState = wb.studio;
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
   const personaAccounts = per.accounts ?? {};
   const layers: Record<string, boolean> = s.bundleLayers;
@@ -134,8 +147,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const reachable = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && hasAdapter(d.id));
   const soon = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && !hasAdapter(d.id));
 
-  const planName = `${(s.title || "Untitled post").slice(0, 34)} · distribution`;
-  const auto = false; // 原型 distributionPlan 默认 autoApprove: false
+  const planName = (s as StudioState & { planName?: string }).planName || `${(s.title || "Untitled post").slice(0, 34)} · distribution`;
+  const auto = Boolean((s as StudioState & { autoApprove?: boolean }).autoApprove); // 原型默认 autoApprove: false
 
   /// 原型 distributeStatusFor()：标题命中日历事件才升级状态。
   const distributeStatusFor = (pid: string): { state: string; label: string } => {
@@ -150,6 +163,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const wc = countWords(s.body);
   const readMin = Math.max(1, Math.ceil(wc / 180));
   const scenarioLabel = WRITE_SCENARIOS.find((x) => x.id === s.writeScenario) ?? WRITE_SCENARIOS[0];
+
+  /// CV-50 T07：本地演示生成（不接 core、不出网），可撤销。原型 L8150 把提示写入标题/正文。
+  /// 所有临时 UI 态走 dispatch；提示本身已经由 studio/setGenPrompt 写回 store。
+  function generateDraft() {
+    const prompt = (genPrompts.write ?? "").trim() || `A ${scenarioLabel.label.toLowerCase()} about morning light`;
+    act({ type: "history/checkpoint", label: "Generate draft" });
+    act({ type: "studio/setTitle", title: prompt.slice(0, 60) });
+    act({ type: "studio/setBody", body: `${prompt}\n\n${prompt}` });
+  }
 
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
@@ -168,6 +190,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 key={m.id}
                 className={`mode-pill${s.mode === m.id ? " active" : ""}`}
                 data-testid={`studio-mode-${m.id}`}
+                onClick={() => act({ type: "studio/setMode", mode: m.id as StudioMode })}
               >
                 {layers[m.id] ? <span className="mode-layer-dot" title="Included in bundle"></span> : null}
                 <UiIcon name={m.icon} size={14} /> {m.id === "picture" ? `${typeLabel(m.id)} (${gallery.length})` : typeLabel(m.id)}
@@ -178,16 +201,16 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             <span className="badge-pill badge-neutral" style={{ fontSize: "11px" }}>
               {activeLayerCount} layer{activeLayerCount === 1 ? "" : "s"} · {s.selectedPlatforms.length} ch
             </span>
-            <button type="button" className="pill-btn pill-sky pill-sm">
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioDistributeBtn" onClick={() => act({ type: "studio/setRightTab", tab: "distribute" })}>
               <UiIcon name="plug" size={13} /> Distribute · {s.selectedPlatforms.length} target{s.selectedPlatforms.length === 1 ? "" : "s"}
             </button>
-            <button type="button" className="pill-btn pill-outline pill-sm">
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSaveToLibBtn" onClick={() => act({ type: "ui/toast", text: `Saved “${s.title || "Untitled draft"}” to Library` })}>
               <UiIcon name="folder" size={13} /> Save to Library
             </button>
             <DialogTrigger id="calendarDialog" testid="studioScheduleBtn" className="pill-btn pill-sky pill-sm">
               <UiIcon name="calendar" size={13} /> Schedule
             </DialogTrigger>
-            <button type="button" className="pill-btn pill-dark pill-sm">
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioTopPublishBtn" onClick={() => act({ type: "ui/toast", text: "Confirm & Publish (demo)" })}>
               <UiIcon name="bolt" size={13} /> Confirm &amp; Publish
             </button>
           </div>
@@ -198,7 +221,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             <button
               type="button"
               className={`pill-btn pill-sm habit-chip${s.formatPinned || isCustomHabit ? " pill-light" : " pill-outline"}`}
+              data-testid="studioFormatChip"
               aria-expanded={Boolean(s.formatsOpen)}
+              onClick={() => act({ type: "studio/toggleFormatsOpen" })}
             >
               {isCustomHabit ? null : (
                 <>
@@ -209,6 +234,27 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               {fmtLabel}
               <Chevron size={11} rotated={Boolean(s.formatsOpen)} />
             </button>
+            {s.formatsOpen ? (
+              <div className="od-cluster habit-format-menu" data-testid="studioFormatMenu">
+                {POST_HABITS.map((hb) => (
+                  <button
+                    type="button"
+                    key={hb.id}
+                    className="pill-btn pill-light pill-sm"
+                    onClick={() => {
+                      const preset = HABIT_LAYERS[hb.id] as Record<string, boolean>;
+                      (["write", "picture", "video", "audio", "music"] as const).forEach((lk) => {
+                        if (Boolean(layers[lk]) !== Boolean(preset[lk])) act({ type: "studio/toggleLayer", layer: lk as StudioMode });
+                      });
+                      act({ type: "studio/toggleFormatPinned" });
+                      act({ type: "studio/toggleFormatsOpen" });
+                    }}
+                  >
+                    {hb.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <span className="habit-note">{fmtNote}</span>
           </div>
           <div className="habit-group">
@@ -218,7 +264,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 type="button"
                 key={lk}
                 className={`pill-btn pill-sm habit-layer-chip${layers[lk] ? " pill-sky" : " pill-outline"}`}
+                data-testid={`studioLayer-${lk}`}
                 aria-pressed={Boolean(layers[lk])}
+                onClick={() => act({ type: "studio/toggleLayer", layer: lk as StudioMode })}
               >
                 {layers[lk] ? "✓ " : ""}
                 {typeLabel(lk)}
@@ -242,6 +290,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     aria-selected={s.writeScenario === sc.id}
                     className={`seg-tab${s.writeScenario === sc.id ? " active" : ""}`}
                     data-testid={`studio-scenario-${sc.id}`}
+                    onClick={() => act({ type: "studio/setScenario", scenario: sc.id })}
                   >
                     {sc.label}
                   </button>
@@ -264,17 +313,22 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   id="studioWriteGenPrompt"
                   type="text"
                   value={genPrompts.write}
+                  data-testid="studioWriteGenPrompt"
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "write", text: e.target.value })}
+                  onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Enter") { e.preventDefault(); generateDraft(); }
+                  }}
                   placeholder="Topic, premise, or scene (e.g. 'Rainy Kyoto walk with one 35mm prime')..."
                   style={{ flex: 1, minWidth: 210 }}
                 />
-                <button type="button" className="pill-btn pill-dark pill-sm" id="studioWriteGenBtn">
+                <button type="button" className="pill-btn pill-dark pill-sm" id="studioWriteGenBtn" data-testid="studioGenerateDraftBtn" onClick={generateDraft}>
                   <UiIcon name="bolt" size={12} /> Generate Draft
                 </button>
               </div>
             </div>
             <div>
               <label className="field-label" htmlFor="studioTitleInput">Title / Hook</label>
-              <input className="input" id="studioTitleInput" type="text" value={s.title} readOnly />
+              <input className="input" id="studioTitleInput" data-testid="studioTitleInput" type="text" value={s.title} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setTitle", title: e.target.value })} />
             </div>
             <div>
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", marginBottom: "6px" }}>
@@ -285,6 +339,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     className="pill-btn pill-light pill-sm"
                     style={{ padding: "2px 8px", fontSize: "11px" }}
                     aria-expanded={Boolean(s.writeCraftOpen)}
+                    data-testid="studioCraftBtn"
+                    onClick={() => act({ type: "studio/toggleCraftOpen" })}
                   >
                     <UiIcon name="sparkles" size={11} /> Craft
                     <Chevron size={10} rotated={Boolean(s.writeCraftOpen)} />
@@ -294,23 +350,129 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     className="pill-btn pill-outline pill-sm"
                     style={{ padding: "2px 8px", fontSize: "11px", color: "var(--red-ink)" }}
                     title="Clear title & draft body (undoable with ⌘Z)"
+                    data-testid="studioClearBtn"
+                    onClick={() => act({ type: "studio/clearContent" })}
                   >
                     Clear
                   </button>
                 </div>
               </div>
-              <textarea className="textarea" id="studioBodyInput" rows={8} placeholder="Write directly or generate a draft above..." readOnly value={s.body} />
+              <textarea className="textarea" id="studioBodyInput" data-testid="studioBodyInput" rows={8} placeholder="Write directly or generate a draft above..." value={s.body} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setBody", body: e.target.value })} />
             </div>
           </div>
+
+          {/* CV-50 T10–T14：非 write 模式舞台。原型按 s.mode 切换 stageHtml，
+              默认 write 态零 DOM 变化；切到对应模式才渲染，行为写回共享 store。 */}
+          {s.mode === "picture" ? (
+            <div className="card od-stack" data-testid="studioPictureStage">
+              <strong>Multi-photo carousel ({gallery.length}/6)</strong>
+              <div className="od-cluster">
+                <input className="input" data-testid="studioPicGenPrompt" value={genPrompts.picture ?? ""} placeholder="Describe new visual or improvement..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "picture", text: e.target.value })} />
+                <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioPicReplaceGenBtn" onClick={() => act({ type: "studio/setTitle", title: (genPrompts.picture ?? "").slice(0, 60) || s.title })}>Replace Active</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "Picture generation is a demo (CV-54 owns real core)" })}>+ Generate New</button>
+              </div>
+              <div className="pic-gallery-strip">
+                {gallery.map((pic, idx) => (
+                  <button
+                    type="button"
+                    key={pic.id}
+                    className={`pic-thumb-slot${idx === activePicIdx ? " active" : ""}`}
+                    data-testid={`studioPicSlot-${idx}`}
+                    onClick={() => setActivePicIdx(idx)}
+                  >
+                    <span className="od-truncate">{idx === 0 ? "Cover" : `${idx + 1}.`} {pic.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {s.mode === "video" ? (
+            <div className="card od-stack" data-testid="studioVideoStage">
+              <strong>Video Storyboard</strong>
+              <div className="od-cluster">
+                <input className="input" data-testid="studioVidGenPrompt" value={genPrompts.video ?? ""} placeholder="Describe cuts &amp; character outfit continuity..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "video", text: e.target.value })} />
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "Storyboard generation is a demo (CV-54)" })}>Generate Storyboard</button>
+              </div>
+              {(s.videoShots ?? []).map((sh, idx) => (
+                <div key={sh.id} className="video-shot-row od-row" data-testid={`studioShot-${idx}`}>
+                  <input className="input" data-testid={`studioShotLabel-${idx}`} value={sh.label} onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                    const shots = (s.videoShots ?? []).map((x, i) => i === idx ? { ...x, label: e.target.value } : x);
+                    act({ type: "studio/setVideoShots", shots });
+                  }} />
+                  <button type="button" className="pill-btn pill-sm" data-testid={`studioShotToggle-${idx}`} onClick={() => {
+                    const shots = (s.videoShots ?? []).map((x, i) => i === idx ? { ...x, stable: !x.stable } : x);
+                    act({ type: "studio/setVideoShots", shots });
+                  }}>{sh.stable ? "Stable" : "Re-roll"}</button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {s.mode === "audio" ? (
+            <div className="card od-stack" data-testid="studioAudioStage">
+              <strong>Audio narration</strong>
+              <div className="od-cluster">
+                <input className="input" data-testid="studioAudGenPrompt" value={genPrompts.audio ?? ""} placeholder="Topic or spoken narration cue..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "audio", text: e.target.value })} />
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "Audio generation is a demo (CV-54)" })}>Generate</button>
+              </div>
+              <textarea className="textarea" data-testid="studioAudioTranscript" value={s.audioTranscript ?? ""} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setAudioTranscript", text: e.target.value })} />
+            </div>
+          ) : null}
+          {s.mode === "music" ? (
+            <div className="card od-stack" data-testid="studioMusicStage">
+              <strong>Compose Music Score</strong>
+              <div className="od-cluster">
+                <input className="input" data-testid="studioMusGenPrompt" value={genPrompts.music ?? ""} placeholder="Describe instruments, tempo &amp; scene sync..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "music", text: e.target.value })} />
+                <input type="range" min={60} max={140} data-testid="studioMusBpmRange" value={s.musicBpm ?? 96} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setMusicParams", patch: { musicBpm: Number(e.target.value) } })} />
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "Music generation is a demo (CV-54)" })}>Compose</button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties}>
           <div className="seg-tabs" style={{ width: "100%" }} data-testid="studio-seg-tabs">
-            <button type="button" className={`seg-tab${s.rightTab !== "previews" ? " active" : ""}`} style={{ flex: 1 }}>Distribute</button>
-            <button type="button" className={`seg-tab${s.rightTab === "previews" ? " active" : ""}`} style={{ flex: 1 }}>Previews</button>
-            <button type="button" className="seg-tab" style={{ flex: 1 }}>Checks</button>
-            <button type="button" className="seg-tab" style={{ flex: 1 }}>Copilot</button>
+            <button type="button" className={`seg-tab${s.rightTab !== "previews" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-distribute" onClick={() => act({ type: "studio/setRightTab", tab: "distribute" })}>Distribute</button>
+            <button type="button" className={`seg-tab${s.rightTab === "previews" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-previews" onClick={() => act({ type: "studio/setRightTab", tab: "previews" })}>Previews</button>
+            <button type="button" className={`seg-tab${s.rightTab === "checks" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-checks" onClick={() => act({ type: "studio/setRightTab", tab: "checks" })}>Checks</button>
+            <button type="button" className={`seg-tab${s.rightTab === "copilot" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-copilot" onClick={() => act({ type: "studio/setRightTab", tab: "copilot" })}>Copilot</button>
           </div>
+          {s.rightTab === "previews" ? (
+            <div className="card od-stack" data-testid="studioPreviewsPanel">
+              <strong>Previews</strong>
+              <div className="od-cluster">
+                {selected.length ? selected.map((id, i) => (
+                  <button
+                    type="button"
+                    key={id}
+                    className={`pill-btn pill-sm ${previewIndex === i ? "pill-dark" : "pill-light"}`}
+                    data-testid={`studioPreviewPage-${id}`}
+                    onClick={() => setPreviewIndex(i)}
+                  >
+                    {i + 1}/{selected.length} {PLATFORM_SHORT[id] ?? id}
+                  </button>
+                )) : <span className="section-sub">Pick at least one destination above.</span>}
+              </div>
+            </div>
+          ) : null}
+          {s.rightTab === "checks" ? (
+            <div className="card od-stack" data-testid="studioChecksPanel">
+              <strong>Checks</strong>
+              <div className="od-cluster">
+                <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioRunChecksBtn" onClick={() => act({ type: "studio/setLastChecks", checks: { complianceOk: true, driftOk: true } })}>Run checks</button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioAutoFixBtn" onClick={() => act({ type: "studio/setLastChecks", checks: { complianceOk: true, driftOk: true, autoFixed: true } })}>Auto-fix</button>
+              </div>
+            </div>
+          ) : null}
+          {s.rightTab === "copilot" ? (
+            <div className="card od-stack" data-testid="studioCopilotPanel">
+              <strong>Craft Copilot · {typeLabel(s.mode)}</strong>
+              <div className="od-cluster">
+                {["Tighten the hook", "Suggest #hashtags", "Add a CTA"].map((label) => (
+                  <button type="button" key={label} className="pill-btn pill-light pill-sm" data-testid={`studioCopilotChip-${label}`} onClick={() => act({ type: "studio/setTitle", title: `${s.title} · ${label}` })}>{label}</button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {/* 原型 buildDistributePanelHtml()（默认 distribute tab） */}
           <div className="od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties}>
             <div className="dist-plan-head">
@@ -326,7 +488,27 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </span>
                 </div>
               </div>
-              <input className="input" type="text" value={planName} readOnly aria-label="Distribution plan name" style={{ fontSize: "12.5px", fontWeight: 600 }} />
+              <input className="input" type="text" data-testid="studioPlanNameInput" value={planName} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setPlanName", name: e.target.value })} aria-label="Distribution plan name" style={{ fontSize: "12.5px", fontWeight: 600 }} />
+              <div className="od-cluster" data-testid="studioTagRow">
+                {s.hashtags.map((tag) => (
+                  <span key={tag} className="hashtag-pill">
+                    {tag}
+                    <button type="button" aria-label="Remove hashtag" data-testid={`studioTagRemove-${tag}`} onClick={() => act({ type: "studio/setHashtags", hashtags: s.hashtags.filter((t) => t !== tag) })}>×</button>
+                  </span>
+                ))}
+                <input
+                  className="input"
+                  data-testid="studioTagInput"
+                  placeholder="+ #tag"
+                  onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Enter") {
+                      const v = e.currentTarget.value.trim();
+                      if (v) act({ type: "studio/setHashtags", hashtags: [...s.hashtags, v.startsWith("#") ? v : `#${v}`] });
+                      e.currentTarget.value = "";
+                    }
+                  }}
+                />
+              </div>
               <div className="dist-plan-meta">
                 <span>
                   <UiIcon name="calendar" size={11} />{" "}
@@ -350,7 +532,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                       type="button"
                       key={d.id}
                       className={`pill-btn pill-sm ${on ? "pill-dark" : "pill-light"}`}
-                      style={{ padding: "4px 9px", fontSize: "11.5px" }}
+                      data-testid={`studioPlatform-${d.id}`}
+                      aria-pressed={on}
+                      onClick={() => act({ type: "studio/setPlatforms", platforms: on ? s.selectedPlatforms.filter((x) => x !== d.id) : [...s.selectedPlatforms, d.id] })}
                       title={PLATFORM_TITLE[d.id] ?? d.id}
                       aria-label={PLATFORM_TITLE[d.id] ?? d.id}
                     >
@@ -427,19 +611,19 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   Off by default. When on, this plan may send without the extra click — the badge above says so.
                 </span>
               </span>
-              <input type="checkbox" checked={auto} readOnly />
+              <input type="checkbox" checked={auto} data-testid="studioAutoApprove" onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setAutoApprove", value: e.target.checked })} />
             </label>
 
             <div className="od-stack" style={{ "--od-gap": "7px", paddingTop: "10px", borderTop: "1px solid var(--rule-soft)" } as React.CSSProperties}>
-              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0}>
+              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0} data-testid="studioPublishBtn" onClick={() => { act({ type: "history/checkpoint", label: "Publish" }); act({ type: "ui/toast", text: "Confirm & Publish (demo)" }); }}>
                 <UiIcon name="bolt" size={13} /> Confirm &amp; Publish
               </button>
               <div className="od-row" style={{ gap: "6px", justifyContent: "center", flexWrap: "wrap" }}>
-                <button type="button" className="pill-btn pill-light pill-sm">Dry run</button>
-                <button type="button" className="pill-btn pill-light pill-sm">
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioDryRunBtn" onClick={() => act({ type: "ui/toast", text: `Dry run: ${selected.length} destination(s)` })}>Dry run</button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioPrepareDraftsBtn" onClick={() => act({ type: "ui/toast", text: "Prepared as drafts (demo)" })}>
                   <UiIcon name="calendar" size={12} /> Prepare as drafts
                 </button>
-                <button type="button" className="pill-btn pill-light pill-sm">
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioScheduleInsteadBtn" onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { title: s.title } })}>
                   <UiIcon name="calendar" size={12} /> Schedule instead
                 </button>
                 <DialogTrigger id="promoteWorkflowDialog" testid="studioPromoteWorkflowBtn" className="pill-btn pill-sky pill-sm">

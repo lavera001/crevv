@@ -12,10 +12,16 @@
  */
 
 import type {
+  Campaign,
   CalendarEvent,
+  ChatMessage,
+  ChatThread,
+  HomeLocalFile,
   LibraryAsset,
   Persona,
+  Project,
   Workflow,
+  WorkflowStep,
 } from "../../bridge-contract.draft";
 import type { PageId } from "../../nav";
 import type { DialogId } from "../dialogs/ids";
@@ -95,6 +101,132 @@ export type WorkbenchAction =
   | { type: "plugin/install"; pluginId: string }
   | { type: "plugin/setEnabled"; pluginId: string; value: boolean }
   | { type: "social/setAccount"; personaId: string; platformId: string; account: SocialAccountPatch; syncStudio: boolean }
+  // ── CV-50 桌面交互阶段 5：页面按钮 / 可编辑输入写回 ──
+  // 命名规则：id 全部由调用方生成（reducer 纯函数不造 id）；只补既有 action 未覆盖的语义。
+  // Home（复用 home/setComposerDraft、home/setIntent、home/selectThread、persona/setActive）
+  | { type: "chat/threadCreate"; thread: ChatThread }
+  | { type: "chat/threadRename"; threadId: string; title: string }
+  | { type: "chat/threadDelete"; threadId: string; fallbackId: string }
+  | { type: "home/setEngine"; engineId: string }
+  | { type: "chat/linkTool"; tool: { kind: string; id: string; name: string } }
+  | { type: "chat/unlinkTool"; kind: string; id: string }
+  | { type: "chat/attachAsset"; assetId: string }
+  | { type: "chat/detachAsset"; assetId: string }
+  | { type: "chat/addLocalFile"; file: HomeLocalFile }
+  | { type: "chat/removeLocalFile"; id: string }
+  | { type: "chat/send"; message: ChatMessage; intent: "quick" | "project"; project?: Project }
+  | { type: "quickpost/update"; messageId: string; patch: Partial<Pick<ChatMessage, "text">> & { quickPost?: QuickPostDraft } }
+  | { type: "reply/toQuickPost"; id: string; messageId: string; quickPost: QuickPostDraft }
+  | { type: "reply/toProject"; messageId: string; project: Project }
+  | { type: "reply/toStudio"; messageId: string }
+  | { type: "reply/toCanvas"; messageId: string }
+  // Project（复用 project/rename(name)、project/switch）
+  | { type: "project/setBrief"; projectId: string; brief: string }
+  // Studio（复用 studio/setMode、studio/setRightTab、studio/setContent）
+  | { type: "studio/setTitle"; title: string }
+  | { type: "studio/setBody"; body: string }
+  | { type: "studio/setPlanName"; name: string }
+  | { type: "studio/setAutoApprove"; value: boolean }
+  | { type: "studio/setHashtags"; hashtags: string[] }
+  | { type: "studio/setPlatforms"; platforms: string[] }
+  | { type: "studio/clearContent" }
+  // Studio T04–T19：模式内容与 UI 展开态写回（临时展开态不入撤销栈）。
+  | { type: "studio/setScenario"; scenario: string }
+  | { type: "studio/toggleLayer"; layer: "write" | "picture" | "video" | "audio" | "music" }
+  | { type: "studio/toggleFormatPinned" }
+  | { type: "studio/toggleFormatsOpen" }
+  | { type: "studio/toggleCraftOpen" }
+  | { type: "studio/setVideoShots"; shots: Array<{ id: string; time: string; label: string; prompt: string; stable: boolean }> }
+  | { type: "studio/setAudioTranscript"; text: string }
+  | { type: "studio/setMusicParams"; patch: { musicBpm?: number; musicPrompt?: string } }
+  | { type: "studio/setLastChecks"; checks: Record<string, boolean> | null }
+  // Library（复用 asset/create、asset/update、asset/delete、asset/toStudio、library/setProjectFilter）
+  | { type: "library/setSearch"; text: string }
+  | { type: "library/setFilter"; key: "type" | "schedule" | "origin"; value: string }
+  | { type: "library/setPinnedOnly"; value: boolean }
+  | { type: "library/setViewMode"; mode: "grid" | "list" }
+  | { type: "library/toggleSelect"; assetId: string }
+  | { type: "library/selectVisible"; ids: string[] }
+  | { type: "library/clearSelection" }
+  | { type: "library/togglePin"; assetId: string }
+  // Calendar（复用 calendar/upsertEvent、calendar/deleteEvent）
+  | { type: "calendar/setView"; viewMode: string }
+  | { type: "calendar/setFilter"; key: "personaFilter" | "platformFilter" | "statusFilter" | "searchQuery"; value: string }
+  | { type: "calendar/setMonth"; year: number; month: number }
+  | { type: "calendar/moveEvent"; eventId: string; date: string }
+  | { type: "calendar/publishEvent"; eventId: string }
+  | { type: "calendar/copyEvent"; eventId: string; newId: string }
+  /// C12：计划行 Prepare schedule / Confirm & Publish。原型 writePlanSlots() 按
+  /// startDate × days × perDay 生成 draft/published slots；id 由调用方生成。
+  | {
+      type: "calendar/writePlanSlots";
+      planId: string;
+      status: "draft" | "published";
+      events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }>;
+      preparedAt: string;
+    }
+  /// C13：把当前 Studio 草稿带进排期（打开 calendarDialog 并预填），payload 由调用方决定。
+  | { type: "calendar/loadStudioDraft"; payload: Record<string, unknown> }
+  // Campaigns（复用 plan/rename(name)）
+  | { type: "campaign/create"; campaign: Campaign }
+  | { type: "campaign/setActive"; planId: string }
+  | { type: "campaign/delete"; planId: string }
+  | { type: "campaign/setParams"; planId: string; patch: Partial<Pick<Campaign, "startDate" | "days" | "perDay">> }
+  | { type: "campaign/setAutoApprove"; planId: string; value: boolean }
+  | { type: "campaign/toggleExpand"; planId: string }
+  | { type: "campaign/togglePlatform"; planId: string; platform: string }
+  | { type: "campaign/setStatus"; planId: string; status: string }
+  // Workflows（复用 workflow/update、workflow/setAutoApprove、workflow/updateStep、workflow/create）
+  | { type: "workflow/setActive"; workflowId: string }
+  | { type: "workflow/togglePause"; workflowId: string }
+  | { type: "workflow/addStep"; workflowId: string; step: WorkflowStep }
+  | { type: "workflow/moveStep"; workflowId: string; stepId: string; direction: "up" | "down" }
+  | { type: "workflow/removeStep"; workflowId: string; stepId: string }
+  | { type: "workflow/runStep"; workflowId: string; step: number }
+  | { type: "workflow/setRunStep"; step: number }
+  /// W14：approve 可带运行回执（原型 L6380 的 assetId/eventId/title/live/date/time）。
+  /// CV-50 不做真实运行（bridge 热区），id 由调用方生成；不传则保持原 approve 语义。
+  | { type: "workflow/approve"; workflowId: string; receipt?: { assetId: string; eventId: string; title: string; live: boolean; date: string; time: string } }
+  | { type: "workflow/keepDrafts"; workflowId: string }
+  // W14 View in Library / Open slot（原型 L6526/6527、L8830-8837）：按回执落点跳转。
+  | { type: "workflow/openReceiptAsset"; assetTitle: string }
+  | { type: "workflow/openReceiptEvent"; eventId: string }
+  // Workflows W03–W05：闭环信号/阶段页签写回共享 closedLoop；menu 为 UI 临时态。
+  | { type: "closedLoop/setStage"; tab: string }
+  | { type: "closedLoop/selectSignal"; signalId: string }
+  | { type: "closedLoop/addSignal"; signal: import("../../bridge-contract.draft").ClosedLoopSignal }
+  | { type: "closedLoop/applyInsight"; insightId: string }
+  | { type: "closedLoop/pullSignals"; signals: Array<import("../../bridge-contract.draft").ClosedLoopSignal> }
+  | { type: "workflow/toggleMoreMenu" }
+  | { type: "workflow/restoreGate"; workflowId: string }
+  // Community（复用 community/remix、community/toggleSaved、ui/openDialog）
+  | { type: "community/toggleSaved"; communityId: string }
+  | { type: "community/setFilter"; filter: string }
+  | { type: "community/setSearch"; text: string }
+  | { type: "community/setSavedOnly"; value: boolean }
+  | { type: "community/setSort"; sort: "remixes" | "newest" }
+  /// M05 Share a workflow：把 Studio 当前配置发布为社区条目（原型 L9391）。
+  /// id 由调用方生成，reducer 纯函数不造 id。
+  | { type: "community/share"; template: import("../../bridge-contract.draft").CommunityTemplate }
+  // Settings（复用 settings/setDensity、settings/toggleAutoSave、settings/updateProviderDraft）
+  | { type: "settings/setGeneral"; key: "language" | "defaultMode" | "timezone" | "dateFormat" | "fontScale"; value: string }
+  | { type: "settings/setInstructions"; text: string }
+  | { type: "settings/togglePrivacy"; key: string; value: boolean }
+  | { type: "settings/setProvider"; providerId: string; patch: Record<string, string> }
+  // Settings E05–E14（复用以上 action；E06/E07/E08/E11/E14 为本批新增）。
+  | { type: "settings/setSection"; section: string; providerTab?: string }
+  | { type: "settings/cliAction"; cliId: string; action: "rescan" | "test" | "use" | "uninstall" | "install" | "copy" | "run"; value?: string }
+  | { type: "settings/setCliModel"; cliId: string; model: string }
+  | { type: "settings/setCliSearch"; text: string }
+  | { type: "settings/togglePlatformCli"; cliId: string }
+  | { type: "settings/toggleKeyReveal"; providerId: string }
+  | { type: "settings/removeApiKey"; providerId: string }
+  | { type: "settings/setMediaProvider"; patch: Record<string, string | boolean> }
+  | { type: "settings/setMemory"; key: "enabled" | "search"; value: string | boolean }
+  | { type: "settings/toggleMemoryLock"; memoryId: string }
+  | { type: "settings/removeMemory"; memoryId: string }
+  | { type: "settings/updateMemoryText"; memoryId: string; text: string }
+  | { type: "settings/addMemory"; memory: { id: string; scope: string; title: string; text: string; locked: boolean } }
   // 持久化边界（CV-52 调用）
   | { type: "persist/hydrate"; data: WorkbenchData }
   | { type: "persist/markSaved" };
@@ -102,6 +234,17 @@ export type WorkbenchAction =
 /// 与 StudioState["mode"] 对齐的本地别名（冻结文件里是 string，本别名只收窄
 /// 五种原型模式，供调用方提示；运行时不额外校验）。
 export type StudioMode = "write" | "picture" | "video" | "audio" | "music";
+
+/// CV-50：Quick Post 结果卡的可编辑草稿片。冻结的 ChatMessage 只有 id/role/text，
+/// 本扩展与 StudioMediaState 同理——只在容器内追加可选字段，不改冻结契约。
+export interface QuickPostDraft {
+  title: string;
+  body: string;
+  hashtags: string[];
+  mediaId: string;
+  platforms: string[];
+  published: boolean;
+}
 
 /// CV-49 社媒账号写回片：普通平台只填前四字段；BYO webhook 额外带 endpoint/channel/byo。
 /// 结构对齐 bridge-contract.draft.ts Persona.accounts 的值形状。

@@ -14,9 +14,12 @@
  * com-1..com-5 逐字，b4 随批挂载）。
  */
 
-import { MOCK_COMMUNITY, type CommunityTemplate } from "../../bridge-contract.draft";
+import { MOCK_COMMUNITY, MOCK_WORKBENCH, type CommunityTemplate } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
 import { UiIcon } from "../icons";
+import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import type { WorkbenchAction } from "../state/actions";
+import { navigateTo } from "../navigate";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "社区列表加载失败：请重试或重启核心";
@@ -63,8 +66,8 @@ function communityThumb(c: CommunityTemplate, idx: number) {
 
 /// 原型 buildCommunityCardsHtml()（L6619）：filter（all/type + saved + 搜索）→
 /// remixes 降序 → 卡片列表；无结果时空态卡。默认态下全量 5 卡。
-function communityCards() {
-  const list = [...MOCK_COMMUNITY].sort((a, b) => b.remixes - a.remixes);
+/// CV-50 M01–M04：列表由共享筛选态派生，卡片按钮接真实写回。
+function communityCards(list: CommunityTemplate[], act: (a: WorkbenchAction) => void, go: (nav: Parameters<typeof navigateTo>[0]) => void) {
   if (!list.length) {
     return (
       <div className="card" style={{ gridColumn: "1/-1", textAlign: "center", padding: "30px" }}>
@@ -80,12 +83,12 @@ function communityCards() {
             <span className="badge-pill badge-sky">{typeLabel(c.type)}</span>
             <span className="badge-pill badge-neutral">{(c.steps || []).length} steps</span>
           </div>
-          <button type="button" className="pill-btn pill-light pill-sm">
+          <button type="button" className="pill-btn pill-light pill-sm" data-testid={`comSave-${c.id}`} onClick={() => act({ type: "community/toggleSaved", communityId: c.id })}>
             <UiIcon name="bookmark" size={12} /> {c.saved ? "Saved" : "Save"}
           </button>
         </div>
         <div className="lib-media-box">{communityThumb(c, idx)}</div>
-        <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer" }}>{c.title}</h3>
+        <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer" }} data-testid={`comTitle-${c.id}`} onClick={() => act({ type: "ui/openDialog", id: "communityDialog", payload: { communityId: c.id } })}>{c.title}</h3>
         <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>By {c.author} · {c.remixes} remixes</div>
         {(c.stack && c.stack.length) ? (
           <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
@@ -94,39 +97,87 @@ function communityCards() {
         ) : null}
       </div>
       <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
-        <button type="button" className="pill-btn pill-light pill-sm">Inspect workflow</button>
-        <button type="button" className="pill-btn pill-dark pill-sm">Remix</button>
+        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`comInspect-${c.id}`} onClick={() => act({ type: "ui/openDialog", id: "communityDialog", payload: { communityId: c.id } })}>Inspect workflow</button>
+        <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`comRemix-${c.id}`} onClick={() => {
+          act({ type: "community/remix", communityId: c.id });
+          act({ type: "ui/toast", text: `Remixed "${c.title}"` });
+          go("studio");
+        }}>Remix</button>
       </div>
     </article>
   ));
 }
 
 export function CommunityView({ state = "populated" }: { state?: ViewState }) {
+  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  const store = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const act = (a: WorkbenchAction) => dispatch?.(a);
+  const go = (nav: Parameters<typeof navigateTo>[0]) => {
+    act({ type: "nav/set", nav });
+    navigateTo(nav);
+  };
+  const community = store?.community ?? MOCK_COMMUNITY;
+  const filter = store?.communityFilter ?? "all";
+  const search = store?.communitySearch ?? "";
+  const savedOnly = store?.communitySavedOnly ?? false;
+  const sort = store?.communitySort ?? "remixes";
+  // 原型 L6619 buildCommunityCardsHtml 的筛选/搜索/排序派生。
+  const q = search.trim().toLowerCase();
+  const visible = community.filter((c) =>
+    (filter === "all" || c.type === filter) &&
+    (!savedOnly || c.saved) &&
+    (!q || `${c.title} ${c.author} ${c.sampleTitle ?? ""}`.toLowerCase().includes(q)),
+  );
+  const list = sort === "newest"
+    ? [...visible].reverse()
+    : [...visible].sort((a, b) => b.remixes - a.remixes);
+  const shareStudio = () => {
+    const s = store?.studio ?? MOCK_WORKBENCH.studio;
+    const stamp = Date.now();
+    act({
+      type: "community/share",
+      template: {
+        id: `com-share-${stamp}`,
+        type: s.mode || "write",
+        title: s.title || "Untitled workflow",
+        author: "@you",
+        remixes: 1,
+        saved: false,
+        stack: [],
+        steps: [],
+        platforms: [...(s.selectedPlatforms ?? [])],
+        sampleTitle: s.title,
+        sampleBody: s.body,
+      },
+    });
+    act({ type: "ui/toast", text: "Shared this workflow to Community" });
+  };
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="card" style={{ padding: "14px 16px" }}>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="seg-tabs" data-testid="community-filters">
             {CATS.map((c) => (
-              <button type="button" key={c} className={`seg-tab${c === "all" ? " active" : ""}`} data-com-filter={c}>
+              <button type="button" key={c} className={`seg-tab${c === filter ? " active" : ""}`} data-com-filter={c} data-testid={`comFilter-${c}`} onClick={() => act({ type: "community/setFilter", filter: c })}>
                 {c === "all" ? "All" : typeLabel(c)}
               </button>
             ))}
           </div>
           <div className="od-cluster">
-            <input className="input" id="comSearchInput" type="search" placeholder="Search workflows & CLI setups..." style={{ width: "170px", padding: "7px 11px" }} />
-            <select className="select" id="comSortSelect" aria-label="Sort community" style={{ width: "auto", padding: "7px 10px" }} defaultValue="remixes">
+            <input className="input" id="comSearchInput" type="search" value={search} onChange={(e) => act({ type: "community/setSearch", text: e.target.value })} placeholder="Search workflows & CLI setups..." style={{ width: "170px", padding: "7px 11px" }} data-testid="comSearchInput" />
+            <select className="select" id="comSortSelect" aria-label="Sort community" style={{ width: "auto", padding: "7px 10px" }} value={sort} onChange={(e) => act({ type: "community/setSort", sort: e.target.value as "remixes" | "newest" })} data-testid="comSortSelect">
               <option value="remixes">Most Remixed</option>
               <option value="newest">Newest</option>
             </select>
-            <button type="button" className="pill-btn pill-light pill-sm" id="comSavedFilterBtn">
+            <button type="button" className={`pill-btn ${savedOnly ? "pill-sky" : "pill-light"} pill-sm`} id="comSavedFilterBtn" data-testid="comSavedFilterBtn" onClick={() => act({ type: "community/setSavedOnly", value: !savedOnly })}>
               <UiIcon name="bookmark" size={12} /> Saved
             </button>
-            <button type="button" className="pill-btn pill-dark pill-sm" id="comShareStudioBtn">Share a workflow</button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="comShareStudioBtn" data-testid="comShareStudioBtn" onClick={shareStudio}>Share a workflow</button>
           </div>
         </div>
       </div>
-      <div className="cards-3col" id="comCardsGrid" data-testid="comCardsGrid">{communityCards()}</div>
+      <div className="cards-3col" id="comCardsGrid" data-testid="comCardsGrid">{communityCards(list, act, go)}</div>
     </div>
   );
 
