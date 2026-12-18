@@ -25,6 +25,84 @@ import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "画布加载失败：请重试或重启核心";
 
+// ── CV-51 手势数学纯函数（计划 §6 ADR-1：与视图同文件导出，供测试直调） ──
+// 存在理由：所有公式照唯一真相原型逐字实现，视图层只负责事件翻译 + DOM 落地；
+// 纯函数无 React/Store 依赖，可被 property 测试以固定种子反复调用，变异时真红。
+// 不负责：事件分发、撤销栈、DOM 写入（交由视图层/reducer）。
+
+/** 原型 :7542 —— 捏合缩放：三位小数舍入后再 clamp [0.15,2.5]。 */
+export function gestureZoom(oldZ: number, deltaY: number): number {
+  const factor = Math.exp(-deltaY * 0.0085);
+  return Math.max(0.15, Math.min(2.5, Number((oldZ * factor).toFixed(3))));
+}
+
+/** 原型 :7543-7544 —— 以光标为中心缩放后的 pan：光标下世界点不动。 */
+export function gestureZoomPan(mx: number, my: number, panX: number, panY: number, newZ: number, oldZ: number): { panX: number; panY: number } {
+  return {
+    panX: mx - (mx - panX) * (newZ / oldZ),
+    panY: my - (my - panY) * (newZ / oldZ),
+  };
+}
+
+/** 原型 :8413-8414 —— HUD +/-：只改 zoom（两位小数），不补偿 pan。 */
+export function hudZoom(zoom: number, delta: number): number {
+  const z = Number((zoom + delta).toFixed(2));
+  return delta >= 0 ? Math.min(2.5, z) : Math.max(0.15, z);
+}
+
+/** 原型 :4190-4202 —— Fit：照原型完整分母 + panY +16 + 空集重置。 */
+export function fitViewport(
+  nodes: Array<{ x: number; y: number; w?: number; kind?: string }>,
+  stageWidth: number,
+  stageHeight: number,
+  nodeDims: (n: { x: number; y: number; w?: number; kind?: string }) => { w: number; h: number },
+): { zoom: number; panX: number; panY: number } {
+  if (!nodes.length) return { zoom: 1, panX: 40, panY: 40 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  nodes.forEach((n) => {
+    const { w, h } = nodeDims(n);
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + w); maxY = Math.max(maxY, n.y + h);
+  });
+  const cw = stageWidth - 110, ch = stageHeight - 130;
+  const spanX = maxX - minX, spanY = maxY - minY;
+  // 分母是 max(300,·)/max(220,·)，不可简化为裸 span（变异⑦牙齿）。
+  const raw = Math.min(cw / Math.max(300, spanX), ch / Math.max(220, spanY));
+  const zoom = Number(Math.max(0.3, Math.min(1.25, raw)).toFixed(2));
+  return {
+    zoom,
+    panX: Math.round((stageWidth - spanX * zoom) / 2 - minX * zoom),
+    panY: Math.round((stageHeight - spanY * zoom) / 2 - minY * zoom + 16),
+  };
+}
+
+/** 原型 :7722 —— 画板「内部节点」：只查原点 (n.x,n.y) 落在矩形内，不查整个包围盒。 */
+export function frameContainsOrigin(
+  n: { x: number; y: number },
+  fr: { x: number; y: number; w: number; h: number },
+): boolean {
+  return n.x >= fr.x && n.x <= fr.x + fr.w && n.y >= fr.y && n.y <= fr.y + fr.h;
+}
+
+/** 原型 :7651 / :4215-4216 —— 双击建节点：raw 世界坐标 −130/−70，最终按 snap 取整。 */
+export function newNodeAt(
+  screenX: number, screenY: number, rectLeft: number, rectTop: number,
+  panX: number, panY: number, zoom: number, snap: boolean,
+): { rawX: number; rawY: number; x: number; y: number } {
+  const rawX = (screenX - rectLeft - panX) / zoom - 130;
+  const rawY = (screenY - rectTop - panY) / zoom - 70;
+  const round = (v: number) => (snap ? Math.round(v / 20) * 20 : Math.round(v));
+  return { rawX, rawY, x: round(rawX), y: round(rawY) };
+}
+
+/** 原型 :7794-7795 —— 画板 resize：世界坐标尺寸，下限 280/180。 */
+export function resizedFrameSize(w0: number, h0: number, dx: number, dy: number, zoom: number): { w: number; h: number } {
+  return {
+    w: Math.max(280, Math.round(w0 + dx / zoom)),
+    h: Math.max(180, Math.round(h0 + dy / zoom)),
+  };
+}
+
 /// 原型 getCanvasNodeDims()：宽度取节点数据，高度取实测，未实测前用默认值。
 function nodeHeight(node: CanvasNode, measured: Record<string, number>): number {
   return measured[node.id] || (node.kind === "picture" ? 236 : node.kind === "video" ? 232 : 176);
@@ -219,21 +297,18 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const changeZoom = (z: number) => setZoom(Math.max(0.3, Math.min(1.6, Math.round(z * 100) / 100)));
   const fit = () => {
     const stage = stageRef.current;
-    if (!stage || !nodes.length) {
+    if (!stage) {
       setPan({ x: 40, y: 40 });
       setZoom(1);
       return;
     }
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    nodes.forEach((n) => {
-      minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
-      maxX = Math.max(maxX, n.x + nodeWidth(n)); maxY = Math.max(maxY, n.y + nodeHeight(n, measured));
-    });
-    const cw = stage.clientWidth - 110, ch = stage.clientHeight - 130;
-    const z = Math.max(0.3, Math.min(1.25, Math.min(cw / Math.max(300, maxX - minX), ch / Math.max(220, maxY - minY))));
-    const nz = Number(z.toFixed(2));
-    setZoom(nz);
-    setPan({ x: Math.round((stage.clientWidth - (maxX - minX) * nz) / 2 - minX * nz), y: Math.round((stage.clientHeight - (maxY - minY) * nz) / 2 - minY * nz + 16) });
+    // CV-51 T2：Fit 公式收敛到纯函数 fitViewport（与原型逐字一致，避免公式漂移）。
+    const vp = fitViewport(
+      nodes, stage.clientWidth, stage.clientHeight,
+      (n) => ({ w: nodeWidth(n as CanvasNode), h: nodeHeight(n as CanvasNode, measured) }),
+    );
+    setZoom(vp.zoom);
+    setPan({ x: vp.panX, y: vp.panY });
   };
 
   // 缩略图：原型 renderCanvasMinimapSvg()。
