@@ -1,9 +1,9 @@
 /**
  * plugins.tsx — Plugins 页（原型 renderPlugins() 默认态的原样移植）
  *
- * 负责：筛选卡（seg-tabs 5 分类 + 搜索框）与 6 张插件卡（badge 行：分类 +
+ * 负责：筛选卡（seg-tabs 5 分类 + 搜索框）与 15 张插件卡（badge 行：分类 +
  * lastPing + Enabled/Paused/Not Installed；名称/描述；key 绑定行；Configure /
- * Install / Disable|Enable 按钮组）。不负责：样式（pill/badge/card/od 系/seg-tab/
+ * Install / Disable|Enable 按钮组），外加 1 条平台能力说明（doc-convert 不进卡片网格）。不负责：样式（pill/badge/card/od 系/seg-tab/
  * input 原语在 shell.css.ts）；真安装/probe、筛选搜索交互、bridge、路由与三态。
  * 存在理由：populated 的 DOM 与类名照搬原型（L6659-6686），皮肤级联才一致；
  * keyObj 查找与 accessOk 派生逐字（keyId 空串 → 'No key bound — add your own'）。
@@ -16,6 +16,7 @@
  */
 
 import { MOCK_PLUGINS, MOCK_SETTINGS, type PluginEntry } from "../../bridge-contract.draft";
+import { PLUGIN_BY_ID } from "../../lib/plugins";
 import {
   useWorkbenchDataOptional,
   useWorkbenchUiOptional,
@@ -55,11 +56,15 @@ function pluginsGrid(
   return plugins.map((p: PluginEntry, idx: number) => {
     const keyObj = apiKeys.find((k) => k.id === p.keyId);
     const accessOk = !p.requiresAccess || (keyObj && (keyObj.access || []).includes(p.requiresAccess));
+    const def = PLUGIN_BY_ID[p.canonicalId ?? ""];
+    // 前 6 张保留原型 testid 契约；新增卡片用规范 id 作为稳定钩子。
+    const cardTestId = idx < 6 ? `plugin-card-${idx}` : `plugin-card-${p.canonicalId ?? p.id}`;
     return (
-      <article className="card od-stack" key={p.id} data-testid={`plugin-card-${idx}`} style={{ "--od-gap": "10px" } as React.CSSProperties}>
+      <article className="card od-stack" key={p.id} data-testid={cardTestId} style={{ "--od-gap": "10px" } as React.CSSProperties}>
         <div className="od-row" style={{ justifyContent: "space-between" }}>
           <span className="badge-pill badge-sky">{p.category}</span>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+            {def?.lowPriority ? <span className="badge-pill badge-neutral" data-testid={`plugin-low-priority-${p.canonicalId}`}>Low priority</span> : null}
             {p.lastPing ? <span className="badge-pill badge-neutral">{p.lastPing}</span> : null}
             <span className={`badge-pill ${p.enabled ? "badge-active" : "badge-neutral"}`}>{p.enabled ? "Enabled" : p.installed ? "Paused" : "Not Installed"}</span>
           </div>
@@ -68,6 +73,9 @@ function pluginsGrid(
           <h3 style={{ fontSize: "15.5px", fontWeight: 700, marginBottom: "3px" }}>{p.name}</h3>
           <p style={{ fontSize: "13px", color: "var(--ink-muted)" }}>{p.desc}</p>
         </div>
+        {def?.key === "image" ? (
+          <div className="badge-pill badge-amber" data-testid={`plugin-byok-hint-${p.canonicalId}`}>BYOK: configure an image key in Settings → Your API keys</div>
+        ) : null}
         {!accessOk && p.installed ? (
           <div className="badge-pill badge-amber">Needs a key with {p.requiresAccess} access — add yours in Settings → Your API keys</div>
         ) : null}
@@ -101,7 +109,10 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
   const filter = uiOpt?.pluginsFilter || "all";
   const search = uiOpt?.pluginsSearch || "";
   const term = search.trim().toLowerCase();
+  // 平台能力（doc-convert）不占独立卡片网格，但在页面单独可见。
+  const platformPlugins = (plugins || []).filter((p) => p.platformCapability);
   const visible = (plugins || []).filter((p) => {
+    if (p.platformCapability) return false;
     if (filter !== "all" && p.category !== filter) return false;
     if (!term) return true;
     return [p.name, p.desc, p.category].some((v) => (v || "").toLowerCase().includes(term));
@@ -122,6 +133,16 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
         </div>
       </div>
       <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid(visible, dispatch)}</div>
+      {platformPlugins.length ? (
+        <div className="card-subtle" data-testid="plugin-platform-capability" style={{ padding: "12px 16px" }}>
+          <strong style={{ fontSize: "13px" }}>Platform capabilities</strong>
+          {platformPlugins.map((p) => (
+            <div key={p.id} data-testid={`platform-capability-${p.canonicalId}`} style={{ fontSize: "13px", color: "var(--ink-muted)" }}>
+              {p.name} — built-in export, not a separate plugin card.
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 

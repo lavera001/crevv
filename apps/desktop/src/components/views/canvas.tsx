@@ -13,8 +13,10 @@
  * 打开的附加 composer（与原型一致）；Consistency Locks 标签带 ×；图片节点不占位。
  */
 
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode } from "../../bridge-contract.draft";
+import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
+import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { RailGrip, UiIcon, type UiIconName } from "../icons";
@@ -172,8 +174,20 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [skillOpen, setSkillOpen] = useState(false);
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [preset, setPreset] = useState(canvas.nodeComposerPreset);
+  // 阶段 B：本地节点表作为渲染源；插件产物节点直接插入这里，不回退 mock 快照。
+  const [nodes, setNodes] = useState<CanvasNode[]>(() => [...(board.nodes ?? [])]);
+  const [pluginId, setPluginId] = useState("card-quote");
+  const [pluginKey, setPluginKey] = useState("");
+  const [variants, setVariants] = useState(1);
+  const [pluginOutcome, setPluginOutcome] = useState<CanvasPluginOutcome | null>(null);
+  const [runningPlugin, setRunningPlugin] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setNodes([...(board.nodes ?? [])]);
+    setPluginOutcome(null);
+  }, [boardId]);
 
   // 实测节点高度：连线和附加 composer 的位置依赖真实布局，而不是估算值。
   useLayoutEffect(() => {
@@ -184,14 +198,23 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       if (el.offsetHeight) next[el.dataset.nodeId ?? ""] = el.offsetHeight;
     });
     if (Object.keys(next).length) setMeasured((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-  }, [boardId, selectedIds]);
+  }, [boardId, selectedIds, nodes.length]);
 
-  const nodes = board.nodes ?? [];
   const wires = board.wires ?? [];
   const frames = board.frames ?? [];
   const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
-  const contextNodes = selectedIds.length ? upstreamContext(board, selectedIds) : [];
+  const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
   const q = query.trim().toLowerCase();
+
+  const runSelectedPlugin = async () => {
+    if (!selNode || runningPlugin) return;
+    setRunningPlugin(true);
+    setPluginOutcome(null);
+    const outcome = await runCanvasPlugin(pluginId, selNode, { apiKey: pluginKey, n: variants });
+    setRunningPlugin(false);
+    setPluginOutcome(outcome);
+    if (outcome.ok && outcome.nodes.length) setNodes((prev) => [...prev, ...outcome.nodes]);
+  };
 
   const changeZoom = (z: number) => setZoom(Math.max(0.3, Math.min(1.6, Math.round(z * 100) / 100)));
   const fit = () => {
@@ -335,6 +358,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 key={n.id}
                 className={`canvas-node${isSel ? " selected" : ""}${n.locked ? " locked-recipe" : ""}`}
                 data-node-id={n.id}
+                data-source-node-id={n.source_node_id}
                 data-testid={`canvas-node-${n.id}`}
                 data-selected={isSel ? "true" : "false"}
                 style={{ left: px(n.x), top: px(n.y), width: px(nodeWidth(n)), opacity: dimmed ? 0.25 : undefined }}
@@ -445,6 +469,30 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
               </div>
               {selNode ? (
                 <>
+                  <div className="card-subtle" data-testid="canvas-plugin-runner">
+                    <div className="field-label">Run plugin on selected node</div>
+                    <select className="select" aria-label="Canvas plugin" data-testid="canvas-plugin-select" value={pluginId} onChange={(e) => { setPluginId(e.target.value); setPluginOutcome(null); }}>
+                      {PLUGIN_DEFINITIONS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    {pluginId === "ai-image-gen" ? (
+                      <>
+                        <input className="input" type="password" aria-label="Image key" data-testid="canvas-plugin-key" placeholder="Your image key (BYOK)" value={pluginKey} onChange={(e) => setPluginKey(e.target.value)} />
+                        <input className="input" type="number" min={1} aria-label="Variant count" data-testid="canvas-plugin-variants" value={variants} onChange={(e) => setVariants(Number(e.target.value) || 1)} />
+                      </>
+                    ) : null}
+                    <div className="od-cluster">
+                      <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvas-plugin-run" disabled={runningPlugin} onClick={runSelectedPlugin}>
+                        {runningPlugin ? "Running..." : "Run plugin"}
+                      </button>
+                    </div>
+                    {pluginOutcome ? (
+                      pluginOutcome.ok ? (
+                        <div className="badge-pill badge-active" data-testid="canvas-plugin-success">{pluginOutcome.nodes.length} artifact node(s) added</div>
+                      ) : (
+                        <div className="badge-pill badge-amber" data-testid="canvas-plugin-error">{pluginOutcome.error}</div>
+                      )
+                    ) : null}
+                  </div>
                   <div>
                     <label className="field-label" htmlFor="canvasInspTitle">Node Title</label>
                     <input className="input" id="canvasInspTitle" data-testid="canvas-inspector-title" type="text" readOnly value={selNode.title} />
