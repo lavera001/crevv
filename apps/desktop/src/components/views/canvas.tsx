@@ -384,7 +384,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const d = dispatchRef.current;
     const bid = boardIdRef.current;
     if (op.type === "pan") {
-      // pan 的位移已在 pointermove 经 commitViewport 落地（含 dispatch），这里仅清 class。
+      // D5：中断/Escape/pointercancel 也落地当前 pan 值（pointermove 只改了 DOM 变量与 ref），
+      // 不回滚到手势前——这里把 viewportRef.current 的现值正式写回 state + store。
+      const cur = viewportRef.current;
+      setPan({ x: cur.panX, y: cur.panY });
+      if (d) d({ type: "canvas/setViewport", boardId: bid, zoom: cur.zoom, panX: cur.panX, panY: cur.panY });
       return;
     }
     if (op.type === "nodes" || op.type === "frame" || op.type === "frame-resize") {
@@ -632,19 +636,22 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
+    if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")) return;
+    // AC-4/AC-5：真弹菜单由 CV-53 负责；本卡只记录右键命中目标（世界坐标正解由 gesture math 提供）。
+    e.preventDefault();
+    const stage = stageRef.current;
+    if (!stage) return;
     const nodeEl = target.closest("[data-node-id]") as HTMLElement | null;
-    if (nodeEl || target.closest(".canvas-hud-top")) {
-      // AC-4/AC-5：真弹菜单由 CV-53 负责；本卡只记录右键命中目标（世界坐标正解由 gesture math 提供）。
-      e.preventDefault();
-      const rect = stageRef.current?.getBoundingClientRect();
+    stage.removeAttribute("data-context-node-world");
+    stage.removeAttribute("data-context-blank");
+    if (nodeEl) {
+      const rect = stage.getBoundingClientRect();
       const vp = viewportRef.current;
-      if (nodeEl && rect) {
-        const worldX = (e.clientX - rect.left - vp.panX) / vp.zoom;
-        const worldY = (e.clientY - rect.top - vp.panY) / vp.zoom;
-        stageRef.current?.setAttribute("data-context-node-world", `${Math.round(worldX)},${Math.round(worldY)}`);
-      } else {
-        stageRef.current?.setAttribute("data-context-blank", "true");
-      }
+      const worldX = (e.clientX - rect.left - vp.panX) / vp.zoom;
+      const worldY = (e.clientY - rect.top - vp.panY) / vp.zoom;
+      stage.setAttribute("data-context-node-world", `${Math.round(worldX)},${Math.round(worldY)}`);
+    } else {
+      stage.setAttribute("data-context-blank", "true");
     }
   };
 
@@ -671,7 +678,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   };
 
   // 缩略图：原型 renderCanvasMinimapSvg()。
-  let mini: { rects: { x: number; y: number; w: number; h: number; mem: boolean }[]; view: { x: number; y: number; w: number; h: number } } | null = null;
+  let mini: { rects: { x: number; y: number; w: number; h: number; mem: boolean }[]; view: { x: number; y: number; w: number; h: number }; scale: number; ox: number; oy: number } | null = null;
   if (nodes.length) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     nodes.forEach((n) => {
@@ -686,6 +693,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     mini = {
       rects: nodes.map((n) => ({ x: n.x * scale + ox, y: n.y * scale + oy, w: Math.max(8, nodeWidth(n) * scale), h: Math.max(6, nodeHeight(n, measured) * scale), mem: n.kind === "memory" })),
       view: { x: (-pan.x / zoom) * scale + ox, y: (-pan.y / zoom) * scale + oy, w: (sw / zoom) * scale, h: (sh / zoom) * scale },
+      // AC-20：点击 minimap 反算世界点所需的线性映射参数（原型 :7685-7689）。
+      scale, ox, oy,
     };
   }
 
@@ -876,7 +885,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         <div className="canvas-hud-bottom">
           <span className="canvas-hud-pill hud-hint">Pinch zoom · Two-finger pan · Space+drag · Double-click board · Drop files</span>
         </div>
-        <div className="canvas-minimap" data-testid="canvas-minimap">
+        <div className="canvas-minimap" data-testid="canvas-minimap" onClick={(e) => {
+          // AC-20 / 原型 :7685-7689：点 minimap 某点 → 该世界点平移到 stage 中心，zoom 不变。
+          if (!mini) return;
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const svgX = ((e.clientX - r.left) / r.width) * 168;
+          const svgY = ((e.clientY - r.top) / r.height) * 112;
+          const wx = (svgX - mini.ox) / mini.scale, wy = (svgY - mini.oy) / mini.scale;
+          const stage = stageRef.current;
+          if (!stage) return;
+          commitViewport({
+            zoom: viewportRef.current.zoom,
+            panX: Math.round(stage.clientWidth / 2 - wx * viewportRef.current.zoom),
+            panY: Math.round(stage.clientHeight / 2 - wy * viewportRef.current.zoom),
+          });
+        }}>
           {mini ? (
             <svg viewBox="0 0 168 112" width="168" height="112" aria-hidden="true">
               {mini.rects.map((r, i) => <rect key={i} x={r.x.toFixed(1)} y={r.y.toFixed(1)} width={r.w.toFixed(1)} height={r.h.toFixed(1)} rx="2" style={{ fill: r.mem ? "var(--mini-mem)" : "var(--mini-node)" }} />)}
