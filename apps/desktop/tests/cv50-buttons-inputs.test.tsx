@@ -3,8 +3,8 @@
 // 口径：每条测试必须先记录 store 基线，触发真实 DOM 事件，再断言共享状态发生
 // 可观察变化（或守卫确实拦截）。禁止只断言按钮存在 / 文案可搜 / DOM 可查。
 // 无 Provider 的纯视觉单测由 m1-ui-visual.test.tsx 覆盖；这里必须有 Provider。
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, useEffect, useState } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { HomeView } from "../src/components/views/home";
 import { CommunityView } from "../src/components/views/community";
@@ -12,9 +12,29 @@ import { SettingsView } from "../src/components/views/settings";
 import {
   WorkbenchProvider,
   useWorkbenchData,
+  useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
+import { createInitialWorkbenchData } from "../src/components/state/initial";
 import { STORAGE_KEY } from "../src/components/AuthGate";
+
+/// CV-50 fix1-r2：H19/W11 需要非默认种子（quickPost 消息 / awaitingApproval）。
+/// 复用 cv49 的 Seed 模式：mount 后经 persist/hydrate 写入整树数据。
+function SeedPatch({ patch, children }: {
+  patch: (d: ReturnType<typeof createInitialWorkbenchData>) => void;
+  children: React.ReactNode;
+}) {
+  const dispatch = useWorkbenchDispatch();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    const data = createInitialWorkbenchData();
+    patch(data);
+    dispatch({ type: "persist/hydrate", data });
+    setReady(true);
+  }, [patch, dispatch, ready]);
+  return ready ? <>{children}</> : null;
+}
 
 /// 把 store 投影成可断言的字符串，避免每个字段写一个 Probe 组件。
 function StoreProbe({ testid }: { testid: string }) {
@@ -29,7 +49,7 @@ function StoreProbe({ testid }: { testid: string }) {
     firstThreadMessages: data.chatThreads[0]?.messages.map((m) => ({
       id: m.id,
       text: m.text,
-      quickPost: m.quickPost ?? null,
+      quickPost: (m as { quickPost?: unknown }).quickPost ?? null,
     })),
     draft: data.homeComposerDraft,
     intent: data.homeComposerIntent,
@@ -68,6 +88,10 @@ function StoreProbe({ testid }: { testid: string }) {
       selectedIds: data.librarySelectedIds,
       titles: data.library.map((a) => a.title),
       pinned: data.library.map((a) => ({ id: a.id, pinned: a.pinned })),
+      playingId: (data as unknown as { libraryPlayingId?: string | null }).libraryPlayingId ?? null,
+      mcpServers: (data.settings.mcpServers ?? []).map((m) => ({ id: m.id, enabled: m.enabled, latency: m.latency, name: m.name })),
+      privacyLocalFirst: data.settings.privacyLocalFirst,
+      privacyRedactPii: data.settings.privacyRedactPii,
     },
     calendar: {
       viewMode: data.calendar.viewMode,
@@ -388,12 +412,40 @@ describe("CV-50 B1 Home：可证伪接线", () => {
   });
 
   it("H19 Quick Post 卡标题编辑写回共享 store 的 quickPost.title", async () => {
-    const ui = mount();
-    const titleInput = document.querySelector<HTMLInputElement>('[data-testid^="qp-title-"]');
-    if (!titleInput) return; // 默认 MOCK 线程无 quickPost 结果卡时跳过，变异由 reducer 单测覆盖
+    // fix1-r2：MOCK 线程默认无 quickPost（冻结 mock 不改），改为 persist/hydrate
+    // 种子注入 m-1.quickPost，断言真实 DOM 输入事件写回 store。
+    const ui = render(
+      <WorkbenchProvider>
+        <StoreProbe testid="probe" />
+        <SeedPatch
+          patch={(d) => {
+            d.chatThreads[0].messages = [
+              ...d.chatThreads[0].messages,
+              {
+                id: "m-qp-1",
+                role: "ai",
+                text: "Quick Post ready.",
+                quickPost: { title: "Seed title", body: "Seed body", hashtags: [], mediaId: "", platforms: ["instagram"], published: false },
+              } as never,
+            ];
+          }}
+        >
+          <HomeView />
+        </SeedPatch>
+      </WorkbenchProvider>,
+    );
+    const state = () => JSON.parse(ui.getByTestId("probe").textContent ?? "{}");
+    const titleInput = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>('[data-testid="qp-title-m-qp-1"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(titleInput).toBeTruthy();
     await type(titleInput, "CV-50 edited title");
-    const msgs = ui.state().firstThreadMessages as Array<{ quickPost?: { title: string } }>;
-    expect(msgs.some((m) => m.quickPost?.title === "CV-50 edited title")).toBe(true);
+    const msgs = state().firstThreadMessages as Array<{ id: string; quickPost?: { title: string } }>;
+    const target = msgs.find((m) => m.id === "m-qp-1");
+    expect(target).toBeTruthy();
+    expect(target!.quickPost?.title).toBe("CV-50 edited title");
   });
 });
 
@@ -999,12 +1051,55 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
   });
 
   it("W11 Keep as drafts / Approve 写回 awaitingApproval", async () => {
-    const ui = mountView("workflows");
-    // 默认 wf-1.awaitingApproval=false，先通过 Run Full Loop 进入审批态
-    await click(ui.getByTestId("wfRunFullLoopBtn"));
-    expect((ui.state().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1")?.awaitingApproval).toBe(false);
-    const before = ui.state().workflows;
-    expect(JSON.stringify(before)).toContain("wf-1");
+    // fix1-r2：reducer 侧没有任何动作能把 awaitingApproval 置 true（approve/
+    // keepDrafts 都只置 false），故用 persist/hydrate 种子直接进入审批态，
+    // 对两个按钮分别断言 awaitingApproval 真实翻转（可证伪：种子态错即红）。
+    const ui = render(
+      <WorkbenchProvider>
+        <StoreProbe testid="probe" />
+        <SeedPatch
+          patch={(d) => {
+            const wf = d.workflows.find((w) => w.id === "wf-1")!;
+            wf.awaitingApproval = true;
+          }}
+        >
+          <WorkflowsView />
+        </SeedPatch>
+      </WorkbenchProvider>,
+    );
+    const state = () => JSON.parse(ui.getByTestId("probe").textContent ?? "{}");
+    await vi.waitFor(() => {
+      const seeded = (state().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1");
+      expect(seeded?.awaitingApproval).toBe(true);
+    });
+    // Keep as drafts：awaitingApproval → false
+    await click(ui.getByTestId("wfKeepDraftsBtn"));
+    expect((state().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1")?.awaitingApproval).toBe(false);
+    // 重新种子进入审批态，Approve：置 false 且生成回执（receipt 落地）
+    cleanup();
+    const ui2 = render(
+      <WorkbenchProvider>
+        <StoreProbe testid="probe" />
+        <SeedPatch
+          patch={(d) => {
+            const wf = d.workflows.find((w) => w.id === "wf-1")!;
+            wf.awaitingApproval = true;
+          }}
+        >
+          <WorkflowsView />
+        </SeedPatch>
+      </WorkbenchProvider>,
+    );
+    const state2 = () => JSON.parse(ui2.getByTestId("probe").textContent ?? "{}");
+    await vi.waitFor(() => {
+      const seeded = (state2().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1");
+      expect(seeded?.awaitingApproval).toBe(true);
+    });
+    await click(ui2.getByTestId("wfApproveBtn"));
+    const afterApprove = (state2().workflows as Array<{ id: string; awaitingApproval: boolean; lastRunReceipt: { title: string } | null }>).find((w) => w.id === "wf-1");
+    expect(afterApprove?.awaitingApproval).toBe(false);
+    expect(afterApprove?.lastRunReceipt).toBeTruthy();
+    expect(afterApprove!.lastRunReceipt!.title.length).toBeGreaterThan(0);
   });
 
   it("W13 步骤标题编辑 + 上移 + 启停 + 删除 + 添加写回", async () => {
@@ -1270,5 +1365,120 @@ describe("CV-50 B5 Settings：可证伪接线（E05–E14）", () => {
     expect((ui.state().settings.memoryEntries as Array<{ id: string }>).length).toBe(beforeCount + 1);
     await click(ui.getByTestId("setMemRemove-mem-1"));
     expect((ui.state().settings.memoryEntries as Array<{ id: string }>).length).toBe(beforeCount);
+  });
+
+  it("E15a MCP Ping 写回该卡的 latency 徽标值", async () => {
+    const ui = mountView("settings");
+    await go(ui, "mcp");
+    // probe 投影里 mcpServers 挂在 library 节点下：
+    const readMcp = () => (JSON.parse(ui.getByTestId("probe").textContent ?? "{}") as { library: { mcpServers: Array<{ id: string; latency: string; enabled: boolean }> } }).library.mcpServers;
+    const beforeLatency = readMcp()[0].latency;
+    await click(ui.getByTestId("setMcpPing"));
+    const after = readMcp()[0];
+    expect(after.latency).not.toBe(beforeLatency);
+    expect(after.latency).toMatch(/^\d+ms$/);
+  });
+
+  it("E15b MCP Enable/Disable 写回 enabled 并翻转按钮语义", async () => {
+    const ui = mountView("settings");
+    await go(ui, "mcp");
+    const readMcp = () => (JSON.parse(ui.getByTestId("probe").textContent ?? "{}") as { library: { mcpServers: Array<{ id: string; enabled: boolean }> } }).library.mcpServers;
+    const before = readMcp().find((m) => m.id === "mcp-1")!.enabled;
+    await click(ui.getByTestId("setMcpToggle-mcp-1"));
+    expect(readMcp().find((m) => m.id === "mcp-1")!.enabled).toBe(!before);
+    await click(ui.getByTestId("setMcpToggle-mcp-1"));
+    expect(readMcp().find((m) => m.id === "mcp-1")!.enabled).toBe(before);
+  });
+
+  it("E15c MCP Remove 移除该条目（列表长度 -1 且 id 消失）", async () => {
+    const ui = mountView("settings");
+    await go(ui, "mcp");
+    const readMcp = () => (JSON.parse(ui.getByTestId("probe").textContent ?? "{}") as { library: { mcpServers: Array<{ id: string }> } }).library.mcpServers;
+    const beforeCount = readMcp().length;
+    expect(beforeCount).toBeGreaterThan(0);
+    await click(ui.getByTestId("setMcpRemove-mcp-1"));
+    const after = readMcp();
+    expect(after.length).toBe(beforeCount - 1);
+    expect(after.some((m) => m.id === "mcp-1")).toBe(false);
+  });
+
+  it("E15d Add MCP 表单写回新条目（非空名才入列，id 由调用方生成）", async () => {
+    const ui = mountView("settings");
+    await go(ui, "mcp");
+    const readMcp = () => (JSON.parse(ui.getByTestId("probe").textContent ?? "{}") as { library: { mcpServers: Array<{ id: string; name: string; enabled: boolean }> } }).library.mcpServers;
+    const beforeCount = readMcp().length;
+    // 空名：不添加（原型静默守卫）
+    await click(ui.getByTestId("setAddMcpBtn"));
+    expect(readMcp().length).toBe(beforeCount);
+    // 非空名：入列且表单清空
+    await type(ui.getByTestId("newMcpNameInput"), "CV-50 Custom MCP");
+    await type(ui.getByTestId("newMcpEndpointInput"), "stdio://cv50-custom");
+    await type(ui.getByTestId("newMcpDescInput"), "Exposed tools for CV-50");
+    await click(ui.getByTestId("setAddMcpBtn"));
+    const after = readMcp();
+    expect(after.length).toBe(beforeCount + 1);
+    const added = after.find((m) => m.name === "CV-50 Custom MCP");
+    expect(added).toBeTruthy();
+    expect(added!.id).toMatch(/^mcp-/);
+    expect(added!.enabled).toBe(true);
+    // 表单已清空：再次点击不再新增
+    await click(ui.getByTestId("setAddMcpBtn"));
+    expect(readMcp().length).toBe(beforeCount + 1);
+  });
+
+  it("E16 两枚隐私复选框写回 privacyLocalFirst / privacyRedactPii", async () => {
+    const ui = mountView("settings");
+    await go(ui, "privacy");
+    const beforeLocal = ui.state().library.privacyLocalFirst;
+    const beforeRedact = ui.state().library.privacyRedactPii;
+    // jsdom 下 el.click() 会先翻转 checked 再派 change，与真实用户一致。
+    await click(ui.getByTestId("setPrivacyLocal"));
+    expect(ui.state().library.privacyLocalFirst).toBe(!beforeLocal);
+    await click(ui.getByTestId("setPrivacyRedact"));
+    expect(ui.state().library.privacyRedactPii).toBe(!beforeRedact);
+  });
+
+  it("E16b 隐私复选框受控回显 store 值（真证伪点：reducer 不写回即红）", async () => {
+    const ui = mountView("settings");
+    await go(ui, "privacy");
+    const readChecked = (tid: string) => (ui.getByTestId(tid) as HTMLInputElement).checked;
+    const beforeLocal = ui.state().library.privacyLocalFirst;
+    expect(readChecked("setPrivacyLocal")).toBe(beforeLocal);
+    await click(ui.getByTestId("setPrivacyLocal"));
+    expect(ui.state().library.privacyLocalFirst).toBe(!beforeLocal);
+    // 受控 input：store 写回后 DOM checked 必须同步（否则 UI 与状态漂移）
+    expect(readChecked("setPrivacyLocal")).toBe(!beforeLocal);
+  });
+
+  it("L12 试听按钮写回 libraryPlayingId（同 id 再点即停）", async () => {
+    const ui = mountView("library");
+    expect(ui.state().library.playingId).toBeNull();
+    await click(ui.getByTestId("libAudition-lib-7"));
+    expect(ui.state().library.playingId).toBe("lib-7");
+    await click(ui.getByTestId("libAudition-lib-7"));
+    expect(ui.state().library.playingId).toBeNull();
+    await click(ui.getByTestId("libAudition-lib-8"));
+    expect(ui.state().library.playingId).toBe("lib-8");
+    // 切走 tab 再切回，播放态保持（store 顶层，不随组件卸载丢失）
+    await click(ui.getByTestId("libSelectVisible"));
+    expect(ui.state().library.playingId).toBe("lib-8");
+  });
+
+  it("L16 setups tab 渲染 Workflow & adapter setups 并可用模板复制", async () => {
+    const ui = mountView("library");
+    expect(ui.state().workflows.length).toBeGreaterThanOrEqual(2);
+    const grid = document.getElementById("libSetupsGrid");
+    expect(grid).toBeNull(); // assets tab 下不渲染
+    await click(document.querySelector<HTMLElement>('[data-lib-tab="setups"]')!);
+    const grid2 = document.getElementById("libSetupsGrid");
+    expect(grid2).toBeTruthy();
+    const wfCards = grid2!.querySelectorAll('[data-testid^="libUseTemplate-"]');
+    expect(wfCards.length).toBeGreaterThan(0);
+    const beforeCount = ui.state().workflows.length;
+    await click(grid2!.querySelector<HTMLElement>('[data-testid^="libUseTemplate-wf-1"]')!);
+    const after = ui.state().workflows as Array<{ id: string; name: string }>;
+    expect(after.length).toBe(beforeCount + 1);
+    expect(after.some((w) => w.name.endsWith(": Copy"))).toBe(true);
+    expect(ui.state().activeWorkflowId).not.toBe("wf-1");
   });
 });

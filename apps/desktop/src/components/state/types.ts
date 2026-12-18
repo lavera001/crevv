@@ -105,6 +105,9 @@ export interface WorkbenchData {
   libraryPinnedOnly: boolean;
   librarySearch: string;
   librarySelectedIds: string[];
+  /// CV-50 L12：当前试听中的音频/乐谱资产 id（null=未在播；与原型 libAuditionId
+  /// 单实例语义一致——同一 id 再点即停，换 id 即切换）。
+  libraryPlayingId: string | null;
   // Calendar / Campaigns / Workflows
   calendar: CalendarState;
   plans: Campaign[];

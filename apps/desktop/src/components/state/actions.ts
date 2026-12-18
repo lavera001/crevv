@@ -149,6 +149,9 @@ export type WorkbenchAction =
   | { type: "library/selectVisible"; ids: string[] }
   | { type: "library/clearSelection" }
   | { type: "library/togglePin"; assetId: string }
+  /// CV-50 L12：音频/乐谱试听开关（原型 libAuditionId 单实例语义：点正在播的
+  /// 同一 id 即停；点别的 id 即切换）。写入顶层 libraryPlayingId，不入撤销栈。
+  | { type: "library/togglePlaying"; assetId: string }
   // Calendar（复用 calendar/upsertEvent、calendar/deleteEvent）
   | { type: "calendar/setView"; viewMode: string }
   | { type: "calendar/setFilter"; key: "personaFilter" | "platformFilter" | "statusFilter" | "searchQuery"; value: string }
@@ -227,6 +230,13 @@ export type WorkbenchAction =
   | { type: "settings/removeMemory"; memoryId: string }
   | { type: "settings/updateMemoryText"; memoryId: string; text: string }
   | { type: "settings/addMemory"; memory: { id: string; scope: string; title: string; text: string; locked: boolean } }
+  /// CV-50 E15：MCP 卡片三按钮 + Add MCP 表单（原型 data-ping-mcp /
+  /// data-toggle-mcp / data-delete-mcp / #addMcpServerBtn）。Ping 只改延迟徽标
+  /// （调用方传值，reducer 纯函数不造随机数）；server 由调用方构造完整条目。
+  | { type: "settings/pingMcp"; serverId: string; latency: string }
+  | { type: "settings/toggleMcp"; serverId: string }
+  | { type: "settings/removeMcp"; serverId: string }
+  | { type: "settings/addMcp"; server: import("../../bridge-contract.draft").McpServerEntry }
   // 持久化边界（CV-52 调用）
   | { type: "persist/hydrate"; data: WorkbenchData }
   | { type: "persist/markSaved" };

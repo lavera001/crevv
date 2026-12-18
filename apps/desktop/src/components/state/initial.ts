@@ -48,6 +48,7 @@ export function createInitialWorkbenchData(): WorkbenchData {
     libraryPinnedOnly: wb.libraryPinnedOnly ?? false,
     librarySearch: wb.librarySearch ?? "",
     librarySelectedIds: wb.librarySelectedIds ?? [],
+    libraryPlayingId: null,
     // Calendar / Campaigns / Workflows
     calendar: wb.calendar,
     plans: wb.campaigns,

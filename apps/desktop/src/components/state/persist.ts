@@ -97,6 +97,7 @@ function migrateV0ToV1(data: Partial<WorkbenchData>): WorkbenchData {
     libraryPinnedOnly: data.libraryPinnedOnly ?? false,
     librarySearch: data.librarySearch ?? "",
     librarySelectedIds: data.librarySelectedIds ?? [],
+    libraryPlayingId: data.libraryPlayingId ?? null,
     calendar: data.calendar as WorkbenchData["calendar"],
     plans: data.plans ?? (data as { campaigns?: WorkbenchData["plans"] }).campaigns ?? [],
     activePlanId: data.activePlanId ?? "",

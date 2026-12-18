@@ -1073,6 +1073,17 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const library = store.data.library.map((a) => (a.id === action.assetId ? { ...a, pinned: !a.pinned } : a));
       return { ...store, data: { ...store.data, library }, dirty: true };
     }
+    // CV-50 L12：试听单实例开关（原型 libAuditionId：同 id 再点即停，异 id 切换）。
+    case "library/togglePlaying": {
+      const exists = store.data.library.some((a) => a.id === action.assetId);
+      if (!exists) {
+        warnInvalid(`library/togglePlaying: unknown assetId "${action.assetId}"`);
+        return store;
+      }
+      const next = store.data.libraryPlayingId === action.assetId ? null : action.assetId;
+      if (next === store.data.libraryPlayingId) return store;
+      return { ...store, data: { ...store.data, libraryPlayingId: next } };
+    }
     // Calendar
     case "calendar/setView": {
       if (action.viewMode === store.data.calendar.viewMode) return store;
@@ -1481,6 +1492,38 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         },
         dirty: true,
       };
+    // CV-50 E15：MCP Ping（延迟徽标，调用方传值）/ Enable-Disable / Remove / Add。
+    case "settings/pingMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).map((m) =>
+        m.id === action.serverId ? { ...m, latency: action.latency } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/toggleMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).map((m) =>
+        m.id === action.serverId ? { ...m, enabled: !m.enabled } : m,
+      );
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/removeMcp": {
+      const mcpServers = (store.data.settings.mcpServers ?? []).filter((m) => m.id !== action.serverId);
+      return { ...store, data: { ...store.data, settings: { ...store.data.settings, mcpServers } }, dirty: true };
+    }
+    case "settings/addMcp": {
+      if (!action.server || !action.server.id || !action.server.name.trim()) {
+        warnInvalid("settings/addMcp: missing id or name");
+        return store;
+      }
+      if ((store.data.settings.mcpServers ?? []).some((m) => m.id === action.server.id)) {
+        warnInvalid(`settings/addMcp: duplicate id "${action.server.id}"`);
+        return store;
+      }
+      return {
+        ...store,
+        data: { ...store.data, settings: { ...store.data.settings, mcpServers: [...(store.data.settings.mcpServers ?? []), action.server] } },
+        dirty: true,
+      };
+    }
 
     // ------------------------------------------------------------------
     // 历史栈（spec §6）

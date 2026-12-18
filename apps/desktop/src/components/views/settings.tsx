@@ -37,6 +37,7 @@ import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
+import { navigateTo } from "../navigate";
 
 const ERROR = "设置读取失败：请确认 crevv-core 正在运行";
 const SECTIONS = ["models", "memory", "mcp", "media", "instructions", "privacy", "about", "backup"];
@@ -122,6 +123,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [mediaKeyShown, setMediaKeyShown] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
   const [memDraft, setMemDraft] = useState({ scope: "", title: "", text: "" });
+  /// CV-50 E15：Add MCP 表单草稿（原型 newMcpNameInput / newMcpEndpointInput /
+  /// newMcpDescInput 受控化；空名按原型静默不添加）。
+  const [mcpDraft, setMcpDraft] = useState({ name: "", endpoint: "", desc: "" });
   const patchDraft = (pid: string, key: string, value: string) => act({ type: "settings/updateProviderDraft", providerId: pid, patch: { [key]: value } });
   const setSection = (next: string) => { setSectionLocal(next); act({ type: "settings/setSection", section: next }); };
   const setProviderTab = (next: string) => { setProviderTabLocal(next); act({ type: "settings/setSection", section: section, providerTab: next }); };
@@ -738,9 +742,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <span className={`badge-pill ${m.enabled ? "badge-active" : "badge-neutral"}`}>{m.enabled ? `Connected · ${m.latency || "20ms"}` : "Paused"}</span>
                   </div>
                   <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-outline pill-sm">Ping</button>
-                    <button type="button" className={`pill-btn ${m.enabled ? "pill-light" : "pill-dark"} pill-sm`}>{m.enabled ? "Disable" : "Enable"}</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove MCP"><UiIcon name="trash" size={12} /></button>
+                    {/* CV-50 E15：原型 L9577-9583——Ping 换延迟徽标（10-28ms 随机）、
+                        Enable/Disable 切 enabled、Remove 按 id 删。 */}
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setMcpPing" onClick={() => act({ type: "settings/pingMcp", serverId: m.id, latency: `${10 + Math.floor(Math.random() * 18)}ms` })}>Ping</button>
+                    <button type="button" className={`pill-btn ${m.enabled ? "pill-light" : "pill-dark"} pill-sm`} data-testid={`setMcpToggle-${m.id}`} onClick={() => act({ type: "settings/toggleMcp", serverId: m.id })}>{m.enabled ? "Disable" : "Enable"}</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove MCP" data-testid={`setMcpRemove-${m.id}`} onClick={() => act({ type: "settings/removeMcp", serverId: m.id })}><UiIcon name="trash" size={12} /></button>
                   </div>
                 </div>
                 <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{m.desc}</div>
@@ -753,12 +759,30 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
               <strong style={{ fontSize: "13px" }}>+ Add Custom MCP Server</strong>
               <div className="accounts-grid">
-                <input className="input" id="newMcpNameInput" type="text" placeholder="Server name" />
-                <input className="input" id="newMcpEndpointInput" type="text" placeholder={"stdio://... or http" + "s://..."} />
+                <input className="input" id="newMcpNameInput" data-testid="newMcpNameInput" type="text" placeholder="Server name" value={mcpDraft.name} onChange={(e) => setMcpDraft((d) => ({ ...d, name: e.target.value }))} />
+                <input className="input" id="newMcpEndpointInput" data-testid="newMcpEndpointInput" type="text" placeholder={"stdio://... or http" + "s://..."} value={mcpDraft.endpoint} onChange={(e) => setMcpDraft((d) => ({ ...d, endpoint: e.target.value }))} />
               </div>
               <div className="od-row">
-                <input className="input" id="newMcpDescInput" type="text" placeholder="Exposed tools or purpose..." />
-                <button type="button" className="pill-btn pill-dark pill-sm">Add MCP</button>
+                <input className="input" id="newMcpDescInput" data-testid="newMcpDescInput" type="text" placeholder="Exposed tools or purpose..." value={mcpDraft.desc} onChange={(e) => setMcpDraft((d) => ({ ...d, desc: e.target.value }))} />
+                {/* CV-50 E15：原型 L9583-9588——非空名才入列表，id 由调用方生成，
+                    默认 endpoint/desc/tools/latency 与原型同。 */}
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setAddMcpBtn" onClick={() => {
+                  const name = mcpDraft.name.trim();
+                  if (!name) return;
+                  act({
+                    type: "settings/addMcp",
+                    server: {
+                      id: `mcp-${Date.now()}`,
+                      name,
+                      endpoint: mcpDraft.endpoint.trim() || "stdio://custom",
+                      desc: mcpDraft.desc.trim() || "Custom MCP",
+                      tools: ["custom_tool"],
+                      enabled: true,
+                      latency: "18ms",
+                    },
+                  });
+                  setMcpDraft({ name: "", endpoint: "", desc: "" });
+                }}>Add MCP</button>
               </div>
             </div>
           </div>
@@ -775,16 +799,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Local-first workspace storage</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Drafts, canvases and personas live in this browser on this device — no Crevv account, no server copy</span>
               </span>
-              <input type="checkbox" id="setPrivacyLocal" defaultChecked={s.privacyLocalFirst} />
+              {/* CV-50 E16：复选框写回 settings.privacyLocalFirst（原型 privacyLocalFirst）。 */}
+              <input type="checkbox" id="setPrivacyLocal" data-testid="setPrivacyLocal" checked={s.privacyLocalFirst} onChange={(e) => act({ type: "settings/togglePrivacy", key: "privacyLocalFirst", value: e.target.checked })} />
             </label>
             <label className="card-subtle od-row" style={{ justifyContent: "space-between", cursor: "pointer" }}>
               <span>
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Mask API keys &amp; PII before LLM prompts</strong>
                 <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Scrubs tokens, emails, and phone numbers in Home, Canvas &amp; Studio prompts</span>
               </span>
-              <input type="checkbox" id="setPrivacyRedact" defaultChecked={s.privacyRedactPii} />
+              {/* CV-50 E16：复选框写回 settings.privacyRedactPii。 */}
+              <input type="checkbox" id="setPrivacyRedact" data-testid="setPrivacyRedact" checked={s.privacyRedactPii} onChange={(e) => act({ type: "settings/togglePrivacy", key: "privacyRedactPii", value: e.target.checked })} />
             </label>
             <div className="card-subtle od-cluster">
+              {/* CV-50 E17：Export / Import / Reset 三按钮按 brief 明确标 N——
+                  导出/导入涉及 Blob 下载与文件读取、Reset 涉及整树重置，均不在
+                  本轮范围；不接 onClick，不做假时间戳。 */}
               <button type="button" className="pill-btn pill-dark pill-sm">Export Workspace JSON</button>
               <button type="button" className="pill-btn pill-light pill-sm">Import Backup JSON</button>
               <input type="file" id="importWorkspaceFileInput" accept=".json,application/json" hidden />
@@ -817,7 +846,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </div>
         <div className="od-row" style={{ marginTop: "14px", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
           <span className="section-sub" id="settingsDiagStatus">All 11 views, isolated per-project Studio bundles &amp; closed-loop hooks ready.</span>
-          <button type="button" className="pill-btn pill-dark pill-sm">Run Self-Check</button>
+          {/* CV-50 E18：Run Self-Check 走现有 ui/toast（原型 showToast 语义）；
+              真实诊断流不在本轮范围。 */}
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setRunSelfCheck" onClick={() => act({ type: "ui/toast", text: "Self-check passed — 11 views, no errors." })}>Run Self-Check</button>
         </div>
       </>
     );
@@ -826,7 +857,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const populated = (
     <div className="settings-shell" data-testid="settings-shell">
       <aside className="settings-nav-pane" aria-label="Settings sections" data-testid="settings-nav-pane">
-        <button type="button" className="nav-item" data-nav="home" style={{ marginBottom: "6px", color: "var(--ink-muted)" }}>‹ Back to Home</button>
+        {/* CV-50 E18（允许项）：data-nav="home" 接 navigateTo（home.tsx L72 同款 go 语义）。 */}
+        <button type="button" className="nav-item" data-nav="home" data-testid="setBackHome" style={{ marginBottom: "6px", color: "var(--ink-muted)" }} onClick={() => { act({ type: "nav/set", nav: "home" }); navigateTo("home"); }}>‹ Back to Home</button>
         {NAV_ITEMS.map((item) => (
           <button
             type="button"

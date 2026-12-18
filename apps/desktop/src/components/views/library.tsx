@@ -21,6 +21,7 @@ import {
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
+import { navigateTo } from "../navigate";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
 import { projectIcon } from "./project";
@@ -95,7 +96,7 @@ function ScheduleChip({ sched }: { sched: ReturnType<typeof assetSchedule> }) {
 /// 原型 buildLibraryCardsHtml() 的三种卡面。媒体加载失败回退贴原型脚本行为
 /// （L2972 全局 error → img.img-missing + 宿主 media-missing）：stock 相对路径
 /// 在本应用内天然 404，落点即原型回退后的空炭底画布形态。
-function CardStage({ item, playing = false }: { item: LibraryAsset; playing?: boolean }) {
+function CardStage({ item, playing = false, onPlayToggle }: { item: LibraryAsset; playing?: boolean; onPlayToggle?: (id: string) => void }) {
   const [missing, setMissing] = useState(false);
   if (item.imageSrc) {
     return (
@@ -128,7 +129,16 @@ function CardStage({ item, playing = false }: { item: LibraryAsset; playing?: bo
           </span>
         </div>
         <div className="od-row" style={{ gap: "8px" }}>
-          <button type="button" className={`pill-btn ${playing ? "pill-sky" : "pill-dark"} pill-sm`} style={{ padding: "7px 11px" }} aria-label={playing ? "Pause audio" : "Preview audio"}>
+          {/* CV-50 L12：试听按钮写回顶层 libraryPlayingId（原型 libAuditionId
+              单实例语义）；playing 由父层按 id 传入，未接线时按钮静默。 */}
+          <button
+            type="button"
+            className={`pill-btn ${playing ? "pill-sky" : "pill-dark"} pill-sm`}
+            style={{ padding: "7px 11px" }}
+            aria-label={playing ? "Pause audio" : "Preview audio"}
+            data-testid={`libAudition-${item.id}`}
+            onClick={onPlayToggle ? () => onPlayToggle(item.id) : undefined}
+          >
             <UiIcon name={playing ? "pause" : "play"} size={12} />
           </button>
           <div className="lib-wave-mini" style={{ flex: 1 }}>
@@ -185,6 +195,12 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const library = wb.library;
+  /// CV-50 L12：试听状态在 store 顶层（libraryPlayingId，单实例）；未接线
+  /// （无 Provider）时回退本地 useState，外观零漂移。
+  const [localPlayingId, setLocalPlayingId] = useState<string | null>(null);
+  const playingId = store ? (store.libraryPlayingId ?? null) : localPlayingId;
+  const togglePlaying = (id: string) =>
+    store ? act({ type: "library/togglePlaying", assetId: id }) : setLocalPlayingId((cur) => (cur === id ? null : id));
   const [libTab, setLibTab] = useState<"assets" | "setups">("assets");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [scheduleFilter, setScheduleFilter] = useState("any");
@@ -320,7 +336,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                     <UiIcon name="pin" size={11} />
                   </button>
                 </div>
-                <CardStage item={item} />
+                <CardStage item={item} playing={playingId === item.id} onPlayToggle={togglePlaying} />
                 <div>
                   <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer", lineHeight: 1.3 }}>{item.title}</h3>
                   <div style={{ fontSize: "11px", color: "var(--ink-subtle)", marginTop: "2px" }}>
@@ -360,6 +376,59 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
           );
         })}
       </div>
+      {/* CV-50 L16：setups tab 内容面板（原型 L5915 libSetupsGrid + L5796
+          buildLibrarySetupsHtml）——workflow 卡（Open workflow / Use as template）
+          与平台 CLI 卡。Use as template 走现有 workflow/create 复制语义（原型
+          L8765-8773：新 id、": Copy" 后缀、lastRun 归零、awaitingApproval false）。 */}
+      {libTab === "setups" ? (
+        <div className="cards-3col" id="libSetupsGrid" data-testid="libSetupsGrid">
+          {wb.workflows.map((wf) => (
+            <article key={wf.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                <span className="badge-pill badge-sky">Workflow setup</span>
+                <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>{wf.autoApprove ? "Auto-approve on" : "Manual approval"}</span>
+              </div>
+              <strong style={{ fontSize: "14px" }}>{wf.name}</strong>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{wf.steps.length} steps · {wf.schedule}</span>
+              <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenWf-${wf.id}`} onClick={() => { act({ type: "workflow/setActive", workflowId: wf.id }); act({ type: "nav/set", nav: "workflows" }); navigateTo("workflows"); }}>Open workflow</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libUseTemplate-${wf.id}`} onClick={() => {
+                  const copyId = `wf-copy-${Date.now()}`;
+                  act({
+                    type: "workflow/create",
+                    workflow: {
+                      ...wf,
+                      id: copyId,
+                      name: `${wf.name.split(":")[0].trim() || wf.name}: Copy`,
+                      lastRun: "Never run",
+                      approvedAt: undefined,
+                      lastRunReceipt: undefined,
+                      blockedNoGate: undefined,
+                      awaitingApproval: false,
+                      steps: wf.steps.map((st, si) => ({ ...st, id: `${copyId}-st-${si}` })),
+                    },
+                  });
+                  act({ type: "nav/set", nav: "workflows" });
+                  navigateTo("workflows");
+                }}>Use as template</button>
+              </div>
+            </article>
+          ))}
+          {wb.settings.platformClis.map((cli) => (
+            <article key={cli.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                <span className="badge-pill badge-neutral">Adapter setup</span>
+                <span className={`badge-pill ${cli.status === "connected" ? "badge-active" : "badge-neutral"}`}>{cli.status}</span>
+              </div>
+              <strong style={{ fontSize: "14px" }}>{cli.name}</strong>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{cli.destination}</span>
+              <div className="od-row" style={{ paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenAdapter-${cli.id}`} onClick={() => { act({ type: "settings/setSection", section: "mcp" }); navigateTo("settings"); }}>Open in Settings</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 
