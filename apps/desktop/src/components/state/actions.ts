@@ -90,6 +90,17 @@ export type WorkbenchAction =
   /// CV-49 D02：cmdk 的 canvas-node 动作需选中节点并进 Canvas（原型 setCanvasBoardSelection）。
   /// 选择态不入撤销栈（与原型一致）；sourceBoardId 由调用方传入，reducer 不生成 id。
   | { type: "canvas/selectNodes"; boardId: string; nodeIds: string[] }
+  // ── CV-51 桌面交互阶段 6：Canvas 缩放 / 平移 / 拖动写回 ──
+  // viewport 数值进共享 store（规格 §6.1）；dx/dy 为世界坐标位移增量，
+  // 由视图层按「屏幕位移/zoom」换算后传入（规格 AC-6/24/25）；id 由调用方生成。
+  // 入栈规则（规格 INV-9 + §12 D5）：setViewport/moveNodes/moveFrame/resizeFrame
+  // 不入栈；createNode/addWire 按原型 pushHistory（AC-22/23、INV-14）。
+  | { type: "canvas/setViewport"; boardId: string; zoom: number; panX: number; panY: number }
+  | { type: "canvas/moveNodes"; boardId: string; nodeIds: string[]; dx: number; dy: number }
+  | { type: "canvas/addWire"; boardId: string; wireId: string; from: string; to: string }
+  | { type: "canvas/moveFrame"; boardId: string; frameId: string; dx: number; dy: number }
+  | { type: "canvas/resizeFrame"; boardId: string; frameId: string; w: number; h: number }
+  | { type: "canvas/createNode"; boardId: string; node: import("../../bridge-contract.draft").CanvasNode }
   | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
   | { type: "workflow/create"; workflow: Workflow }
   | { type: "community/remix"; communityId: string }
