@@ -5,6 +5,7 @@
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { callBridge } from "./bridge";
+import { flushOnClose } from "./components/state/localSave";
 
 export type CloseLikeWindow = {
   onCloseRequested: (handler: (event: { preventDefault: () => void }) => void) => void;
@@ -20,6 +21,15 @@ export function installCloseHandler(
   if (!win) return false;
   win.onCloseRequested(async (event) => {
     event.preventDefault();
+    // CV-52 AC-15: flush the latest workbench snapshot before the core goes
+    // away, so a kill/shutdown cannot lose the last gesture commit. This is
+    // the immediate channel: no 250ms debounce, no autoSave gate. Failure must
+    // never block window destruction (the core may already be gone).
+    try {
+      await flushOnClose();
+    } catch {
+      // Best effort only; exit continues regardless.
+    }
     try {
       await callBridge("bridge_shutdown");
     } catch {

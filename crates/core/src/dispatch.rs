@@ -36,6 +36,7 @@ use crevv_adapters::{
 };
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 use crevv_store::marketing_calendar::{CalendarSelection, Region};
+use crevv_store::workbench as workbench_store;
 use crevv_store::{DraftListCursor, DraftRecord, DraftStatus, DraftStore, StoreError};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -481,8 +482,71 @@ impl Core {
             "engine.config.save" => self.engine_config_save(request),
             "engine.secret.set" => self.engine_secret_set(request),
             "marketing.calendar.list" => self.marketing_calendar_list(request),
+            "workbench.read" => self.workbench_read(request),
+            "workbench.write" => self.workbench_write(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// CV-52 `workbench.read` — return both raw archive slots to the caller.
+    ///
+    /// Deliberately byte-level: JSON parsing, schema migration and the D7
+    /// per-field type validation live in the frozen `persist.ts` and in
+    /// `localSave.ts`, so this method cannot drift from those contracts.
+    /// D7 caller-side check here covers the wire shape: params must be an
+    /// object (`{}` for this no-argument method).
+    fn workbench_read(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "workbench.read: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let slots = workbench_store::read_archive(&self.config_root());
+        (
+            ok(
+                request.id,
+                serde_json::json!({ "main": slots.main, "backup": slots.backup }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// CV-52 `workbench.write` — persist one serialized envelope.
+    ///
+    /// D7 caller-side type validation (wire types are the Rust mirror of the
+    /// TypeScript contract): `payload` must be a string, `repair` a boolean
+    /// when present. WorkbenchData field-level validation is the caller's
+    /// `validateWorkbenchData`, keyed to the frozen `types.ts` declarations.
+    fn workbench_write(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params = &request.params;
+        let Some(payload) = params.get("payload").and_then(|value| value.as_str()) else {
+            return (
+                error(request.id, -32602, "workbench.write: payload must be a string"),
+                AfterResponse::Continue,
+            );
+        };
+        let repair = match params.get("repair") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "workbench.write: repair must be a boolean"),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+        let root = self.config_root();
+        match workbench_store::write_archive(&root, payload.as_bytes(), repair) {
+            Ok(()) => (
+                ok(request.id, serde_json::json!({ "saved": true })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                error(request.id, -32000, format!("workbench.write: {err}")),
                 AfterResponse::Continue,
             ),
         }
@@ -7335,5 +7399,111 @@ for raw in sys.stdin:
             assert!(item.get("lead_days").is_none());
             assert!(item.get("calendar_system").is_none());
         }
+    }
+
+    // ---- CV-52 workbench.read / workbench.write ----------------------------
+
+    fn workbench_request(id: u64, method: &str, params: serde_json::Value) -> JsonRpcRequest {
+        JsonRpcRequest::new(id, method, params)
+    }
+
+    #[test]
+    fn workbench_write_then_read_round_trips_in_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::new();
+        set_config_dir(&mut core, dir.path().to_path_buf());
+        let (written, after) = core.dispatch(&workbench_request(
+            1,
+            "workbench.write",
+            serde_json::json!({ "payload": "{\"schemaVersion\":1}" }),
+        ));
+        assert_eq!(after, AfterResponse::Continue);
+        assert_eq!(written.result.unwrap()["saved"], true);
+
+        let (read, _) = core.dispatch(&workbench_request(
+            2,
+            "workbench.read",
+            serde_json::json!({}),
+        ));
+        let result = read.result.unwrap();
+        assert_eq!(result["main"], "{\"schemaVersion\":1}");
+        assert!(result["backup"].is_null(), "first write has no backup");
+    }
+
+    #[test]
+    fn workbench_write_keeps_previous_full_snapshot_in_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::new();
+        set_config_dir(&mut core, dir.path().to_path_buf());
+        for (id, payload) in [(1, "v1"), (2, "v2")] {
+            let (response, _) = core.dispatch(&workbench_request(
+                id,
+                "workbench.write",
+                serde_json::json!({ "payload": payload }),
+            ));
+            assert_eq!(response.result.unwrap()["saved"], true);
+        }
+        let (read, _) = core.dispatch(&workbench_request(
+            3,
+            "workbench.read",
+            serde_json::json!({}),
+        ));
+        let result = read.result.unwrap();
+        assert_eq!(result["main"], "v2");
+        assert_eq!(result["backup"], "v1");
+    }
+
+    #[test]
+    fn workbench_write_repair_preserves_damaged_main_and_baks_clean_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::new();
+        set_config_dir(&mut core, dir.path().to_path_buf());
+        std::fs::write(
+            workbench_store::archive_path(dir.path()),
+            b"damaged-half",
+        )
+        .unwrap();
+        let (_, _) = core.dispatch(&workbench_request(
+            1,
+            "workbench.write",
+            serde_json::json!({ "payload": "clean", "repair": true }),
+        ));
+        let (read, _) = core.dispatch(&workbench_request(
+            2,
+            "workbench.read",
+            serde_json::json!({}),
+        ));
+        let result = read.result.unwrap();
+        assert_eq!(result["main"], "clean");
+        assert_eq!(result["backup"], "clean");
+        assert_eq!(
+            std::fs::read(workbench_store::corrupt_path(dir.path())).unwrap(),
+            b"damaged-half"
+        );
+    }
+
+    #[test]
+    fn workbench_methods_reject_wire_type_violations() {
+        let mut core = Core::new();
+        let (read, _) = core.dispatch(&workbench_request(
+            1,
+            "workbench.read",
+            serde_json::json!(["not", "an", "object"]),
+        ));
+        assert_eq!(read.error.unwrap().code, -32602);
+
+        let (write, _) = core.dispatch(&workbench_request(
+            2,
+            "workbench.write",
+            serde_json::json!({ "payload": 42 }),
+        ));
+        assert_eq!(write.error.unwrap().code, -32602);
+
+        let (repair, _) = core.dispatch(&workbench_request(
+            3,
+            "workbench.write",
+            serde_json::json!({ "payload": "x", "repair": "yes" }),
+        ));
+        assert_eq!(repair.error.unwrap().code, -32602);
     }
 }

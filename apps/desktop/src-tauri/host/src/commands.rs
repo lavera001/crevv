@@ -6,9 +6,10 @@
 
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
-    adapter_mcp_tools, adapter_probe, adapter_status, draft_cancel, draft_delete, draft_generate,
-    draft_list, draft_progress, draft_read, draft_save, draft_status, engine_config_save,
-    engine_list, engine_secret_set, marketing_calendar_list, ping, shutdown, BridgeResponse,
+    adapter_mcp_tools, adapter_probe, adapter_status, bridge_socket_path, draft_cancel,
+    draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save, draft_status,
+    engine_config_save, engine_list, engine_secret_set, marketing_calendar_list, ping, shutdown,
+    BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -116,4 +117,117 @@ pub fn bridge_engine_secret_set(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
     marketing_calendar_list(params)
+}
+
+// --- CV-52 workbench archive ---------------------------------------------
+//
+// These two commands cannot use the bridge crate's `forward()` helper: it is
+// private to that crate, as are `BridgeResponse::from_response`/`from_error`.
+// The bridge crate is deliberately left untouched (its BRIDGE_METHODS array is
+// fixed at 21 with two len assertions). Instead we forward through its public
+// `BridgeClient` + `bridge_socket_path()` and hand-write the equivalent
+// response mapping here. The three mapping arms are unit-tested below.
+
+/// Map a JSON-RPC outcome (already split into primitives so this is testable
+/// without naming the bridge crate's private response type).
+fn map_rpc_outcome(
+    error: Option<(i64, String, Option<serde_json::Value>)>,
+    result: Option<serde_json::Value>,
+) -> BridgeResponse {
+    match error {
+        Some((code, message, data)) => BridgeResponse::Err {
+            ok: false,
+            code,
+            message,
+            data,
+        },
+        None => BridgeResponse::Ok { ok: true, result },
+    }
+}
+
+/// Map a transport-level bridge failure to the same shape `forward()` uses.
+fn map_transport_error(error: &BridgeError) -> BridgeResponse {
+    BridgeResponse::Err {
+        ok: false,
+        code: error.code(),
+        message: error.to_string(),
+        data: None,
+    }
+}
+
+/// Forward one workbench method over the bridge's public UDS client.
+fn forward_workbench(method: &str, params: serde_json::Value) -> BridgeResponse {
+    let socket = bridge_socket_path();
+    let response = BridgeClient::connect(&socket).and_then(|mut client| client.call(method, params));
+    match response {
+        Ok(reply) => map_rpc_outcome(
+            reply
+                .error
+                .as_ref()
+                .map(|e| (e.code, e.message.clone(), e.data.clone())),
+            reply.result.clone(),
+        ),
+        Err(error) => map_transport_error(&error),
+    }
+}
+
+#[tauri::command]
+pub fn bridge_workbench_read(params: serde_json::Value) -> BridgeResponse {
+    forward_workbench("workbench.read", params)
+}
+
+#[tauri::command]
+pub fn bridge_workbench_write(params: serde_json::Value) -> BridgeResponse {
+    forward_workbench("workbench.write", params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn workbench_mapping_ok_result() {
+        let response = map_rpc_outcome(None, Some(serde_json::json!({ "saved": true })));
+        match response {
+            BridgeResponse::Ok { ok, result } => {
+                assert!(ok);
+                assert_eq!(result, Some(serde_json::json!({ "saved": true })));
+            }
+            BridgeResponse::Err { .. } => panic!("ok result mapped to an error"),
+        }
+    }
+
+    #[test]
+    fn workbench_mapping_json_rpc_error_keeps_code_message_and_data() {
+        let response = map_rpc_outcome(
+            Some((-32602, "bad params".into(), Some(serde_json::json!({ "field": "payload" })))),
+            None,
+        );
+        match response {
+            BridgeResponse::Err { ok, code, message, data } => {
+                assert!(!ok);
+                assert_eq!(code, -32602);
+                assert_eq!(message, "bad params");
+                assert_eq!(data, Some(serde_json::json!({ "field": "payload" })));
+            }
+            BridgeResponse::Ok { .. } => panic!("json-rpc error mapped to ok"),
+        }
+    }
+
+    #[test]
+    fn workbench_mapping_transport_unreachable_is_minus_32004() {
+        let error = BridgeError::Unreachable {
+            socket: PathBuf::from("/tmp/crevv-absent.sock"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "absent"),
+        };
+        let response = map_transport_error(&error);
+        match response {
+            BridgeResponse::Err { ok, code, .. } => {
+                assert!(!ok);
+                assert_eq!(code, -32004, "Unreachable must carry the core-unreachable code");
+            }
+            BridgeResponse::Ok { .. } => panic!("transport error mapped to ok"),
+        }
+    }
 }
