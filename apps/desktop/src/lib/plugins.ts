@@ -3,7 +3,8 @@
 
 import type { ArtifactCategory } from "./pluginArtifact";
 
-export type PluginKey = "image" | "none";
+/** 选题闭环本批新增三类 key：hotspot / account / video；none 仍为无 key 本地执行。 */
+export type PluginKey = "image" | "none" | "hotspot" | "account" | "video";
 
 export type PluginCategory =
   | "byok"
