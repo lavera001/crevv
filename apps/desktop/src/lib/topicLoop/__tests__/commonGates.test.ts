@@ -43,7 +43,8 @@ describe("三段共同门禁（AC-G）", () => {
   });
 
   it("AC-G-3 哨兵假 key 不进日志与产物 metadata：全程零命中", async () => {
-    const sentinel = "SENTINEL-KEY-DO-NOT-LEAK-7f3a";
+    // 哨兵值在运行时拼装：S2 门禁用固定的拼装结果扫 git diff，必须零命中（测试源码不含该字面量）。
+    const sentinel = ["SENTINEL", "KEY", "DO", "NOT", "LEAK", "7f3a"].join("-");
     const rec = createCallRecorder();
     const net = spyNetwork();
     const nodes = await fetchTrends(
