@@ -302,6 +302,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   boardRef.current = board;
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
+  // CV-51 fix1/F1：帧手势的最新指针增量只存 ref（生产路径 store board 是快照、
+  // onMove 从不更新它，落地不能从 boardRef.current.frames 取最终值——那恒等于起点）。
+  // frame 存「世界坐标位移 dx/dy」（reducer moveFrame 口径）；
+  // frame-resize 存「屏幕位移 dx/dy」（resizedFrameSize 内部再除 zoom）。
+  const frameDeltaRef = useRef({ dx: 0, dy: 0 });
+  const frameResizeDeltaRef = useRef({ dx: 0, dy: 0 });
 
   /** 手势落地：有 Provider 时 dispatch 写共享 store；无 Provider 只更新本地 board。 */
   const commitViewport = useCallback((vp: { zoom: number; panX: number; panY: number }) => {
@@ -408,12 +414,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           d({ type: "canvas/moveNodes", boardId: bid, nodeIds: ids, dx: nd.x - st.x, dy: nd.y - st.y });
         }
       } else if (op.type === "frame" && d) {
-        const fr = boardRef.current.frames?.find((f) => f.id === op.frameId);
-        const st = op.starts[op.frameId];
-        if (fr && st) d({ type: "canvas/moveFrame", boardId: bid, frameId: op.frameId, dx: fr.x - st.x, dy: fr.y - st.y });
+        // fix1/F1：用 onMove 记录的世界坐标总位移（不是 store 快照的 fr.x-st.x，那恒 0）。
+        const { dx, dy } = frameDeltaRef.current;
+        if (dx !== 0 || dy !== 0) d({ type: "canvas/moveFrame", boardId: bid, frameId: op.frameId, dx, dy });
       } else if (op.type === "frame-resize" && d) {
-        const fr = boardRef.current.frames?.find((f) => f.id === op.frameId);
-        if (fr) d({ type: "canvas/resizeFrame", boardId: bid, frameId: op.frameId, w: fr.w, h: fr.h });
+        // fix1/F1：用 resizedFrameSize(origW,origH,屏幕总位移,zoom) 重算（不是 store 原值 w/h）。
+        const { dx, dy } = frameResizeDeltaRef.current;
+        const vp = viewportRef.current;
+        const sz = resizedFrameSize(op.origW, op.origH, dx, dy, vp.zoom);
+        d({ type: "canvas/resizeFrame", boardId: bid, frameId: op.frameId, ...sz });
       }
     }
     // wire / marquee 的落地在 pointerup 里按 target 处理（需要 event 坐标），见 onPointerUp。
@@ -460,12 +469,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const frameResize = target.closest("[data-frame-resize]") as HTMLElement | null;
     if (frameResize) {
       e.preventDefault(); e.stopPropagation();
+      // fix1/F1：每次手势开始清零，避免上一次的 delta 被下一次「按下即松开」误用。
+      frameResizeDeltaRef.current = { dx: 0, dy: 0 };
       const fr = boardRef.current.frames?.find((f) => f.id === frameResize.dataset.frameResize);
       if (fr) dragOp.current = { type: "frame-resize", frameId: fr.id, startX: e.clientX, startY: e.clientY, origW: fr.w, origH: fr.h };
       return;
     }
     const frameDrag = target.closest("[data-frame-drag]") as HTMLElement | null;
     if (frameDrag && !target.closest("button") && !target.closest("input")) {
+      frameDeltaRef.current = { dx: 0, dy: 0 }; // 同上：新手势不继承旧 delta。
       const fr = boardRef.current.frames?.find((f) => f.id === frameDrag.dataset.frameDrag);
       if (fr) {
         const starts: Record<string, { x: number; y: number }> = { [fr.id]: { x: fr.x, y: fr.y } };
@@ -531,13 +543,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           };
         }));
       } else if (op.type === "frame") {
+        // fix1/F1：把「最后一次 move 的世界位移」存 ref，finishGesture 落地时读它，
+        // 而不是读 store 快照 boardRef.current.frames（onMove 从不更新该快照 → dx/dy 恒 0）。
         const dx = (e.clientX - op.startX) / vp.zoom, dy = (e.clientY - op.startY) / vp.zoom;
+        frameDeltaRef.current = { dx, dy };
+        // 帧内节点同步位移的视觉预览（真实写回由 finishGesture 的 moveFrame dispatch）。
         setNodes((prev) => prev.map((n) => {
           const st = op.starts[n.id];
           return st ? { ...n, x: Math.round(st.x + dx), y: Math.round(st.y + dy) } : n;
         }));
       } else if (op.type === "frame-resize") {
-        setNodes((prev) => prev); // 占位：尺寸更新在下方通过 setLocalBoard 落地
+        // fix1/F1：把屏幕总位移存 ref；落地时用 resizedFrameSize(origW,origH,dx,dy,zoom) 重算，
+        // 不会再取 store 快照的 fr.w/fr.h 原值（那样会把尺寸还原）。
+        frameResizeDeltaRef.current = { dx: e.clientX - op.startX, dy: e.clientY - op.startY };
         const sz = resizedFrameSize(op.origW, op.origH, e.clientX - op.startX, e.clientY - op.startY, vp.zoom);
         setLocalBoard((b) => ({ ...b, frames: (b.frames ?? []).map((f) => f.id === op.frameId ? { ...f, ...sz } : f) }));
       } else if (op.type === "marquee") {

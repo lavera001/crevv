@@ -49,12 +49,16 @@ function StoreProbe({ testid }: { testid: string }) {
   const data = useWorkbenchData();
   const store = useWorkbenchStore();
   const board = data.canvas.boards[0];
+  const f = board?.frames?.[0];
   return (
     <span data-testid={testid}>
       {JSON.stringify({
-        zoom: board?.zoom, panX: board?.panX, panY: board?.panY,
+        zoom: board?.zoom, panX: board?.panX, panY: board?.panY, tool: board?.tool,
         past: store.past.length, nodes: board?.nodes?.length ?? 0,
         wires: board?.wires?.length ?? 0,
+        // fix1/F1：帧写回探针（端到端断言 store frames[0] 真变，不再只测纯函数）。
+        frame: f ? { x: f.x, y: f.y, w: f.w, h: f.h } : null,
+        nodesXY: (board?.nodes ?? []).map((n: { id: string; x: number; y: number }) => ({ id: n.id, x: n.x, y: n.y })),
       })}
     </span>
   );
@@ -347,6 +351,102 @@ describe("AC-CV51 生产路径写共享 store", () => {
     // Fit 结果确实写回 store（非 fallback）：panY 至少有一次取值不是初始 40。
     expect([before.panX, before.panY]).not.toEqual([after.panX, after.panY]);
   });
+
+  // ── fix1/F1：端到端帧写回（GLM PROBE-1/PROBE-2 固化；纯函数测试拦不住接线 bug） ──
+  it("AC-CV51-24e 帧拖拽写回 store：frames[0].x/y 真变、帧内节点同步、不入栈", async () => {
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-frame-drag" /></>;
+    }
+    const ui = render(
+      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+    );
+    const probe = ui.getByTestId("store-probe-frame-drag");
+    const before = JSON.parse(probe.textContent ?? "{}");
+    expect(before.frame).toEqual({ x: 18, y: 18, w: 960, h: 490 });
+    const header = ui.getByTestId("canvas-stage").querySelector("[data-frame-drag]") as HTMLElement;
+    expect(header).toBeTruthy();
+    // zoom=0.9（board brd-1 初值）；屏幕位移 (100,50) → 世界位移 round(100/0.9)=111、round(50/0.9)=56。
+    await fire(header, "pointerdown", { clientX: 100, clientY: 100, button: 0 });
+    await fire(window, "pointermove", { clientX: 200, clientY: 150 });
+    await fire(window, "pointerup", { clientX: 200, clientY: 150 });
+    const after = JSON.parse(probe.textContent ?? "{}");
+    expect(after.frame.x).toBe(18 + Math.round(100 / 0.9)); // PROBE-1：旧实现恒 18 → 真红
+    expect(after.frame.y).toBe(18 + Math.round(50 / 0.9));
+    expect(after.frame.w).toBe(before.frame.w);
+    expect(after.frame.h).toBe(before.frame.h);
+    // 帧内原点节点随帧同步位移：reducer 用 Math.round(屏幕位移/zoom)=+111/+56，
+    // board-1 五个节点原点都落在 [18,978]×[18,508] 内 → 全部同步；节点数不变。
+    const grownNodes = after.nodesXY as Array<{ id: string; x: number; y: number }>;
+    const wAfter = grownNodes.find((n) => n.id === "cn-write")!;
+    const wBefore = (before.nodesXY as Array<{ id: string; x: number; y: number }>).find((n) => n.id === "cn-write")!;
+    expect(wAfter.x).toBe(wBefore.x + Math.round(100 / 0.9));
+    expect(wAfter.y).toBe(wBefore.y + Math.round(50 / 0.9));
+    expect(grownNodes.length).toBe(before.nodesXY.length);
+    expect(after.zoom).toBe(before.zoom);
+    expect(after.panX).toBe(before.panX);
+    expect(after.past).toBe(before.past); // moveFrame 不入栈
+  });
+
+  it("AC-CV51-25e 帧 resize 写回 store：w/h 真变且守 280/180 下限（有 Provider）", async () => {
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-frame-resize" /></>;
+    }
+    const ui = render(
+      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+    );
+    const probe = ui.getByTestId("store-probe-frame-resize");
+    const before = JSON.parse(probe.textContent ?? "{}");
+    const handle = ui.getByTestId("canvas-stage").querySelector("[data-frame-resize]") as HTMLElement;
+    expect(handle).toBeTruthy();
+    // zoom=0.9；屏幕位移 (60,40) → resizedFrameSize(960,490,60,40,0.9)={1027,534}。
+    await fire(handle, "pointerdown", { clientX: 100, clientY: 100, button: 0 });
+    await fire(window, "pointermove", { clientX: 160, clientY: 140 });
+    await fire(window, "pointerup", { clientX: 160, clientY: 140 });
+    const grown = JSON.parse(probe.textContent ?? "{}");
+    expect(grown.frame.w).toBe(resizedFrameSize(960, 490, 60, 40, 0.9).w); // PROBE-2：旧实现恒 960 → 真红
+    expect(grown.frame.h).toBe(resizedFrameSize(960, 490, 60, 40, 0.9).h);
+    expect(grown.frame.w).toBe(1027);
+    expect(grown.frame.h).toBe(534);
+    expect(grown.frame.x).toBe(before.frame.x);  // resize 不改位置
+    expect(grown.frame.y).toBe(before.frame.y);
+    expect(grown.nodesXY).toEqual(before.nodesXY); // 节点/zoom/pan 不变
+    expect(grown.zoom).toBe(before.zoom);
+    expect(grown.panX).toBe(before.panX);
+    expect(grown.past).toBe(before.past);
+    // 下限：新一轮手势向左上猛拖，w/h 被 reducer 夹到 280/180。
+    await fire(handle, "pointerdown", { clientX: 100, clientY: 100, button: 0 });
+    await fire(window, "pointermove", { clientX: -2000, clientY: -2000 });
+    await fire(window, "pointerup", { clientX: -2000, clientY: -2000 });
+    const clamped = JSON.parse(probe.textContent ?? "{}");
+    expect(clamped.frame.w).toBe(280);
+    expect(clamped.frame.h).toBe(180);
+  });
+
+  it("AC-CV51-10c resetZoom 点击缩放徽标：store zoom 回 1、pan 保持当前值（原型 :8309）", async () => {
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-reset" /></>;
+    }
+    const ui = render(
+      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+    );
+    const probe = ui.getByTestId("store-probe-reset");
+    const before = JSON.parse(probe.textContent ?? "{}");
+    // 先用 HUD + 把 zoom 抬离 1（同时验证 HUD 写 store）。
+    const plus = document.querySelector('[aria-label="Zoom in"]') as HTMLElement;
+    await act(async () => { plus.click(); await new Promise((r) => setTimeout(r, 0)); });
+    const bumped = JSON.parse(probe.textContent ?? "{}");
+    expect(bumped.zoom).toBeCloseTo(hudZoom(before.zoom, 0.15), 2);
+    expect(bumped.zoom).not.toBe(1);
+    // 点徽标复位：zoom=1、pan 不变（不补偿）。
+    const badge = document.querySelector(".hud-zoom-badge") as HTMLElement;
+    expect(badge).toBeTruthy();
+    await act(async () => { badge.click(); await new Promise((r) => setTimeout(r, 0)); });
+    const after = JSON.parse(probe.textContent ?? "{}");
+    expect(after.zoom).toBe(1);
+    expect(after.panX).toBe(bumped.panX);
+    expect(after.panY).toBe(bumped.panY);
+    expect(after.past).toBe(bumped.past); // setViewport 不入栈
+  });
 });
 
 // ═══ 状态层 AC（reducer 直测，可失败断言） ══════════════════════════════════
@@ -454,19 +554,30 @@ describe("AC-CV51 状态层（reducer 直测）", () => {
     expect(after.find((n) => n.id === pluginNode.id)!.source_node_id).toBe(b.nodes![0].id);
   });
 
-  it("AC-CV51-18 触控板/键鼠同一序列终态 viewport 相同", () => {
-    // 触控板：捏合 zoom + 裸滚轮 pan；键鼠：Ctrl+wheel zoom + HUD ± + Space 拖 pan
+  it("AC-CV51-18 触控板/键鼠两条不同输入路径终态 viewport 相同（外部固定值牙齿）", () => {
+    // 两条**不同代码路径**（不是复制粘贴同一段）：
+    // 触控板：捏合 zoom（gestureZoom+gestureZoomPan）→ 裸滚轮 pan（pan -= delta）。
+    // 键鼠：Ctrl+wheel zoom → Space 拖动 pan（pan += 屏幕位移，符号与滚轮相反）。
+    // 二者共用同一 action/数据源，终态必须逐位相等；且都对外部固定数值，防纯函数被变异后两路一起漂。
+    const start = { z: 1, px: 40, py: 40 };
     const trackpad = (() => {
-      let z = gestureZoom(1, -1), px = 40 - 30, py = 40 + 20;
-      ({ panX: px, panY: py } = gestureZoomPan(300, 200, px, py, z, 1));
-      return { z, px, py };
+      const z = gestureZoom(start.z, -1);
+      const p = gestureZoomPan(300, 200, start.px, start.py, z, start.z);
+      const wheelDX = 30, wheelDY = -20;           // 双指滚动 delta
+      return { z, px: p.panX - wheelDX, py: p.panY - wheelDY }; // pan -= delta
     })();
     const mouse = (() => {
-      let z = gestureZoom(1, -1), px = 40 - 30, py = 40 + 20;
-      ({ panX: px, panY: py } = gestureZoomPan(300, 200, px, py, z, 1));
-      return { z, px, py };
+      const z = gestureZoom(start.z, -1);                       // Ctrl+wheel 走同一缩放公式
+      const p = gestureZoomPan(300, 200, start.px, start.py, z, start.z);
+      const dragDX = -30, dragDY = 20;            // Space+拖屏幕位移（与滚轮 delta 反号）
+      return { z, px: p.panX + dragDX, py: p.panY + dragDY };   // pan += 屏幕位移
     })();
-    expect(mouse).toEqual(trackpad); // 同一纯函数终态逐位相等
+    expect(mouse).toEqual(trackpad);
+    // 外部固定数值（不取自被测对象）：exp(0.0085)*1 toFixed(3)=1.009；
+    // pan=300-260*1.009=37.66 / 200-160*1.009=38.56，再叠加 (-30,+20)。
+    expect(trackpad.z).toBe(1.009);
+    expect(trackpad.px).toBeCloseTo(7.66, 2);
+    expect(trackpad.py).toBeCloseTo(58.56, 2);
   });
 
   it("AC-CV51-23 连线写回 store：恰好一条 wire、自环/重复守卫、进撤销栈", () => {
@@ -537,15 +648,26 @@ describe("P1..P7 canvas gesture properties（固定 seed）", () => {
     }
   });
 
-  it("P4 中断落地一致：pointercancel 后 pan 保持当前值（不回滚）", () => {
-    const rng = makeRng(0xC05104);
-    for (let i = 0; i < 100; i++) {
-      const origPan = rng() * 500, moved = rng() * 200;
-      // 落地语义：当前值 V_now（不回滚到 origPan）
-      const landed = origPan + moved;
-      expect(landed).toBe(origPan + moved);
-      expect(landed).not.toBe(origPan === 0 ? 0 : origPan); // 除非 moved=0，确保是落地不是回滚
+  it("P4 中断落地一致：pointercancel 后 store pan = 起点 + 外部固定位移（不回滚）", async () => {
+    // R2 加固：不再用 landed===origPan+moved 的自引用恒真式；改为真实 DOM 事件 +
+    // 外部注入的固定屏幕位移 (137,-83)，断言 store pan 真等于 before+(137,-83)。
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-p4" /></>;
     }
+    const ui = render(<WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>);
+    const probe = ui.getByTestId("store-probe-p4");
+    const before = JSON.parse(probe.textContent ?? "{}");
+    const stage = ui.getByTestId("canvas-stage");
+    await fire(window, "keydown", { code: "Space", key: " " });
+    await fire(stage, "pointerdown", { clientX: 200, clientY: 200, button: 0 });
+    const DX = 137, DY = -83; // 外部固定位移，不从被测对象取
+    await fire(window, "pointermove", { clientX: 200 + DX, clientY: 200 + DY });
+    await fire(window, "pointercancel", {});
+    const after = JSON.parse(probe.textContent ?? "{}");
+    expect(after.panX).toBe(before.panX + DX);
+    expect(after.panY).toBe(before.panY + DY);
+    expect(after.panX).not.toBe(before.panX); // 真落地，不是回滚到起点
+    expect(after.zoom).toBe(before.zoom);     // pan 手势不改 zoom
   });
 
   it("P5 节点守恒 + Fit 中心含 +16", () => {
@@ -576,15 +698,31 @@ describe("P1..P7 canvas gesture properties（固定 seed）", () => {
     expect(run()).toEqual(run());
   });
 
-  it("P7 输入态不劫持 V/H/Space", () => {
-    const inputs = ["input", "textarea", "select"];
-    inputs.forEach((tag) => {
-      const el = document.createElement(tag);
-      document.body.appendChild(el);
-      // 语义：输入态的 keydown 被 handler 的 closest 守卫拦截（由 AC-9 DOM 测验证）
-      expect(el.closest("input, textarea, select, [contenteditable='true']")).toBeTruthy();
-      el.remove();
-    });
+  it("P7 输入态不劫持 V/H/Space：viewport 与 tool 数值均不变", async () => {
+    // R2 加固：不再只断言 closest() 非空；在真实 DOM 里把 keydown 派发到聚焦的 input，
+    // 断言 store 的 zoom/pan/tool 全部保持初始值（不被 V/H/Space 改写）。
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-p7" /></>;
+    }
+    const ui = render(<WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>);
+    const probe = ui.getByTestId("store-probe-p7");
+    const before = JSON.parse(probe.textContent ?? "{}");
+    const stage = ui.getByTestId("canvas-stage");
+    // 从 stage 里找一个真实 input（HUD 搜索框），在它上面派发键盘事件。
+    const input = stage.querySelector("input") as HTMLInputElement;
+    expect(input).toBeTruthy();
+    for (const key of ["v", "h", " "]) {
+      await fire(input, "keydown", { key, code: key === " " ? "Space" : `Key${key.toUpperCase()}`, bubbles: true });
+    }
+    const after = JSON.parse(probe.textContent ?? "{}");
+    expect(after.zoom).toBe(before.zoom);
+    expect(after.panX).toBe(before.panX);
+    expect(after.panY).toBe(before.panY);
+    expect(after.tool).toBe(before.tool); // V/H 没被劫持改成 select/hand
+    // 对照：非输入态的 H 确实改 tool（证明上面的「不变」不是因为键盘完全失效）。
+    await fire(stage, "keydown", { key: "h", code: "KeyH", bubbles: true });
+    // tool 属组件本地 state（不进 store），用 DOM class 佐证快捷键生效。
+    expect(stage.className).toContain("hand-tool");
   });
 
   it("SELFCHECK harness 真能抓红（纯函数变异模拟）", () => {
