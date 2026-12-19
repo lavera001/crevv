@@ -508,7 +508,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     if (tool === "hand" || spaceHeld.current || e.button === 1) {
       stage.classList.add("panning");
       dragOp.current = { type: "pan", startX: e.clientX, startY: e.clientY, origPanX: vp.panX, origPanY: vp.panY };
-    } else {
+    } else if (e.button === 0) {
+      // fix2/D6：仅左键在空白按下才起 marquee（AC-7）；右键 button=2（含触控板双指轻点）
+      // 不建 dragOp，专走 onContextMenu，避免「右键同时框选又弹菜单」的原型 quirk。
       const rect = stage.getBoundingClientRect();
       dragOp.current = { type: "marquee", startX: e.clientX - rect.left, startY: e.clientY - rect.top, left: rect.left, top: rect.top, moved: false };
     }

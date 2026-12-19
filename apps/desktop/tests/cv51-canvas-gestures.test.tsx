@@ -59,6 +59,8 @@ function StoreProbe({ testid }: { testid: string }) {
         // fix1/F1：帧写回探针（端到端断言 store frames[0] 真变，不再只测纯函数）。
         frame: f ? { x: f.x, y: f.y, w: f.w, h: f.h } : null,
         nodesXY: (board?.nodes ?? []).map((n: { id: string; x: number; y: number }) => ({ id: n.id, x: n.x, y: n.y })),
+        // fix2/D6：选中集探针（AC-CV51-7b 断言右键拖空白不得改写共享 store 的选中集）。
+        sel: board?.selectedNodeIds,
       })}
     </span>
   );
@@ -446,6 +448,40 @@ describe("AC-CV51 生产路径写共享 store", () => {
     expect(after.panX).toBe(bumped.panX);
     expect(after.panY).toBe(bumped.panY);
     expect(after.past).toBe(bumped.past); // setViewport 不入栈
+  });
+
+  // ── fix2/D6：右键拖空白不得改写选中集（AC-7「左键在空白按下」+ §12 D6 button 过滤） ──
+  it("AC-CV51-7b select+空白：左键框选建立选中集后，右键(button=2)拖动不改写选中集，contextmenu 走原路径", async () => {
+    function Harness() {
+      return <><CanvasView /><StoreProbe testid="store-probe-d6" /></>;
+    }
+    const ui = render(
+      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+    );
+    const probe = ui.getByTestId("store-probe-d6");
+    const stage = ui.getByTestId("canvas-stage");
+    const rect = stage.getBoundingClientRect();
+    // 1) 左键 marquee 建立非空选中集：brd-1 zoom=0.9、pan=(36,36)，
+    //    屏幕 (50,50)→(1000,600) ⇒ 世界 ≈(15.6,15.6)→(1071,627)，覆盖全部 5 个节点。
+    await fire(stage, "pointerdown", { clientX: rect.left + 50, clientY: rect.top + 50, button: 0 });
+    await fire(window, "pointermove", { clientX: rect.left + 1000, clientY: rect.top + 600 });
+    await fire(window, "pointerup", { clientX: rect.left + 1000, clientY: rect.top + 600 });
+    const selected = JSON.parse(probe.textContent ?? "{}");
+    // 选中集真写共享 store（canvas/selectNodes），非本地 state 自证。
+    expect(selected.sel).toEqual(["cn-mem", "cn-write", "cn-pic", "cn-vid", "cn-mus"]);
+    // 2) 右键（button=2，含触控板双指轻点）在空白按下 + 位移 + 松手：
+    //    不得建 marquee dragOp、不得改写选中集。空白区屏幕 (1200,700)→(1400,800)
+    //    ⇒ 世界 ≈(1293,738)→(1516,849)，无节点（若未滤 button，此拖会把 sel 清成 [] → 真红）。
+    await fire(stage, "pointerdown", { clientX: rect.left + 1200, clientY: rect.top + 700, button: 2 });
+    await fire(window, "pointermove", { clientX: rect.left + 1400, clientY: rect.top + 800 });
+    await fire(window, "pointerup", { clientX: rect.left + 1400, clientY: rect.top + 800 });
+    const afterRight = JSON.parse(probe.textContent ?? "{}");
+    expect(afterRight.sel).toEqual(selected.sel); // D6 核心断言：选中集不变
+    expect(afterRight.panX).toBe(selected.panX);  // 右键也不得误入 pan
+    expect(afterRight.panY).toBe(selected.panY);
+    // 3) 右键菜单仍走原 contextmenu 路径：空白标记命中（菜单本体归 CV-53）。
+    await fire(stage, "contextmenu", { clientX: rect.left + 1200, clientY: rect.top + 700 });
+    expect(stage.getAttribute("data-context-blank")).toBe("true");
   });
 });
 
