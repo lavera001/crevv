@@ -8,8 +8,9 @@ use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
     adapter_mcp_tools, adapter_probe, adapter_status, bridge_socket_path, draft_cancel,
     draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save, draft_status,
-    engine_config_save, engine_list, engine_secret_set, marketing_calendar_list, ping, shutdown,
-    BridgeClient, BridgeError, BridgeResponse,
+    engine_config_save, engine_list, engine_secret_set, marketing_calendar_list, ping,
+    publish_post, publish_preflight, publish_test_post, shutdown, social_connect,
+    social_disconnect, social_status, BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -179,6 +180,39 @@ pub fn bridge_workbench_read(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_workbench_write(params: serde_json::Value) -> BridgeResponse {
     forward_workbench("workbench.write", params)
+}
+
+// --- M4 social/publish commands (CV-68, plan §6.3(b)) ----------------------
+// Thin forwards only; names require owner review / M2 protocol freeze.
+
+#[tauri::command]
+pub fn bridge_social_connect(params: serde_json::Value) -> BridgeResponse {
+    social_connect(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_status(params: serde_json::Value) -> BridgeResponse {
+    social_status(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_disconnect(params: serde_json::Value) -> BridgeResponse {
+    social_disconnect(params)
+}
+
+#[tauri::command]
+pub fn bridge_publish_preflight(params: serde_json::Value) -> BridgeResponse {
+    publish_preflight(params)
+}
+
+#[tauri::command]
+pub fn bridge_publish_post(params: serde_json::Value) -> BridgeResponse {
+    publish_post(params)
+}
+
+#[tauri::command]
+pub fn bridge_publish_test_post(params: serde_json::Value) -> BridgeResponse {
+    publish_test_post(params)
 }
 
 #[cfg(test)]

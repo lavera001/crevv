@@ -24,7 +24,13 @@ import {
   engineList,
   engineSecretSet,
   errorHint,
+  publishPost,
+  publishPreflight,
+  publishTestPost,
   setInvoke,
+  socialConnect,
+  socialDisconnect,
+  socialStatus,
   type BridgeResult,
 } from "../src/bridge";
 
@@ -270,5 +276,49 @@ describe("the 20-command surface", () => {
       attempt_id: 1,
     });
     expect(currentInvoke()).toBeDefined();
+  });
+
+  // CV-68 / CV-65 hard rule: every new M4 wrapper must hand Tauri exactly one
+  // top-level `params` key. Checking Object.keys catches partial nesting and
+  // stray flat keys, both of which break the real host.
+  it("M4 social/publish wrappers keep one top-level {params} key (CV-65)", async () => {
+    captureOk({ ok: true });
+    await socialConnect({ identifier: "alice.bsky.social", password: "app-canary" });
+    await socialStatus();
+    await socialDisconnect();
+    await publishPreflight({ text: "hello" });
+    await publishPost({ text: "hello", collection: "app.bsky.feed.post" });
+    await publishTestPost({ text: "hello", collection: "app.bsky.feed.post" });
+
+    expect(captured.map((c) => c.command)).toEqual([
+      "bridge_social_connect",
+      "bridge_social_status",
+      "bridge_social_disconnect",
+      "bridge_publish_preflight",
+      "bridge_publish_post",
+      "bridge_publish_test_post",
+    ]);
+    for (const entry of captured) {
+      expect(Object.keys(entry.args ?? {}), `${entry.command} top-level keys`).toEqual(["params"]);
+    }
+    expect(captured[0].args).toEqual({
+      params: { identifier: "alice.bsky.social", password: "app-canary" },
+    });
+    expect(captured[1].args).toEqual({ params: {} });
+    expect(captured[2].args).toEqual({ params: {} });
+    expect(captured[3].args).toEqual({ params: { text: "hello" } });
+    expect(captured[4].args).toEqual({
+      params: { text: "hello", collection: "app.bsky.feed.post" },
+    });
+  });
+
+  it("M4 failure kinds travel in data, never in a new error code", async () => {
+    setInvoke(async () => ({
+      ok: false,
+      code: -32000,
+      message: "核心请求失败：请重试或重启核心",
+      data: { kind: "rate_limited" },
+    }) satisfies BridgeResult);
+    await expect(publishPost({ text: "x", collection: "app.bsky.feed.post" })).rejects.toThrow();
   });
 });

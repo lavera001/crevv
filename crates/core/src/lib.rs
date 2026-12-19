@@ -17,7 +17,9 @@ pub mod draft;
 pub mod draft_lint;
 pub mod engine;
 pub mod keyring;
+pub mod publish;
 mod probe;
+pub mod session;
 pub mod x_cost;
 
 #[cfg(test)]

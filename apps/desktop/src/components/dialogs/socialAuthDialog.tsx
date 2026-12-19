@@ -6,6 +6,7 @@
  * 不负责：真实 OAuth / 探测 / 出网；不负责外壳与关闭路径。
  */
 import { useState } from "react";
+import { socialConnect } from "../../bridge";
 import { spacing } from "../../tokens";
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
 import type { SocialAccountPatch } from "../state/actions";
@@ -32,6 +33,24 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   const [handle, setHandle] = useState(existing?.handle ?? "");
   const [endpoint, setEndpoint] = useState(existing?.endpoint ?? "");
   const [token, setToken] = useState(existing?.channel ?? "");
+  // CV-68 minimal Bluesky entry. Final failure wording needs 戚交互's UI spec;
+  // until then only stable keys/statuses are exposed, never invented copy.
+  const [appPassword, setAppPassword] = useState("");
+  const [blueskyState, setBlueskyState] = useState<"idle" | "pending" | "connected" | "failed">("idle");
+  const isBluesky = platformId === "bluesky";
+
+  const connectBluesky = async () => {
+    setBlueskyState("pending");
+    try {
+      await socialConnect({ identifier: handle.trim(), password: appPassword });
+      setBlueskyState("connected");
+    } catch {
+      setBlueskyState("failed");
+    } finally {
+      // Never keep the app password in component state after the call.
+      setAppPassword("");
+    }
+  };
 
   const write = (account: SocialAccountPatch, toast: string) => {
     dispatch({
@@ -101,6 +120,27 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
             <DialogNote id="social-auth-note">登录必须由你显式点击触发，Crevv 不自动登录。</DialogNote>
           </>
         )}
+        {isBluesky ? (
+          <div style={{ display: "grid", gap: spacing.sm }}>
+            <DialogInput
+              id="social-app-password"
+              label="App password"
+              value={appPassword}
+              onChange={setAppPassword}
+              type="password"
+            />
+            <button
+              type="button"
+              data-testid="social-connect-bluesky"
+              data-status={blueskyState}
+              data-failure-key="ui.social.connect_failed"
+              onClick={connectBluesky}
+              style={{ border: "1px solid var(--accent)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--accent)", cursor: "pointer" }}
+            >
+              Connect Bluesky
+            </button>
+          </div>
+        ) : null}
         <div data-testid="social-webhook" hidden>{isByo ? endpoint : "not set"}</div>
       </div>
       <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
