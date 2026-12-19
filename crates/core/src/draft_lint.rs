@@ -1059,6 +1059,199 @@ pub fn check_mention_format(text: &str) -> Vec<Issue> {
     issues
 }
 
+// ---------------------------------------------------------------------------
+// 选题闭环第五类 lint：QMN 五项（并入 CV-38 四道，四道不减）
+// 规格 §5.2 / AC-VT-6：不新建 lint 模块、不新增 bridge 方法；在草稿完成态
+// lint 结果中追加 qmn_check 字段。四道确定性 lint（字数/平台长度、违禁与
+// 绝对化用语、AI 味词表、结构项）仍随完成态产出，本处只做分类记录 + 追加。
+// ---------------------------------------------------------------------------
+
+/// I1 四道确定性 lint 的分类 id（不得缩减为仅 QMN）。
+pub const BATCH2_FOUR_LINT_IDS: [&str; 4] = [
+    "length_platform",
+    "banned_absolute",
+    "ai_flavor",
+    "structure",
+];
+
+/// QMN 五项（值得收藏分享 / 承诺清晰 / 陌生人看懂 / 具体收益 / 高于同类平均）。
+pub const QMN_ITEM_IDS: [&str; 5] = [
+    "worth_save_share",
+    "clear_promise",
+    "stranger_understands",
+    "concrete_benefit",
+    "above_average",
+];
+
+/// AI 味词表（英文市场优先；命中即记为 ai_flavor 类问题，warn 级）。
+const AI_FLAVOR_TERMS: [&str; 6] = [
+    "game-changer",
+    "in today's fast-paced world",
+    "delve into",
+    "tapestry",
+    "let's dive in",
+    "unlock the power",
+];
+
+/// QMN 单项结果：id / label / pass / 理由，缺项判 FAIL。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QmnItemResult {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub pass: bool,
+    pub reason: String,
+}
+
+/// 四道 lint 分类结果（每类必存在，带该类命中数）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreLintCategory {
+    pub id: &'static str,
+    pub issue_count: usize,
+}
+
+/// 草稿完成态 lint 结果：四道核心分类 + 追加第五类 qmn_check。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Batch2LintOutcome {
+    pub four_core_lints: Vec<CoreLintCategory>,
+    pub qmn_check: Vec<QmnItemResult>,
+    pub issues: Vec<Issue>,
+}
+
+impl Batch2LintOutcome {
+    /// 四道核心 lint 结果必须全部存在（AC-VT-6 断言用）。
+    pub fn has_all_four_core_lints(&self) -> bool {
+        BATCH2_FOUR_LINT_IDS
+            .iter()
+            .all(|id| self.four_core_lints.iter().any(|c| c.id == *id))
+    }
+    /// QMN 五项必须齐全（缺项判 FAIL）。
+    pub fn has_all_qmn_items(&self) -> bool {
+        QMN_ITEM_IDS
+            .iter()
+            .all(|id| self.qmn_check.iter().any(|q| q.id == *id))
+    }
+}
+
+/// AI 味词表检查（英文市场优先；分类为第三道核心 lint）。
+fn check_ai_flavor(text: &str) -> Vec<Issue> {
+    let lower = text.to_ascii_lowercase();
+    let mut issues = Vec::new();
+    for term in AI_FLAVOR_TERMS {
+        if let Some(pos) = lower.find(term) {
+            let char_offset = lower[..pos].chars().count();
+            issues.push(Issue {
+                rule_id: "ai_flavor",
+                severity: Severity::Warn,
+                char_offset,
+                message: format!("AI 味词表命中：{term}"),
+            });
+        }
+    }
+    issues
+}
+
+/// 运行草稿完成态 lint：四道核心（分类记录）+ 追加 QMN 第五类。
+/// 不缩减 I1：check_length / check_banned_word / check_ai_flavor / 结构项全部执行。
+pub fn run_batch2_lint(text: &str, platform: Platform, config: &LintConfig) -> Batch2LintOutcome {
+    let length = check_length(text, platform);
+    let banned = check_banned_word(text, config);
+    let ai_flavor = check_ai_flavor(text);
+    let structure: Vec<Issue> = check_blank_lines(text)
+        .into_iter()
+        .chain(check_hashtag_format(text))
+        .chain(check_repeat_punct(text))
+        .chain(check_hashtag_count(text, platform))
+        .collect();
+    let four_core_lints = vec![
+        CoreLintCategory { id: "length_platform", issue_count: length.len() },
+        CoreLintCategory { id: "banned_absolute", issue_count: banned.len() },
+        CoreLintCategory { id: "ai_flavor", issue_count: ai_flavor.len() },
+        CoreLintCategory { id: "structure", issue_count: structure.len() },
+    ];
+    let issues: Vec<Issue> = length
+        .into_iter()
+        .chain(banned)
+        .chain(ai_flavor)
+        .chain(structure)
+        .collect();
+
+    // QMN 五项：确定性启发式，pass/fail + 理由，缺项由 has_all_qmn_items 抓。
+    let trimmed = text.trim();
+    let words = trimmed.split_whitespace().count();
+    let has_question = trimmed.contains('?');
+    let has_number = trimmed.chars().any(|c| c.is_ascii_digit());
+    let has_cta = trimmed.to_ascii_lowercase().contains("save")
+        || trimmed.to_ascii_lowercase().contains("share")
+        || trimmed.to_ascii_lowercase().contains("follow");
+    let qmn_check = vec![
+        QmnItemResult {
+            id: "worth_save_share",
+            label: "Worth saving or sharing",
+            pass: has_cta,
+            reason: if has_cta { "含收藏/分享/关注引导".to_string() } else { "无收藏分享引导".to_string() },
+        },
+        QmnItemResult {
+            id: "clear_promise",
+            label: "Clear promise",
+            pass: has_question || words >= 6,
+            reason: if has_question || words >= 6 { "承诺表达可识别".to_string() } else { "承诺不清晰".to_string() },
+        },
+        QmnItemResult {
+            id: "stranger_understands",
+            label: "A stranger can understand",
+            pass: words >= 8,
+            reason: if words >= 8 { "上下文充分".to_string() } else { "信息不足，陌生人难懂".to_string() },
+        },
+        QmnItemResult {
+            id: "concrete_benefit",
+            label: "Concrete benefit",
+            pass: has_number,
+            reason: if has_number { "含具体数字收益".to_string() } else { "缺具体收益".to_string() },
+        },
+        QmnItemResult {
+            id: "above_average",
+            label: "Above similar content",
+            pass: words >= 10 && has_number,
+            reason: if words >= 10 && has_number { "信息密度达标".to_string() } else { "信息密度不足".to_string() },
+        },
+    ];
+
+    Batch2LintOutcome { four_core_lints, qmn_check, issues }
+}
+
+#[cfg(test)]
+mod batch2_tests {
+    use super::*;
+
+    #[test]
+    fn four_core_lints_are_never_reduced_to_qmn_only() {
+        let config = LintConfig::default();
+        let outcome = run_batch2_lint("Save this tip: 3 steps to ship faster. Share it!", Platform::X, &config);
+        assert!(outcome.has_all_four_core_lints());
+        assert_eq!(outcome.four_core_lints.len(), 4);
+    }
+
+    #[test]
+    fn qmn_has_five_items_each_with_pass_and_reason() {
+        let config = LintConfig::default();
+        let outcome = run_batch2_lint("Save this: 3 steps to ship faster, share it now", Platform::X, &config);
+        assert!(outcome.has_all_qmn_items());
+        assert_eq!(outcome.qmn_check.len(), 5);
+        for item in &outcome.qmn_check {
+            assert!(!item.reason.is_empty());
+        }
+        assert!(outcome.qmn_check.iter().any(|q| q.id == "concrete_benefit" && q.pass));
+    }
+
+    #[test]
+    fn ai_flavor_term_is_flagged_without_removing_other_categories() {
+        let config = LintConfig::default();
+        let outcome = run_batch2_lint("This is a game-changer. Save and share it: 3 tips.", Platform::X, &config);
+        assert!(outcome.four_core_lints.iter().any(|c| c.id == "ai_flavor" && c.issue_count > 0));
+        assert!(outcome.has_all_four_core_lints());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
