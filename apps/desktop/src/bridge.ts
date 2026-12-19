@@ -54,7 +54,15 @@ export type CrevvMethod =
   | "draft.delete"
   | "engine.list"
   | "engine.config.save"
-  | "engine.secret.set";
+  | "engine.secret.set"
+  // M4 publish closure (CV-68). Names and shapes follow plan §6.3(b) and are
+  // still subject to owner review / M2 protocol freeze — not a frozen contract.
+  | "social.connect"
+  | "social.status"
+  | "social.disconnect"
+  | "publish.preflight"
+  | "publish.post"
+  | "publish.test_post";
 
 /// Readable Chinese hint for a JSON-RPC error code. Mirrors the Rust
 /// `error_hint` mapping; unknown codes fall back to the raw message.
@@ -245,4 +253,52 @@ export function engineSecretSet(params: {
   passphrase: string;
 }): Promise<unknown> {
   return callBridge("bridge_engine_secret_set", { params }, "engine.secret.set");
+}
+
+// --- M4 social/publish surface (CV-68, plan §6.3(b)) -----------------------
+//
+// These wrappers are the minimal UI entry points. Command names and params
+// shapes are *proposed* per the plan and must pass owner review / M2 protocol
+// freeze before being treated as a stable contract. The app password is
+// forwarded once, in memory only: this module never stores, logs or echoes it.
+
+/// Explicit Connect only. The password is passed once and never cached here.
+export function socialConnect(params: { identifier: string; password: string }): Promise<unknown> {
+  return callBridge("bridge_social_connect", { params }, "social.connect");
+}
+
+/// Backend probe (getSession); never triggers createSession.
+export function socialStatus(): Promise<unknown> {
+  return callBridge("bridge_social_status", { params: {} }, "social.status");
+}
+
+/// Delete the remote session (refreshJwt) and clear the keyring entry.
+export function socialDisconnect(): Promise<unknown> {
+  return callBridge("bridge_social_disconnect", { params: {} }, "social.disconnect");
+}
+
+/// Local-only preflight: length + URL facet candidates; no network call.
+export function publishPreflight(params: { text: string }): Promise<unknown> {
+  return callBridge("bridge_publish_preflight", { params }, "publish.preflight");
+}
+
+/// createRecord + AT URI/CID write-back. Four failure kinds travel in data.kind;
+/// no dedicated JSON-RPC code is introduced (Victoria P-4).
+export function publishPost(params: {
+  text: string;
+  collection: string;
+  repo?: string;
+  rkey?: string;
+}): Promise<unknown> {
+  return callBridge("bridge_publish_post", { params }, "publish.post");
+}
+
+/// Offline test-post loop: createRecord -> deleteRecord -> getRecord.
+export function publishTestPost(params: {
+  text: string;
+  collection: string;
+  repo?: string;
+  rkey?: string;
+}): Promise<unknown> {
+  return callBridge("bridge_publish_test_post", { params }, "publish.test_post");
 }

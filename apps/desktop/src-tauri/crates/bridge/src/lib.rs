@@ -399,6 +399,35 @@ pub fn engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     forward("engine.secret.set", params)
 }
 
+// --- M4 social/publish forwards (CV-68, plan §6.3(b)) ---------------------
+// Proposed names only: owner review / M2 protocol freeze still required.
+// No dedicated error code is introduced; a publish failure keeps its
+// classification in `data.kind` on the existing BridgeResponse error shape.
+
+pub fn social_connect(params: serde_json::Value) -> BridgeResponse {
+    forward("social.connect", params)
+}
+
+pub fn social_status(params: serde_json::Value) -> BridgeResponse {
+    forward("social.status", params)
+}
+
+pub fn social_disconnect(params: serde_json::Value) -> BridgeResponse {
+    forward("social.disconnect", params)
+}
+
+pub fn publish_preflight(params: serde_json::Value) -> BridgeResponse {
+    forward("publish.preflight", params)
+}
+
+pub fn publish_post(params: serde_json::Value) -> BridgeResponse {
+    forward("publish.post", params)
+}
+
+pub fn publish_test_post(params: serde_json::Value) -> BridgeResponse {
+    forward("publish.test_post", params)
+}
+
 /// Read-only marketing calendar events for one year, filtered by region.
 pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
     forward("marketing.calendar.list", params)

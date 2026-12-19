@@ -45,6 +45,12 @@ fn main() {
             commands::bridge_marketing_calendar_list,
             commands::bridge_workbench_read,
             commands::bridge_workbench_write,
+            commands::bridge_social_connect,
+            commands::bridge_social_status,
+            commands::bridge_social_disconnect,
+            commands::bridge_publish_preflight,
+            commands::bridge_publish_post,
+            commands::bridge_publish_test_post,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
