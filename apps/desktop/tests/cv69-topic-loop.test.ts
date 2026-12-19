@@ -3,3 +3,4 @@
 // 沿用仓库 plugin-first16-stageA.test.ts 的既有范式，不修改 vitest.config.ts。
 import "../src/lib/topicLoop/__tests__/contract.test";
 import "../src/lib/topicLoop/__tests__/gate.test";
+import "../src/lib/topicLoop/__tests__/checkpoint.test";
