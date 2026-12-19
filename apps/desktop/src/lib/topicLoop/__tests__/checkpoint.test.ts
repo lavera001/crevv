@@ -16,7 +16,7 @@ describe("T3 checkpoint 与幂等去重", () => {
     const store = new CheckpointStore();
     const dedup = new DedupSet();
     const material = {
-      platform: "youtube", source_url: "https://example.test/v/1", time_window: "24h",
+      platform: "youtube", source_url: "mock://example.test/v/1", time_window: "24h",
       raw_metrics: { views: 100 }, captured_at: "2026-12-20T00:00:00Z",
     };
     const key = topicKey({ platform: material.platform, source_url: material.source_url, time_window: material.time_window });

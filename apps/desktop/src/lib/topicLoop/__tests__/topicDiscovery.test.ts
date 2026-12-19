@@ -16,12 +16,12 @@ import { DedupSet, topicKey } from "../checkpoint";
 
 const FETCHER: TrendFetcher = async (input) => [
   {
-    source_url: `https://example.test/${input.platform}/1`,
+    source_url: `mock://example.test/${input.platform}/1`,
     captured_at: "2026-12-20T00:00:00Z",
     raw_metrics: { views: 100, shares: 12 },
   },
   {
-    source_url: `https://example.test/${input.platform}/2`,
+    source_url: `mock://example.test/${input.platform}/2`,
     captured_at: "2026-12-20T00:00:01Z",
     raw_metrics: { views: 80 },
     promotion_claim: true,
@@ -48,7 +48,7 @@ describe("A 段热点选题", () => {
     for (const n of nodes) {
       expect(n.type).toBe("topic_material");
       expect(n.platform).toBe("youtube");
-      expect(n.source_url).toMatch(/^https:\/\/example\.test\/youtube\//);
+      expect(n.source_url).toMatch(/^mock:\/\/example\.test\/youtube\//);
       expect(n.captured_at).toMatch(/^2026-12-20T00:00:0/);
       expect(n.raw_metrics).toBeTypeOf("object");
       expect(n.generation_mode).toBe("model");
