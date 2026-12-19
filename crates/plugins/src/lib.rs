@@ -5,6 +5,7 @@
 //! testable without launching any real external binary.
 
 pub mod exec;
+pub mod topic_loop;
 
 pub use exec::{
     build_command, execute_with, read_script_version, weekday_for_date, weekday_for_iso, ExecError,
