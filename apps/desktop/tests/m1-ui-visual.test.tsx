@@ -90,8 +90,9 @@ describe("m1 visual — canvas wires and inspector", () => {
     expect(stage.style.getPropertyValue("--cv-zoom")).toBe("0.9");
     expect(document.querySelector(".hud-zoom-badge")?.textContent).toBe("90%");
     await click(getByTestId("canvas-tool-rail").parentElement!.querySelector('[aria-label="Zoom in"]')!);
-    expect(stage.style.getPropertyValue("--cv-zoom")).toBe("1");
-    expect(document.querySelector(".hud-zoom-badge")?.textContent).toBe("100%");
+    // CV-51：HUD 步长照原型 :8413-8414 由 0.1 改为 0.15（0.9+0.15=1.05，不补偿 pan）。
+    expect(stage.style.getPropertyValue("--cv-zoom")).toBe("1.05");
+    expect(document.querySelector(".hud-zoom-badge")?.textContent).toBe("105%");
   });
 });
 

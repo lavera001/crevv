@@ -679,6 +679,135 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       );
       return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
     }
+    // ── CV-51 Canvas 手势写回（规格 §6.1 / §7；入栈规则见 actions.ts 注释） ──
+    // 约定：视图层手势期间只改本地 ref + DOM transform，结束/DOM 落地时 dispatch
+    // 一次；这里的 dx/dy 已由视图层按「屏幕位移 / zoom」换算成世界坐标增量。
+    case "canvas/setViewport": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/setViewport: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (![action.zoom, action.panX, action.panY].every(Number.isFinite)) {
+        warnInvalid("canvas/setViewport: non-finite zoom/pan");
+        return store;
+      }
+      // INV-1：越界值不得进入 store；视图层已 toFixed/clamp，这里再收敛一层。
+      const zoom = Math.max(0.15, Math.min(2.5, action.zoom));
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, zoom, panX: action.panX, panY: action.panY } : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/moveNodes": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/moveNodes: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!action.nodeIds.length || !Number.isFinite(action.dx) || !Number.isFinite(action.dy)) {
+        return store;
+      }
+      const unknown = action.nodeIds.find((id) => !(board.nodes ?? []).some((n) => n.id === id));
+      if (unknown) {
+        warnInvalid(`canvas/moveNodes: unknown nodeId "${unknown}"`);
+        return store;
+      }
+      const ids = new Set(action.nodeIds);
+      const snap = board.snapToGrid;
+      const round = (v: number) => (snap ? Math.round(v / 20) * 20 : Math.round(v));
+      const nodes = (board.nodes ?? []).map((n) =>
+        ids.has(n.id) && !n.locked ? { ...n, x: round(n.x + action.dx), y: round(n.y + action.dy) } : n,
+      );
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes } : b));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/addWire": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/addWire: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const nodes = board.nodes ?? [];
+      const wires = board.wires ?? [];
+      if (!action.from || !action.to || action.from === action.to
+        || !nodes.some((n) => n.id === action.from) || !nodes.some((n) => n.id === action.to)) {
+        warnInvalid("canvas/addWire: invalid from/to (self-loop or unknown node)");
+        return store;
+      }
+      // INV-14：同向重复不新增；wireId 也由调用方生成，重复 id 视作非法。
+      if (wires.some((w) => w.from === action.from && w.to === action.to)) return store;
+      if (!action.wireId || wires.some((w) => w.id === action.wireId)) {
+        warnInvalid(`canvas/addWire: duplicate/empty wireId "${action.wireId}"`);
+        return store;
+      }
+      const nextWires = [...wires, { id: action.wireId, from: action.from, to: action.to }];
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, wires: nextWires } : b));
+      // AC-23 / INV-14：wire 按原型 pushHistory 进撤销栈。
+      return { ...store, ...pushHistory(store, "Wire Canvas nodes"), data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/moveFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/moveFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!Number.isFinite(action.dx) || !Number.isFinite(action.dy)) return store;
+      const frame = (board.frames ?? []).find((f) => f.id === action.frameId);
+      if (!frame) {
+        warnInvalid(`canvas/moveFrame: unknown frameId "${action.frameId}"`);
+        return store;
+      }
+      const dx = Math.round(action.dx), dy = Math.round(action.dy);
+      // 原型 :7722：只判断节点「原点」(n.x,n.y) 是否落在画板矩形内，不查整个包围盒。
+      const insideOrigin = (n: CanvasNodeT) =>
+        n.x >= frame.x && n.x <= frame.x + frame.w && n.y >= frame.y && n.y <= frame.y + frame.h;
+      const nodes = (board.nodes ?? []).map((n) =>
+        insideOrigin(n) ? { ...n, x: n.x + dx, y: n.y + dy } : n,
+      );
+      const frames = (board.frames ?? []).map((f) =>
+        f.id === action.frameId ? { ...f, x: f.x + dx, y: f.y + dy } : f,
+      );
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes, frames } : b));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/resizeFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/resizeFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!Number.isFinite(action.w) || !Number.isFinite(action.h)) return store;
+      if (!(board.frames ?? []).some((f) => f.id === action.frameId)) {
+        warnInvalid(`canvas/resizeFrame: unknown frameId "${action.frameId}"`);
+        return store;
+      }
+      // AC-25：下限 280/180，世界坐标尺寸；节点/zoom/pan 不变。
+      const w = Math.max(280, Math.round(action.w)), h = Math.max(180, Math.round(action.h));
+      const frames = (board.frames ?? []).map((f) => (f.id === action.frameId ? { ...f, w, h } : f));
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, frames } : b));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/createNode": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/createNode: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const node = action.node;
+      if (!node?.id) {
+        warnInvalid("canvas/createNode: missing node id");
+        return store;
+      }
+      if ((board.nodes ?? []).some((n) => n.id === node.id)) {
+        warnInvalid(`canvas/createNode: duplicate nodeId "${node.id}"`);
+        return store;
+      }
+      const nodes = [...(board.nodes ?? []), node];
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes } : b));
+      // AC-22 / 原型 createCanvasNodeAt：建节点按 pushHistory 进撤销栈。
+      return { ...store, ...pushHistory(store, "Create canvas node"), data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
     case "workflow/promoteCanvas": {
       const wf = action.workflow;
       if (!wf || !wf.id || !wf.name.trim()) {

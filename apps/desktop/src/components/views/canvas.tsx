@@ -13,7 +13,11 @@
  * 打开的附加 composer（与原型一致）；Consistency Locks 标签带 ×；图片节点不占位。
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+} from "../state/WorkbenchProvider";
 import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode } from "../../bridge-contract.draft";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
@@ -24,6 +28,96 @@ import { navigateTo } from "../navigate";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "画布加载失败：请重试或重启核心";
+
+// ── CV-51 手势数学纯函数（计划 §6 ADR-1：与视图同文件导出，供测试直调） ──
+// 存在理由：所有公式照唯一真相原型逐字实现，视图层只负责事件翻译 + DOM 落地；
+// 纯函数无 React/Store 依赖，可被 property 测试以固定种子反复调用，变异时真红。
+// 不负责：事件分发、撤销栈、DOM 写入（交由视图层/reducer）。
+
+/** 原型 :7542 —— 捏合缩放：三位小数舍入后再 clamp [0.15,2.5]。 */
+export function gestureZoom(oldZ: number, deltaY: number): number {
+  const factor = Math.exp(-deltaY * 0.0085);
+  return Math.max(0.15, Math.min(2.5, Number((oldZ * factor).toFixed(3))));
+}
+
+/** 原型 :7543-7544 —— 以光标为中心缩放后的 pan：光标下世界点不动。 */
+export function gestureZoomPan(mx: number, my: number, panX: number, panY: number, newZ: number, oldZ: number): { panX: number; panY: number } {
+  return {
+    panX: mx - (mx - panX) * (newZ / oldZ),
+    panY: my - (my - panY) * (newZ / oldZ),
+  };
+}
+
+/** 原型 :8413-8414 —— HUD +/-：只改 zoom（两位小数），不补偿 pan。 */
+export function hudZoom(zoom: number, delta: number): number {
+  const z = Number((zoom + delta).toFixed(2));
+  return delta >= 0 ? Math.min(2.5, z) : Math.max(0.15, z);
+}
+
+/** 原型 :4190-4202 —— Fit：照原型完整分母 + panY +16 + 空集重置。 */
+export function fitViewport(
+  nodes: Array<{ x: number; y: number; w?: number; kind?: string }>,
+  stageWidth: number,
+  stageHeight: number,
+  nodeDims: (n: { x: number; y: number; w?: number; kind?: string }) => { w: number; h: number },
+): { zoom: number; panX: number; panY: number } {
+  if (!nodes.length) return { zoom: 1, panX: 40, panY: 40 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  nodes.forEach((n) => {
+    const { w, h } = nodeDims(n);
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + w); maxY = Math.max(maxY, n.y + h);
+  });
+  const cw = stageWidth - 110, ch = stageHeight - 130;
+  const spanX = maxX - minX, spanY = maxY - minY;
+  // 分母是 max(300,·)/max(220,·)，不可简化为裸 span（变异⑦牙齿）。
+  const raw = Math.min(cw / Math.max(300, spanX), ch / Math.max(220, spanY));
+  const zoom = Number(Math.max(0.3, Math.min(1.25, raw)).toFixed(2));
+  return {
+    zoom,
+    panX: Math.round((stageWidth - spanX * zoom) / 2 - minX * zoom),
+    panY: Math.round((stageHeight - spanY * zoom) / 2 - minY * zoom + 16),
+  };
+}
+
+/** 原型 :7722 —— 画板「内部节点」：只查原点 (n.x,n.y) 落在矩形内，不查整个包围盒。 */
+export function frameContainsOrigin(
+  n: { x: number; y: number },
+  fr: { x: number; y: number; w: number; h: number },
+): boolean {
+  return n.x >= fr.x && n.x <= fr.x + fr.w && n.y >= fr.y && n.y <= fr.y + fr.h;
+}
+
+/** 原型 :7651 / :4215-4216 —— 双击建节点：raw 世界坐标 −130/−70，最终按 snap 取整。 */
+export function newNodeAt(
+  screenX: number, screenY: number, rectLeft: number, rectTop: number,
+  panX: number, panY: number, zoom: number, snap: boolean,
+): { rawX: number; rawY: number; x: number; y: number } {
+  const rawX = (screenX - rectLeft - panX) / zoom - 130;
+  const rawY = (screenY - rectTop - panY) / zoom - 70;
+  const round = (v: number) => (snap ? Math.round(v / 20) * 20 : Math.round(v));
+  return { rawX, rawY, x: round(rawX), y: round(rawY) };
+}
+
+/** 原型 :7794-7795 —— 画板 resize：世界坐标尺寸，下限 280/180。 */
+export function resizedFrameSize(w0: number, h0: number, dx: number, dy: number, zoom: number): { w: number; h: number } {
+  return {
+    w: Math.max(280, Math.round(w0 + dx / zoom)),
+    h: Math.max(180, Math.round(h0 + dy / zoom)),
+  };
+}
+
+/**
+ * CV-51 手势瞬态联合类型（规格 §6.2：只存在组件 ref，不进 store、不进撤销栈）。
+ * 每个变体携带原型 dragOp 的起点/原值；落地时按 type dispatch 一次对应 action。
+ */
+type CanvasDragOp =
+  | { type: "pan"; startX: number; startY: number; origPanX: number; origPanY: number }
+  | { type: "nodes"; startX: number; startY: number; starts: Record<string, { x: number; y: number }>; ids: string[]; moved: boolean }
+  | { type: "marquee"; startX: number; startY: number; left: number; top: number; moved: boolean }
+  | { type: "wire"; fromId: string }
+  | { type: "frame"; frameId: string; startX: number; startY: number; starts: Record<string, { x: number; y: number }>; insideIds: string[] }
+  | { type: "frame-resize"; frameId: string; startX: number; startY: number; origW: number; origH: number };
 
 /// 原型 getCanvasNodeDims()：宽度取节点数据，高度取实测，未实测前用默认值。
 function nodeHeight(node: CanvasNode, measured: Record<string, number>): number {
@@ -157,12 +251,23 @@ function SkeletonCanvas() {
 }
 
 export function CanvasView({ state = "populated" }: { state?: ViewState }) {
+  // CV-51 裁决 2：生产路径（pageRegistry 挂载，外层 WorkbenchProvider）写共享 store；
+  // 无 Provider 的裸 render（既有 m1/pages/plugin 视觉快照测试）回退本地 state。
+  // 回退路径仅为兼容既有测试，不参与生产数据流；两种路径的手势数学完全一致。
+  const sharedData = useWorkbenchDataOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const hasProvider = !!sharedData && !!dispatch;
   const wb = MOCK_WORKBENCH;
-  const canvas = wb.canvas;
+  const mockCanvas = wb.canvas;
+  // 有 Provider 时优先读 store.canvas（CV-47 共享状态），否则读 mock。
+  const canvas = sharedData?.canvas ?? mockCanvas;
   const wsBoards = canvas.boards.filter((b) => !b.workspaceId || b.workspaceId === wb.activeWorkspaceId);
   const visibleBoards = wsBoards.length ? wsBoards : canvas.boards;
   const [boardId, setBoardId] = useState(canvas.activeBoardId);
-  const board = visibleBoards.find((b) => b.id === boardId) ?? visibleBoards[0];
+  const storeBoard = visibleBoards.find((b) => b.id === boardId) ?? visibleBoards[0];
+  const [localBoard, setLocalBoard] = useState(storeBoard);
+  // 有 Provider 时数据源是 store board；无 Provider 时用本地 board（视觉快照测试）。
+  const board = hasProvider ? storeBoard : localBoard;
   const [selectedIds, setSelectedIds] = useState<string[]>(board.selectedNodeIds ?? []);
   const [tool, setTool] = useState(board.tool);
   const [snapToGrid, setSnapToGrid] = useState(board.snapToGrid);
@@ -184,10 +289,50 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
 
+  // 手势瞬态（仅存 ref，不进 React state、不进 store——规格 §6.2 / INV-9）。
+  const dragOp = useRef<CanvasDragOp | null>(null);
+  const spaceHeld = useRef(false);
+  const viewportRef = useRef({ zoom, panX: pan.x, panY: pan.y });
+  viewportRef.current = { zoom, panX: pan.x, panY: pan.y };
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const boardIdRef = useRef(boardId);
+  boardIdRef.current = boardId;
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const dispatchRef = useRef(dispatch);
+  dispatchRef.current = dispatch;
+  // CV-51 fix1/F1：帧手势的最新指针增量只存 ref（生产路径 store board 是快照、
+  // onMove 从不更新它，落地不能从 boardRef.current.frames 取最终值——那恒等于起点）。
+  // frame 存「世界坐标位移 dx/dy」（reducer moveFrame 口径）；
+  // frame-resize 存「屏幕位移 dx/dy」（resizedFrameSize 内部再除 zoom）。
+  const frameDeltaRef = useRef({ dx: 0, dy: 0 });
+  const frameResizeDeltaRef = useRef({ dx: 0, dy: 0 });
+
+  /** 手势落地：有 Provider 时 dispatch 写共享 store；无 Provider 只更新本地 board。 */
+  const commitViewport = useCallback((vp: { zoom: number; panX: number; panY: number }) => {
+    setZoom(vp.zoom);
+    setPan({ x: vp.panX, y: vp.panY });
+    viewportRef.current = vp;
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/setViewport", boardId: boardIdRef.current, ...vp });
+    } else {
+      setLocalBoard((b) => ({ ...b, ...vp }));
+    }
+  }, []);
+
   useEffect(() => {
     setNodes([...(board.nodes ?? [])]);
     setPluginOutcome(null);
   }, [boardId]);
+
+  // 有 Provider 且 store board 的 viewport 从外部变化时（如 undo/切板），同步回本地渲染态。
+  useEffect(() => {
+    if (!hasProvider) return;
+    setZoom(storeBoard.zoom);
+    setPan({ x: storeBoard.panX, y: storeBoard.panY });
+    viewportRef.current = { zoom: storeBoard.zoom, panX: storeBoard.panX, panY: storeBoard.panY };
+  }, [hasProvider, storeBoard.zoom, storeBoard.panX, storeBoard.panY]);
 
   // 实测节点高度：连线和附加 composer 的位置依赖真实布局，而不是估算值。
   useLayoutEffect(() => {
@@ -216,28 +361,344 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     if (outcome.ok && outcome.nodes.length) setNodes((prev) => [...prev, ...outcome.nodes]);
   };
 
-  const changeZoom = (z: number) => setZoom(Math.max(0.3, Math.min(1.6, Math.round(z * 100) / 100)));
+  // HUD 缩放：照原型 :8413-8414，步长 0.15 / toFixed(2) / clamp[0.15,2.5] / 不补偿 pan。
+  const changeZoom = (delta: number) => {
+    const vp = viewportRef.current;
+    commitViewport({ ...vp, zoom: hudZoom(vp.zoom, delta) });
+  };
+  const resetZoom = () => commitViewport({ ...viewportRef.current, zoom: 1 });
   const fit = () => {
     const stage = stageRef.current;
-    if (!stage || !nodes.length) {
-      setPan({ x: 40, y: 40 });
-      setZoom(1);
+    if (!stage) {
+      commitViewport({ zoom: 1, panX: 40, panY: 40 });
       return;
     }
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    nodes.forEach((n) => {
-      minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
-      maxX = Math.max(maxX, n.x + nodeWidth(n)); maxY = Math.max(maxY, n.y + nodeHeight(n, measured));
-    });
-    const cw = stage.clientWidth - 110, ch = stage.clientHeight - 130;
-    const z = Math.max(0.3, Math.min(1.25, Math.min(cw / Math.max(300, maxX - minX), ch / Math.max(220, maxY - minY))));
-    const nz = Number(z.toFixed(2));
-    setZoom(nz);
-    setPan({ x: Math.round((stage.clientWidth - (maxX - minX) * nz) / 2 - minX * nz), y: Math.round((stage.clientHeight - (maxY - minY) * nz) / 2 - minY * nz + 16) });
+    // CV-51 T2：Fit 公式收敛到纯函数 fitViewport（与原型逐字一致，避免公式漂移）。
+    commitViewport(fitViewport(
+      nodes, stage.clientWidth, stage.clientHeight,
+      (n) => ({ w: nodeWidth(n as CanvasNode), h: nodeHeight(n as CanvasNode, measured) }),
+    ));
+  };
+
+  // ── CV-51 手势事件接入（照原型事件语义；生产写共享 store，fallback 只更新本地） ──
+  /** 落地一个 dragOp：D5 取消/中断也走这里——落地当前值，不回滚。 */
+  const finishGesture = useCallback(() => {
+    const op = dragOp.current;
+    dragOp.current = null;
+    stageRef.current?.classList.remove("panning", "wiring-active");
+    if (!op) return;
+    const d = dispatchRef.current;
+    const bid = boardIdRef.current;
+    if (op.type === "pan") {
+      // D5：中断/Escape/pointercancel 也落地当前 pan 值（pointermove 只改了 DOM 变量与 ref），
+      // 不回滚到手势前——这里把 viewportRef.current 的现值正式写回 state + store。
+      const cur = viewportRef.current;
+      setPan({ x: cur.panX, y: cur.panY });
+      if (d) d({ type: "canvas/setViewport", boardId: bid, zoom: cur.zoom, panX: cur.panX, panY: cur.panY });
+      return;
+    }
+    if (op.type === "nodes" || op.type === "frame" || op.type === "frame-resize") {
+      // 节点/画板位移在 pointermove 里以本地 ref 预览；结束时把「总位移增量」dispatch 一次。
+      if (op.type === "nodes" && op.moved && d) {
+        const last = nodesRef.current;
+        const ids = op.ids.filter((id) => {
+          const st = op.starts[id];
+          const nd = last.find((n) => n.id === id);
+          return st && nd && (nd.x !== st.x || nd.y !== st.y);
+        });
+        if (ids.length) {
+          // 用「当前最终坐标 − 起点坐标」作为 dx/dy，reducer 再按 snap 取整一次。
+          const firstId = ids[0];
+          const st = op.starts[firstId];
+          const nd = last.find((n) => n.id === firstId)!;
+          d({ type: "canvas/moveNodes", boardId: bid, nodeIds: ids, dx: nd.x - st.x, dy: nd.y - st.y });
+        }
+      } else if (op.type === "frame" && d) {
+        // fix1/F1：用 onMove 记录的世界坐标总位移（不是 store 快照的 fr.x-st.x，那恒 0）。
+        const { dx, dy } = frameDeltaRef.current;
+        if (dx !== 0 || dy !== 0) d({ type: "canvas/moveFrame", boardId: bid, frameId: op.frameId, dx, dy });
+      } else if (op.type === "frame-resize" && d) {
+        // fix1/F1：用 resizedFrameSize(origW,origH,屏幕总位移,zoom) 重算（不是 store 原值 w/h）。
+        const { dx, dy } = frameResizeDeltaRef.current;
+        const vp = viewportRef.current;
+        const sz = resizedFrameSize(op.origW, op.origH, dx, dy, vp.zoom);
+        d({ type: "canvas/resizeFrame", boardId: bid, frameId: op.frameId, ...sz });
+      }
+    }
+    // wire / marquee 的落地在 pointerup 里按 target 处理（需要 event 坐标），见 onPointerUp。
+  }, []);
+
+  const onWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    // 原型 :7532-7533：HUD / 工具轨 / skill 弹层 / 附加 composer 内滚轮不处理。
+    const target = e.target as HTMLElement;
+    if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")
+      || target.closest(".canvas-skill-popover") || target.closest(".node-attached-composer")) return;
+    e.preventDefault();
+    const vp = viewportRef.current;
+    if (e.ctrlKey || e.metaKey) {
+      // 原型 :7538-7543：以光标为中心缩放（捏合 / Ctrl·Cmd+wheel）。
+      const rect = stage.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const newZ = gestureZoom(vp.zoom, e.deltaY);
+      const nextPan = gestureZoomPan(mx, my, vp.panX, vp.panY, newZ, vp.zoom);
+      commitViewport({ zoom: newZ, ...nextPan });
+    } else {
+      // 原型 :7545-7546：裸滚轮 = 平移（双指滚动 dx/dy 原样，不缩放）。
+      commitViewport({ ...vp, panX: vp.panX - e.deltaX, panY: vp.panY - e.deltaY });
+    }
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const target = e.target as HTMLElement;
+    if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")
+      || target.closest(".canvas-skill-popover") || target.closest(".canvas-empty-card")
+      || target.closest("[data-node-float-ui]") || target.closest(".node-attached-composer")) return;
+    const vp = viewportRef.current;
+    // 分支顺序照原型 :7696-7749：port-out → frame-resize → frame-drag → node → pan → marquee。
+    const portOut = target.closest("[data-port-out]") as HTMLElement | null;
+    if (portOut) {
+      e.preventDefault(); e.stopPropagation();
+      stage.classList.add("wiring-active");
+      dragOp.current = { type: "wire", fromId: portOut.dataset.portOut ?? "" };
+      return;
+    }
+    const frameResize = target.closest("[data-frame-resize]") as HTMLElement | null;
+    if (frameResize) {
+      e.preventDefault(); e.stopPropagation();
+      // fix1/F1：每次手势开始清零，避免上一次的 delta 被下一次「按下即松开」误用。
+      frameResizeDeltaRef.current = { dx: 0, dy: 0 };
+      const fr = boardRef.current.frames?.find((f) => f.id === frameResize.dataset.frameResize);
+      if (fr) dragOp.current = { type: "frame-resize", frameId: fr.id, startX: e.clientX, startY: e.clientY, origW: fr.w, origH: fr.h };
+      return;
+    }
+    const frameDrag = target.closest("[data-frame-drag]") as HTMLElement | null;
+    if (frameDrag && !target.closest("button") && !target.closest("input")) {
+      frameDeltaRef.current = { dx: 0, dy: 0 }; // 同上：新手势不继承旧 delta。
+      const fr = boardRef.current.frames?.find((f) => f.id === frameDrag.dataset.frameDrag);
+      if (fr) {
+        const starts: Record<string, { x: number; y: number }> = { [fr.id]: { x: fr.x, y: fr.y } };
+        const insideIds = nodesRef.current.filter((n) => frameContainsOrigin(n, fr)).map((n) => n.id);
+        insideIds.forEach((nid) => {
+          const nd = nodesRef.current.find((n) => n.id === nid);
+          if (nd) starts[nid] = { x: nd.x, y: nd.y };
+        });
+        dragOp.current = { type: "frame", frameId: fr.id, startX: e.clientX, startY: e.clientY, starts, insideIds };
+      }
+      return;
+    }
+    const nodeEl = target.closest("[data-node-id]") as HTMLElement | null;
+    if (nodeEl && !target.closest("button") && !target.closest("input") && !target.closest("textarea")) {
+      const nid = nodeEl.dataset.nodeId ?? "";
+      let sel = selectedIds;
+      if (e.shiftKey) sel = sel.includes(nid) ? sel.filter((x) => x !== nid) : [...sel, nid];
+      else if (!sel.includes(nid)) sel = [nid];
+      setSelectedIds(sel);
+      const starts: Record<string, { x: number; y: number }> = {};
+      sel.forEach((id) => {
+        const nd = nodesRef.current.find((n) => n.id === id);
+        if (nd) starts[id] = { x: nd.x, y: nd.y };
+      });
+      dragOp.current = { type: "nodes", startX: e.clientX, startY: e.clientY, starts, ids: sel, moved: false };
+      return;
+    }
+    if (tool === "hand" || spaceHeld.current || e.button === 1) {
+      stage.classList.add("panning");
+      dragOp.current = { type: "pan", startX: e.clientX, startY: e.clientY, origPanX: vp.panX, origPanY: vp.panY };
+    } else if (e.button === 0) {
+      // fix2/D6：仅左键在空白按下才起 marquee（AC-7）；右键 button=2（含触控板双指轻点）
+      // 不建 dragOp，专走 onContextMenu，避免「右键同时框选又弹菜单」的原型 quirk。
+      const rect = stage.getBoundingClientRect();
+      dragOp.current = { type: "marquee", startX: e.clientX - rect.left, startY: e.clientY - rect.top, left: rect.left, top: rect.top, moved: false };
+    }
+  };
+
+  useEffect(() => {
+    // pointermove/up 挂 window（原型同款）：拖出 stage 仍能移动/落地。
+    const onMove = (e: PointerEvent) => {
+      const op = dragOp.current;
+      if (!op) return;
+      const vp = viewportRef.current;
+      if (op.type === "pan") {
+        // 高频只更新 DOM CSS 变量，不逐帧 dispatch（ADR-2 / p95）。
+        const nx = op.origPanX + (e.clientX - op.startX), ny = op.origPanY + (e.clientY - op.startY);
+        viewportRef.current = { ...vp, panX: nx, panY: ny };
+        const stage = stageRef.current;
+        if (stage) {
+          stage.style.setProperty("--cv-pan-x", `${nx}px`);
+          stage.style.setProperty("--cv-pan-y", `${ny}px`);
+        }
+      } else if (op.type === "nodes") {
+        const dx = (e.clientX - op.startX) / vp.zoom, dy = (e.clientY - op.startY) / vp.zoom;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) op.moved = true;
+        if (!op.moved) return;
+        setNodes((prev) => prev.map((n) => {
+          const st = op.starts[n.id];
+          if (!st || n.locked) return n;
+          return {
+            ...n,
+            x: snapToGrid ? Math.round((st.x + dx) / 20) * 20 : Math.round(st.x + dx),
+            y: snapToGrid ? Math.round((st.y + dy) / 20) * 20 : Math.round(st.y + dy),
+          };
+        }));
+      } else if (op.type === "frame") {
+        // fix1/F1：把「最后一次 move 的世界位移」存 ref，finishGesture 落地时读它，
+        // 而不是读 store 快照 boardRef.current.frames（onMove 从不更新该快照 → dx/dy 恒 0）。
+        const dx = (e.clientX - op.startX) / vp.zoom, dy = (e.clientY - op.startY) / vp.zoom;
+        frameDeltaRef.current = { dx, dy };
+        // 帧内节点同步位移的视觉预览（真实写回由 finishGesture 的 moveFrame dispatch）。
+        setNodes((prev) => prev.map((n) => {
+          const st = op.starts[n.id];
+          return st ? { ...n, x: Math.round(st.x + dx), y: Math.round(st.y + dy) } : n;
+        }));
+      } else if (op.type === "frame-resize") {
+        // fix1/F1：把屏幕总位移存 ref；落地时用 resizedFrameSize(origW,origH,dx,dy,zoom) 重算，
+        // 不会再取 store 快照的 fr.w/fr.h 原值（那样会把尺寸还原）。
+        frameResizeDeltaRef.current = { dx: e.clientX - op.startX, dy: e.clientY - op.startY };
+        const sz = resizedFrameSize(op.origW, op.origH, e.clientX - op.startX, e.clientY - op.startY, vp.zoom);
+        setLocalBoard((b) => ({ ...b, frames: (b.frames ?? []).map((f) => f.id === op.frameId ? { ...f, ...sz } : f) }));
+      } else if (op.type === "marquee") {
+        const cx = e.clientX - op.left, cy = e.clientY - op.top;
+        if (Math.abs(cx - op.startX) > 4 || Math.abs(cy - op.startY) > 4) op.moved = true;
+      }
+    };
+    const onUp = (e: PointerEvent) => {
+      const op = dragOp.current;
+      if (!op) return;
+      const vp = viewportRef.current;
+      if (op.type === "pan") {
+        // 落地 pan 当前值（可能只改了 DOM 变量，未 setPan）——dispatch 一次。
+        const stage = stageRef.current;
+        const nx = op.origPanX + (e.clientX - op.startX), ny = op.origPanY + (e.clientY - op.startY);
+        stage?.classList.remove("panning");
+        dragOp.current = null;
+        if (!Number.isNaN(nx) && (nx !== op.origPanX || ny !== op.origPanY)) {
+          if (dispatchRef.current) dispatchRef.current({ type: "canvas/setViewport", boardId: boardIdRef.current, zoom: vp.zoom, panX: nx, panY: ny });
+          setPan({ x: nx, y: ny });
+          viewportRef.current = { ...vp, panX: nx, panY: ny };
+        } else {
+          setPan({ x: vp.panX, y: vp.panY });
+        }
+        return;
+      }
+      if (op.type === "wire") {
+        dragOp.current = null;
+        stageRef.current?.classList.remove("wiring-active");
+        const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+        const targetPort = el?.closest("[data-port-in]") as HTMLElement | null;
+        const targetNode = targetPort ?? (el?.closest("[data-node-id]") as HTMLElement | null);
+        const toId = targetPort?.dataset.portIn ?? targetNode?.dataset.nodeId ?? "";
+        const d = dispatchRef.current;
+        if (toId && toId !== op.fromId && d) {
+          d({ type: "canvas/addWire", boardId: boardIdRef.current, wireId: `w-${Date.now()}`, from: op.fromId, to: toId });
+        }
+        if (!d && toId && toId !== op.fromId) {
+          setLocalBoard((b) => {
+            if ((b.wires ?? []).some((w) => w.from === op.fromId && w.to === toId)) return b;
+            return { ...b, wires: [...(b.wires ?? []), { id: `w-${Date.now()}`, from: op.fromId, to: toId }] };
+          });
+        }
+        return;
+      }
+      if (op.type === "marquee") {
+        dragOp.current = null;
+        if (op.moved) {
+          const cx = e.clientX - op.left, cy = e.clientY - op.top;
+          const wx1 = (Math.min(op.startX, cx) - vp.panX) / vp.zoom, wy1 = (Math.min(op.startY, cy) - vp.panY) / vp.zoom;
+          const wx2 = (Math.max(op.startX, cx) - vp.panX) / vp.zoom, wy2 = (Math.max(op.startY, cy) - vp.panY) / vp.zoom;
+          const hit = nodesRef.current.filter((n) => {
+            const w = nodeWidth(n), h = nodeHeight(n, measured);
+            return n.x + w >= wx1 && n.x <= wx2 && n.y + h >= wy1 && n.y <= wy2;
+          }).map((n) => n.id);
+          setSelectedIds(hit);
+          if (dispatchRef.current) dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: hit });
+        } else {
+          setSelectedIds([]);
+        }
+        return;
+      }
+      // nodes / frame / frame-resize：统一落地（D5 也走这里）。
+      finishGesture();
+    };
+    const onCancel = () => finishGesture(); // D5：中断 = 落地当前值，不回滚。
+    const onBlur = () => { spaceHeld.current = false; finishGesture(); };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t?.closest?.("input, textarea, select, [contenteditable='true']")) return; // P7 输入态不劫持
+      if (e.code === "Space") { spaceHeld.current = true; e.preventDefault(); return; }
+      if (e.key === "Escape") {
+        // AC-11：手势中 Escape = 落地当前值；右键菜单关闭不在此卡（归 CV-53）。
+        if (dragOp.current) { finishGesture(); e.preventDefault(); }
+        return;
+      }
+      if (!dragOp.current && (e.key === "v" || e.key === "V")) setTool("select");
+      if (!dragOp.current && (e.key === "h" || e.key === "H")) setTool("hand");
+    };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.code === "Space") spaceHeld.current = false; };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [finishGesture, snapToGrid, measured]);
+
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")) return;
+    // AC-4/AC-5：真弹菜单由 CV-53 负责；本卡只记录右键命中目标（世界坐标正解由 gesture math 提供）。
+    e.preventDefault();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const nodeEl = target.closest("[data-node-id]") as HTMLElement | null;
+    stage.removeAttribute("data-context-node-world");
+    stage.removeAttribute("data-context-blank");
+    if (nodeEl) {
+      const rect = stage.getBoundingClientRect();
+      const vp = viewportRef.current;
+      const worldX = (e.clientX - rect.left - vp.panX) / vp.zoom;
+      const worldY = (e.clientY - rect.top - vp.panY) / vp.zoom;
+      stage.setAttribute("data-context-node-world", `${Math.round(worldX)},${Math.round(worldY)}`);
+    } else {
+      stage.setAttribute("data-context-blank", "true");
+    }
+  };
+
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    // 原型 :7647-7648：不命中节点/HUD/rail/空态卡才建节点。
+    if (target.closest("[data-node-id]") || target.closest(".canvas-hud-top")
+      || target.closest(".canvas-tool-rail") || target.closest(".canvas-empty-card")
+      || target.closest(".node-attached-composer") || target.closest(".canvas-skill-popover")) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const vp = viewportRef.current;
+    const at = newNodeAt(e.clientX, e.clientY, rect.left, rect.top, vp.panX, vp.panY, vp.zoom, snapToGrid);
+    const node: CanvasNode = {
+      id: `cn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: "write", title: "Draft v1", x: at.x, y: at.y, w: 280,
+      locked: false, version: "v1", body: "", locks: [],
+    };
+    const d = dispatchRef.current;
+    if (d) d({ type: "canvas/createNode", boardId: boardIdRef.current, node });
+    else setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), node] }));
+    setNodes((prev) => [...prev, node]);
   };
 
   // 缩略图：原型 renderCanvasMinimapSvg()。
-  let mini: { rects: { x: number; y: number; w: number; h: number; mem: boolean }[]; view: { x: number; y: number; w: number; h: number } } | null = null;
+  let mini: { rects: { x: number; y: number; w: number; h: number; mem: boolean }[]; view: { x: number; y: number; w: number; h: number }; scale: number; ox: number; oy: number } | null = null;
   if (nodes.length) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     nodes.forEach((n) => {
@@ -252,6 +713,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     mini = {
       rects: nodes.map((n) => ({ x: n.x * scale + ox, y: n.y * scale + oy, w: Math.max(8, nodeWidth(n) * scale), h: Math.max(6, nodeHeight(n, measured) * scale), mem: n.kind === "memory" })),
       view: { x: (-pan.x / zoom) * scale + ox, y: (-pan.y / zoom) * scale + oy, w: (sw / zoom) * scale, h: (sh / zoom) * scale },
+      // AC-20：点击 minimap 反算世界点所需的线性映射参数（原型 :7685-7689）。
+      scale, ox, oy,
     };
   }
 
@@ -265,6 +728,10 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         className={`canvas-stage${tool === "hand" ? " hand-tool" : ""}`}
         data-testid="canvas-stage"
         style={{ "--cv-pan-x": px(pan.x), "--cv-pan-y": px(pan.y), "--cv-zoom": zoom, "--cv-grid": px(Math.max(10, 24 * zoom)) } as CSSProperties}
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
+        onContextMenu={onContextMenu}
+        onDoubleClick={onDoubleClick}
         onClick={(e) => {
           if (e.target === e.currentTarget) setSelectedIds([]);
         }}
@@ -283,9 +750,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" className="pill-btn pill-light pill-sm">Align</button>
             <button type="button" className="pill-btn pill-light pill-sm">Tidy</button>
             <button type="button" className={`pill-btn ${snapToGrid ? "pill-sky" : "pill-light"} pill-sm`} onClick={() => setSnapToGrid((v) => !v)}>Snap</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(zoom - 0.1)} aria-label="Zoom out">-</button>
-            <button type="button" className="hud-zoom-badge" title="Reset to 100%" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(zoom + 0.1)} aria-label="Zoom in">+</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(-0.15)} aria-label="Zoom out">-</button>
+            <button type="button" className="hud-zoom-badge" title="Reset to 100%" onClick={resetZoom}>{Math.round(zoom * 100)}%</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(0.15)} aria-label="Zoom in">+</button>
             <button type="button" className="pill-btn pill-light pill-sm" onClick={fit}>Fit</button>
             <DialogTrigger id="pickerDialog" testid="canvasDropLibBtn" className="pill-btn pill-sky pill-sm">+ Library</DialogTrigger>
             <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasToggleInspBtn" onClick={() => setInspectorOpen((v) => !v)}>{inspectorOpen ? "Hide Panel" : "Inspector"}</button>
@@ -321,12 +788,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
         <div className="canvas-world" ref={worldRef}>
           {frames.map((f) => (
-            <div key={f.id} className={`canvas-frame frame-${f.tint}`} style={{ left: px(f.x), top: px(f.y), width: px(f.w), height: px(f.h) }}>
-              <div className="canvas-frame-header">
+            <div key={f.id} className={`canvas-frame frame-${f.tint}`} data-frame-id={f.id} style={{ left: px(f.x), top: px(f.y), width: px(f.w), height: px(f.h) }}>
+              <div className="canvas-frame-header" data-frame-drag={f.id}>
                 <span className="frame-title">{f.title}</span>
                 <div className="od-cluster frame-tools"><span className="frame-section-label">Section</span></div>
               </div>
-              <div className="canvas-frame-resize" aria-hidden="true">↘</div>
+              <div className="canvas-frame-resize" data-frame-resize={f.id} aria-hidden="true">↘</div>
             </div>
           ))}
           <svg className="canvas-wires" data-testid="canvas-wires" aria-hidden="true">
@@ -367,8 +834,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   setSelectedIds([n.id]);
                 }}
               >
-                <div className="node-port in" aria-hidden="true"></div>
-                <div className="node-port out" aria-hidden="true"></div>
+                <div className="node-port in" data-port-in={n.id} aria-hidden="true"></div>
+                <div className="node-port out" data-port-out={n.id} aria-hidden="true"></div>
                 <div className="od-row node-head">
                   <div className="od-cluster node-badges">
                     <span className={`badge-pill ${KIND_BADGE[n.kind] ?? "badge-neutral"}`}>{typeLabel(n.kind)}</span>
@@ -438,7 +905,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         <div className="canvas-hud-bottom">
           <span className="canvas-hud-pill hud-hint">Pinch zoom · Two-finger pan · Space+drag · Double-click board · Drop files</span>
         </div>
-        <div className="canvas-minimap" data-testid="canvas-minimap">
+        <div className="canvas-minimap" data-testid="canvas-minimap" onClick={(e) => {
+          // AC-20 / 原型 :7685-7689：点 minimap 某点 → 该世界点平移到 stage 中心，zoom 不变。
+          if (!mini) return;
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const svgX = ((e.clientX - r.left) / r.width) * 168;
+          const svgY = ((e.clientY - r.top) / r.height) * 112;
+          const wx = (svgX - mini.ox) / mini.scale, wy = (svgY - mini.oy) / mini.scale;
+          const stage = stageRef.current;
+          if (!stage) return;
+          commitViewport({
+            zoom: viewportRef.current.zoom,
+            panX: Math.round(stage.clientWidth / 2 - wx * viewportRef.current.zoom),
+            panY: Math.round(stage.clientHeight / 2 - wy * viewportRef.current.zoom),
+          });
+        }}>
           {mini ? (
             <svg viewBox="0 0 168 112" width="168" height="112" aria-hidden="true">
               {mini.rects.map((r, i) => <rect key={i} x={r.x.toFixed(1)} y={r.y.toFixed(1)} width={r.w.toFixed(1)} height={r.h.toFixed(1)} rx="2" style={{ fill: r.mem ? "var(--mini-mem)" : "var(--mini-node)" }} />)}
