@@ -66,6 +66,23 @@ export interface ArtifactMeta {
   // BYOK 图像类
   model?: string;
   variant_index?: number;
+  // ── 选题闭环增量（规格 §2.2 / fix1 R9，只追加不放宽 rendered 语义）────────
+  /** 宿主执行 vs 模型生成区分机制；C 段渲染产物固定 host_script。 */
+  generation_mode?: "host_script" | "model" | "mixed";
+  /** C 段产物指向 B 段 schema 节点。 */
+  schema_node_id?: string;
+  /** 可编辑成品标记（非静态死图）。 */
+  editable?: boolean;
+  /** 数据缺口标记数组；推广口径/未验证样本标 unverified。 */
+  data_gap?: Array<{ gap: true; field: string; reason: string }>;
+  unverified?: true;
+  /** 断点续跑状态（只落节点 metadata，不接 localStorage）。 */
+  resume_state?: { completed_units: string[]; failed_units: string[] };
+  /** 模型来源字段（generation_mode=model|mixed 必带）。 */
+  model_id?: string;
+  prompt_source_node_id?: string;
+  /** 调用通道审计；本批仅 user_direct。 */
+  key_channel_used?: "user_direct";
 }
 
 export type ArtifactValidation =
