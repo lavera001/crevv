@@ -285,6 +285,7 @@ export interface ResumeState {
 export interface HostCallRecord {
   readonly call_id: string;
   readonly timestamp: string;
+  readonly script_name: string;
   readonly model_id: string;
   readonly status: "ok" | "failed";
   readonly cost_visible: string;

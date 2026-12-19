@@ -6,3 +6,4 @@ import "../src/lib/topicLoop/__tests__/gate.test";
 import "../src/lib/topicLoop/__tests__/checkpoint.test";
 import "../src/lib/topicLoop/__tests__/topicDiscovery.test";
 import "../src/lib/topicLoop/__tests__/viralTeardown.test";
+import "../src/lib/topicLoop/__tests__/premiumVisual.test";
