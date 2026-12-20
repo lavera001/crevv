@@ -10,6 +10,21 @@
  * Property 不变量（每步）：集合无重复 key、active 对象不串写、serialize→hydrate 往返非 null、
  *   dirty 语义存在、D-2 零真实 key 入 store（mediaApiKey 不出现、mediaKeyMask masked）。
  * 反假绿：SELFCHECK 用同一 checkInvariants 对构造坏状态断言必抛，证明全绿不是判据失效。
+ *
+ * 规格 §4 的 12 条 INV 承接映射（可证伪；INV 是 property 级，由本文件 checkInvariants
+ *   与 cv76-activity-workflow-plugins-settings-p2.test.tsx 的 AC 断言共同承接，非 AC token）：
+ *   INV-76-01 控件可寻址/无死按钮 → collectTargets 每步命中真实 testid（stuck 如实计数）。
+ *   INV-76-02 写回真实性 → AC 测试读 store.data（非 toast）+ fuzz 每步状态可解析。
+ *   INV-76-03 持久化往返 → FuzzProbe.roundTripOk（serialize→hydrate 非 null）。
+ *   INV-76-04 dirty/no-op 精确 → AC 测试 no-op 用例 + FuzzProbe.dirty 语义存在。
+ *   INV-76-05 演示态显式 → AC 测试 G08/W07/W09 断言 data-demo + 无写回。
+ *   INV-76-06 路由真实性 → AC 测试 G06/W04/W12/M04/E18 断言 data-nav。
+ *   INV-76-07 集合幂等去重 → checkInvariants 每步 6 组集合无重复 key。
+ *   INV-76-08 输入保真/守卫 → AC 测试逐字段读回 + 空/非法值守卫；fuzz active 不串写。
+ *   INV-76-09 筛选/排序真实 → AC 测试 M01/M06/E03/W05/G05 断言数据源过滤集合。
+ *   INV-76-10 凭据红线 → checkInvariants.hasMediaApiKey=false + mediaKeyMask masked。
+ *   INV-76-11 冻结防撞 → 报告冻结文件零 diff + 11 文件改动清单（非运行时测试）。
+ *   INV-76-12 反假绿/UI 稳定 → 四零守卫 + SELFCHECK + 33 mutation 真红还原复绿。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
