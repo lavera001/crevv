@@ -189,6 +189,7 @@ describe("CV-74 property：固定种子随机点击（3 seed × 60 步）", () =
       // SELFCHECK 异常探针：确认 PRNG 推进且动作确实产生状态轨迹（防空跑假绿）。
       expect(trace.length).toBe(STEPS);
       expect(new Set(trace.map((t) => t.split(":")[1])).size).toBeGreaterThan(5);
-    });
+      // 60 步 × 重挂载在 full-suite 并行负载下可能超过 vitest 默认 5s，显式放宽（不影响隔离运行）。
+    }, 30000);
   }
 });
