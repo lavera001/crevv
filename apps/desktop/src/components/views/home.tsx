@@ -15,7 +15,7 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type HomeEngine, type Project } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard, type HomeEngine, type Project } from "../../bridge-contract.draft";
 import { persistAuth, readAuthState } from "../AuthGate";
 import { notifyAuthChanged } from "../authBus";
 import {
@@ -79,6 +79,61 @@ function normalizeTag(raw: string): string {
   return cleaned ? `#${cleaned}` : "";
 }
 
+/// CV-73 H17-3（Hy4-N3）：blob: 预览 URL 在写入 store 前即剥离为空串，
+/// 令 serialize→hydrate 往返后 previewUrl === ""（原型 :2651）。
+function normalizePreviewUrl(url: string | undefined): string {
+  return url && url.startsWith("blob:") ? "" : url ?? "";
+}
+
+/// CV-73 H17：CV-52 5MB 上限（MAX_ARCHIVE_BYTES）——单文件超限不加入附件。
+const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024;
+
+/// H28-2（D-4 选项 A，待裁定）：从消息建关联 project + board + thread，id 调用方生成。
+function buildProjectFromMessage(msg: { text: string; draft?: { title?: string } }, seq: number, workspaceId: string): {
+  project: Project;
+  board: CanvasBoard;
+  thread: ChatThreadWithExtra;
+} {
+  const id = `prj-msg-${seq}`;
+  const title = (msg.draft?.title ?? msg.text.slice(0, 40)).trim() || "Untitled project";
+  const boardId = `brd-msg-${seq}`;
+  const threadId = `th-msg-${seq}`;
+  return {
+    project: {
+      id,
+      workspaceId,
+      name: title,
+      icon: "workflow",
+      updated: "Just now",
+      threadId,
+      boardId,
+      habit: "write",
+      brief: msg.text,
+    },
+    board: {
+      id: boardId,
+      workspaceId,
+      name: `${title} Board`,
+      panX: 36,
+      panY: 36,
+      zoom: 1,
+      tool: "select",
+      snapToGrid: true,
+      nodes: [],
+      wires: [],
+      frames: [],
+      selectedNodeIds: [],
+    },
+    thread: {
+      id: threadId,
+      workspaceId,
+      title,
+      updated: "Just now",
+      messages: [{ id: `m-msg-${seq}`, role: "ai", text: msg.text }],
+    },
+  };
+}
+
 function suggestHashtagsForContext(text = "", mode = "write", per?: { tagline?: string }, language = "EN"): string[] {
   const s = `${text} ${per?.tagline ?? ""}`.toLowerCase();
   const isZh = language.toLowerCase().startsWith("zh");
@@ -126,6 +181,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // MOCK 容器不含 homeComposerIntent；无 Provider 时回退原型默认 quick，外观零漂移。
   const intent = wb.homeComposerIntent ?? "quick";
   const [renameOpen, setRenameOpen] = useState(false);
+  // H04：受控改名输入（原型 :8114）；旧值随线程切换重置，杜绝跨线程串写（INV-73-02）。
+  const [renameText, setRenameText] = useState("");
   const [homePlanArmed, setHomePlanArmed] = useState(false);
   const [qpArmedId, setQpArmedId] = useState<string | null>(null);
   const qpTagInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
@@ -139,6 +196,19 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
   const genInputRef = useRef("");
+
+  // CV-73：reply 序号 ref（INV-73-11 唯一 id 来源）。
+  const replySeqRef = useRef(0);
+
+  // H16-1 / H21-2（INV-73-08）：三弹窗互斥由单一 popover 状态保证；Escape 关闭。
+  useEffect(() => {
+    if (!popover) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setPopover(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [popover]);
 
   useEffect(() => {
     if (!homePlanArmed && qpArmedId === null) return;
@@ -159,6 +229,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   }, [homePlanArmed, qpArmedId]);
 
   const thread: ChatThreadWithExtra | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
+
+  // H04-4 / H05-3（INV-73-02）：切线程/删线程时关闭改名行，避免把旧线程草稿写到新线程。
+  useEffect(() => {
+    setRenameOpen(false);
+    setRenameText("");
+  }, [activeThreadId]);
 
   /// H14/H15：Enter 与 Send 共用。intent=project 时按原型创建项目空间。
   /// CV-54 T1：CV-71 合入后共享热点已串行；此处仅追加 X01 生成接线（sendMessage 与
@@ -299,7 +375,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             <input
               className="input"
               data-testid="homeRenameThreadInput"
-              defaultValue={thread.title}
+              value={renameText}
+              onChange={(e) => setRenameText(e.target.value)}
               aria-label="Rename thread"
             />
             <button
@@ -307,10 +384,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               className="pill-btn pill-dark pill-sm"
               data-testid="homeSaveThreadNameBtn"
               onClick={() => {
-                const input = document.querySelector<HTMLInputElement>('[data-testid="homeRenameThreadInput"]');
-                const title = input?.value.trim() ?? "";
+                // H04-1/2/3：trim + 截断 42（原型 :8114），空/纯空白保留原标题；
+                // reducer 亦做同守卫，此处的受控值为唯一真相源（INV-73-02）。
+                const title = renameText.trim().slice(0, 42);
                 if (title) act({ type: "chat/threadRename", threadId: thread.id, title });
                 setRenameOpen(false);
+                setRenameText("");
               }}
             >
               Save
@@ -318,7 +397,15 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           </div>
         ) : null}
         <div className="od-cluster home-thread-actions">
-          <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeRenameThreadBtn" onClick={() => setRenameOpen(true)}>
+          <button
+            type="button"
+            className="pill-btn pill-light pill-sm"
+            data-testid="homeRenameThreadBtn"
+            onClick={() => {
+              setRenameText(thread?.title ?? "");
+              setRenameOpen(true);
+            }}
+          >
             <UiIcon name="edit" size={12} /> Rename
           </button>
           {visibleThreads.length > 1 ? (
@@ -328,7 +415,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               data-testid="homeDeleteThreadBtn"
               onClick={() => {
                 if (!thread || !dispatch) return;
+                // H05-1/3：一步直接删（D-7 选项 A，待裁定），无二次确认；删时立即关改名行。
                 const fallback = visibleThreads.find((t) => t.id !== thread.id);
+                setRenameOpen(false);
+                setRenameText("");
                 if (fallback) act({ type: "chat/threadDelete", threadId: thread.id, fallbackId: fallback.id });
               }}
             >
@@ -345,6 +435,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               type="button"
               key={p.id}
               className={`pill-btn pill-sm home-persona-pill ${p.id === wb.activePersonaId ? "pill-dark" : "pill-light"}`}
+              data-testid={`home-persona-${p.id}`}
               onClick={() => act({ type: "persona/setActive", personaId: p.id })}
             >
               <span className="persona-chip-dot">{p.initial ?? p.name.slice(0, 1)}</span>
@@ -355,7 +446,17 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         <h2 className="home-hero-title">Your Publishing Workbench</h2>
         <p className="home-hero-sub">Connect your own CLIs and your own API keys. Keys stay on this device. Create, send to your channels, then turn the steps into a workflow you own.</p>
         <div className="home-path" data-testid="home-path">
-          <button type="button" className="home-path-node" data-testid="home-step-tools" data-home-step="connect" onClick={() => act({ type: "nav/set", nav: "settings" })}>
+          <button
+            type="button"
+            className="home-path-node"
+            data-testid="home-step-tools"
+            data-home-step="connect"
+            onClick={() => {
+              // H07-1：Step1 同步 settings.section/models + providerTab/local-cli 并走 go("settings")。
+              act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+              go("settings");
+            }}
+          >
             <span className="home-path-head">
               <span className="home-path-num">1</span>
               <span className="home-path-label">{HOME_STEPS[0].label}</span>
@@ -392,8 +493,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             data-testid="home-step-destinations"
             data-home-step="distribute"
             onClick={() => {
+              // H07-3：Step3 逐字 toast（原型 :8042-8050）。
               act({ type: "studio/setRightTab", tab: "distribute" });
               go("studio");
+              act({ type: "ui/toast", text: "Pick your destinations, then Confirm & Publish" });
             }}
           >
             <span className="home-path-head">
@@ -770,28 +873,70 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     type="button"
                     className="pill-btn pill-light pill-sm"
                     data-testid={`reply-angle-${msg.id}-${ai}`}
-                    onClick={() =>
+                    onClick={() => {
+                      // H28-1：优先继承 msg.draft，回落 ang.label + ["instagram","x"]；补 toast（M-73-H28a）。
+                      const draft = msg.draft;
                       act({
                         type: "reply/toQuickPost",
                         id: `qp-${Date.now()}-${ai}`,
                         messageId: msg.id,
-                        quickPost: { title: ang.label, body: ang.body, hashtags: [], mediaId: "", platforms: ["instagram", "x"], published: false },
-                      })
-                    }
+                        quickPost: {
+                          title: draft?.title ?? ang.label,
+                          body: draft?.body ?? ang.body,
+                          hashtags: draft?.hashtags ? [...draft.hashtags] : [],
+                          mediaId: draft?.mediaId ?? "",
+                          platforms: draft?.platforms ? [...draft.platforms] : ["instagram", "x"],
+                          published: false,
+                        },
+                      });
+                      act({ type: "ui/toast", text: "Created Quick Post from angle" });
+                    }}
                   >
                     {ang.label} → Quick Post
                   </button>
                 )) ?? null}
-                {!qp ? (
-                  <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`reply-to-studio-${msg.id}`} onClick={() => act({ type: "reply/toStudio", messageId: msg.id })}>
-                      Draft in Studio
-                    </button>
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`reply-to-canvas-${msg.id}`} onClick={() => act({ type: "reply/toCanvas", messageId: msg.id })}>
-                      Send to Canvas
-                    </button>
-                  </div>
-                ) : null}
+                {/* H28-2：AI 非 QP 消息与 QP 卡均渲染 reply-to-project（D-4 选项 A，待裁定）。 */}
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid={`reply-to-project-${msg.id}`}
+                  onClick={() => {
+                    if (!dispatch) return;
+                    replySeqRef.current += 1;
+                    const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId);
+                    act({ type: "reply/toProject", messageId: msg.id, ...built });
+                    go("project");
+                    act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });
+                  }}
+                >
+                  {qp ? "Open as Project" : "Start New Project"}
+                </button>
+                {/* H28-3：QP 卡 Expand in Studio 与非 QP 的 Draft in Studio 共用入口。 */}
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid={`reply-to-studio-${msg.id}`}
+                  onClick={() => {
+                    act({ type: "reply/toStudio", messageId: msg.id });
+                    go("studio");
+                  }}
+                >
+                  {qp ? "Expand in Studio" : "Draft in Studio"}
+                </button>
+                {/* H28-4：Send to Canvas —— 建 write 节点并跳 canvas（caller 生成 nodeId）。 */}
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid={`reply-to-canvas-${msg.id}`}
+                  onClick={() => {
+                    if (!dispatch) return;
+                    replySeqRef.current += 1;
+                    act({ type: "reply/toCanvas", messageId: msg.id, nodeId: `canvas-write-${replySeqRef.current}` });
+                    go("canvas");
+                  }}
+                >
+                  Send to Canvas
+                </button>
               </div>
             </div>
           );
@@ -818,8 +963,25 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         {/* 原型的附件行：有已关联工具 / 附件时才渲染（默认态带一条 MCP）。
             CV-50：local file chip 复用同一行，保持 composer-card 子元素顺序
             home-intent-bar → od-cluster → composer-textarea 零漂移。 */}
-        {((wb.homeLocalFiles ?? []).length || (wb.homeLinkedTools ?? []).length) ? (
+        {((wb.homeLocalFiles ?? []).length || (wb.homeLinkedTools ?? []).length || (wb.chatAttachedIds ?? []).length) ? (
           <div className="od-cluster home-attach-row" data-testid="home-attach-row">
+            {/* H20-3：Library 素材 chip 与移除 ×（原型 :8140-8143）。 */}
+            {(wb.chatAttachedIds ?? []).map((assetId) => {
+              const asset = wb.library.find((a) => a.id === assetId);
+              return (
+                <span key={assetId} className="attach-chip" data-testid={`homeAttachedAsset-${assetId}`}>
+                  <UiIcon name="image" size={12} /> {asset?.title ?? assetId}
+                  <button
+                    type="button"
+                    aria-label="Remove attachment"
+                    data-testid={`homeRemoveAttach-${assetId}`}
+                    onClick={() => act({ type: "chat/detachAsset", assetId })}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
             {(wb.homeLocalFiles ?? []).map((f) => (
               <span key={f.id} className="attach-chip" data-testid={`homeLocalFile-${f.id}`}>
                 <UiIcon name="upload" size={12} /> {f.name}
@@ -853,15 +1015,21 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           className="composer-textarea"
           data-testid="composer-input"
           rows={2}
-          /* 原型用 innerHTML 拼属性，占位文案里的半角引号把 placeholder 属性截断在 "(e.g. "；基线截图即为此截断文案，原样照搬。 */
-          placeholder={intent === "project" ? "Describe a campaign, article series, novel chapter, or video to start a new project..." : "Draft a quick post idea (e.g. "}
+          /* D-1 按选项 A 执行，待 Victoria 裁定：Quick Post placeholder 修全为完整意图串（原型 :3697）。 */
+          placeholder={intent === "project" ? "Describe a campaign, article series, novel chapter, or video to start a new project..." : 'Draft a quick post idea (e.g. "Share 2 tips on shooting with one 35mm prime on X and RedNote")...'}
           value={wb.homeComposerDraft ?? ""}
-          onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "home/setComposerDraft", text: e.target.value })}
+          onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
+            const text = e.target.value;
+            act({ type: "home/setComposerDraft", text });
+            // H13-3 / H21-3：末尾 @ 自动开引用弹窗（不抢焦点；DOM 光标保持在末尾）。
+            if (text.endsWith("@") && popover !== "atref") setPopover("atref");
+          }}
           onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              sendMessage();
-            }
+            // H14-1/2/3：普通 Enter 与 Send 同路径；Shift+Enter、IME 组合态、keyCode 229 不发送。
+            if (e.key !== "Enter") return;
+            if (e.shiftKey || e.nativeEvent.isComposing || (e as KeyboardEvent<HTMLTextAreaElement> & { keyCode?: number }).keyCode === 229) return;
+            e.preventDefault();
+            sendMessage();
           }}
           onDragOver={(e: DragEvent<HTMLTextAreaElement>) => e.preventDefault()}
           onDrop={(e: DragEvent<HTMLTextAreaElement>) => {
@@ -883,66 +1051,124 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         ) : null}
 
         <div className="composer-toolbar">
+          {/* H17-1：#homeLocalFileInput 常驻弹窗外，避免关窗后 change 丢失（原型 :3706/:9802）。 */}
+          <input
+            type="file"
+            id="homeLocalFileInput"
+            data-testid="homeLocalFileInput"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []).filter((f) => f.size <= MAX_LOCAL_FILE_BYTES);
+              files.forEach((file, i) =>
+                act({
+                  type: "chat/addLocalFile",
+                  file: {
+                    id: `lf-${Date.now()}-${i}`,
+                    name: file.name,
+                    // D-3 选项 A：previewUrl 用归一化剥离 blob:；size/excerpt 为可选扩展位。
+                    previewUrl: normalizePreviewUrl((file as File & { previewUrl?: string }).previewUrl),
+                    kind: file.type || "file",
+                    size: file.size,
+                  },
+                }),
+              );
+              if (files.length) {
+                act({ type: "ui/toast", text: `Attached ${files.length} local file(s)` });
+              }
+              e.target.value = "";
+            }}
+          />
           <div className="od-cluster composer-tools">
             <span className="pop-anchor">
               <button type="button" className="pill-btn pill-light pill-sm" data-testid="homePlusMenuBtn" aria-expanded={popover === "plus"} onClick={() => setPopover(popover === "plus" ? null : "plus")}>
                 <UiIcon name="plus" size={14} /> Attach / Connect
               </button>
               {popover === "plus" ? (
-                <div className="composer-popover">
+                <div className="composer-popover" data-testid="homePlusPopover">
                   <div className="field-label popover-label">Files &amp; Assets</div>
                   <button
                     type="button"
                     className="popover-option"
                     data-testid="homeUploadComputerBtn"
-                    onClick={() => document.getElementById("homeLocalFileInput")?.click()}
+                    onClick={() => {
+                      // H17-1：先关弹窗再 .click()（原型 :3774-3790）。
+                      setPopover(null);
+                      document.getElementById("homeLocalFileInput")?.click();
+                    }}
                   >
                     <span><UiIcon name="upload" size={14} /> Upload from computer...</span>
                     <span className="kbd-chip">Local</span>
                   </button>
-                  <input
-                    type="file"
-                    id="homeLocalFileInput"
-                    data-testid="homeLocalFileInput"
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      Array.from(e.target.files ?? []).forEach((file, i) =>
-                        act({ type: "chat/addLocalFile", file: { id: `lf-${Date.now()}-${i}`, name: file.name, previewUrl: "", kind: file.type || "file" } }),
-                      );
-                      e.target.value = "";
-                    }}
-                  />
-                  <DialogTrigger id="pickerDialog" testid="homePickLibraryBtn" className="popover-option">
-                    <span><UiIcon name="folder" size={14} /> Attach from Library...</span>
-                    <span className="kbd-chip">{wb.library.length}</span>
-                  </DialogTrigger>
+                  <span onClick={() => setPopover(null)}>
+                    <DialogTrigger id="pickerDialog" testid="homePickLibraryBtn" className="popover-option">
+                      <span><UiIcon name="folder" size={14} /> Attach from Library...</span>
+                      <span className="kbd-chip">{wb.library.length}</span>
+                    </DialogTrigger>
+                  </span>
                   <div className="field-label popover-label popover-label-gap">MCP Servers &amp; Plugins</div>
-                  {mcpServers.map((m) => (
-                    <button
-                      type="button"
-                      key={m.id}
-                      className="popover-option"
-                      data-testid={`homeLinkTool-${m.id}`}
-                      onClick={() => act({ type: "chat/linkTool", tool: { kind: "mcp", id: m.id, name: m.name } })}
-                    >
-                      <span>{m.name}</span>
-                      <span className="badge-pill badge-neutral">Link</span>
-                    </button>
-                  ))}
-                  {activePlugins.slice(0, 4).map((p) => (
-                    <button type="button" key={p.id} className="popover-option">
-                      <span>{p.name}</span>
-                      <span className="badge-pill badge-neutral">Link</span>
-                    </button>
-                  ))}
+                  {mcpServers.map((m) => {
+                    // D-6 按选项 A 执行，待 Victoria 裁定：MCP/Plugin/Channel 三类 Link/Linked 双向切换。
+                    const linked = (wb.homeLinkedTools ?? []).some((t) => t.kind === "mcp" && t.id === m.id);
+                    return (
+                      <button
+                        type="button"
+                        key={m.id}
+                        className={`popover-option${linked ? " active" : ""}`}
+                        data-testid={`homeLinkTool-${m.id}`}
+                        data-linked={linked ? "1" : "0"}
+                        onClick={() =>
+                          act(linked
+                            ? { type: "chat/unlinkTool", kind: "mcp", id: m.id }
+                            : { type: "chat/linkTool", tool: { kind: "mcp", id: m.id, name: m.name } })
+                        }
+                      >
+                        <span>{m.name}</span>
+                        <span className="badge-pill badge-neutral">{linked ? "Linked" : "Link"}</span>
+                      </button>
+                    );
+                  })}
+                  {activePlugins.slice(0, 4).map((p) => {
+                    const linked = (wb.homeLinkedTools ?? []).some((t) => t.kind === "plugin" && t.id === p.id);
+                    return (
+                      <button
+                        type="button"
+                        key={p.id}
+                        className={`popover-option${linked ? " active" : ""}`}
+                        data-testid={`homeLinkTool-plugin-${p.id}`}
+                        data-linked={linked ? "1" : "0"}
+                        onClick={() =>
+                          act(linked
+                            ? { type: "chat/unlinkTool", kind: "plugin", id: p.id }
+                            : { type: "chat/linkTool", tool: { kind: "plugin", id: p.id, name: p.name } })
+                        }
+                      >
+                        <span>{p.name}</span>
+                        <span className="badge-pill badge-neutral">{linked ? "Linked" : "Link"}</span>
+                      </button>
+                    );
+                  })}
                   <div className="field-label popover-label popover-label-gap">Connected Channels ({per.name})</div>
-                  {connectedPlats.map((cid) => (
-                    <button type="button" key={cid} className="popover-option">
-                      <span>{PLATFORM_NAME[cid] ?? cid} ({personaAccounts[cid]?.handle})</span>
-                      <span className="badge-pill badge-neutral">Link</span>
-                    </button>
-                  ))}
+                  {connectedPlats.map((cid) => {
+                    const linked = (wb.homeLinkedTools ?? []).some((t) => t.kind === "connector" && t.id === cid);
+                    return (
+                      <button
+                        type="button"
+                        key={cid}
+                        className={`popover-option${linked ? " active" : ""}`}
+                        data-testid={`homeLinkTool-connector-${cid}`}
+                        data-linked={linked ? "1" : "0"}
+                        onClick={() =>
+                          act(linked
+                            ? { type: "chat/unlinkTool", kind: "connector", id: cid }
+                            : { type: "chat/linkTool", tool: { kind: "connector", id: cid, name: PLATFORM_NAME[cid] ?? cid } })
+                        }
+                      >
+                        <span>{PLATFORM_NAME[cid] ?? cid} ({personaAccounts[cid]?.handle})</span>
+                        <span className="badge-pill badge-neutral">{linked ? "Linked" : "Link"}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </span>
@@ -951,7 +1177,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 <UiIcon name="at" size={13} /> Reference
               </button>
               {popover === "atref" ? (
-                <div className="composer-popover">
+                <div className="composer-popover" data-testid="homeAtPopover">
                   <div className="field-label popover-label">Quick @ Reference Library Assets &amp; Skills</div>
                   {wb.library.slice(0, 6).map((it) => (
                     <button
@@ -970,7 +1196,20 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   ))}
                   <div className="field-label popover-label popover-label-gap">Active Skills</div>
                   {wb.canvas.skills.filter((s) => s.enabled).map((sk) => (
-                    <button type="button" key={sk.id} className="popover-option">
+                    <button
+                      type="button"
+                      key={sk.id}
+                      className="popover-option"
+                      data-testid={`homeInsertSkill-${sk.id}`}
+                      onClick={() => {
+                        // H22-2（原型 :8126）：`${draft} /${sk.name}`.trim() + ' '。
+                        const draft = wb.homeComposerDraft ?? "";
+                        const next = `${draft} /${sk.name}`.trim() + " ";
+                        act({ type: "home/setComposerDraft", text: next });
+                        setPopover(null);
+                        (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.focus();
+                      }}
+                    >
                       <span className="od-truncate">/{sk.name}</span>
                       <span className="badge-pill badge-sky">Skill</span>
                     </button>

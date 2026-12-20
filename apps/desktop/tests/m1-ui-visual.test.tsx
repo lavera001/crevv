@@ -218,7 +218,11 @@ describe("m1 visual — home and project structure", () => {
     const card = getByTestId("composer-card");
     const order = Array.from(card.children).map((el) => el.className.split(" ")[0]);
     expect(order.slice(0, 3)).toEqual(["home-intent-bar", "od-cluster", "composer-textarea"]);
-    expect((getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe("Draft a quick post idea (e.g. ");
+    // CV-73 D-1（按选项 A 执行，待 Victoria 裁定）：placeholder 修全为原型完整串，
+    // 原断言期望的截断串 `"Draft a quick post idea (e.g. "` 属旧缺陷，同步更新覆盖。
+    expect((getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
+      'Draft a quick post idea (e.g. "Share 2 tips on shooting with one 35mm prime on X and RedNote")...',
+    );
   });
 
   it("fix1 — home quick chips and destination footnote follow the prototype default state", () => {
