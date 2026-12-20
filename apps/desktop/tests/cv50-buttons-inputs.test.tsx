@@ -346,12 +346,14 @@ describe("CV-50 B1 Home：可证伪接线", () => {
     expect(ui.state().engineId).toBe(expected);
   });
 
-  it("H14 Confirm & Publish 创建 plan 到共享 store", async () => {
+  it("H14 Confirm & Publish 两段确认创建 plan 到共享 store", async () => {
     const ui = mount();
     const before = ui.state();
     const btn = ui.getByTestId("homePublishBtn");
     expect((btn as HTMLButtonElement).disabled).toBe(false);
     await click(btn);
+    expect((ui.state().plans as unknown[]).length).toBe((before.plans as unknown[]).length);
+    await click(ui.getByTestId("homePlanConfirmBtn"));
     const after = ui.state();
     expect((after.plans as unknown[]).length).toBe((before.plans as unknown[]).length + 1);
     expect(after.dirty).toBe(true);

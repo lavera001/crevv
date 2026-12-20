@@ -211,6 +211,7 @@ export type WorkbenchAction =
   | { type: "closedLoop/selectSignal"; signalId: string }
   | { type: "closedLoop/addSignal"; signal: import("../../bridge-contract.draft").ClosedLoopSignal }
   | { type: "closedLoop/applyInsight"; insightId: string }
+  | { type: "closedLoop/addAnalytics"; item: import("../../bridge-contract.draft").ClosedLoopState["analytics"][number] }
   | { type: "closedLoop/pullSignals"; signals: Array<import("../../bridge-contract.draft").ClosedLoopSignal> }
   | { type: "workflow/toggleMoreMenu" }
   | { type: "workflow/restoreGate"; workflowId: string }

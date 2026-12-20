@@ -1469,6 +1469,18 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         },
         dirty: true,
       };
+    case "closedLoop/addAnalytics":
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          closedLoop: {
+            ...store.data.closedLoop,
+            analytics: [action.item, ...store.data.closedLoop.analytics].slice(0, 8),
+          },
+        },
+        dirty: true,
+      };
     case "closedLoop/pullSignals": {
       if (!action.signals.length) return store;
       const known = new Set(store.data.closedLoop.signals.map((s) => s.id));

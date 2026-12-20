@@ -24,6 +24,7 @@ import {
   useWorkbenchUiOptional,
 } from "../state/WorkbenchProvider";
 import { redoWithToast, undoWithToast } from "../state/historyUi";
+import { saveDraftNow } from "../state/localSave";
 import { canRedo, canUndo } from "../state/selectors";
 
 export type ViewState = "populated" | "loading" | "empty" | "error";
@@ -67,7 +68,19 @@ export function PageFrame({
   const future = store?.future ?? [];
   const mobileNavOpen = ui?.mobileNavOpen ?? false;
   const showHistory = past.length > 0 || future.length > 0;
+  const unsaved = store !== null && store.data.settings.general.autoSave === false && store.dirty === true;
   const openMenu = () => dispatch?.({ type: "ui/setMobileNav", open: true });
+  const handleManualSave = () => {
+    void saveDraftNow().then((result) => {
+      if (!result) return;
+      if (result.ok) {
+        dispatch?.({ type: "persist/markSaved" });
+        dispatch?.({ type: "ui/toast", text: "Saved workspace draft" });
+      } else if (result.message) {
+        dispatch?.({ type: "ui/toast", text: result.message });
+      }
+    });
+  };
   return (
     <div className="main-area" data-testid={`page-${id}`}>
       <div className="mobile-bar">
@@ -126,6 +139,16 @@ export function PageFrame({
                 Redo
               </button>
             </>
+          ) : null}
+          {unsaved ? (
+            <button
+              type="button"
+              className="pill-btn pill-outline pill-sm"
+              data-testid="topbarManualSaveBtn"
+              onClick={handleManualSave}
+            >
+              Save Draft
+            </button>
           ) : null}
           <button type="button" className="pill-btn pill-dark pill-sm" data-testid="topbarQuickStudioBtn" onClick={() => navigateTo("studio")}>
             + Studio
