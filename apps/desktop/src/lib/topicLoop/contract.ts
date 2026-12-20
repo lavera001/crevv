@@ -289,6 +289,12 @@ export interface HostCallRecord {
   readonly model_id: string;
   readonly status: "ok" | "failed";
   readonly cost_visible: string;
+  // CV-70 / ADR-8: 只追加可选字段，既有 6 字段语义不变。
+  readonly engine_id?: string;
+  readonly error_code?: string;
+  readonly idempotency_key?: string;
+  readonly price_ack_unknown?: boolean;
+  readonly model_missing?: boolean;
 }
 
 // ── 节点构造器（地基契约集中强制，编排与测试共用）───────────────────────────

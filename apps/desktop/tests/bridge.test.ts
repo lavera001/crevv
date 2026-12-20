@@ -24,6 +24,9 @@ import {
   engineList,
   engineSecretSet,
   errorHint,
+  pluginVideoGen,
+  pluginVideoGenCancel,
+  pluginVideoGenStatus,
   publishPost,
   publishPreflight,
   publishTestPost,
@@ -320,5 +323,39 @@ describe("the 20-command surface", () => {
       data: { kind: "rate_limited" },
     }) satisfies BridgeResult);
     await expect(publishPost({ text: "x", collection: "app.bsky.feed.post" })).rejects.toThrow();
+  });
+
+  // CV-70 / ADR-5: the three video wrappers use the fixed command names and
+  // hand Tauri exactly one top-level `params` key (CV-65 hard rule). A flat
+  // or partially nested shape silently loses the values in the real host.
+  it("CV-70 video wrappers keep one top-level {params} key (CV-65)", async () => {
+    captureOk({ ok: true });
+    const wire = {
+      source_node_id: "n1",
+      prompt_source_node_id: "n0",
+      prompt: "visible prompt",
+      model_ref: "my-engine",
+      aspect: "9:16" as const,
+      duration_s: 5,
+      cost_cap_usd: 5.0,
+      idempotency_key: "idem-1",
+    };
+    await pluginVideoGen(wire);
+    await pluginVideoGenStatus({ call_id: "call-1" });
+    await pluginVideoGenCancel({ call_id: "call-1" });
+
+    expect(captured.map((c) => c.command)).toEqual([
+      "bridge_plugin_video_gen",
+      "bridge_plugin_video_gen_status",
+      "bridge_plugin_video_gen_cancel",
+    ]);
+    for (const entry of captured) {
+      expect(Object.keys(entry.args ?? {}), `${entry.command} top-level keys`).toEqual(["params"]);
+    }
+    expect(captured[0].args).toEqual({ params: wire });
+    expect(captured[1].args).toEqual({ params: { call_id: "call-1" } });
+    expect(captured[2].args).toEqual({ params: { call_id: "call-1" } });
+    // No key-shaped value may travel on the generation face (AC-V-4).
+    expect(JSON.stringify(captured[0].args)).not.toMatch(/sk-|AIza/);
   });
 });

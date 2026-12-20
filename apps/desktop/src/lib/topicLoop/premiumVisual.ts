@@ -27,7 +27,7 @@ import { DedupSet, premiumKey } from "./checkpoint";
 import { SOCIAL_SIZE_PRESETS, isPresetDimensions, SYSTEM_FONT_STACK, ENGLISH_HOLIDAY_PRESETS } from "../pluginPresets";
 
 export class PremiumVisualError extends Error {
-  readonly code: "no_key" | "audit_failed" | "not_editable" | "invalid_dimensions" | "gate_denied" | "no_executor_record";
+  readonly code: "no_model" | "no_key" | "audit_failed" | "not_editable" | "invalid_dimensions" | "gate_denied" | "no_executor_record";
   constructor(code: PremiumVisualError["code"], detail: string) {
     super(`[${code}] ${detail}`);
     this.name = "PremiumVisualError";
@@ -49,14 +49,21 @@ export function createMemoryLedger(): PremiumCallLedger {
   };
 }
 
-function logCall(ledger: PremiumCallLedger, script: string, status: "ok" | "failed"): void {
+function logCall(
+  ledger: PremiumCallLedger,
+  script: string,
+  status: "ok" | "failed",
+  model_id: string,
+  modelMissing?: boolean,
+): void {
   ledger.record({
     call_id: `call-${script}-${ledger.all().length + 1}`,
     timestamp: new Date().toISOString(),
     script_name: script,
-    model_id: "user-configured", // 真实 ID 由用户引擎配置注入（AC-R-1，另开卡）
+    model_id, // 由调用方从 engine.list 的 model 注入；缺失路径由 no_model 闸传空串
     status,
     cost_visible: script === "call_image_gen" ? "user-billed" : "0",
+    ...(modelMissing ? { model_missing: true } : {}),
   });
 }
 
@@ -106,6 +113,8 @@ export interface RenderInput {
   readonly upstream: GatedNode;
   readonly schemaNodeId: string;
   readonly userKey: string;
+  /** 模型 ID 从 engine.list 的 EngineEntry.model 回读注入；缺失传空串（AC-M-2/6）。 */
+  readonly modelId: string;
   readonly width: number;
   readonly height: number;
   readonly mime: "image/png" | "video/mp4";
@@ -133,23 +142,31 @@ export function renderPremiumVisual(input: RenderInput): RenderedArtifact {
   // 尺寸白名单。
   assertPresetDimensions(input.width, input.height);
 
+  // BYOK 模型 ID 门禁（§4.3 / ADR-8）：先判 model 再判 key（§4.4 A/C，
+  // model_missing 优先 key_missing）。缺失即结构化 no_model + ledger failed
+  // + model_id:"" + model_missing:true，零出网、不写假 ID。
+  if (!input.modelId || !input.modelId.trim()) {
+    logCall(input.ledger, "call_image_gen", "failed", "", true);
+    throw new PremiumVisualError("no_model", "缺失模型 ID：未指定 modelId，未发起网络请求");
+  }
+
   // BYOK 门禁：3D 视觉生成只走用户 key，缺 key 不出网、不调 call_image_gen。
   if (!input.userKey.trim()) {
-    logCall(input.ledger, "call_image_gen", "failed");
+    logCall(input.ledger, "call_image_gen", "failed", input.modelId);
     throw new PremiumVisualError("no_key", "需配置 image/video key：3D 视觉生成未检测到有效用户 key，未发起网络请求");
   }
-  logCall(input.ledger, "call_image_gen", "ok");
+  logCall(input.ledger, "call_image_gen", "ok", input.modelId);
 
   // 过程录屏：零 key 零网络（但仍记宿主调用，AC-PV-12）。
-  logCall(input.ledger, "record_screen", "ok");
+  logCall(input.ledger, "record_screen", "ok", input.modelId);
 
   // 宿主确定性渲染 + 审计（非模型直出）。
-  logCall(input.ledger, "render_card", "ok");
-  logCall(input.ledger, "card_audit", input.auditPass ? "ok" : "failed");
+  logCall(input.ledger, "render_card", "ok", input.modelId);
+  logCall(input.ledger, "card_audit", input.auditPass ? "ok" : "failed", input.modelId);
   if (!input.auditPass) {
     throw new PremiumVisualError("audit_failed", "card_audit 失败：audit_passed=false，不得产出 PNG 节点");
   }
-  logCall(input.ledger, "write_audit", "ok");
+  logCall(input.ledger, "write_audit", "ok", input.modelId);
 
   return {
     type: input.mime === "video/mp4" ? "video" : "image",

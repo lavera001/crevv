@@ -6,6 +6,7 @@
 
 pub mod exec;
 pub mod topic_loop;
+pub mod video_gen;
 
 pub use exec::{
     build_command, execute_with, read_script_version, weekday_for_date, weekday_for_iso, ExecError,

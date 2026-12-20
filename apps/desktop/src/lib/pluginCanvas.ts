@@ -6,6 +6,7 @@ import type { CanvasNode } from "../bridge-contract.draft";
 import { assertArtifactMeta } from "./pluginArtifact";
 import { PLUGIN_BY_ID } from "./plugins";
 import { runImageGenVariants, runPluginScript, type HostScriptResult } from "./hostScript";
+import { runVideoGen, type VideoGenAspect } from "./videoGen";
 
 export interface CanvasPluginOptions {
   /** BYOK image key；为空时宿主执行器会明确拒绝，不出网。 */
@@ -13,6 +14,17 @@ export interface CanvasPluginOptions {
   /** BYOK 变体数；exactly-n 由 runImageGenVariants 保证。 */
   n?: number;
   timeoutMs?: number;
+  /** CV-70 video params. Only read by the `ai-video-gen` branch below. */
+  video?: {
+    modelRef: string;
+    aspect: VideoGenAspect;
+    durationS: number;
+    costCapUsd: number;
+    idempotencyKey: string;
+    confirmUnknownPrice?: boolean;
+    prompt?: string;
+    promptSourceNodeId?: string;
+  };
 }
 
 export type CanvasPluginOutcome =
@@ -75,6 +87,35 @@ export async function runCanvasPlugin(
         n: options.n ?? 1,
         timeoutMs: options.timeoutMs,
       });
+    } else if (pluginId === "ai-video-gen") {
+      // CV-70: the ONLY production call site of runVideoGen. Domain failures
+      // are rejected before any submit; an accepted call is still `running`
+      // with `rendered:false`, so the artifact gate below cannot produce a
+      // node until the host writes a real file (I3 / AC-V-10).
+      const video = options.video;
+      if (!video) {
+        return { ok: false, nodes: [], error: "视频生成缺少参数（modelRef/aspect/durationS/costCapUsd）" };
+      }
+      const accepted = await runVideoGen(
+        {
+          source_node_id: source.id,
+          prompt_source_node_id: video.promptSourceNodeId ?? source.id,
+          prompt: video.prompt ?? source.body,
+        },
+        {
+          model_ref: video.modelRef,
+          aspect: video.aspect,
+          duration_s: video.durationS,
+          cost_cap_usd: video.costCapUsd,
+          idempotency_key: video.idempotencyKey,
+          confirm_unknown_price: video.confirmUnknownPrice,
+        },
+      );
+      return {
+        ok: false,
+        nodes: [],
+        error: `已受理 ${accepted.call_id}（${accepted.status}）；宿主落盘并校验 metadata 后才回流节点`,
+      };
     } else {
       results = [await runPluginScript(pluginId, input, { timeoutMs: options.timeoutMs })];
     }

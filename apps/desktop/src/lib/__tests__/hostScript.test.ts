@@ -233,14 +233,16 @@ describe("BYOK image_gen（唯一 key: image）", () => {
   });
 });
 
-describe("16 插件定义清单", () => {
-  it("恰好 16 个插件，15 个独立 + doc-convert 平台能力", () => {
-    expect(PLUGIN_DEFINITIONS).toHaveLength(16);
-    expect(PLUGIN_IDS).toHaveLength(16);
-    expect(new Set(PLUGIN_IDS).size).toBe(16);
-    expect(STANDALONE_PLUGIN_IDS).toHaveLength(15);
+describe("插件定义清单（第一阶段 16 + CV-70 ai-video-gen 第 17）", () => {
+  it("17 个插件定义，16 个独立 + doc-convert 平台能力", () => {
+    expect(PLUGIN_DEFINITIONS).toHaveLength(17);
+    expect(PLUGIN_IDS).toHaveLength(17);
+    expect(new Set(PLUGIN_IDS).size).toBe(17);
+    expect(STANDALONE_PLUGIN_IDS).toHaveLength(16);
     expect(getPluginDefinition("doc-convert")?.platformCapability).toBe(true);
     expect(STANDALONE_PLUGIN_IDS).not.toContain("doc-convert");
+    // CV-70: ai-video-gen 是第 17 个独立定义（key=video，非平台能力）。
+    expect(getPluginDefinition("ai-video-gen")).toMatchObject({ key: "video", platformCapability: false });
   });
 
   it("只有 ai-image-gen 需要 image key，其余 15 个 key=none", () => {

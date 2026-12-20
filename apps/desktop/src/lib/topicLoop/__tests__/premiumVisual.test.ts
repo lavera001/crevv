@@ -9,6 +9,7 @@ import {
   dedupCPages,
   englishTemplateIds,
   isPublishGateClosed,
+  PremiumVisualError,
   renderPremiumVisual,
   skeletonHash,
   writeAndReadBack,
@@ -31,6 +32,7 @@ function input(overrides: Partial<RenderInput> = {}): RenderInput {
     upstream: confirmedSkeletonNode("s1"),
     schemaNodeId: "s1",
     userKey: "user-byok-key",
+    modelId: "engine-model-id",
     width: 1080, height: 1350,
     mime: "image/png",
     ledger: createMemoryLedger(),
@@ -40,6 +42,16 @@ function input(overrides: Partial<RenderInput> = {}): RenderInput {
 }
 
 describe("C 段 premium 视觉", () => {
+  it("ledger model_id 为注入值，随引擎回读变化（无占位串）", () => {
+    const a = input({ modelId: "engine-model-a" });
+    renderPremiumVisual(a);
+    expect(a.ledger.all().every((r) => r.model_id === "engine-model-a")).toBe(true);
+    const b = input({ modelId: "engine-model-b" });
+    renderPremiumVisual(b);
+    expect(b.ledger.all().every((r) => r.model_id === "engine-model-b")).toBe(true);
+    expect(JSON.stringify(a.ledger.all())).not.toMatch(/user-configured/);
+  });
+
   it("AC-PV-1 可编辑成品：多页画布 + editable:true，非静态死图", () => {
     const artifact = renderPremiumVisual(input());
     expect(artifact.editable).toBe(true);
@@ -152,6 +164,36 @@ describe("C 段 premium 视觉", () => {
     renderPremiumVisual(input({ ledger: ledger2 }));
     const screen = ledger2.all().find((r) => r.script_name === "record_screen");
     expect(screen?.cost_visible).toBe("0");
+  });
+
+  it("AC-M-6 §4.3 modelId 空串/未传 → 结构化 no_model + ledger failed/model_missing，零出网", () => {
+    for (const badModelId of ["", "   "]) {
+      const ledger = createMemoryLedger();
+      let caught: PremiumVisualError | null = null;
+      try {
+        renderPremiumVisual(input({ modelId: badModelId, ledger }));
+      } catch (error) {
+        caught = error as PremiumVisualError;
+      }
+      expect(caught).toBeInstanceOf(PremiumVisualError);
+      expect(caught?.code).toBe("no_model");
+      expect(String(caught?.message)).toMatch(/no_model/);
+      // ledger 有且仅有一条：call_image_gen failed + model_id:"" + model_missing:true
+      const records = ledger.all();
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        script_name: "call_image_gen",
+        status: "failed",
+        model_id: "",
+        model_missing: true,
+      });
+      // 不写假 ID / provider 名；零产物节点（此处根本不返回 artifact）。
+      expect(JSON.stringify(records)).not.toMatch(/user-configured|flux|kling|sora/);
+    }
+    // 未传 modelId（显式删字段）同样落 no_model，不回落到任何内置模型。
+    const withoutField = input();
+    delete (withoutField as unknown as Record<string, unknown>).modelId;
+    expect(() => renderPremiumVisual(withoutField)).toThrow(PremiumVisualError);
   });
 
   it("AC-PV-7 入口验上游签名：未确认骨架的 schema 不得进 C 段", () => {

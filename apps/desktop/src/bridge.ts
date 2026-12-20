@@ -62,7 +62,12 @@ export type CrevvMethod =
   | "social.disconnect"
   | "publish.preflight"
   | "publish.post"
-  | "publish.test_post";
+  | "publish.test_post"
+  // CV-70 · video generation boundary (ADR-5). Domain failures travel in the
+  // result body, so -32001 here is a compatibility hint only (Qwen 附注).
+  | "plugin.video_gen"
+  | "plugin.video_gen.status"
+  | "plugin.video_gen.cancel";
 
 /// Readable Chinese hint for a JSON-RPC error code. Mirrors the Rust
 /// `error_hint` mapping; unknown codes fall back to the raw message.
@@ -88,6 +93,10 @@ export function errorHint(code: number | undefined, message?: string, method?: C
           return "草稿未找到";
         case "engine.secret.set":
           return "请先配置引擎";
+        case "plugin.video_gen":
+        case "plugin.video_gen.status":
+        case "plugin.video_gen.cancel":
+          return "引擎未配置或请检查模型/key";
         default:
           return "CLI 未就绪：请先在工具页完成接入";
       }
@@ -301,4 +310,34 @@ export function publishTestPost(params: {
   rkey?: string;
 }): Promise<unknown> {
   return callBridge("bridge_publish_test_post", { params }, "publish.test_post");
+}
+
+// --- CV-70 video generation surface (ADR-5) -------------------------------
+//
+// The only bridge wrappers for video. Params are nested under exactly one
+// top-level `params` key (CV-65 hard rule). No key field ever travels here:
+// the host resolves the key from `model_ref → EngineEntry.key_ref`.
+
+export type VideoGenWireParams = {
+  source_node_id: string;
+  prompt_source_node_id: string;
+  prompt: string;
+  model_ref: string;
+  aspect: "16:9" | "9:16" | "1:1";
+  duration_s: number;
+  cost_cap_usd: number;
+  idempotency_key: string;
+  confirm_unknown_price?: boolean;
+};
+
+export function pluginVideoGen(params: VideoGenWireParams): Promise<unknown> {
+  return callBridge("bridge_plugin_video_gen", { params }, "plugin.video_gen");
+}
+
+export function pluginVideoGenStatus(params: { call_id: string }): Promise<unknown> {
+  return callBridge("bridge_plugin_video_gen_status", { params }, "plugin.video_gen.status");
+}
+
+export function pluginVideoGenCancel(params: { call_id: string }): Promise<unknown> {
+  return callBridge("bridge_plugin_video_gen_cancel", { params }, "plugin.video_gen.cancel");
 }

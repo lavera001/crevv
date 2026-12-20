@@ -57,25 +57,35 @@ async function renderCanvas() {
   return utils;
 }
 
-describe("阶段 B · 16 插件展示与更名", () => {
-  it("MOCK_PLUGINS 的 canonicalId 与 16 个定义一一对应（无重复/无遗漏）", () => {
+describe("阶段 B · 第一阶段 16 插件展示与更名（CV-70 ai-video-gen 为第 17 定义，不在该展示面）", () => {
+  const VIDEO_DEFINITION_ID = "ai-video-gen";
+
+  it("MOCK_PLUGINS 的 canonicalId 与第一阶段 16 个定义一一对应（差集恰为 ai-video-gen）", () => {
     const canonicalIds = MOCK_PLUGINS.map((p) => p.canonicalId).filter((id): id is string => Boolean(id));
+    // MOCK_PLUGINS 来自 O-3 冻结原型 bridge-contract.draft.ts，保持 16 不改。
     expect(MOCK_PLUGINS).toHaveLength(16);
     expect(canonicalIds).toHaveLength(16);
     expect(new Set(canonicalIds).size).toBe(16);
-    expect(new Set(canonicalIds)).toEqual(new Set(PLUGIN_DEFINITIONS.map((p) => p.id)));
+    // 防重复/防遗漏语义保留：MOCK 展示面 ⊆ 定义全集，且定义全集仅多出 CV-70 的 video 入口。
+    const definitionIds = new Set(PLUGIN_DEFINITIONS.map((p) => p.id));
+    expect(new Set(canonicalIds).size).toBe(canonicalIds.length);
+    for (const id of canonicalIds) expect(definitionIds.has(id), id).toBe(true);
+    const extra = [...definitionIds].filter((id) => !canonicalIds.includes(id));
+    expect(extra).toEqual([VIDEO_DEFINITION_ID]);
   });
 
-  it("页面可见全部 16 项：15 张卡 + 1 条平台能力说明，doc-convert 不占卡片", async () => {
+  it("页面可见第一阶段 16 项：15 张卡 + 1 条平台能力说明，doc-convert 不占卡片", async () => {
     const { getByTestId } = await renderPlugins();
     const page = getByTestId("page-plugins");
     const cards = document.querySelectorAll('[data-testid="pluginsGridBox"] article');
     expect(cards).toHaveLength(15);
     expect(getByTestId("plugin-platform-capability")).toBeTruthy();
     expect(getByTestId("platform-capability-doc-convert").textContent).toContain("Document Export");
-    for (const definition of PLUGIN_DEFINITIONS) {
+    // 展示面由 MOCK_PLUGINS(16) 驱动；ai-video-gen 是 canvas 内的 video 新入口，不在此卡片页。
+    for (const definition of PLUGIN_DEFINITIONS.filter((p) => p.id !== VIDEO_DEFINITION_ID)) {
       expect(page.textContent, definition.id).toContain(definition.name);
     }
+    expect(page.textContent).not.toContain("AI Video Generator");
     expect(() => getByTestId("plugin-card-6")).toThrow();
   });
 

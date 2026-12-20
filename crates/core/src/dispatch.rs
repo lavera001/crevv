@@ -23,12 +23,22 @@ use crate::draft::{
     build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
     DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, FrameKind, TerminalSlot,
 };
-use crate::engine::secret::KeyRoot;
+use crate::engine::secret::{self as engine_secret, KeyRoot};
 use crate::engine::{
     engine_list, engine_secret_set, find_engine, save_engine_entry, EngineConfigSaveParams,
     EngineError, EngineKind, EngineSecretSetParams,
 };
 use crate::probe as probe_logic;
+
+// CV-70 T3: the video call boundary is owned by `crevv-plugins`; dispatch only
+// wires the three wire methods, resolves the engine/key, and carries domain
+// errors in the JSON-RPC result (ADR-6). No concrete transport is built here.
+use crevv_plugins::video_gen::{
+    estimate_cost_micro, evaluate_state as evaluate_video_state, parse_video_gen_request,
+    EngineView, FakeOutcome, FakeTransport, LedgerEntry, VideoGenError, VideoGenLedger,
+    VideoGenState, VideoTransport, ERR_INVALID_MODEL_ID, ERR_INVALID_PARAMS, ERR_NO_KEY,
+    ERR_NO_MODEL,
+};
 
 use crevv_adapters::{
     validate_mcp_headers, AdapterError, AdapterKind, AdapterSupervisor, ElicitationMode,
@@ -82,6 +92,26 @@ impl Default for DraftRuntime {
             store_lock: Arc::new(Mutex::new(())),
         }
     }
+}
+
+/// One accepted video call's in-memory state. Persisted nowhere: the ledger
+/// is the audit surface, the state is process-local (a restart re-evaluates
+/// from `engine.list`). Never carries key material.
+struct VideoCallRecord {
+    call_id: String,
+    engine_id: String,
+    model_id: String,
+    idempotency_key: String,
+    state: VideoGenState,
+    cost_visible: String,
+    cancelled: bool,
+}
+
+#[derive(Default)]
+struct VideoRuntime {
+    ledger: VideoGenLedger,
+    calls: HashMap<String, VideoCallRecord>,
+    by_idempotency: HashMap<String, String>,
 }
 
 /// Wire shapes for the 11 M3 methods (T1 freeze). Snake_case is the canonical
@@ -333,6 +363,8 @@ pub struct Core {
     /// Plaintext api keys unlocked in this process (set via `engine.secret.set`;
     /// never serialized or logged).
     unlocked_keys: HashMap<String, Vec<u8>>,
+    /// CV-70 video call state + audit ledger. No concrete provider transport.
+    video: VideoRuntime,
 }
 
 impl Core {
@@ -383,6 +415,7 @@ impl Core {
                 config_dir: None,
                 drafts: DraftRuntime::default(),
                 unlocked_keys: HashMap::new(),
+                video: VideoRuntime::default(),
             };
         }
 
@@ -396,6 +429,7 @@ impl Core {
                         config_dir: None,
                         drafts: DraftRuntime::default(),
                         unlocked_keys: HashMap::new(),
+                        video: VideoRuntime::default(),
                     };
                 }
             };
@@ -411,6 +445,7 @@ impl Core {
                     config_dir: None,
                     drafts: DraftRuntime::default(),
                     unlocked_keys: HashMap::new(),
+                    video: VideoRuntime::default(),
                 },
                 Err(message) => Self {
                     adapters: AdapterSupervisor::new_with_launchers(cli, None),
@@ -418,6 +453,7 @@ impl Core {
                     config_dir: None,
                     drafts: DraftRuntime::default(),
                     unlocked_keys: HashMap::new(),
+                    video: VideoRuntime::default(),
                 },
             }
         } else {
@@ -428,6 +464,7 @@ impl Core {
                 config_dir: None,
                 drafts: DraftRuntime::default(),
                 unlocked_keys: HashMap::new(),
+                video: VideoRuntime::default(),
             }
         }
     }
@@ -481,6 +518,9 @@ impl Core {
             "engine.list" => self.engine_list(request),
             "engine.config.save" => self.engine_config_save(request),
             "engine.secret.set" => self.engine_secret_set(request),
+            "plugin.video_gen" => self.plugin_video_gen(request),
+            "plugin.video_gen.status" => self.plugin_video_gen_status(request),
+            "plugin.video_gen.cancel" => self.plugin_video_gen_cancel(request),
             "marketing.calendar.list" => self.marketing_calendar_list(request),
             "workbench.read" => self.workbench_read(request),
             "workbench.write" => self.workbench_write(request),
@@ -2083,12 +2123,349 @@ impl Core {
             ),
         }
     }
+
+    // ---- CV-70 · plugin.video_gen* (ADR-5 / ADR-6) -----------------------
+
+    /// Accept one video generation call. Every pre-check failure is a domain
+    /// error in the JSON-RPC **result** with a ledger `failed` record and zero
+    /// egress. On success we hand off to an in-memory fake transport in
+    /// `running` state — no concrete provider is ever built on this card.
+    fn plugin_video_gen(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let value = match video_object_params(request, "plugin.video_gen") {
+            Ok(value) => value,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let params = match parse_video_gen_request(&value) {
+            Ok(params) => params,
+            Err(err) => {
+                let response = self.video_domain_error(request.id, &err, "", "", "");
+                return (response, AfterResponse::Continue);
+            }
+        };
+
+        let root = self.config_root();
+        let key_root = self.key_root();
+        let engine = match find_engine(&root, &params.model_ref) {
+            Ok(Some(engine)) => engine,
+            Ok(None) => {
+                let err = VideoGenError::with_reason(
+                    ERR_NO_MODEL,
+                    format!("需在引擎配置选择模型：`{}`", params.model_ref),
+                    "engine_not_found",
+                );
+                let response =
+                    self.video_domain_error(request.id, &err, &params.model_ref, "", &params.idempotency_key);
+                return (response, AfterResponse::Continue);
+            }
+            Err(err) => {
+                return (
+                    engine_error_response(request.id, "plugin.video_gen", err),
+                    AfterResponse::Continue,
+                )
+            }
+        };
+
+        let model = engine.model.clone().unwrap_or_default();
+        let evaluation = evaluate_video_state(
+            Some(EngineView {
+                engine_id: &engine.engine_id,
+                model: Some(&model),
+                key_configured: engine_secret::has_key(&key_root, &engine.engine_id),
+            }),
+            &params.model_ref,
+        );
+        if evaluation.state != VideoGenState::Ready {
+            let (code, message) = match evaluation.state {
+                VideoGenState::ModelMissing => (
+                    ERR_NO_MODEL,
+                    format!("需在引擎配置选择模型：`{}`", engine.engine_id),
+                ),
+                VideoGenState::KeyMissing => (
+                    ERR_NO_KEY,
+                    format!("需配置视频 key：`{}`", engine.engine_id),
+                ),
+                _ => (ERR_INVALID_PARAMS, "引擎状态不可发起".to_string()),
+            };
+            let err = VideoGenError::with_reason(code, message, evaluation.reason);
+            let ledger_model = if evaluation.reason == "invalid_model_id" {
+                ""
+            } else {
+                model.as_str()
+            };
+            let response = self.video_domain_error(
+                request.id,
+                &err,
+                &engine.engine_id,
+                ledger_model,
+                &params.idempotency_key,
+            );
+            return (response, AfterResponse::Continue);
+        }
+
+        let decision = match estimate_cost_micro(
+            engine.price_per_call_usd,
+            params.cost_cap_usd,
+            params.confirm_unknown_price,
+        ) {
+            Ok(decision) => decision,
+            Err(err) => {
+                let response = self.video_domain_error(
+                    request.id,
+                    &err,
+                    &engine.engine_id,
+                    &model,
+                    &params.idempotency_key,
+                );
+                return (response, AfterResponse::Continue);
+            }
+        };
+
+        // Provider-side idempotent replay: same key -> same call_id, no second
+        // submit. Kept in Core memory (the ledger is the durable audit side).
+        if let Some(call_id) = self.video.by_idempotency.get(&params.idempotency_key).cloned() {
+            return (
+                ok(request.id, video_success_body(&call_id, "running", &engine.engine_id, &model, &decision.cost_visible, None)),
+                AfterResponse::Continue,
+            );
+        }
+
+        let transport = FakeTransport::new(FakeOutcome::Running);
+        let submitted = match transport.submit(&params) {
+            Ok(submitted) => submitted,
+            Err(err) => {
+                let response = self.video_domain_error(
+                    request.id,
+                    &err,
+                    &engine.engine_id,
+                    &model,
+                    &params.idempotency_key,
+                );
+                return (response, AfterResponse::Continue);
+            }
+        };
+        self.video.calls.insert(
+            submitted.call_id.clone(),
+            VideoCallRecord {
+                call_id: submitted.call_id.clone(),
+                engine_id: engine.engine_id.clone(),
+                model_id: model.clone(),
+                idempotency_key: params.idempotency_key.clone(),
+                state: VideoGenState::Calling,
+                cost_visible: decision.cost_visible.clone(),
+                cancelled: false,
+            },
+        );
+        self.video
+            .by_idempotency
+            .insert(params.idempotency_key.clone(), submitted.call_id.clone());
+        (
+            ok(
+                request.id,
+                video_success_body(
+                    &submitted.call_id,
+                    &submitted.status,
+                    &engine.engine_id,
+                    &model,
+                    &decision.cost_visible,
+                    Some(&submitted.script_version),
+                ),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `plugin.video_gen.status`: read progress/result of an accepted call.
+    fn plugin_video_gen_status(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let value = match video_object_params(request, "plugin.video_gen.status") {
+            Ok(value) => value,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let call_id = match video_call_id(&value) {
+            Ok(call_id) => call_id,
+            Err(err) => {
+                let response = self.video_domain_error(request.id, &err, "", "", "");
+                return (response, AfterResponse::Continue);
+            }
+        };
+        let record = match self.video.calls.get(&call_id) {
+            Some(record) => record,
+            None => {
+                let err = VideoGenError::new(ERR_INVALID_PARAMS, "未知 call_id");
+                let response = self.video_domain_error(request.id, &err, "", "", "");
+                return (response, AfterResponse::Continue);
+            }
+        };
+        let status = if record.cancelled {
+            "failed"
+        } else if record.state == VideoGenState::Calling {
+            "running"
+        } else {
+            record.state.as_str()
+        };
+        let phase = if record.cancelled { "cancelled" } else { "generating" };
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "ok": true,
+                    "call_id": record.call_id,
+                    "status": status,
+                    "phase": phase,
+                    "elapsed_ms": 0,
+                    "cost_visible": record.cost_visible,
+                    "error_code": if record.cancelled { serde_json::json!("cancelled") } else { serde_json::Value::Null },
+                }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `plugin.video_gen.cancel`: idempotent user cancel. Repeated cancels
+    /// return the same body and do not duplicate ledger entries.
+    fn plugin_video_gen_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let value = match video_object_params(request, "plugin.video_gen.cancel") {
+            Ok(value) => value,
+            Err(response) => return (response, AfterResponse::Continue),
+        };
+        let call_id = match video_call_id(&value) {
+            Ok(call_id) => call_id,
+            Err(err) => {
+                let response = self.video_domain_error(request.id, &err, "", "", "");
+                return (response, AfterResponse::Continue);
+            }
+        };
+        let (provider_inflight, already_cancelled, engine_id, model_id, idem) = {
+            match self.video.calls.get_mut(&call_id) {
+                Some(record) => {
+                    let inflight = record.state == VideoGenState::Calling;
+                    let was = record.cancelled;
+                    record.cancelled = true;
+                    record.state = VideoGenState::Failed;
+                    (
+                        inflight,
+                        was,
+                        record.engine_id.clone(),
+                        record.model_id.clone(),
+                        record.idempotency_key.clone(),
+                    )
+                }
+                None => {
+                    let err = VideoGenError::new(ERR_INVALID_PARAMS, "未知 call_id");
+                    let response = self.video_domain_error(request.id, &err, "", "", "");
+                    return (response, AfterResponse::Continue);
+                }
+            }
+        };
+        if !already_cancelled {
+            let err = VideoGenError::new("cancelled", format!("用户取消：`{call_id}`"));
+            self.video_domain_error(request.id, &err, &engine_id, &model_id, &idem);
+        }
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "ok": true,
+                    "call_id": call_id,
+                    "cancelled": true,
+                    "provider_inflight": provider_inflight,
+                }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// Record a domain failure in the ledger and return `{ok:false,...}` in
+    /// the JSON-RPC result (ADR-6). Domain codes never become JSON-RPC errors.
+    fn video_domain_error(
+        &mut self,
+        id: u64,
+        err: &VideoGenError,
+        engine_id: &str,
+        model_id: &str,
+        idempotency_key: &str,
+    ) -> JsonRpcResponse {
+        let model_in_ledger = if err.code == ERR_INVALID_MODEL_ID || err.code == ERR_NO_MODEL {
+            ""
+        } else {
+            model_id
+        };
+        self.video.ledger.record(LedgerEntry {
+            call_id: String::new(),
+            timestamp: crate::adapter_config::rfc3339_now(),
+            script_name: "video_gen".to_string(),
+            engine_id: engine_id.to_string(),
+            model_id: model_in_ledger.to_string(),
+            status: "failed".to_string(),
+            cost_visible: "user-billed".to_string(),
+            idempotency_key: idempotency_key.to_string(),
+            error_code: Some(err.code.to_string()),
+            price_ack_unknown: false,
+            model_missing: err.code == ERR_NO_MODEL || err.code == ERR_INVALID_MODEL_ID,
+        });
+        ok(id, err.as_result())
+    }
 }
 
 impl Default for Core {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// CV-70: transport-layer shape check for `plugin.video_gen*`. Only a
+/// non-object / non-deserializable body reaches `-32602`; every domain
+/// failure stays in the result body (ADR-6).
+fn video_object_params(
+    request: &JsonRpcRequest,
+    method: &str,
+) -> Result<serde_json::Value, JsonRpcResponse> {
+    if !request.params.is_object() {
+        return Err(error(
+            request.id,
+            -32602,
+            format!("{method}: params must be an object"),
+        ));
+    }
+    Ok(request.params.clone())
+}
+
+fn video_call_id(value: &serde_json::Value) -> Result<String, VideoGenError> {
+    value
+        .get("call_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| VideoGenError::new(ERR_INVALID_PARAMS, "`call_id` 不能为空"))
+}
+
+/// ADR-6 success body. `rendered` is deliberately **not** asserted here: no
+/// concrete provider ran and no host artifact was written, so the client's
+/// `rendered===true` node gate cannot be satisfied by this path.
+fn video_success_body(
+    call_id: &str,
+    status: &str,
+    engine_id: &str,
+    model_id: &str,
+    cost_visible: &str,
+    script_version: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "call_id": call_id,
+        "status": status,
+        "script_version": script_version,
+        "model_id": model_id,
+        "engine_id": engine_id,
+        "cost_visible": cost_visible,
+        "metadata": {
+            "rendered": false,
+            "model_id": model_id,
+            "engine_id": engine_id,
+            "call_id": call_id,
+            "key_channel_used": "user_direct",
+            "generation_mode": "mixed"
+        }
+    })
 }
 
 fn parse_params<T: DeserializeOwned>(
@@ -2520,6 +2897,7 @@ fn ns_u64(ns: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crevv_plugins::video_gen::ERR_COST_CAP_EXCEEDED;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A core whose adapters point at the test peers, injected directly.
@@ -7505,5 +7883,211 @@ for raw in sys.stdin:
             serde_json::json!({ "payload": "x", "repair": "yes" }),
         ));
         assert_eq!(repair.error.unwrap().code, -32602);
+    }
+
+    // ---- CV-70 / T3 · three video methods (ADR-5 / ADR-6) ----------------
+
+    fn cv70_request(id: u64, method: &str, params: serde_json::Value) -> JsonRpcRequest {
+        JsonRpcRequest::new(id, method, params)
+    }
+
+    fn cv70_call_body() -> serde_json::Value {
+        serde_json::json!({
+            "source_node_id": "n1",
+            "prompt_source_node_id": "n0",
+            "prompt": "visible prompt",
+            "model_ref": "e1",
+            "aspect": "9:16",
+            "duration_s": 5,
+            "cost_cap_usd": 5.0,
+            "idempotency_key": "idem-1",
+            "confirm_unknown_price": false,
+        })
+    }
+
+    #[test]
+    fn cv70_three_methods_replace_32601_with_domain_results() {
+        let mut core = Core::new();
+        for (i, method) in [
+            "plugin.video_gen",
+            "plugin.video_gen.status",
+            "plugin.video_gen.cancel",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (resp, _) = core.dispatch(&cv70_request(
+                i as u64,
+                method,
+                serde_json::json!({}),
+            ));
+            assert!(resp.error.is_none(), "{method} still falls through to -32601");
+            let body = resp.result.unwrap();
+            assert_eq!(body["ok"], false);
+            assert_eq!(body["error_code"], ERR_INVALID_PARAMS);
+        }
+    }
+
+    #[test]
+    fn cv70_no_model_is_domain_error_with_empty_ledger_model_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(tmp.path());
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "plugin.video_gen",
+            cv70_call_body(),
+        ));
+        assert!(resp.error.is_none());
+        let body = resp.result.unwrap();
+        assert_eq!(body["error_code"], ERR_NO_MODEL);
+        assert_eq!(body["reason"], "engine_not_found");
+        let jsonl = core.video.ledger.to_jsonl();
+        assert!(jsonl.contains("\"error_code\":\"no_model\""));
+        assert!(jsonl.contains("\"model_id\":\"\""));
+        assert!(!jsonl.contains("\"rendered\":true"));
+    }
+
+    #[test]
+    fn cv70_closed_whitelist_and_transport_shape() {
+        let mut core = Core::new();
+        let mut bad = cv70_call_body();
+        bad.as_object_mut()
+            .unwrap()
+            .insert("apiKey".into(), serde_json::json!("sk-not-allowed-1234"));
+        let (resp, _) = core.dispatch(&cv70_request(1, "plugin.video_gen", bad));
+        assert_eq!(resp.result.unwrap()["error_code"], ERR_INVALID_PARAMS);
+
+        let (shape, _) = core.dispatch(&cv70_request(
+            2,
+            "plugin.video_gen",
+            serde_json::json!(["not", "an", "object"]),
+        ));
+        assert_eq!(shape.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn cv70_accept_status_cancel_and_idempotent_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(tmp.path());
+        let mut params = EngineConfigSaveParams {
+            kind: EngineKind::Api,
+            engine_id: "e1".into(),
+            command: None,
+            args: None,
+            base_url: Some("https://api.example.com/v1".into()),
+            model: Some("valid-model-name".into()),
+            price_per_call_usd: Some(0.42),
+            key_ref: None,
+            allow_private: false,
+        };
+        crate::engine::save_engine_entry(tmp.path(), &params).unwrap();
+        crate::engine::engine_secret_set(
+            tmp.path(),
+            &core.key_root(),
+            &crate::engine::EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: "sk-fake-canary-0123456789".into(),
+                passphrase: "fake-passphrase".into(),
+            },
+        )
+        .unwrap();
+        params.price_per_call_usd = None; // ignore; the persisted engine has 0.42
+
+        let (accepted, _) = core.dispatch(&cv70_request(
+            1,
+            "plugin.video_gen",
+            cv70_call_body(),
+        ));
+        assert!(accepted.error.is_none());
+        let body = accepted.result.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["status"], "running");
+        assert_eq!(body["metadata"]["rendered"], false);
+        assert!(!body.to_string().contains("sk-fake-canary"));
+        let call_id = body["call_id"].as_str().unwrap().to_string();
+
+        let (status, _) = core.dispatch(&cv70_request(
+            2,
+            "plugin.video_gen.status",
+            serde_json::json!({ "call_id": call_id }),
+        ));
+        assert_eq!(status.result.unwrap()["status"], "running");
+
+        let (cancelled, _) = core.dispatch(&cv70_request(
+            3,
+            "plugin.video_gen.cancel",
+            serde_json::json!({ "call_id": call_id }),
+        ));
+        let cancel_body = cancelled.result.unwrap();
+        assert_eq!(cancel_body["cancelled"], true);
+        assert_eq!(cancel_body["provider_inflight"], true);
+        let (again, _) = core.dispatch(&cv70_request(
+            4,
+            "plugin.video_gen.cancel",
+            serde_json::json!({ "call_id": call_id }),
+        ));
+        assert_eq!(again.result.unwrap()["cancelled"], true);
+        // One cancel ledger record, not two (idempotent).
+        let jsonl = core.video.ledger.to_jsonl();
+        assert_eq!(jsonl.matches("\"error_code\":\"cancelled\"").count(), 1);
+
+        // Same idempotency key replays the same call id, no new submit.
+        let (replay, _) = core.dispatch(&cv70_request(
+            5,
+            "plugin.video_gen",
+            cv70_call_body(),
+        ));
+        assert_eq!(replay.result.unwrap()["call_id"], call_id);
+    }
+
+    #[test]
+    fn cv70_unknown_price_is_refused_without_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(tmp.path());
+        crate::engine::save_engine_entry(
+            tmp.path(),
+            &EngineConfigSaveParams {
+                kind: EngineKind::Api,
+                engine_id: "e1".into(),
+                command: None,
+                args: None,
+                base_url: Some("https://api.example.com/v1".into()),
+                model: Some("valid-model-name".into()),
+                price_per_call_usd: None,
+                key_ref: None,
+                allow_private: false,
+            },
+        )
+        .unwrap();
+        crate::engine::engine_secret_set(
+            tmp.path(),
+            &core.key_root(),
+            &crate::engine::EngineSecretSetParams {
+                engine_id: "e1".into(),
+                key: "sk-fake-canary-0123456789".into(),
+                passphrase: "fake-passphrase".into(),
+            },
+        )
+        .unwrap();
+
+        let (refused, _) = core.dispatch(&cv70_request(
+            1,
+            "plugin.video_gen",
+            cv70_call_body(),
+        ));
+        let body = refused.result.unwrap();
+        assert_eq!(body["error_code"], ERR_COST_CAP_EXCEEDED);
+        assert_eq!(body["reason"], "price_unknown");
+        assert!(core.video.calls.is_empty(), "unknown price must not submit");
+
+        let mut confirmed = cv70_call_body();
+        confirmed
+            .as_object_mut()
+            .unwrap()
+            .insert("confirm_unknown_price".into(), serde_json::json!(true));
+        let (allowed, _) = core.dispatch(&cv70_request(2, "plugin.video_gen", confirmed));
+        let allowed_body = allowed.result.unwrap();
+        assert_eq!(allowed_body["ok"], true);
+        assert_eq!(allowed_body["cost_visible"], "user-billed");
     }
 }

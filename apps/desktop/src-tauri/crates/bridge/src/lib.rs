@@ -22,7 +22,7 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 21] = [
+pub const BRIDGE_METHODS: [&str; 24] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -44,6 +44,10 @@ pub const BRIDGE_METHODS: [&str; 21] = [
     "engine.config.save",
     "engine.secret.set",
     "marketing.calendar.list",
+    // CV-70 · video generation boundary (owner review / O-4).
+    "plugin.video_gen",
+    "plugin.video_gen.status",
+    "plugin.video_gen.cancel",
 ];
 
 /// Readable Chinese hint for a JSON-RPC error code, rendered by the UI.
@@ -64,6 +68,11 @@ pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
             Some("draft.status") | Some("draft.progress") => Some("请求 ID 无效或已过期"),
             Some("draft.read") | Some("draft.save") | Some("draft.delete") => Some("草稿未找到"),
             Some("engine.secret.set") => Some("请先配置引擎"),
+            Some("plugin.video_gen")
+            | Some("plugin.video_gen.status")
+            | Some("plugin.video_gen.cancel") => {
+                Some("引擎未配置或请检查模型/key")
+            }
             _ => Some("CLI 未就绪：请先在工具页完成接入"),
         },
         -32002 => Some("MCP 会话未就绪：请先在工具页完成接入"),
@@ -399,6 +408,25 @@ pub fn engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     forward("engine.secret.set", params)
 }
 
+// --- CV-70 video generation forwards (ADR-5) -----------------------------
+// Thin forwards only. Params travel verbatim (closed whitelist enforced in
+// core); no key field ever crosses this face (AC-V-4).
+
+/// Start one video generation (idempotent by `idempotency_key`).
+pub fn plugin_video_gen(params: serde_json::Value) -> BridgeResponse {
+    forward("plugin.video_gen", params)
+}
+
+/// Poll progress / read result of one video call.
+pub fn plugin_video_gen_status(params: serde_json::Value) -> BridgeResponse {
+    forward("plugin.video_gen.status", params)
+}
+
+/// Cancel one video call (idempotent); reports `provider_inflight`.
+pub fn plugin_video_gen_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("plugin.video_gen.cancel", params)
+}
+
 // --- M4 social/publish forwards (CV-68, plan §6.3(b)) ---------------------
 // Proposed names only: owner review / M2 protocol freeze still required.
 // No dedicated error code is introduced; a publish failure keeps its
@@ -439,7 +467,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 21);
+        assert_eq!(BRIDGE_METHODS.len(), 24);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -463,7 +491,10 @@ mod tests {
                 "engine.list",
                 "engine.config.save",
                 "engine.secret.set",
-                "marketing.calendar.list"
+                "marketing.calendar.list",
+                "plugin.video_gen",
+                "plugin.video_gen.status",
+                "plugin.video_gen.cancel"
             ]
         );
     }
@@ -582,6 +613,9 @@ mod tests {
             "bridge_engine_config_save",
             "bridge_engine_secret_set",
             "bridge_marketing_calendar_list",
+            "bridge_plugin_video_gen",
+            "bridge_plugin_video_gen_status",
+            "bridge_plugin_video_gen_cancel",
         ];
         let entries = [
             "ping",
@@ -605,6 +639,9 @@ mod tests {
             "engine_config_save",
             "engine_secret_set",
             "marketing_calendar_list",
+            "plugin_video_gen",
+            "plugin_video_gen_status",
+            "plugin_video_gen_cancel",
         ];
         assert_eq!(commands.len(), entries.len());
         assert_eq!(commands.len(), BRIDGE_METHODS.len());
