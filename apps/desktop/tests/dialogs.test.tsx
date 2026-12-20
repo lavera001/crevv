@@ -7,6 +7,7 @@ import { AppWithAuth } from "../src/components/AppWithAuth";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { DialogHost, useOpenDialog } from "../src/components/dialogs/DialogHost";
+import { Sidebar } from "../src/components/Sidebar";
 import type { DialogId } from "../src/components/dialogs/ids";
 import { PickerDialog } from "../src/components/dialogs/pickerDialog";
 import { CmdkDialog } from "../src/components/dialogs/cmdkDialog";
@@ -106,13 +107,25 @@ describe("dialog internals and global shortcuts", () => {
     expect(getByTestId("dialog-cmdkDialog")).toBeTruthy();
   });
 
-  it("the sidebar trigger opens the workspace dialog", async () => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ auth: { signedIn: true, user: { name: "Maya Lin", email: "maya@crevv.studio", initial: "M" } } }),
+  it("the sidebar Space button opens the workspace dialog (O-1=A)", async () => {
+    const { getByTestId } = render(
+      <WorkbenchProvider>
+        <DialogHost><Sidebar active="home" onNavigate={() => {}} /></DialogHost>
+      </WorkbenchProvider>,
     );
-    const { getByTestId } = render(<AppWithAuth />);
-    await click(getByTestId("nav-projects"));
+    await click(getByTestId("sidebarSpaceBtn"));
     expect(getByTestId("dialog-workspaceDialog")).toBeTruthy();
+  });
+
+  it("nav-projects only toggles recent expansion, never opens the workspace dialog (O-1=A)", async () => {
+    const { getByTestId } = render(
+      <WorkbenchProvider>
+        <DialogHost><Sidebar active="home" onNavigate={() => {}} /></DialogHost>
+      </WorkbenchProvider>,
+    );
+    expect(getByTestId("nav-projects").getAttribute("aria-expanded")).toBe("true");
+    await click(getByTestId("nav-projects"));
+    expect(() => getByTestId("dialog-workspaceDialog")).toThrow();
+    expect(getByTestId("nav-projects").getAttribute("aria-expanded")).toBe("false");
   });
 });

@@ -119,8 +119,13 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const nextData = { ...d };
       if (target.id !== d.activeProjectId) {
         nextData.studioByProject = { ...d.studioByProject, [d.activeProjectId]: d.studio };
+        // O-5=A：studio 回落保留 ?? d.studio（兼容 workbench-state.test.ts:64）。
         nextData.studio = d.studioByProject[target.id] ?? d.studio;
         nextData.activeProjectId = target.id;
+        // INV-4：项目引用完整——工作区 / 画板 / 线程随当前项目同步。
+        nextData.activeWorkspaceId = target.workspaceId;
+        if (target.boardId) nextData.canvas = { ...d.canvas, activeBoardId: target.boardId };
+        if (target.threadId) nextData.activeThreadId = target.threadId;
       }
       if (action.nav) nextData.activeNav = action.nav;
       const history = target.id !== d.activeProjectId ? pushHistory(store, "Switch project") : store;
@@ -133,7 +138,18 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       if (target.id === store.data.activeWorkspaceId) return store;
-      return { ...store, data: { ...store.data, activeWorkspaceId: target.id } };
+      const d = store.data;
+      let nextData = { ...d, activeWorkspaceId: target.id };
+      // F13/INV-4：切 Space 同时切到目标 Space 的首项目，并同步 boardId/threadId。
+      const first = d.projects.find((p) => p.workspaceId === target.id);
+      if (first && first.id !== d.activeProjectId) {
+        nextData.studioByProject = { ...d.studioByProject, [d.activeProjectId]: d.studio };
+        nextData.studio = d.studioByProject[first.id] ?? d.studio;
+        nextData.activeProjectId = first.id;
+        if (first.boardId) nextData.canvas = { ...d.canvas, activeBoardId: first.boardId };
+        if (first.threadId) nextData.activeThreadId = first.threadId;
+      }
+      return { ...store, data: nextData };
     }
     case "persona/setActive": {
       const target = store.data.personas.find((p) => p.id === action.personaId);
@@ -213,7 +229,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           ...store.data,
           projects: [project, ...store.data.projects],
           chatThreads: [thread, ...store.data.chatThreads],
-          canvas: { ...store.data.canvas, boards: [board, ...store.data.canvas.boards] },
+          // F18：新建项目带的新画板必须成为当前画板（对照原型 L3848）。
+          canvas: { ...store.data.canvas, boards: [board, ...store.data.canvas.boards], activeBoardId: boardId },
           activeThreadId: threadId,
           activeProjectId: prjId,
           activeNav: "project",
@@ -249,13 +266,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (d.activeProjectId === action.projectId) {
         const fallback = projects.find((p) => p.workspaceId === target.workspaceId);
         if (fallback) {
+          // F17：绝不在 studioByProject 留下已删项目 key（去掉 :254 僵尸键）。
           nextData = {
             ...nextData,
-            studioByProject: { ...nextData.studioByProject, [d.activeProjectId]: d.studio },
             studio: nextData.studioByProject[fallback.id] ?? d.studio,
             activeProjectId: fallback.id,
             activeNav: "project",
+            activeWorkspaceId: fallback.workspaceId,
           };
+          if (fallback.boardId) nextData.canvas = { ...d.canvas, activeBoardId: fallback.boardId };
+          if (fallback.threadId) nextData.activeThreadId = fallback.threadId;
         }
       }
       return { ...store, data: nextData };
