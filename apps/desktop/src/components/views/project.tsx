@@ -24,6 +24,7 @@ import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
+import { suggestHashtagsForContext } from "./studio";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "项目工作台加载失败：请重试或重启核心";
@@ -92,7 +93,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     { label: typeLabel("write"), done: countWords(s.body) >= 20, nav: "studio", mode: "write" },
     { label: "Visuals", done: s.pictureGallery.length > 0, nav: "studio", mode: "picture" },
     { label: "Motion/Audio", done: shots.length > 0 && shots.every((sh) => sh.stable) && Boolean(s.audioTranscript || s.musicPrompt), nav: "studio", mode: "video" },
-    { label: "Checks", done: Boolean(s.lastChecks && s.lastChecks.complianceOk && s.lastChecks.driftOk), nav: "studio", mode: "" },
+    // CV-74 任务4 / O-2=A：Checks 里程碑带 mode:"write"，点击同时写 studio.mode + nav（M05）。
+    { label: "Checks", done: Boolean(s.lastChecks && s.lastChecks.complianceOk && s.lastChecks.driftOk), nav: "studio", mode: "write" },
     { label: "Scheduled", done: isScheduledOrPub, nav: "calendar", mode: "" },
   ];
   const doneMilestones = milestones.filter((m) => m.done).length;
@@ -104,6 +106,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     const value = text.trim();
     if (!value || !thread) return;
     act({ type: "chat/send", message: { id: `m-${Date.now()}`, role: "user", text: value }, intent: "quick" });
+    // CV-74 任务6 / O-8=A：#Tags chip 追加消息外，还做确定性 hashtag 写回（M07）。
+    // visual/video 副作用归 CV-54/CV-70，本卡不验。
+    if (value.toLowerCase().includes("tag")) {
+      act({ type: "studio/setHashtags", hashtags: suggestHashtagsForContext(s.body, s.mode) });
+    }
     setCopilotDraft("");
   }
 
@@ -180,25 +187,25 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-row project-card-head"><strong><UiIcon name="edit" size={14} /> Draft Layer</strong><span className="badge-pill badge-neutral">{countWords(s.body)} words</span></div>
             <div className="prj-card-title">{s.title}</div>
             <p className="od-clamp-3 prj-card-sub">{s.body}</p>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Craft &amp; Check in Studio ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjModeEntry-write" onClick={() => { act({ type: "studio/setMode", mode: "write" }); go("studio"); }}>Craft &amp; Check in Studio ›</button>
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="image" size={14} /> Image carousel</strong><span className="badge-pill badge-sky">{s.pictureGallery.length} frame(s)</span></div>
             {/* fix1 B1-F3：按钮紧跟卡片标题，图片 / 占位区在按钮之下（与原型基线截图的可见顺序一致）。 */}
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Generate / replace photos ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjModeEntry-picture" onClick={() => { act({ type: "studio/setMode", mode: "picture" }); go("studio"); }}>Generate / replace photos ›</button>
             {activePic ? <div className="prj-carousel-img" role="img" aria-label={activePic.alt || activePic.title}></div> : null}
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="film" size={14} /> Video Storyboard</strong><span className="badge-pill badge-neutral">{shots.length} shots</span></div>
             <div className="prj-card-sub">{shots.filter((sh) => sh.stable).length}/{shots.length} shots stable · Outfit &amp; Face locks active</div>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Edit Shots &amp; Re-roll ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjModeEntry-video" onClick={() => { act({ type: "studio/setMode", mode: "video" }); go("studio"); }}>Edit Shots &amp; Re-roll ›</button>
           </div>
           <div className="card od-stack">
             <div className="od-row project-card-head"><strong><UiIcon name="music" size={14} /> Audio &amp; Hashtags</strong><span className="badge-pill badge-active">{s.musicBpm} BPM</span></div>
             <div className="hashtag-bar">
               {s.hashtags.slice(0, 4).map((tag) => <span key={tag} className="hashtag-pill prj-tag">{tag}</span>)}
             </div>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => go("studio")}>Edit Score &amp; Tags ›</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjModeEntry-music" onClick={() => { act({ type: "studio/setMode", mode: "music" }); go("studio"); }}>Edit Score &amp; Tags ›</button>
           </div>
         </div>
 

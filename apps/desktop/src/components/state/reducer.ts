@@ -25,6 +25,16 @@ type CommunityTemplateT = WorkbenchStore["data"]["community"][number];
 type SettingsStateLike = WorkbenchStore["data"]["settings"] & {
   providerDrafts?: Record<string, Record<string, string>>;
 };
+/// CV-74（O-6/O-7/O-11）：非冻结 StudioState 声明字段的 spread+cast 局部形状。
+/// 冻结 bridge-contract.draft.ts / types.ts 不改，沿用 planName 先例在容器内追加可选位。
+type StudioExtra = {
+  planName?: string;
+  autoApprove?: boolean;
+  platformOverrides?: Record<string, string>;
+  hashtagPlacement?: "footer" | "inline";
+  lastDryRun?: string;
+  preparedAt?: string;
+};
 
 /** 参考原型 undoStack 上限同值（spec §6 第 4 条）。 */
 export const UNDO_LIMIT = 25;
@@ -267,7 +277,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (store.data.projects[index].name === nextName) return store;
       const projects = [...store.data.projects];
       projects[index] = { ...projects[index], name: nextName };
-      return { ...store, data: { ...store.data, projects } };
+      // CV-74 任务1（INV-14）：实质变更补 dirty:true（不改 Save Draft 按钮触发）。
+      return { ...store, data: { ...store.data, projects }, dirty: true };
     }
     case "project/delete": {
       const d = store.data;
@@ -400,7 +411,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const prompts = { ...base } as GenPrompts & Record<string, string>;
       if (prompts[action.mode] === action.text) return store;
       prompts[action.mode] = action.text;
-      return { ...store, data: { ...store.data, studio: { ...store.data.studio, genPrompts: prompts } } };
+      // CV-74 任务10（INV-14）：实质变更补 dirty:true。
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, genPrompts: prompts } }, dirty: true };
     }
     case "studio/setContent": {
       const studio = { ...store.data.studio, title: action.title, body: action.body };
@@ -1290,22 +1302,19 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     }
     // Project
     case "project/setBrief": {
-      if (!store.data.projects.some((p) => p.id === action.projectId)) {
+      const index = store.data.projects.findIndex((p) => p.id === action.projectId);
+      if (index < 0) {
         warnInvalid(`project/setBrief: unknown projectId "${action.projectId}"`);
         return store;
       }
-      // brief 不在冻结 Project 契约中——写入 studio.body（原型按项目存 studioByProject）。
-      const current = store.data.activeProjectId === action.projectId ? store.data.studio : store.data.studioByProject[action.projectId] ?? store.data.studio;
-      const updated = { ...current, body: action.brief };
-      return {
-        ...store,
-        data: {
-          ...store.data,
-          studio: store.data.activeProjectId === action.projectId ? updated : store.data.studio,
-          studioByProject: { ...store.data.studioByProject, [action.projectId]: updated },
-        },
-        dirty: true,
-      };
+      // CV-74 任务2 / O-1=A：Project.brief 契约字段已存在（冻结 draft :268），直接写
+      // projects[i].brief，与 prjBriefInput 受控 value 同源、读回不回弹；不再写 studio.body。
+      // 空值保留 + 同值 no-op（INV-14）。
+      const nextBrief = action.brief || store.data.projects[index].brief;
+      if (store.data.projects[index].brief === nextBrief) return store;
+      const projects = [...store.data.projects];
+      projects[index] = { ...projects[index], brief: nextBrief };
+      return { ...store, data: { ...store.data, projects }, dirty: true };
     }
     // Studio
     case "studio/setTitle": {
@@ -1337,8 +1346,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, ...pushHistory(store, "Clear content"), data: { ...store.data, studio }, dirty: true };
     }
     // Studio T04–T19：模式内容与展开态（后两类为临时态，不入撤销栈）。
-    case "studio/setScenario":
+    case "studio/setScenario": {
+      // CV-74 任务9（N9 / INV-14）：同值 no-op 返回原 store 引用。
+      if (store.data.studio.writeScenario === action.scenario) return store;
       return { ...store, data: { ...store.data, studio: { ...store.data.studio, writeScenario: action.scenario } }, dirty: true };
+    }
     case "studio/toggleLayer": {
       const layers = { ...store.data.studio.bundleLayers, [action.layer]: !store.data.studio.bundleLayers[action.layer] };
       return { ...store, data: { ...store.data, studio: { ...store.data.studio, bundleLayers: layers } }, dirty: true };
@@ -1357,6 +1369,25 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, studio: { ...store.data.studio, ...action.patch } }, dirty: true };
     case "studio/setLastChecks":
       return { ...store, data: { ...store.data, studio: { ...store.data.studio, lastChecks: action.checks } }, dirty: true };
+    // CV-74 新增 spread+cast 字段（O-6/O-7/O-11=A）：冻结类型不可改，沿用 planName 式。
+    case "studio/setHashtagPlacement": {
+      const extra = store.data.studio as StudioExtra;
+      if (extra.hashtagPlacement === action.placement) return store;
+      const studio = { ...store.data.studio, hashtagPlacement: action.placement } as typeof store.data.studio;
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setPlatformOverrides": {
+      const studio = { ...store.data.studio, platformOverrides: { ...action.overrides } } as typeof store.data.studio;
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setLastDryRun": {
+      const studio = { ...store.data.studio, lastDryRun: action.value } as typeof store.data.studio;
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setPreparedAt": {
+      const studio = { ...store.data.studio, preparedAt: action.value } as typeof store.data.studio;
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
     // Library
     case "library/setSearch": {
       if (action.text === store.data.librarySearch) return store;
