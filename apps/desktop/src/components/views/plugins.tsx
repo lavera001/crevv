@@ -83,14 +83,20 @@ function pluginsGrid(
           <span style={{ fontSize: "12px", color: "var(--ink-muted)" }}>{keyObj ? `Runs on: ${keyObj.name}` : "No key bound — add your own"}</span>
           <div className="od-cluster">
             {p.installed ? (
-              <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => dispatch({ type: "ui/openDialog", id: "pluginConfigDialog", payload: { pluginId: p.id } })}>
+              <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`pluginConfigure-${p.canonicalId ?? p.id}`} onClick={() => dispatch({ type: "ui/openDialog", id: "pluginConfigDialog", payload: { pluginId: p.id } })}>
                 <UiIcon name="sliders" size={12} /> Configure
               </button>
             ) : null}
+            {p.installed ? (
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid={`pluginPing-${p.canonicalId ?? p.id}`} onClick={() => {
+                dispatch({ type: "plugin/ping", pluginId: p.id, lastPing: "12ms" });
+                dispatch({ type: "ui/toast", text: `Ping ${p.name} · 12ms` });
+              }}>Ping</button>
+            ) : null}
             {!p.installed ? (
-              <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => dispatch({ type: "plugin/install", pluginId: p.id })}>Install</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`pluginInstall-${p.canonicalId ?? p.id}`} onClick={() => dispatch({ type: "plugin/install", pluginId: p.id })}>Install</button>
             ) : (
-              <button type="button" className={`pill-btn ${p.enabled ? "pill-light" : "pill-dark"} pill-sm`} onClick={() => dispatch({ type: "plugin/setEnabled", pluginId: p.id, value: !p.enabled })}>{p.enabled ? "Disable" : "Enable"}</button>
+              <button type="button" className={`pill-btn ${p.enabled ? "pill-light" : "pill-dark"} pill-sm`} data-testid={`pluginToggle-${p.canonicalId ?? p.id}`} onClick={() => dispatch({ type: "plugin/setEnabled", pluginId: p.id, value: !p.enabled })}>{p.enabled ? "Disable" : "Enable"}</button>
             )}
           </div>
         </div>
@@ -124,12 +130,12 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="seg-tabs" data-testid="plugins-filters">
             {CATS.map((cat) => (
-              <button type="button" key={cat} className={`seg-tab${cat === filter ? " active" : ""}`} data-plg-filter={cat} onClick={() => dispatch({ type: "plugins/setFilter", filter: cat })}>
+              <button type="button" key={cat} className={`seg-tab${cat === filter ? " active" : ""}`} aria-pressed={cat === filter} data-active={cat === filter ? "true" : "false"} data-plg-filter={cat} data-testid={`pluginsFilter-${cat}`} onClick={() => dispatch({ type: "plugins/setFilter", filter: cat })}>
                 {cat === "all" ? "All Plugins" : cat}
               </button>
             ))}
           </div>
-          <input className="input" id="pluginSearchInput" type="search" placeholder="Search plugins..." value={search} onChange={(e) => dispatch({ type: "plugins/setSearch", text: e.target.value })} style={{ width: "200px", padding: "7px 11px" }} />
+          <input className="input" id="pluginSearchInput" type="search" data-testid="pluginSearchInput" placeholder="Search plugins..." value={search} onChange={(e) => dispatch({ type: "plugins/setSearch", text: e.target.value })} style={{ width: "200px", padding: "7px 11px" }} />
         </div>
       </div>
       <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid(visible, dispatch)}</div>

@@ -99,7 +99,8 @@ function communityCards(list: CommunityTemplate[], act: (a: WorkbenchAction) => 
       <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
         <button type="button" className="pill-btn pill-light pill-sm" data-testid={`comInspect-${c.id}`} onClick={() => act({ type: "ui/openDialog", id: "communityDialog", payload: { communityId: c.id } })}>Inspect workflow</button>
         <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`comRemix-${c.id}`} onClick={() => {
-          act({ type: "community/remix", communityId: c.id });
+          // CV-76 M04（D-3 A）：newId 确定性派生（源 id + 时间戳），reducer 建真实副本。
+          act({ type: "community/remix", communityId: c.id, newId: `com-remix-${c.id}-${Date.now()}` });
           act({ type: "ui/toast", text: `Remixed "${c.title}"` });
           go("studio");
         }}>Remix</button>
@@ -151,7 +152,18 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
         sampleBody: s.body,
       },
     });
-    act({ type: "ui/toast", text: "Shared this workflow to Community" });
+    // CV-76 M05（D-4 A）：本地可断言分享 marker（零真实外部 API）。
+    act({
+      type: "settings/setLocalMeta",
+      patch: {
+        lastShare: {
+          id: `com-share-${stamp}`,
+          description: `Shared "${s.title || "Untitled workflow"}" to Community (local)`,
+          at: new Date(stamp).toISOString(),
+        },
+      },
+    });
+    act({ type: "ui/toast", text: "Shared this workflow to Community (local only)" });
   };
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>

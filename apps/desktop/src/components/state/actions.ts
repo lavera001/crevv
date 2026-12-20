@@ -103,7 +103,8 @@ export type WorkbenchAction =
   | { type: "canvas/createNode"; boardId: string; node: import("../../bridge-contract.draft").CanvasNode }
   | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
   | { type: "workflow/create"; workflow: Workflow }
-  | { type: "community/remix"; communityId: string }
+  /// CV-76 M04（D-3 A）：remix 建真实副本；newId 由调用方生成（reducer 纯函数不造 id）。
+  | { type: "community/remix"; communityId: string; newId?: string }
   | { type: "plugin/updateConfig"; pluginId: string; keyId: string; modeRule: string }
   | { type: "plugin/uninstall"; pluginId: string }
   // CV-60 M06/M07：筛选/搜索为 UI 临时态；Install / 启停写回 plugins[]，全部不入撤销栈。
@@ -111,6 +112,8 @@ export type WorkbenchAction =
   | { type: "plugins/setSearch"; text: string }
   | { type: "plugin/install"; pluginId: string }
   | { type: "plugin/setEnabled"; pluginId: string; value: boolean }
+  /// CV-76 M07：Ping 延迟徽标写回（调用方生成延迟字符串，reducer 纯函数不造随机值）。
+  | { type: "plugin/ping"; pluginId: string; lastPing: string }
   | { type: "social/setAccount"; personaId: string; platformId: string; account: SocialAccountPatch; syncStudio: boolean }
   // ── CV-50 桌面交互阶段 5：页面按钮 / 可编辑输入写回 ──
   // 命名规则：id 全部由调用方生成（reducer 纯函数不造 id）；只补既有 action 未覆盖的语义。
@@ -249,6 +252,8 @@ export type WorkbenchAction =
   | { type: "settings/toggleKeyReveal"; providerId: string }
   | { type: "settings/removeApiKey"; providerId: string }
   | { type: "settings/setMediaProvider"; patch: Record<string, string | boolean> }
+  /// CV-76 M05/E12/E18：本地可断言 marker / 地区写回（容器扩展字段，零真实外部 API）。
+  | { type: "settings/setLocalMeta"; patch: Partial<import("./types").SettingsStateExtra> }
   | { type: "settings/setMemory"; key: "enabled" | "search"; value: string | boolean }
   | { type: "settings/toggleMemoryLock"; memoryId: string }
   | { type: "settings/removeMemory"; memoryId: string }
