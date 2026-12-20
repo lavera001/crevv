@@ -27,6 +27,7 @@ import {
 } from "../state/WorkbenchProvider";
 import type { StudioMode, WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
+import { Modal } from "../ui/Modal";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PLATFORM_SHORT, PlatformMark, UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -61,6 +62,37 @@ function countWords(text: string): number {
   const s = String(text || "").trim();
   if (!s) return 0;
   return s.split(/\s+/).length;
+}
+
+/**
+ * CV-74 任务14 / O-11=A：Studio 标签 Suggest 的确定性纯函数（零网络）。
+ * 同构复制自 components/views/home.tsx:137 的同名**未导出**实现（CV-73 基线既有，
+ * 关键词→标签集、zh/en 双分支、空输入返回基础集）；行为必须与 home.tsx:137 对齐。
+ * 本卡禁碰 home.tsx（CV-73 发送路径），且既有实现未 export，故在 studio.tsx 内新增
+ * 同构纯函数供 Project #Tags chip 与 Studio Suggest 共用；「抽取到 lib 供 Home/Studio
+ * 共用」另立后续卡（本卡不做）。
+ */
+export function suggestHashtagsForContext(text = "", mode = "write", per?: { tagline?: string }, language = "EN"): string[] {
+  const s = `${text} ${per?.tagline ?? ""}`.toLowerCase();
+  const isZh = language.toLowerCase().startsWith("zh");
+  const tags = new Set<string>();
+  if (isZh) {
+    if (s.includes("coffee") || s.includes("pour") || s.includes("咖啡")) tags.add("#手沖日常");
+    if (s.includes("35mm") || s.includes("camera") || s.includes("lens") || s.includes("攝影")) tags.add("#極簡攝影");
+    if (s.includes("harbor") || s.includes("novel") || s.includes("故事")) tags.add("#連載小說");
+    if (mode === "video") tags.add("#短片分鏡");
+    if (mode === "audio" || mode === "music") tags.add("#播客配樂");
+    tags.add("#創作者工作流");
+  } else {
+    if (s.includes("coffee") || s.includes("pour")) tags.add("#MorningPour");
+    if (s.includes("35mm") || s.includes("camera") || s.includes("lens")) tags.add("#35mmMinimal");
+    if (s.includes("harbor") || s.includes("noir") || s.includes("novel")) tags.add("#SerialFiction");
+    if (mode === "picture") tags.add("#VisualCraft");
+    if (mode === "video") tags.add("#StoryboardReel");
+    if (mode === "audio" || mode === "music") tags.add("#SoundDesign");
+    tags.add("#CreatorWorkflow");
+  }
+  return Array.from(tags).slice(0, 5);
 }
 
 /// 原型 resolvePostHabit()：按 bundleLayers 精确匹配惯性预设。
@@ -160,6 +192,19 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
 
   const planName = (s as StudioState & { planName?: string }).planName || `${(s.title || "Untitled post").slice(0, 34)} · distribution`;
   const auto = Boolean((s as StudioState & { autoApprove?: boolean }).autoApprove); // 原型默认 autoApprove: false
+  // CV-74 spread+cast 字段（O-6/O-7/O-11）：冻结 StudioState 不改，沿用 planName 式读法。
+  const extra = s as StudioState & {
+    platformOverrides?: Record<string, string>;
+    hashtagPlacement?: "footer" | "inline";
+    lastDryRun?: string;
+    preparedAt?: string;
+  };
+  const hashtagPlacement = extra.hashtagPlacement ?? "footer";
+  // CV-74 任务19（T24）：二次确认弹窗为 local 态，复用 ui/Modal.tsx 三关闭路径，
+  // 不新增 DialogId、不改 dialogs/ids.ts / DialogHost.tsx（CV-75 弹窗热点）。
+  const [publishConfirm, setPublishConfirm] = useState(false);
+  // 底部入口点击来源（区分两入口共用确认流程关闭后的行为一致）。
+  const [publishHint, setPublishHint] = useState<string | null>(null);
 
   /// 原型 distributeStatusFor()：标题命中日历事件才升级状态。
   const distributeStatusFor = (pid: string): { state: string; label: string } => {
@@ -178,6 +223,43 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   /// CV-54 X02（AC-CV54-2）：仅 write 模式接 core 草稿生成。
   /// 乐观态/流式帧只写本地 state + ref；终态一次性 dispatch 写回标题/正文（不进 reducer 高频帧）。
   const inFlight = draftPhase === "queued" || draftPhase === "waiting" || draftPhase === "streaming";
+
+  /// CV-74 任务15 / O-6=A：Auto-Adapt 为三目的地写确定性适配文案（非 bundleLayers、非仅 toast，M23）。
+  function autoAdaptCopy(): void {
+    const overrides: Record<string, string> = {
+      x: `${s.title || "Untitled"} — a thread you can scroll. ${s.hashtags.slice(0, 3).join(" ")}`.trim(),
+      rednote: `${s.title || "Untitled"} · 生活感图文，${s.hashtags.slice(0, 3).join(" ")}`.trim(),
+      linkedin: `${s.title || "Untitled"} — professional angle. ${s.hashtags.slice(0, 3).join(" ")}`.trim(),
+    };
+    act({ type: "studio/setPlatformOverrides", overrides });
+  }
+
+  /// CV-74 任务15 / O-6=A：覆盖编辑写回目的地覆盖文案（platformOverrides spread+cast）。
+  function setOverrideCopy(platform: string, text: string): void {
+    const next = { ...(extra.platformOverrides ?? {}), [platform]: text };
+    act({ type: "studio/setPlatformOverrides", overrides: next });
+  }
+
+  /// CV-74 任务14 / O-11=A：标签规范化写入——trim、去前导 #、补 #、!includes 去重、空白拒绝（M20）。
+  function addTag(raw: string): void {
+    const trimmed = String(raw ?? "").trim().replace(/^#+/, "").trim();
+    if (!trimmed) return;
+    const tag = `#${trimmed.replace(/\s+/g, "")}`;
+    if (s.hashtags.includes(tag)) return;
+    act({ type: "studio/setHashtags", hashtags: [...s.hashtags, tag] });
+  }
+
+  /// CV-74 任务8 / O-4=A：四个 quick-craft 的确定性正文改写（写作类迭代，非 CV-54 生成）。
+  /// 每种 craft 对 body 产生确定性变化（非仅 toast）；写回经 studio/setBody。
+  function applyQuickCraft(kind: "hook" | "tighten" | "sensory" | "cta"): void {
+    const base = String(s.body || "");
+    let next: string;
+    if (kind === "hook") next = `Hook: ${base || "A quiet morning"}`.trim();
+    else if (kind === "tighten") next = base.replace(/\s+/g, " ").trim();
+    else if (kind === "sensory") next = `${base} · sensory: light, texture, sound`.trim();
+    else next = `${base} · What will you try next?`.trim();
+    act({ type: "studio/setBody", body: next });
+  }
 
   function generateDraft(): void {
     if (s.mode !== "write" || inFlight) return;
@@ -239,6 +321,52 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     void sessionRef.current?.retry();
   }
 
+  /// CV-74 任务19 / T24：演示发布落点——写一条 calendar published 事件（零真实网络）。
+  /// id 生成在调用方（reducer 纯函数），本处用稳定前缀 + 时间戳。
+  function writePublishedDemo(): void {
+    const stamps = Date.now();
+    act({
+      type: "calendar/upsertEvent",
+      event: {
+        id: `cv74-pub-${stamps}`,
+        date: wb.calendar.todayIso || "2026-12-21",
+        time: "09:00",
+        title: s.title || "Untitled post",
+        body: s.body,
+        status: "published",
+        personaId: wb.activePersonaId,
+        platforms: [...selected],
+        hashtags: [...s.hashtags],
+        bundleSummary: `Published · ${s.title || "Untitled post"}`,
+        projectId: wb.activeProjectId,
+        assetIds: [],
+      },
+      createLibraryAsset: false,
+    });
+    act({ type: "ui/toast", text: "Published (demo)" });
+  }
+
+  /// CV-74 任务19 / T24：两入口共用确认/发布处理。autoApprove=true 跳过确认直接写。
+  /// 顶部入口且非 distribute tab 时先切 tab + 提示，本步不发布（原型 :8717-8721 / M32）。
+  function requestPublish(fromTop: boolean): void {
+    if (fromTop && s.rightTab !== "distribute") {
+      act({ type: "studio/setRightTab", tab: "distribute" });
+      setPublishHint("check destinations, then Confirm & Publish");
+      return;
+    }
+    setPublishHint(null);
+    if (auto) {
+      writePublishedDemo();
+      return;
+    }
+    setPublishConfirm(true);
+  }
+
+  function confirmPublish(): void {
+    setPublishConfirm(false);
+    writePublishedDemo();
+  }
+
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="card" style={{ padding: "12px 16px" }}>
@@ -270,13 +398,36 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioDistributeBtn" onClick={() => act({ type: "studio/setRightTab", tab: "distribute" })}>
               <UiIcon name="plug" size={13} /> Distribute · {s.selectedPlatforms.length} target{s.selectedPlatforms.length === 1 ? "" : "s"}
             </button>
-            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSaveToLibBtn" onClick={() => act({ type: "ui/toast", text: `Saved “${s.title || "Untitled draft"}” to Library` })}>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSaveToLibBtn" onClick={() => {
+              // CV-74 任务18 / O-10=A：真实写 library 资产（非仅 toast，M26）。
+              const stamps = Date.now();
+              act({
+                type: "asset/create",
+                asset: {
+                  id: `cv74-lib-${stamps}`,
+                  projectId: wb.activeProjectId,
+                  type: "write",
+                  title: s.title || "Untitled draft",
+                  body: s.body,
+                  tags: s.hashtags.map((h) => h.replace(/^#/, "")),
+                  author: per.name,
+                  updated: "Just now",
+                  pinned: false,
+                  imageSrc: "",
+                  w: 0,
+                  h: 0,
+                  alt: "",
+                  origin: "creator",
+                },
+              });
+              act({ type: "ui/toast", text: `Saved “${s.title || "Untitled draft"}” to Library` });
+            }}>
               <UiIcon name="folder" size={13} /> Save to Library
             </button>
             <DialogTrigger id="calendarDialog" testid="studioScheduleBtn" className="pill-btn pill-sky pill-sm">
               <UiIcon name="calendar" size={13} /> Schedule
             </DialogTrigger>
-            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioTopPublishBtn" onClick={() => act({ type: "ui/toast", text: "Confirm & Publish (demo)" })}>
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioTopPublishBtn" onClick={() => requestPublish(true)}>
               <UiIcon name="bolt" size={13} /> Confirm &amp; Publish
             </button>
           </div>
@@ -438,6 +589,25 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               </div>
               <textarea className="textarea" id="studioBodyInput" data-testid="studioBodyInput" rows={8} placeholder="Write directly or generate a draft above..." value={s.body} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setBody", body: e.target.value })} />
+              {s.writeCraftOpen ? (
+                <div className="od-cluster craft-row" data-testid="studioCraftRow" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                  <span className="field-label" style={{ margin: 0 }}>Quick craft:</span>
+                  {([
+                    { id: "hook", label: "Hook" },
+                    { id: "tighten", label: "Tighten" },
+                    { id: "sensory", label: "Sensory" },
+                    { id: "cta", label: "CTA" },
+                  ] as const).map((c) => (
+                    <button
+                      type="button"
+                      key={c.id}
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`studioQuickCraft-${c.id}`}
+                      onClick={() => applyQuickCraft(c.id)}
+                    >{c.label}</button>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -541,6 +711,31 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioRunChecksBtn" onClick={() => act({ type: "studio/setLastChecks", checks: { complianceOk: true, driftOk: true } })}>Run checks</button>
                 <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioAutoFixBtn" onClick={() => act({ type: "studio/setLastChecks", checks: { complianceOk: true, driftOk: true, autoFixed: true } })}>Auto-fix</button>
               </div>
+              {/* CV-74 任务13 / O-5=A：合规档下拉 + 标题建议按钮（原型 :5043/:5061-5063）。
+                  lastChecks 是 Record<string, boolean>，合规档以字符串值写入 profile 键（spread 读回同源）。 */}
+              <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                <label className="field-label" style={{ margin: 0 }} htmlFor="studioComplianceProfile">Compliance profile</label>
+                <select
+                  id="studioComplianceProfile"
+                  data-testid="studioComplianceProfile"
+                  className="input"
+                  value={String((s.lastChecks as Record<string, unknown> | null)?.complianceProfile ?? "general")}
+                  onChange={(e: ChangeEvent<HTMLSelectElement>) => act({
+                    type: "studio/setLastChecks",
+                    checks: { ...(s.lastChecks ?? {}), complianceProfile: e.target.value } as unknown as Record<string, boolean>,
+                  })}
+                >
+                  <option value="general">General</option>
+                  <option value="brand-safe">Brand safe</option>
+                  <option value="strict">Strict</option>
+                </select>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="studioTitleSuggestBtn"
+                  onClick={() => act({ type: "studio/setTitle", title: `${s.title || "Untitled"} · suggested hook` })}
+                >Suggest title</button>
+              </div>
             </div>
           ) : null}
           {s.rightTab === "copilot" ? (
@@ -582,12 +777,29 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   placeholder="+ #tag"
                   onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
                     if (e.key === "Enter") {
-                      const v = e.currentTarget.value.trim();
-                      if (v) act({ type: "studio/setHashtags", hashtags: [...s.hashtags, v.startsWith("#") ? v : `#${v}`] });
+                      addTag(e.currentTarget.value);
                       e.currentTarget.value = "";
                     }
                   }}
                 />
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioAddTagBtn" onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                  const input = e.currentTarget.parentElement?.querySelector<HTMLInputElement>('[data-testid="studioTagInput"]');
+                  if (input) { addTag(input.value); input.value = ""; }
+                }}>+ Add</button>
+                <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioToggleTagPlaceBtn" aria-pressed={hashtagPlacement === "inline"} onClick={() => act({
+                  type: "studio/setHashtagPlacement",
+                  placement: hashtagPlacement === "footer" ? "inline" : "footer",
+                })}>{hashtagPlacement === "inline" ? "Inline" : "Footer"} tags</button>
+                <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSuggestTagsBtn" onClick={() => act({
+                  type: "studio/setHashtags",
+                  hashtags: suggestHashtagsForContext(s.body, s.mode, per),
+                })}>Suggest</button>
+              </div>
+              {/* CV-74 任务14 / O-11=A：位置口径预览（inline 同行追加 / footer 换行）。 */}
+              <div className="dist-plan-meta" data-testid="studioTagPlacementPreview">
+                {hashtagPlacement === "inline"
+                  ? `${s.body} ${s.hashtags.join(" ")}`.trim()
+                  : `${s.body}`.trim()}
               </div>
               <div className="dist-plan-meta">
                 <span>
@@ -626,7 +838,29 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   <UiIcon name="plus" size={11} /> Add platform
                 </button>
               </div>
+              {/* CV-74 任务15 / O-6=A,F3：Auto-Adapt Copy 写 platformOverrides（M23）。 */}
+              <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioAutoAdaptBtn" onClick={autoAdaptCopy}>
+                <UiIcon name="sparkles" size={11} /> Auto-Adapt Copy
+              </button>
             </div>
+
+            {/* CV-74 任务15 / O-6=A：目的地覆盖文案编辑（写回 platformOverrides，可见）。 */}
+            {selected.length ? (
+              <div className="od-stack" style={{ "--od-gap": "5px" } as React.CSSProperties} data-testid="studioOverrideEditors">
+                {selected.map((id) => (
+                  <label key={id} className="od-row" style={{ gap: "8px", fontSize: "11.5px" }}>
+                    <span style={{ minWidth: 96 }}>{PLATFORM_SHORT[id] ?? id} copy</span>
+                    <input
+                      className="input"
+                      data-testid={`studioOverrideEdit-${id}`}
+                      value={extra.platformOverrides?.[id] ?? ""}
+                      placeholder={`Adapted copy for ${PLATFORM_TITLE[id] ?? id}`}
+                      onChange={(e: ChangeEvent<HTMLInputElement>) => setOverrideCopy(id, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+            ) : null}
 
             <div className="od-stack" style={{ "--od-gap": "7px" } as React.CSSProperties}>
               {selected.length ? (
@@ -695,12 +929,47 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             </label>
 
             <div className="od-stack" style={{ "--od-gap": "7px", paddingTop: "10px", borderTop: "1px solid var(--rule-soft)" } as React.CSSProperties}>
-              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0} data-testid="studioPublishBtn" onClick={() => { act({ type: "history/checkpoint", label: "Publish" }); act({ type: "ui/toast", text: "Confirm & Publish (demo)" }); }}>
+              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0} data-testid="studioPublishBtn" onClick={() => requestPublish(false)}>
                 <UiIcon name="bolt" size={13} /> Confirm &amp; Publish
               </button>
               <div className="od-row" style={{ gap: "6px", justifyContent: "center", flexWrap: "wrap" }}>
-                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioDryRunBtn" onClick={() => act({ type: "ui/toast", text: `Dry run: ${selected.length} destination(s)` })}>Dry run</button>
-                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioPrepareDraftsBtn" onClick={() => act({ type: "ui/toast", text: "Prepared as drafts (demo)" })}>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioDryRunBtn" onClick={() => {
+                  // CV-74 任务20 / O-10=A：写 lastDryRun（非仅 toast，M28）。
+                  const value = `${selected.length} destination(s) · ${new Date().toISOString()}`;
+                  act({ type: "studio/setLastDryRun", value });
+                  act({ type: "ui/toast", text: `Dry run: ${selected.length} destination(s)` });
+                }}>Dry run</button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioPrepareDraftsBtn" onClick={() => {
+                  // CV-74 任务20 / O-10=A：无已连接目的地时拒绝（原型 :8737）；有目的地写日历草稿 + preparedAt（非仅 toast）。
+                  if (selected.length === 0) {
+                    act({ type: "ui/toast", text: "Pick at least one destination first" });
+                    return;
+                  }
+                  const stamps = Date.now();
+                  const preparedAt = new Date(stamps).toISOString();
+                  selected.forEach((id, i) => {
+                    act({
+                      type: "calendar/upsertEvent",
+                      event: {
+                        id: `cv74-draft-${stamps}-${i}`,
+                        date: wb.calendar.todayIso || "2026-12-21",
+                        time: "09:00",
+                        title: s.title || "Untitled post",
+                        body: (extra.platformOverrides?.[id] || s.body),
+                        status: "draft",
+                        personaId: wb.activePersonaId,
+                        platforms: [id],
+                        hashtags: [...s.hashtags],
+                        bundleSummary: `Draft slot · ${s.title || "Untitled post"}`,
+                        projectId: wb.activeProjectId,
+                        assetIds: [],
+                      },
+                      createLibraryAsset: false,
+                    });
+                  });
+                  act({ type: "studio/setPreparedAt", value: preparedAt });
+                  act({ type: "ui/toast", text: "Prepared as drafts (demo)" });
+                }}>
                   <UiIcon name="calendar" size={12} /> Prepare as drafts
                 </button>
                 <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioScheduleInsteadBtn" onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { title: s.title } })}>
@@ -717,6 +986,23 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
+
+      {/* CV-74 任务19 / T24：非 distribute tab 顶部入口提示（本步不发布，M32）。 */}
+      {publishHint ? (
+        <div className="field-hint" data-testid="studioPublishHint" role="status">{publishHint}</div>
+      ) : null}
+
+      {/* CV-74 任务19 / T24：二次确认 modal（local 态，复用 ui/Modal.tsx 三关闭路径）。
+          与 ui.openDialog / #accountFlyout 互斥：仅 publishConfirm 时挂载（INV-13）。 */}
+      {publishConfirm ? (
+        <Modal id="studioPublishConfirm" title="Confirm & Publish" onClose={() => setPublishConfirm(false)}>
+          <p style={{ margin: "0 0 12px" }}>Publish “{s.title || "Untitled post"}” to {selected.length} destination(s)? (demo · no network)</p>
+          <div className="od-cluster" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPublishConfirmYes" onClick={confirmPublish}>Confirm &amp; Publish</button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioPublishConfirmCancel" onClick={() => setPublishConfirm(false)}>Cancel</button>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 

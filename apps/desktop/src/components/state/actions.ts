@@ -164,6 +164,12 @@ export type WorkbenchAction =
   | { type: "studio/setAudioTranscript"; text: string }
   | { type: "studio/setMusicParams"; patch: { musicBpm?: number; musicPrompt?: string } }
   | { type: "studio/setLastChecks"; checks: Record<string, boolean> | null }
+  // CV-74（O-6/O-7/O-11=A）：以下字段非冻结 StudioState 声明，沿用 planName 式
+  // spread+cast 落点；id/值由调用方生成/传入，reducer 纯函数不造时间戳。
+  | { type: "studio/setHashtagPlacement"; placement: "footer" | "inline" }
+  | { type: "studio/setPlatformOverrides"; overrides: Record<string, string> }
+  | { type: "studio/setLastDryRun"; value: string }
+  | { type: "studio/setPreparedAt"; value: string }
   // Library（复用 asset/create、asset/update、asset/delete、asset/toStudio、library/setProjectFilter）
   | { type: "library/setSearch"; text: string }
   | { type: "library/setFilter"; key: "type" | "schedule" | "origin"; value: string }
