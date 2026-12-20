@@ -1518,6 +1518,12 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
       return { ...store, data: { ...store.data, activeWorkflowId: action.workflowId } };
     }
+    case "workflow/delete": {
+      if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
+      const workflows = store.data.workflows.filter((w) => w.id !== action.workflowId);
+      const activeWorkflowId = store.data.activeWorkflowId === action.workflowId ? action.fallbackId : store.data.activeWorkflowId;
+      return { ...store, data: { ...store.data, workflows, activeWorkflowId }, dirty: true };
+    }
     case "workflow/togglePause": {
       const workflows = store.data.workflows.map((w) => (w.id === action.workflowId ? { ...w, paused: !w.paused } : w));
       return { ...store, data: { ...store.data, workflows }, dirty: true };
@@ -1623,15 +1629,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         data: { ...store.data, closedLoop: { ...store.data.closedLoop, signals: [action.signal, ...store.data.closedLoop.signals] } },
         dirty: true,
       };
-    case "closedLoop/applyInsight":
+    case "closedLoop/applyInsight": {
+      // CV-76 W04：写 appliedInsightIds（幂等，已有 id 不再产生新写入）。
+      const ids = store.data.closedLoop.appliedInsightIds ?? [];
+      const analytics = store.data.closedLoop.analytics.map((a) => (a.id === action.insightId ? { ...a, applied: true } : a));
+      if (ids.includes(action.insightId)) return store;
       return {
         ...store,
         data: {
           ...store.data,
-          closedLoop: { ...store.data.closedLoop, analytics: store.data.closedLoop.analytics.map((a) => (a.id === action.insightId ? { ...a, applied: true } : a)) },
+          closedLoop: { ...store.data.closedLoop, analytics, appliedInsightIds: [...ids, action.insightId] },
         },
         dirty: true,
       };
+    }
     case "closedLoop/addAnalytics":
       return {
         ...store,

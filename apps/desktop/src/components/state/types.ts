@@ -92,6 +92,15 @@ export type HomeLocalFileWithExtra = HomeLocalFile & HomeLocalFileExtra;
 /** CV-50：线程消息的 messages 数组元素带 Quick Post / angles 扩展。 */
 export type ChatThreadWithExtra = Omit<ChatThread, "messages"> & { messages: ChatMessageWithExtra[] };
 
+/**
+ * CV-76 W04：在冻结的 ClosedLoopState 上追加可选 appliedInsightIds（已应用洞察 id 集合）。
+ * 沿用 StudioMediaState / ChatMessageExtra 先例——只在容器类型扩展，不改冻结契约
+ * bridge-contract.draft.ts；所有 ClosedLoopState 值结构上兼容本类型（新增字段可选）。
+ */
+export interface ClosedLoopStateExtra extends ClosedLoopState {
+  appliedInsightIds?: string[];
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -141,7 +150,7 @@ export interface WorkbenchData {
   workflows: Workflow[];
   activeWorkflowId: string;
   workflowRunStep: number;
-  closedLoop: ClosedLoopState;
+  closedLoop: ClosedLoopStateExtra;
   // Community / Plugins / Settings
   community: CommunityTemplate[];
   communityFilter: string;

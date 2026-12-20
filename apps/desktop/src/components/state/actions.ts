@@ -202,6 +202,8 @@ export type WorkbenchAction =
   | { type: "campaign/setStatus"; planId: string; status: string }
   // Workflows（复用 workflow/update、workflow/setAutoApprove、workflow/updateStep、workflow/create）
   | { type: "workflow/setActive"; workflowId: string }
+  /// CV-76 W12：对话框确认删除后移除 workflow 并回落 activeId（id 由调用方给定）。
+  | { type: "workflow/delete"; workflowId: string; fallbackId: string }
   | { type: "workflow/togglePause"; workflowId: string }
   | { type: "workflow/addStep"; workflowId: string; step: WorkflowStep }
   | { type: "workflow/moveStep"; workflowId: string; stepId: string; direction: "up" | "down" }
