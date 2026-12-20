@@ -9,8 +9,9 @@ use crevv_desktop_bridge::{
     adapter_mcp_tools, adapter_probe, adapter_status, bridge_socket_path, draft_cancel,
     draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save, draft_status,
     engine_config_save, engine_list, engine_secret_set, marketing_calendar_list, ping,
-    publish_post, publish_preflight, publish_test_post, shutdown, social_connect,
-    social_disconnect, social_status, BridgeClient, BridgeError, BridgeResponse,
+    plugin_video_gen, plugin_video_gen_cancel, plugin_video_gen_status, publish_post,
+    publish_preflight, publish_test_post, shutdown, social_connect, social_disconnect,
+    social_status, BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -120,14 +121,35 @@ pub fn bridge_marketing_calendar_list(params: serde_json::Value) -> BridgeRespon
     marketing_calendar_list(params)
 }
 
+// --- CV-70 video generation commands (ADR-5) -----------------------------
+// Thin forwards to the bridge crate; `(params: Value)` shape per the HANDOFF
+// Tauri args hard rule. Top-level `{params}` is enforced in bridge.ts.
+
+#[tauri::command]
+pub fn bridge_plugin_video_gen(params: serde_json::Value) -> BridgeResponse {
+    plugin_video_gen(params)
+}
+
+#[tauri::command]
+pub fn bridge_plugin_video_gen_status(params: serde_json::Value) -> BridgeResponse {
+    plugin_video_gen_status(params)
+}
+
+#[tauri::command]
+pub fn bridge_plugin_video_gen_cancel(params: serde_json::Value) -> BridgeResponse {
+    plugin_video_gen_cancel(params)
+}
+
 // --- CV-52 workbench archive ---------------------------------------------
 //
 // These two commands cannot use the bridge crate's `forward()` helper: it is
 // private to that crate, as are `BridgeResponse::from_response`/`from_error`.
-// The bridge crate is deliberately left untouched (its BRIDGE_METHODS array is
-// fixed at 21 with two len assertions). Instead we forward through its public
-// `BridgeClient` + `bridge_socket_path()` and hand-write the equivalent
-// response mapping here. The three mapping arms are unit-tested below.
+// The workbench methods stay off the bridge crate's fixed method set (the
+// bridge `BRIDGE_METHODS` array is a shell-surface contract, CV-70 extended it
+// 21→24 for video but workbench still forwards through the public
+// `BridgeClient`). We forward through `BridgeClient` + `bridge_socket_path()`
+// and hand-write the equivalent response mapping here. The three mapping arms
+// are unit-tested below.
 
 /// Map a JSON-RPC outcome (already split into primitives so this is testable
 /// without naming the bridge crate's private response type).
