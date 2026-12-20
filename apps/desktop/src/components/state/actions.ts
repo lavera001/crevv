@@ -259,6 +259,30 @@ export type WorkbenchAction =
   | { type: "settings/toggleMcp"; serverId: string }
   | { type: "settings/removeMcp"; serverId: string }
   | { type: "settings/addMcp"; server: import("../../bridge-contract.draft").McpServerEntry }
+  // ── CV-75 资产/日历/画布/全局 P2（17 条，全是追加式纯分支；id 一律由调用方生成） ──
+  // Library：排序下拉写回（原型 state.librarySort #libSortSelect）；批量删除（原型
+  // #libBulkDeleteBtn armed 两步后 pushUndoSnapshot('Bulk delete assets')）。
+  | { type: "library/setSort"; sort: string }
+  | { type: "library/bulkDelete"; ids: string[] }
+  // Calendar：focusedDate / agendaScope 写回（原型 #calPrevMonthBtn/#calNextMonthBtn
+  // 与 [data-cal-agenda-scope]）；autoSlot 纯 reducer（原型 #calAutoSlotBtn :8939-8949，
+  // nextOpen() 从 cal.todayIso 起 1..45 天跳过已占用日；新事件/新资产 id 由调用方给）。
+  | { type: "calendar/setFocusedDate"; date: string }
+  | { type: "calendar/setAgendaScope"; scope: "month" | "all" }
+  | { type: "calendar/autoSlot"; newAssetId: string; newEventId: string }
+  // Canvas：Skill 面板开合（ui.canvasSkillOpen）/搜索词（ui.canvasSkillQuery）/
+  // 启停写 canvas.skills[].enabled；节点锁与删除（原型 #canvasFloatDeleteBtn /
+  // #canvasDeleteNodeBtn / [data-canvas-lock-node]）。
+  | { type: "canvas/setSkillOpen"; open: boolean }
+  | { type: "canvas/setSkillQuery"; text: string }
+  | { type: "canvas/toggleSkill"; skillId: string }
+  | { type: "canvas/setNodeLocked"; boardId: string; nodeId: string; locked?: boolean }
+  | { type: "canvas/removeNodes"; boardId: string; nodeIds: string[] }
+  // Studio：bundleLayers 定向置值（toggleLayer 是翻转，适配 L15/批量送 Studio 的
+  // 「写回 = true」语义；原型 state.studio.bundleLayers[type] = true）。
+  | { type: "studio/setLayer"; layer: "write" | "picture" | "video" | "audio" | "music"; value: boolean }
+  // Plugins：Ping 结果写回 plugin.lastPing（原型 :9405-9406 p.lastPing = 'xxms · OK'）。
+  | { type: "plugin/setLastPing"; pluginId: string; lastPing: string }
   // 持久化边界（CV-52 调用）
   | { type: "persist/hydrate"; data: WorkbenchData }
   | { type: "persist/markSaved" };
