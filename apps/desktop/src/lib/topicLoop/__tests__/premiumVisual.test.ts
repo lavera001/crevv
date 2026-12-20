@@ -31,6 +31,7 @@ function input(overrides: Partial<RenderInput> = {}): RenderInput {
     upstream: confirmedSkeletonNode("s1"),
     schemaNodeId: "s1",
     userKey: "user-byok-key",
+    modelId: "engine-model-id",
     width: 1080, height: 1350,
     mime: "image/png",
     ledger: createMemoryLedger(),
@@ -40,6 +41,16 @@ function input(overrides: Partial<RenderInput> = {}): RenderInput {
 }
 
 describe("C 段 premium 视觉", () => {
+  it("ledger model_id 为注入值，随引擎回读变化（无占位串）", () => {
+    const a = input({ modelId: "engine-model-a" });
+    renderPremiumVisual(a);
+    expect(a.ledger.all().every((r) => r.model_id === "engine-model-a")).toBe(true);
+    const b = input({ modelId: "engine-model-b" });
+    renderPremiumVisual(b);
+    expect(b.ledger.all().every((r) => r.model_id === "engine-model-b")).toBe(true);
+    expect(JSON.stringify(a.ledger.all())).not.toMatch(/user-configured/);
+  });
+
   it("AC-PV-1 可编辑成品：多页画布 + editable:true，非静态死图", () => {
     const artifact = renderPremiumVisual(input());
     expect(artifact.editable).toBe(true);
