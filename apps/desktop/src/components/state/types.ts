@@ -92,6 +92,32 @@ export type HomeLocalFileWithExtra = HomeLocalFile & HomeLocalFileExtra;
 /** CV-50：线程消息的 messages 数组元素带 Quick Post / angles 扩展。 */
 export type ChatThreadWithExtra = Omit<ChatThread, "messages"> & { messages: ChatMessageWithExtra[] };
 
+/**
+ * CV-76 W04：在冻结的 ClosedLoopState 上追加可选 appliedInsightIds（已应用洞察 id 集合）。
+ * 沿用 StudioMediaState / ChatMessageExtra 先例——只在容器类型扩展，不改冻结契约
+ * bridge-contract.draft.ts；所有 ClosedLoopState 值结构上兼容本类型（新增字段可选）。
+ */
+export interface ClosedLoopStateExtra extends ClosedLoopState {
+  appliedInsightIds?: string[];
+}
+
+/**
+ * CV-76 M05/E18：在冻结的 SettingsState 上追加可选本地分享/自检 marker 字段。
+ * 沿用容器扩展先例——不改冻结契约 bridge-contract.draft.ts；
+ * marker 只承载本地可断言状态（id/description/count），零真实外部 API。
+ */
+export interface SettingsStateExtra extends SettingsState {
+  lastShare?: { id: string; description: string; at: string };
+  lastSelfCheck?: { passed: number; failed: number; at: string };
+  /** CV-76 D-2：媒体 provider 掩码态（明文只留组件内存，绝不入 store）。 */
+  mediaConfigured?: boolean;
+  mediaKeyMask?: string;
+  mediaBaseUrl?: string;
+  mediaModel?: string;
+  /** CV-76 E12：营销地区选择 store 写回（含 saved 标记）。 */
+  marketingRegions?: { defaultRegion: string; manualRegions: string[] };
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -141,7 +167,7 @@ export interface WorkbenchData {
   workflows: Workflow[];
   activeWorkflowId: string;
   workflowRunStep: number;
-  closedLoop: ClosedLoopState;
+  closedLoop: ClosedLoopStateExtra;
   // Community / Plugins / Settings
   community: CommunityTemplate[];
   communityFilter: string;
@@ -149,7 +175,7 @@ export interface WorkbenchData {
   communitySavedOnly: boolean;
   communitySort: "remixes" | "newest";
   plugins: PluginEntry[];
-  settings: SettingsState;
+  settings: SettingsStateExtra;
   notifications: NotificationEntry[];
 }
 

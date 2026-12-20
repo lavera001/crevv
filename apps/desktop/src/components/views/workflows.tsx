@@ -184,11 +184,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const addSignal = () => {
     const title = signalDraft.trim();
     if (!title) return;
+    // CV-76 W03：空/纯空白/重复标题不新增（AC-76-W03-2）；重复以标题去重。
+    if (cl.signals.some((s) => s.title.trim() === title)) return;
     act({
       type: "closedLoop/addSignal",
       signal: { id: `sig-custom-${Date.now()}`, score: 70, source: "Manual", title, angle: title },
     });
     setSignalDraft("");
+    act({ type: "ui/toast", text: `Added signal "${title}"` });
   };
   const pullSignals = () => {
     act({
@@ -208,7 +211,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="workflow-chips">
         <div className="od-cluster">
           {workflows.map((w) => (
-            <button type="button" key={w.id} className={`pill-btn pill-sm ${w.id === wf.id ? "pill-dark" : "pill-outline"}`} data-testid={`wfChip-${w.id}`} onClick={() => act({ type: "workflow/setActive", workflowId: w.id })}>
+            <button type="button" key={w.id} className={`pill-btn pill-sm ${w.id === wf.id ? "pill-dark" : "pill-outline"}`} aria-pressed={w.id === wf.id} data-active={w.id === wf.id ? "true" : "false"} data-testid={`wfChip-${w.id}`} onClick={() => { if (w.id !== wf.id) act({ type: "workflow/setActive", workflowId: w.id }); }}>
               {w.name.split(":")[0]}
             </button>
           ))}
@@ -262,7 +265,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>{an.insight}</div>
               <div className="od-row" style={{ justifyContent: "flex-end" }}>
-                <button type="button" className={`pill-btn ${an.applied ? "pill-light" : "pill-sky"} pill-sm`} disabled={an.applied} data-testid={`wfApplyInsight-${an.id}`} onClick={() => act({ type: "closedLoop/applyInsight", insightId: an.id })}>
+                <button type="button" className={`pill-btn ${an.applied ? "pill-light" : "pill-sky"} pill-sm`} disabled={an.applied} data-nav="settings" data-testid={`wfApplyInsight-${an.id}`} onClick={() => {
+                  act({ type: "closedLoop/applyInsight", insightId: an.id });
+                  act({ type: "ui/toast", text: `Applied insight "${an.id}" to Memory` });
+                  go("settings");
+                }}>
                   {an.applied ? "Applied to Memory" : "Apply Insight to Memory"}
                 </button>
               </div>
@@ -286,9 +293,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             </span>
             <label className="pill-btn pill-light pill-sm" style={{ cursor: "pointer" }} title="Per-workflow approval mode">
               Auto-approve
-              <input type="checkbox" data-testid="wfAutoApprove" style={{ marginLeft: "6px" }} checked={wf.autoApprove} onChange={(e) => act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked })} />
+              <input type="checkbox" data-testid="wfAutoApprove" style={{ marginLeft: "6px" }} checked={wf.autoApprove} onChange={(e) => { act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked }); act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on" : "Auto-approve off" }); }} />
             </label>
-            <button type="button" className="pill-btn pill-light pill-sm" id="wfTogglePausedBtn" data-testid="wfPauseBtn" onClick={() => act({ type: "workflow/togglePause", workflowId: wf.id })}>{wf.paused ? "Resume schedule" : "Pause schedule"}</button>
+            {/* CV-76 W07 / D-1 A（Victoria 2026-12-21 02:16 裁定）：暂停为演示态，
+                不写 workflow/togglePause/paused；保留按钮文案稳定、无死按钮。 */}
+            <button type="button" className="pill-btn pill-light pill-sm" id="wfTogglePausedBtn" data-testid="wfPauseBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Pause schedule (demo — real execution belongs to CV-54)" })}>{wf.paused ? "Resume schedule" : "Pause schedule"}</button>
             <span className="wf-more-anchor">
               <button type="button" className="pill-btn pill-light pill-sm" id="wfMoreBtn" data-testid="wfMoreBtn" aria-haspopup="true" aria-expanded={moreOpen} aria-label="More workflow actions" title="More actions" onClick={() => act({ type: "workflow/toggleMoreMenu" })}>
                 <UiIcon name="more" size={14} />
@@ -297,14 +306,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 {wf.sourceBoardId ? (
                   <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={() => go("canvas")}><UiIcon name="canvas" size={13} /> Source Canvas</button>
                 ) : null}
-                <button type="button" className="popover-option" role="menuitem" id="wfDryRunBtn" data-testid="wfDryRunBtn" onClick={() => act({ type: "ui/toast", text: "Dry run (demo — real execution belongs to CV-54)" })}><UiIcon name="eye" size={13} /> Dry Run</button>
+                <button type="button" className="popover-option" role="menuitem" id="wfDryRunBtn" data-testid="wfDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no workflow state written; real execution belongs to CV-54)" })}><UiIcon name="eye" size={13} /> Dry Run</button>
                 <button type="button" className="popover-option" role="menuitem" id="wfOpenInStudioBtn" data-testid="wfOpenStudioBtn" onClick={() => go("studio")}><UiIcon name="sparkles" size={13} /> Open in Studio</button>
                 {workflows.length > 1 ? (
                   <>
                     <div className="wf-more-sep"></div>
                     <button type="button" className="popover-option" role="menuitem" id="wfDeleteBtn" data-testid="wfDeleteBtn" style={{ color: "#f87171" }} onClick={() => {
+                      // CV-76 W12：先开删除确认对话框；activeId 在确认删除（workflow/delete）后才回落。
                       act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
-                      act({ type: "workflow/setActive", workflowId: workflows.find((w) => w.id !== wf.id)?.id ?? wf.id });
                     }}><UiIcon name="trash" size={13} /> Delete workflow</button>
                   </>
                 ) : null}
@@ -330,10 +339,15 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <UiIcon name="lock" size={10} /> {wf.frozenRules.length} locked rule{wf.frozenRules.length === 1 ? "" : "s"}
               </span>
             ) : null}
-            <button type="button" className="pill-btn pill-light pill-sm" id="wfRunNextBtn" data-testid="wfRunNextBtn" onClick={() => act({ type: "workflow/setRunStep", step: (runStep + 1) % Math.max(1, wf.steps.length) })}>Step {runStep + 1}/{wf.steps.length}</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="wfRunNextBtn" data-testid="wfRunNextBtn" onClick={() => {
+              const next = (runStep + 1) % Math.max(1, wf.steps.length);
+              act({ type: "workflow/setRunStep", step: next });
+              act({ type: "ui/toast", text: `Step ${next + 1}/${wf.steps.length}` });
+            }}>Step {runStep + 1}/{wf.steps.length}</button>
             <button type="button" className="pill-btn pill-dark pill-sm" id="wfRunFullLoopBtn" data-testid="wfRunFullLoopBtn" onClick={() => {
               act({ type: "workflow/setRunStep", step: wf.steps.length - 1 });
               approveWithReceipt(wf.id);
+              act({ type: "ui/toast", text: `Full loop complete · ${wf.steps.length} steps` });
             }}><UiIcon name="play" size={12} /> Run Full Loop</button>
           </div>
         </div>
@@ -467,10 +481,13 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           <button type="button" className="pill-btn pill-dark pill-sm" id="wfAddStepBtn" data-testid="wfAddStepBtn" onClick={() => {
             const title = newStepTitle.trim();
             if (!title) return;
+            // CV-76 W13：新 step id 不与现有重复（AC-76-W13-3 无重复 step id）。
+            let id = `step-${Date.now()}`;
+            if (wf.steps.some((s) => s.id === id)) id = `step-${Date.now()}-${wf.steps.length}`;
             act({
               type: "workflow/addStep",
               workflowId: wf.id,
-              step: { id: `step-${Date.now()}`, kind: newStepKind as WorkflowStep["kind"], title, detail: "", provider: "", tool: "", enabled: true },
+              step: { id, kind: newStepKind as WorkflowStep["kind"], title, detail: "", provider: "", tool: "", enabled: true },
             });
             setNewStepTitle("");
           }}>+ Add Step</button>

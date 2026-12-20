@@ -20,6 +20,7 @@ type CanvasNodeT = NonNullable<WorkbenchStore["data"]["canvas"]["boards"][number
 type StudioPictureFrameT = WorkbenchStore["data"]["studio"]["pictureGallery"][number];
 type CalendarEventT = WorkbenchStore["data"]["calendar"]["events"][number];
 type WorkflowStepT = WorkbenchStore["data"]["workflows"][number]["steps"][number];
+type CommunityTemplateT = WorkbenchStore["data"]["community"][number];
 /// CV-50：provider 草稿字段不在冻结的 SettingsState 契约内，用局部形状 cast 读写。
 type SettingsStateLike = WorkbenchStore["data"]["settings"] & {
   providerDrafts?: Record<string, Record<string, string>>;
@@ -953,7 +954,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         overlayOn: false, overlayText: "", alt: c.title, note: c.sampleBody || "Synced visual",
       };
       studio.pictureGallery = [frame, ...studio.pictureGallery.filter((f) => f.id !== frame.id)];
-      return { ...store, data: { ...store.data, community, studio } };
+      // CV-76 M04（D-3 A）：建真实副本写入 community[]（新 id 由调用方给定，内容复制自源）。
+      const copyId = action.newId ?? `com-remix-${c.id}-${Date.now()}`;
+      const copy: CommunityTemplateT = {
+        ...c,
+        id: copyId,
+        title: `${c.title} (Remix)`,
+        remixes: 0,
+        saved: false,
+        stack: [...(c.stack || [])],
+        steps: [...(c.steps || [])],
+        platforms: [...(c.platforms || [])],
+      };
+      const communityWithCopy = [copy, ...community];
+      return { ...store, data: { ...store.data, community: communityWithCopy, studio }, dirty: true };
     }
     case "plugin/updateConfig": {
       if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
@@ -1018,6 +1032,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         x.id === action.pluginId ? { ...x, enabled: action.value } : x,
       );
       return { ...store, data: { ...store.data, plugins } };
+    }
+    case "plugin/ping": {
+      if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
+        warnInvalid(`plugin/ping: unknown id "${action.pluginId}"`);
+        return store;
+      }
+      const plugins = store.data.plugins.map((x) =>
+        x.id === action.pluginId ? { ...x, lastPing: action.lastPing } : x,
+      );
+      return { ...store, data: { ...store.data, plugins }, dirty: true };
     }
     case "social/setAccount": {
       const persona = store.data.personas.find((p) => p.id === action.personaId);
@@ -1518,6 +1542,12 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
       return { ...store, data: { ...store.data, activeWorkflowId: action.workflowId } };
     }
+    case "workflow/delete": {
+      if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
+      const workflows = store.data.workflows.filter((w) => w.id !== action.workflowId);
+      const activeWorkflowId = store.data.activeWorkflowId === action.workflowId ? action.fallbackId : store.data.activeWorkflowId;
+      return { ...store, data: { ...store.data, workflows, activeWorkflowId }, dirty: true };
+    }
     case "workflow/togglePause": {
       const workflows = store.data.workflows.map((w) => (w.id === action.workflowId ? { ...w, paused: !w.paused } : w));
       return { ...store, data: { ...store.data, workflows }, dirty: true };
@@ -1623,15 +1653,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         data: { ...store.data, closedLoop: { ...store.data.closedLoop, signals: [action.signal, ...store.data.closedLoop.signals] } },
         dirty: true,
       };
-    case "closedLoop/applyInsight":
+    case "closedLoop/applyInsight": {
+      // CV-76 W04：写 appliedInsightIds（幂等，已有 id 不再产生新写入）。
+      const ids = store.data.closedLoop.appliedInsightIds ?? [];
+      const analytics = store.data.closedLoop.analytics.map((a) => (a.id === action.insightId ? { ...a, applied: true } : a));
+      if (ids.includes(action.insightId)) return store;
       return {
         ...store,
         data: {
           ...store.data,
-          closedLoop: { ...store.data.closedLoop, analytics: store.data.closedLoop.analytics.map((a) => (a.id === action.insightId ? { ...a, applied: true } : a)) },
+          closedLoop: { ...store.data.closedLoop, analytics, appliedInsightIds: [...ids, action.insightId] },
         },
         dirty: true,
       };
+    }
     case "closedLoop/addAnalytics":
       return {
         ...store,
@@ -1762,6 +1797,12 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, settings: { ...store.data.settings, apiKeys } }, dirty: true };
     }
     case "settings/setMediaProvider":
+      return {
+        ...store,
+        data: { ...store.data, settings: { ...store.data.settings, ...action.patch } },
+        dirty: true,
+      };
+    case "settings/setLocalMeta":
       return {
         ...store,
         data: { ...store.data, settings: { ...store.data.settings, ...action.patch } },

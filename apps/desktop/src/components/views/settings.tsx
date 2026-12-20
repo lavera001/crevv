@@ -35,8 +35,10 @@ import {
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
-import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
+import type { SettingsStateExtra } from "../state/types";
+import { hydrateWorkbench, serializeWorkbench } from "../state/persist";
 import { navigateTo } from "../navigate";
 // CV-54 T5 BYOK 接线：唯一经 bridge 的 engine 通道；零 key 字面量、零直调 invoke。
 import { engineConfigSave, engineList, engineSecretSet } from "../../bridge";
@@ -184,9 +186,10 @@ function SkeletonSettings() {
 export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
+  const fullStore = useWorkbenchStoreOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const act = (a: WorkbenchAction) => dispatch?.(a);
-  const s: SettingsState = store?.settings ?? MOCK_SETTINGS;
+  const s: SettingsStateExtra = store?.settings ?? MOCK_SETTINGS;
   const [section, setSectionLocal] = useState(s.section ?? "models");
   const [providerTab, setProviderTabLocal] = useState(s.providerTab ?? "local-cli");
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
@@ -233,6 +236,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(MARKETING_CALENDAR_STORAGE_KEY, encoded);
     }
+    // CV-76 E12：地区选择写入 store（可往返读回），重复点不产生重复键。
+    act({
+      type: "settings/setLocalMeta",
+      patch: { marketingRegions: { defaultRegion: mktDefault, manualRegions: [...mktManual] } },
+    });
     setMktSaved(true);
   };
   const toggleManualRegion = (code: RegionCode) => {
@@ -255,7 +263,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <strong style={{ fontSize: "13px" }}>Installed CLIs ({installedClis.length})</strong>
           <div className="od-cluster">
             {s.rescanMessage ? <span className="badge-pill badge-active">{s.rescanMessage}</span> : null}
-            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" onClick={() => act({ type: "settings/cliAction", cliId: "__all__", action: "rescan" })}><UiIcon name="refresh" size={12} /> Rescan</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" onClick={() => { act({ type: "settings/cliAction", cliId: "__all__", action: "rescan" }); act({ type: "ui/toast", text: "Rescanned installed CLIs" }); }}><UiIcon name="refresh" size={12} /> Rescan</button>
           </div>
         </div>
         <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
@@ -303,6 +311,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           type="button"
           className="cli-provider-card od-row"
           style={{ justifyContent: "space-between", textAlign: "left", width: "100%", marginTop: "14px" }}
+          data-testid="setAvailableClisToggle"
+          aria-expanded={showAvailableClis}
+          data-expanded={showAvailableClis ? "true" : "false"}
           onClick={() => setShowAvailableClis((v) => !v)}
         >
           <strong style={{ fontSize: "13px" }}>{showAvailableClis ? "▾" : "▸"} Available CLIs ({availCount})</strong>
@@ -588,8 +599,27 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="media-foot">
             <span className="media-foot-note">Changes are not saved until you select Save.</span>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm" disabled={!cfg} data-testid="setMediaClear" onClick={() => { act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: false } }); act({ type: "ui/toast", text: "Cleared media configuration" }); }}>Clear configuration</button>
-              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setMediaSave" onClick={() => { act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: true, mediaApiKey: mediaDraft.apiKey ?? "", mediaBaseUrl: mediaDraft.baseUrl ?? "", mediaModel: mediaDraft.model ?? "" } }); act({ type: "ui/toast", text: `Saved ${m.name}` }); }}>{cfg ? "Save changes" : "Save"}</button>
+              <button type="button" className="pill-btn pill-light pill-sm" disabled={!s.mediaConfigured && !cfg} data-testid="setMediaClear" onClick={() => {
+                // CV-76 E11-2（D-2 A）：清配置同步清 masked 标记；明文只在内存，无需清 store。
+                act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: false, mediaConfigured: false, mediaKeyMask: "" } });
+                setMediaDraft((d) => ({ ...d, apiKey: "" }));
+                act({ type: "ui/toast", text: "Cleared media configuration" });
+              }}>Clear configuration</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setMediaSave" onClick={() => {
+                // CV-76 E11（D-2 A，Victoria 裁定）：明文 mediaDraft.apiKey 只留组件内存；
+                // 派发 patch 绝不含明文，只写掩码尾号 + 配置标记 + 非敏感字段（INV-76-10）。
+                const key = mediaDraft.apiKey ?? "";
+                const mask = key ? `••••${key.slice(-4)}` : "";
+                act({ type: "settings/setMediaProvider", patch: {
+                  selectedMediaProviderId: sel,
+                  showMediaDefaults: true,
+                  mediaConfigured: true,
+                  mediaKeyMask: mask,
+                  mediaBaseUrl: mediaDraft.baseUrl ?? "",
+                  mediaModel: mediaDraft.model ?? "",
+                } });
+                act({ type: "ui/toast", text: `Saved ${m.name}` });
+              }}>{s.mediaConfigured || cfg ? "Save changes" : "Save"}</button>
             </div>
           </div>
         </div>
@@ -746,7 +776,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <textarea className="textarea" id="setInstructionsInput" rows={5} value={rulesDraft ?? s.instructions} data-testid="setInstructionsInput" onChange={(e) => setRulesDraft(e.target.value)} />
             <div className="od-row" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setSaveRules" onClick={() => { act({ type: "settings/setInstructions", text: rulesDraft ?? s.instructions }); act({ type: "ui/toast", text: "Rules saved" }); }}>Save Rules</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setSaveRules" onClick={() => { const next = rulesDraft ?? s.instructions; if (!(next ?? "").trim()) return; act({ type: "settings/setInstructions", text: next }); act({ type: "ui/toast", text: "Rules saved" }); }}>Save Rules</button>
             </div>
           </div>
         </>
@@ -797,6 +827,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <input className="input" id="newMemTextInput" type="text" placeholder="Describe locked visual, outfit, tone, or pacing detail..." value={memDraft.text} data-testid="setNewMemText" onChange={(e) => setMemDraft((d) => ({ ...d, text: e.target.value }))} />
                 <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setAddMemRule" onClick={() => {
                   if (!memDraft.title.trim()) return;
+                  // CV-76 E14-2：重复同键（scope+title+text）不产生重复项。
+                  if ((s.memoryEntries ?? []).some((m) => m.title === memDraft.title && m.scope === (memDraft.scope || "General") && m.text === memDraft.text)) return;
                   act({ type: "settings/addMemory", memory: { id: `mem-${Date.now()}`, scope: memDraft.scope || "General", title: memDraft.title, text: memDraft.text, locked: false } });
                   setMemDraft({ scope: "", title: "", text: "" });
                 }}>Add Rule</button>
@@ -926,9 +958,31 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </div>
         <div className="od-row" style={{ marginTop: "14px", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
           <span className="section-sub" id="settingsDiagStatus">All 11 views, isolated per-project Studio bundles &amp; closed-loop hooks ready.</span>
-          {/* CV-50 E18：Run Self-Check 走现有 ui/toast（原型 showToast 语义）；
-              真实诊断流不在本轮范围。 */}
-          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setRunSelfCheck" onClick={() => act({ type: "ui/toast", text: "Self-check passed — 11 views, no errors." })}>Run Self-Check</button>
+          {/* CV-76 E18（D-5 A）：本地自检——校验 store 必要字段/集合无重复/序列化往返非 null，
+              结果写入本地 marker 并可见；零真实外部 API。 */}
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setRunSelfCheck" onClick={() => {
+            let passed = 0;
+            let failed = 0;
+            const check = (ok: boolean) => { if (ok) passed += 1; else failed += 1; };
+            check(!!store && Array.isArray(store.workflows));
+            check(Array.isArray(store?.community));
+            check(Array.isArray(store?.plugins));
+            const ids = (store?.community ?? []).map((c) => c.id);
+            check(new Set(ids).size === ids.length);
+            let roundTripOk = false;
+            try {
+              if (fullStore) roundTripOk = hydrateWorkbench(JSON.parse(JSON.stringify(serializeWorkbench(fullStore)))) !== null;
+            } catch { roundTripOk = false; }
+            check(roundTripOk);
+            check(!JSON.stringify(store?.settings ?? {}).includes("sk-test-secret"));
+            act({ type: "settings/setLocalMeta", patch: { lastSelfCheck: { passed, failed, at: new Date().toISOString() } } });
+            act({ type: "ui/toast", text: `Self-check: ${passed} passed, ${failed} failed (local)` });
+          }}>Run Self-Check</button>
+          {s.lastSelfCheck ? (
+            <span data-testid="setSelfCheckResult" data-passed={s.lastSelfCheck.passed} data-failed={s.lastSelfCheck.failed}>
+              {s.lastSelfCheck.passed} passed / {s.lastSelfCheck.failed} failed
+            </span>
+          ) : null}
         </div>
       </>
     );
