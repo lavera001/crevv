@@ -17,14 +17,19 @@
  *     是中文 nav 契约，二者做 sr-only 钩子，视觉上不出现。
  */
 
-import { useEffect, useState } from "react";
-import { NAV_BOTTOM, NAV_GROUPS, type PageId } from "../nav";
+import { useEffect, useRef, useState } from "react";
+import { findNavItem, NAV_BOTTOM, NAV_GROUPS, type PageId } from "../nav";
 import { readAuthState } from "./AuthGate";
 import { onAuthChanged } from "./authBus";
 import { AccountFlyout } from "./AccountFlyout";
 import { BrandLockup, BrandMascot } from "./BrandLockup";
 import { useOpenDialog } from "./dialogs/DialogHost";
-import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "./state/WorkbenchProvider";
+import {
+  useWorkbenchData,
+  useWorkbenchDispatch,
+  useWorkbenchStore,
+  useWorkbenchUi,
+} from "./state/WorkbenchProvider";
 import { registerNavigator } from "./navigate";
 import { NavIcon, UiIcon } from "./icons";
 
@@ -53,12 +58,35 @@ export function Sidebar({ active, onNavigate }: Props) {
   const flyoutOpen = ui.accountFlyoutOpen;
   const mobileNavOpen = ui.mobileNavOpen;
   const collapsed = data.sidebarCollapsed;
+  const recentExpanded = data.recentExpanded;
+  const store = useWorkbenchStore();
+  // S04：用户是否已主动导航。水合恢复绝不覆盖用户水合前的主动导航。
+  const userNavigatedRef = useRef(false);
+  const userNavRef = useRef<PageId | null>(null);
   const navigate = (id: PageId) => {
+    userNavigatedRef.current = true;
+    userNavRef.current = id;
     dispatch({ type: "ui/setMobileNav", open: false });
+    // 单一真相源：导航即时写回 store.data.activeNav（App.tsx 冻结不改）。
+    dispatch({ type: "nav/set", nav: id });
     onNavigate(id);
   };
   registerNavigator(navigate);
-  const [recentExpanded, setRecentExpanded] = useState(true);
+  // S04：水合完成（hydrated false→true）时一次性恢复 activeNav 对应的 App 视图。
+  // 只调用 onNavigate 更新冻结的 App 路由；store.activeNav 已由 persist/hydrate 带入，
+  // 不在此再次 dispatch nav/set。非法值经 findNavItem 白名单校验回落 home，不抛错。
+  const hydratedRef = useRef(false);
+  useEffect(() => {
+    if (!store.hydrated || hydratedRef.current) return;
+    hydratedRef.current = true;
+    if (userNavigatedRef.current) {
+      // 用户已在水合前主动导航：把导航写回 hydrate 后的 store，保持 App 视图与 store 一致。
+      if (userNavRef.current) dispatch({ type: "nav/set", nav: userNavRef.current });
+      return;
+    }
+    const restored = findNavItem(data.activeNav) ? (data.activeNav as PageId) : "home";
+    onNavigate(restored);
+  }, [store.hydrated, data.activeNav, onNavigate]);
   // 账户浮层经 authBus 改写 localStorage 后（Switch account / Save Profile），
   // 重读用户显示（原型 renderSidebar 的等价物）。
   const [, bumpAuth] = useState(0);
@@ -95,8 +123,11 @@ export function Sidebar({ active, onNavigate }: Props) {
           </div>
           <button
             type="button"
+            id="sidebarCollapseBtn"
+            data-testid="sidebarCollapseBtn"
             className="sidebar-collapse-btn"
             aria-label="Collapse or expand sidebar"
+            aria-expanded={!collapsed}
             title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"}
             onClick={() => dispatch({ type: "sidebar/toggleCollapsed" })}
           >
@@ -134,6 +165,7 @@ export function Sidebar({ active, onNavigate }: Props) {
                       type="button"
                       className={`nav-item${item.id === active ? " active" : ""}`}
                       data-testid={`nav-${item.id}`}
+                      data-nav={item.id}
                       onClick={() => navigate(item.id)}
                     >
                       <span className="nav-item-left">
@@ -156,20 +188,25 @@ export function Sidebar({ active, onNavigate }: Props) {
           <div className="recent-header-row">
             <button
               type="button"
+              id="recentToggleBtn"
               className="recent-toggle"
               data-testid="nav-projects"
               aria-expanded={recentExpanded}
-              onClick={() => {
-                setRecentExpanded((v) => !v);
-                open("workspaceDialog");
-              }}
+              onClick={() => dispatch({ type: "sidebar/toggleRecent" })}
             >
               <span className="recent-chevron">
                 <UiIcon name="chevronDown" size={13} />
               </span>
               <span>{NAV_BOTTOM.projects}</span>
             </button>
-            <button type="button" className="recent-add-btn" aria-label="New Project" onClick={() => open("workspaceDialog")}>
+            <button
+              type="button"
+              id="sidebarNewProjectBtn"
+              data-testid="sidebarNewProjectBtn"
+              className="recent-add-btn"
+              aria-label="New Project"
+              onClick={() => dispatch({ type: "ui/openDialog", id: "workspaceDialog", payload: { focusField: "newProjectNameInput" } })}
+            >
               <UiIcon name="plus" size={14} />
             </button>
           </div>
@@ -182,8 +219,13 @@ export function Sidebar({ active, onNavigate }: Props) {
                   type="button"
                   className={`recent-item${isActive ? " active" : ""}`}
                   data-testid={index === 0 ? "nav-project" : `recent-project-${project.id}`}
+                  data-select-project={project.id}
                   title={project.name}
-                  onClick={() => navigate("project")}
+                  onClick={() => {
+                    dispatch({ type: "project/switch", projectId: project.id, nav: "project" });
+                    // 同步冻结的 App 路由（project/switch 只改 store，不驱动 App 视图）。
+                    navigate("project");
+                  }}
                 >
                   <span className="recent-item-left">
                     <span className="recent-proj-icon" aria-hidden="true">
@@ -202,7 +244,7 @@ export function Sidebar({ active, onNavigate }: Props) {
       {/* Bottom-Left: Space + Invite, Account Footer */}
       <div className="sidebar-bottom-stack">
         <div className="sidebar-space-invite-row">
-          <button type="button" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Space & Projects" onClick={() => open("workspaceDialog")}>
+          <button type="button" id="sidebarSpaceBtn" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Space & Projects" onClick={() => open("workspaceDialog")}>
             <span className="ws-avatar">{workspace.initial}</span>
             <span className="sidebar-space-meta">
               <span className="od-truncate sidebar-space-name">{workspace.name}</span>
@@ -214,7 +256,7 @@ export function Sidebar({ active, onNavigate }: Props) {
               <UiIcon name="chevronDown" size={13} />
             </span>
           </button>
-          <button type="button" className="sidebar-invite-btn" data-testid="sidebarInviteBtn" aria-label="Invite collaborators" title="Invite Collaborators" onClick={() => open("inviteDialog")}>
+          <button type="button" id="sidebarInviteBtn" className="sidebar-invite-btn" data-testid="sidebarInviteBtn" aria-label="Invite collaborators" title="Invite Collaborators" onClick={() => open("inviteDialog")}>
             <UiIcon name="userPlus" size={15} />
           </button>
         </div>
@@ -240,7 +282,7 @@ export function Sidebar({ active, onNavigate }: Props) {
               <UiIcon name="chevronUp" size={14} />
             </span>
           </button>
-          <button type="button" className="bell-btn" data-testid="notifyBtn" aria-label="View notifications" title="Notifications" onClick={() => open("notifyDialog")}>
+          <button type="button" id="notifyBtn" className="bell-btn" data-testid="notifyBtn" aria-label="View notifications" title="Notifications" onClick={() => open("notifyDialog")}>
             <UiIcon name="bell" size={16} />
             {unread > 0 ? <span className="bell-dot"></span> : null}
           </button>

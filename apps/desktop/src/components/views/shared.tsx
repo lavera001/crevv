@@ -59,11 +59,15 @@ export function PageFrame({
   canvasMode?: boolean;
   children: ReactNode;
 }) {
-  const persona = MOCK_WORKBENCH.personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ?? MOCK_WORKBENCH.personas[0];
-  // 纯视觉单测可能不挂 Provider；这里用可选读法降级，不抛错。
+  // S09/O-2=A：chip 优先读 store 的人设（activePersonaId），无 Provider 时回落 MOCK。
   const store = useWorkbenchStoreOptional();
   const ui = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const persona =
+    store?.data.personas.find((p) => p.id === store.data.activePersonaId) ??
+    store?.data.personas[0] ??
+    MOCK_WORKBENCH.personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ??
+    MOCK_WORKBENCH.personas[0];
   const past = store?.past ?? [];
   const future = store?.future ?? [];
   const mobileNavOpen = ui?.mobileNavOpen ?? false;
@@ -114,10 +118,19 @@ export function PageFrame({
           {subtitle ? <p className="page-sub" data-testid="page-subtitle">{subtitle}</p> : null}
         </div>
         <div className="od-cluster">
-          <DialogTrigger id="personaDialog" testid="topbarPersonaBtn" className="pill-btn pill-light pill-sm">
+          <button
+            type="button"
+            id="topbarPersonaBtn"
+            data-testid="topbarPersonaBtn"
+            className="pill-btn pill-light pill-sm"
+            onClick={() => {
+              navigateTo("persona");
+              dispatch?.({ type: "nav/set", nav: "persona" });
+            }}
+          >
             <span className="persona-chip-dot">{persona.initial ?? persona.name.slice(0, 1)}</span>
             <span>{persona.name}</span>
-          </DialogTrigger>
+          </button>
           {showHistory && store ? (
             <>
               <button

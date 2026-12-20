@@ -11,11 +11,11 @@
  * openWorkspaceModal 的结构与行为 1:1 重建，原型没有的邀请按钮一并移除。
  */
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { readAuthState } from "../AuthGate";
 import { navigateTo } from "../navigate";
 import { UiIcon, type UiIconName } from "../icons";
-import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import type { DialogProps } from "./bits";
@@ -23,8 +23,18 @@ import type { DialogProps } from "./bits";
 export function WorkspaceDialog({ onClose }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
+  const ui = useWorkbenchUi();
   const [newWsName, setNewWsName] = useState("");
   const [newProjectName, setNewProjectName] = useState("");
+
+  // S07：仅当经 #sidebarNewProjectBtn 传入 focusField 时，挂载后 60ms 聚焦新建项目输入框。
+  useEffect(() => {
+    if (ui.dialogPayload?.focusField !== "newProjectNameInput") return;
+    const timer = setTimeout(() => {
+      document.getElementById("newProjectNameInput")?.focus();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [ui.dialogPayload]);
 
   const activeWorkspace = data.workspaces.find((ws) => ws.id === data.activeWorkspaceId) ?? data.workspaces[0];
   const wsProjects = data.projects.filter((p) => p.workspaceId === data.activeWorkspaceId);
