@@ -13,7 +13,7 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock（wb.library 8 项 + 日历事件）。
  */
 
-import { useState, type ChangeEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { MOCK_CALENDAR, MOCK_WORKBENCH, type LibraryAsset } from "../../bridge-contract.draft";
 import {
   useWorkbenchDataOptional,
@@ -28,6 +28,45 @@ import { projectIcon } from "./project";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "素材库加载失败：请重试或重启核心";
+
+/// CV-75 L12（D-3 选项 A）：原型 formatSec()（`m:ss`）。
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/// CV-75 L12：模拟试听步进参数（原型 :8753 setInterval 420ms、step 0..13、>13 停）。
+const AUDITION_TICK_MS = 420;
+const AUDITION_LAST_STEP = 13;
+
+/// CV-75 L07（D-8 选项 A）：MIME / 扩展名 → LibraryAsset.type（原型 importLocalFilesToLibrary）。
+function mimeToAssetType(name: string, mime: string): string {
+  const m = String(mime || "");
+  if (m.startsWith("image/")) return "picture";
+  if (m.startsWith("video/")) return "video";
+  if (m.startsWith("audio/")) return "audio";
+  if (m.startsWith("text/") || /\.(md|txt)$/i.test(String(name || ""))) return "write";
+  return "picture";
+}
+
+/// CV-75 L07：title 去最后一个扩展名（原型 f.name.replace(/\.[^.]+$/, '')）。
+function stripExtension(name: string): string {
+  const s = String(name || "");
+  const stripped = s.replace(/\.[^.]+$/, "");
+  return stripped || s;
+}
+
+/// CV-75 L15：LibraryAsset.type → studio/setMode 模式（未知类型回落 write）。
+function studioModeOf(type: string): "write" | "picture" | "video" | "audio" | "music" {
+  return type === "picture" || type === "video" || type === "audio" || type === "music" || type === "write"
+    ? type
+    : "write";
+}
+
+/// CV-75 L15：LibraryAsset.type → studio 槽位（原型 libToStudio 五类分支）。
+function studioSlotOf(type: string): "pic" | "vid" | "aud" | "mus" {
+  return type === "video" ? "vid" : type === "audio" ? "aud" : type === "music" ? "mus" : "pic";
+}
 
 /// 原型 typeLabel()：资产类型展示名。
 function typeLabel(kind: string): string {
@@ -96,7 +135,7 @@ function ScheduleChip({ sched }: { sched: ReturnType<typeof assetSchedule> }) {
 /// 原型 buildLibraryCardsHtml() 的三种卡面。媒体加载失败回退贴原型脚本行为
 /// （L2972 全局 error → img.img-missing + 宿主 media-missing）：stock 相对路径
 /// 在本应用内天然 404，落点即原型回退后的空炭底画布形态。
-function CardStage({ item, playing = false, onPlayToggle }: { item: LibraryAsset; playing?: boolean; onPlayToggle?: (id: string) => void }) {
+function CardStage({ item, playing = false, step = 0, onPlayToggle }: { item: LibraryAsset; playing?: boolean; step?: number; onPlayToggle?: (id: string) => void }) {
   const [missing, setMissing] = useState(false);
   if (item.imageSrc) {
     return (
@@ -125,7 +164,7 @@ function CardStage({ item, playing = false, onPlayToggle }: { item: LibraryAsset
         <div className="od-row" style={{ justifyContent: "space-between" }}>
           <span className="badge-pill badge-sky" style={{ fontSize: "10.5px" }}>{item.type === "music" ? "Score Stem" : "Voiceover"}</span>
           <span className="lib-audition-status" data-idle={idleLbl} style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--sky-ink)" }}>
-            {idleLbl}
+            {playing ? `Playing · ${formatSec(step * 2)}` : idleLbl}
           </span>
         </div>
         <div className="od-row" style={{ gap: "8px" }}>
@@ -143,13 +182,14 @@ function CardStage({ item, playing = false, onPlayToggle }: { item: LibraryAsset
           </button>
           <div className="lib-wave-mini" style={{ flex: 1 }}>
             {wave.slice(0, 14).map((v, wi) => (
-              <span key={wi} style={{ height: `${Math.max(20, v)}%`, opacity: playing ? (wi <= 0 ? "1" : "0.32") : "0.72" }} />
+              <span key={wi} style={{ height: `${Math.max(20, v)}%`, opacity: playing ? (wi <= step ? "1" : "0.32") : "0.72" }} />
             ))}
           </div>
         </div>
         <div className="od-row" style={{ justifyContent: "space-between", fontSize: "11px", color: "var(--ink-muted)" }}>
           <span>{item.duration || "0:45"}</span>
-          <span>Click Play to audition</span>
+          {/* CV-75 L12（D-3 选项 A）：原型 .lib-audition-status 的播放态文案。 */}
+          <span data-testid={`libAuditionStatus-${item.id}`}>{playing ? `Playing · ${formatSec(step * 2)}` : "Click Play to audition"}</span>
         </div>
       </div>
     );
@@ -204,7 +244,25 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   const [libTab, setLibTab] = useState<"assets" | "setups">("assets");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [scheduleFilter, setScheduleFilter] = useState("any");
-  const [sortMode, setSortMode] = useState("recent");
+  /// CV-75 L05（D-6 选项 A）：排序下拉写回 store.librarySort（原型 #libSortSelect）；
+  /// 无 Provider（纯视觉单测）时回落本地 state，外观零漂移。
+  const [localSort, setLocalSort] = useState("recent");
+  const sortMode = store ? (wb.librarySort ?? "recent") : localSort;
+  const changeSort = (next: string) =>
+    store ? act({ type: "library/setSort", sort: next }) : setLocalSort(next);
+  /// CV-75 L05：视图模式（grid / list）。
+  const viewMode = wb.libraryViewMode ?? "grid";
+  /// CV-75 L12（D-3 选项 A）：模拟试听步进（原型 libAuditionStep 0..13）。
+  const [auditionStep, setAuditionStep] = useState(0);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  /// CV-75 L09：批量删除 armed 两步（原型 #libBulkDeleteBtn 3.2s 自动复原）。
+  const [bulkArmed, setBulkArmed] = useState(false);
+  const bulkArmTimerRef = useRef<number | null>(null);
+  const clearBulkArmTimer = () => {
+    if (bulkArmTimerRef.current !== null) window.clearTimeout(bulkArmTimerRef.current);
+    bulkArmTimerRef.current = null;
+  };
   const cats = ["all", "write", "picture", "video", "audio", "music"];
   const counts: Record<string, number> = { all: library.length };
   cats.slice(1).forEach((c) => {
@@ -214,7 +272,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
 
   /// CV-50：筛选/搜索写回共享 store 后，卡片区必须随之变化（默认全 all/false 时零漂移）。
   const q = (wb.librarySearch ?? "").trim().toLowerCase();
-  const visibleLibrary = library.filter((item) => {
+  const filterMatched = library.filter((item) => {
     if ((wb.libraryFilter ?? "all") !== "all" && item.type !== wb.libraryFilter) return false;
     if (q && !`${item.title} ${item.body} ${(item.tags || []).join(" ")}`.toLowerCase().includes(q)) return false;
     const pf = wb.libraryProjectFilter ?? "all";
@@ -223,6 +281,148 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
     if ((wb.libraryScheduleFilter ?? "any") !== "any" && assetSchedule(item.id, cal.events, cal.todayIso).kind !== wb.libraryScheduleFilter) return false;
     return true;
   });
+  /// CV-75 L05（D-6 选项 A）：排序参与可见列表（原型 :5667-5669，recent 保持原序）。
+  const visibleLibrary = (() => {
+    if (sortMode === "alpha") return [...filterMatched].sort((a, b) => a.title.localeCompare(b.title));
+    if (sortMode === "type") return [...filterMatched].sort((a, b) => String(a.type).localeCompare(String(b.type)));
+    if (sortMode === "pinned") return [...filterMatched].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+    return filterMatched;
+  })();
+
+  /// CV-75 L12（D-3 选项 A）：确定性模拟试听 —— 正在播时每 420ms 步进 0..13，
+  /// 超 13 步自动回 idle；切 id / 卸载时清理计时器（INV-75-05）。
+  useEffect(() => {
+    if (!playingId) {
+      setAuditionStep(0);
+      return;
+    }
+    let step = 0;
+    setAuditionStep(0);
+    const timer = window.setInterval(() => {
+      step += 1;
+      if (step > AUDITION_LAST_STEP) {
+        window.clearInterval(timer);
+        setAuditionStep(AUDITION_LAST_STEP);
+        if (storeRef.current && dispatch) dispatch({ type: "library/togglePlaying", assetId: playingId });
+        else setLocalPlayingId(null);
+        return;
+      }
+      setAuditionStep(step);
+    }, AUDITION_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [playingId, dispatch]);
+
+  useEffect(() => () => clearBulkArmTimer(), []);
+
+  /// CV-75 L07（D-8 选项 A）：换文件导入与拖放共用同源（原型 importLocalFilesToLibrary）。
+  const importLocalFiles = (files: File[], source: "upload" | "drop") => {
+    if (!files.length) return;
+    const ts = Date.now();
+    files.forEach((file, i) => {
+      const name = String(file?.name ?? "");
+      if (!name) return;
+      const type = mimeToAssetType(name, String(file?.type ?? ""));
+      const title = stripExtension(name);
+      const id = `lib-${source}-${ts}-${i}`;
+      act({
+        type: "asset/create",
+        asset: {
+          id, title, type, body: "", projectId: "", author: "You", updated: "Just now",
+          imageSrc: "", w: 0, h: 0, alt: "", tags: [], pinned: false,
+        },
+      });
+      // 文本类读前 2400 字写 body（不写 imageSrc / 不生成 blob:，避免坏档）。
+      if (type === "write" && typeof FileReader !== "undefined") {
+        try {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const text = String(reader.result ?? "").trim();
+            if (text) act({ type: "asset/update", assetId: id, patch: { body: text.slice(0, 2400) } });
+          };
+          reader.readAsText(file as unknown as Blob);
+        } catch {
+          // 环境无 readAsText：保持空 body，不崩。
+        }
+      }
+    });
+    act({ type: "ui/toast", text: `Imported ${files.length} file(s) to Library` });
+  };
+
+  /// CV-75 L15（D-9 选项 A）：+Canvas —— 落在 active board（原型 140+offset / 120+offset），
+  /// 写回后切页（INV-75-07）。
+  const sendToCanvas = (item: LibraryAsset) => {
+    const board = wb.canvas.boards[0];
+    if (board) {
+      act({ type: "canvas/addNodeFromAsset", boardId: board.id, assetId: item.id, nodeId: `node-${Date.now()}`, x: 140, y: 120 });
+    }
+    act({ type: "nav/set", nav: "canvas" });
+    navigateTo("canvas");
+  };
+  /// CV-75 L15（D-9 选项 A）：+Studio 的落点写回（原型 libToStudio :8874-8885）。
+  const applyAssetToStudio = (item: LibraryAsset) => {
+    const mode = studioModeOf(item.type);
+    if (item.type === "write") act({ type: "studio/setContent", title: item.title, body: item.body });
+    act({ type: "asset/toStudio", assetId: item.id, slot: studioSlotOf(item.type) });
+    act({ type: "studio/setLayer", layer: mode, value: true });
+    return mode;
+  };
+  const sendToStudio = (item: LibraryAsset) => {
+    const mode = applyAssetToStudio(item);
+    act({ type: "studio/setMode", mode });
+    act({ type: "nav/set", nav: "studio" });
+    navigateTo("studio");
+  };
+
+  /// CV-75 L09（D-7 选项 A）：批量条四动作（原型 :8766-8810）。
+  const selectedIds = wb.librarySelectedIds ?? [];
+  const bulkToCanvas = () => {
+    const board = wb.canvas.boards[0];
+    const ids = [...selectedIds];
+    if (board) {
+      ids.forEach((id, idx) => {
+        act({
+          type: "canvas/addNodeFromAsset", boardId: board.id, assetId: id,
+          nodeId: `node-bulk-${Date.now()}-${idx}`,
+          x: 120 + (idx % 3) * 300, y: 120 + Math.floor(idx / 3) * 240,
+        });
+      });
+    }
+    act({ type: "library/clearSelection" });
+    act({ type: "nav/set", nav: "canvas" });
+    navigateTo("canvas");
+  };
+  const bulkToStudio = () => {
+    const items = selectedIds
+      .map((id) => library.find((a) => a.id === id))
+      .filter(Boolean) as LibraryAsset[];
+    if (!items.length) return;
+    act({ type: "history/checkpoint", label: "Load Library Bundle" });
+    (["write", "picture", "video", "audio", "music"] as const).forEach((layer) =>
+      act({ type: "studio/setLayer", layer, value: false }),
+    );
+    let lastMode: "write" | "picture" | "video" | "audio" | "music" = "write";
+    items.forEach((it) => {
+      lastMode = applyAssetToStudio(it);
+    });
+    act({ type: "studio/setMode", mode: lastMode });
+    act({ type: "library/clearSelection" });
+    act({ type: "nav/set", nav: "studio" });
+    navigateTo("studio");
+  };
+  const bulkDeleteClick = () => {
+    if (!bulkArmed) {
+      setBulkArmed(true);
+      clearBulkArmTimer();
+      bulkArmTimerRef.current = window.setTimeout(() => {
+        setBulkArmed(false);
+        bulkArmTimerRef.current = null;
+      }, 3200);
+      return;
+    }
+    clearBulkArmTimer();
+    setBulkArmed(false);
+    act({ type: "library/bulkDelete", ids: [...selectedIds] });
+  };
 
   const populated = (
     <div className="od-stack lib-shell" style={{ "--od-gap": "16px" } as React.CSSProperties}>
@@ -252,7 +452,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               ))}
               <option value="unassigned">Unassigned</option>
             </select>
-            <select className="select" id="libSortSelect" aria-label="Sort assets" value={sortMode} data-testid="libSortSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => setSortMode(e.target.value)}>
+            <select className="select" id="libSortSelect" aria-label="Sort assets" value={sortMode} data-testid="libSortSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => changeSort(e.target.value)}>
               <option value="recent">Recent</option>
               <option value="pinned">Pinned First</option>
               <option value="alpha">Title A–Z</option>
@@ -273,9 +473,8 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               <UiIcon name="upload" size={13} /> Upload
             </button>
             <input type="file" id="libLocalFileInput" data-testid="libLocalFileInput" multiple hidden onChange={(e) => {
-              Array.from(e.target.files ?? []).forEach((file, i) => act({ type: "asset/create", asset: {
-                id: `asset-upload-${Date.now()}-${i}`, title: file.name, type: "picture", body: "", projectId: "", author: "You", updated: "Just now", imageSrc: "", w: 0, h: 0, alt: "", tags: [], pinned: false,
-              } }));
+              // CV-75 L07（D-8 选项 A）：与拖放共用 importLocalFiles（MIME→type / 去扩展名 / toast）。
+              importLocalFiles(Array.from(e.target.files ?? []), "upload");
               e.target.value = "";
             }} />
             <DialogTrigger id="assetDialog" testid="libNewAssetBtn" className="pill-btn pill-dark pill-sm">
@@ -301,14 +500,74 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="lib-hint-row lib-assets-only" data-testid="lib-hint-row" onDragOver={(e: DragEvent<HTMLDivElement>) => e.preventDefault()} onDrop={(e: DragEvent<HTMLDivElement>) => {
         e.preventDefault();
-        Array.from(e.dataTransfer.files ?? []).forEach((file, i) => act({ type: "asset/create", asset: {
-          id: `asset-drop-${Date.now()}-${i}`, title: file.name, type: "picture", body: "", projectId: "", author: "You", updated: "Just now", imageSrc: "", w: 0, h: 0, alt: "", tags: [], pinned: false,
-        } }));
+        // CV-75 L07（D-8 选项 A）：拖放与上传同源导入。
+        importLocalFiles(Array.from(e.dataTransfer.files ?? []), "drop");
       }}>
         <span>Drop images, audio, video or text anywhere here to import.</span>
         <button type="button" className="pill-btn pill-light pill-sm" data-testid="libSelectVisible" onClick={() => act({ type: "library/selectVisible", ids: visibleLibrary.map((it) => it.id) })}>Select visible</button>
         <button type="button" className="pill-btn pill-light pill-sm" data-testid="libClearSelection" onClick={() => act({ type: "library/clearSelection" })}>Clear selection</button>
       </div>
+      {/* CV-75 L09（D-7 选项 A）：原型 :5895-5906 批量条（有选中才渲染）。 */}
+      {selectedIds.length > 0 ? (
+        <div
+          className="card-subtle od-row"
+          data-testid="libBulkBar"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", padding: "8px 12px", borderColor: "var(--sky-selected)", background: "var(--sky-soft)" }}
+        >
+          <strong style={{ fontSize: "12.5px", color: "var(--sky-ink)" }}>{selectedIds.length} asset(s) selected</strong>
+          <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="libBulkStudioBtn" onClick={bulkToStudio}>Load into Studio Bundle</button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="libBulkCanvasBtn" onClick={bulkToCanvas}>Drop All onto Canvas</button>
+            <button type="button" className="pill-btn pill-danger pill-sm" data-testid="libBulkDeleteBtn" data-armed={bulkArmed ? "true" : "false"} onClick={bulkDeleteClick}>
+              {bulkArmed ? `Confirm (${selectedIds.length})?` : "Delete Selected"}
+            </button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="libBulkClearBtn" onClick={() => { clearBulkArmTimer(); setBulkArmed(false); act({ type: "library/clearSelection" }); }}>Clear</button>
+          </div>
+        </div>
+      ) : null}
+      {viewMode === "list" ? (
+        <div className="lib-assets-only" id="libCardsGrid" data-testid="libCardsGrid" style={{ display: libTab === "setups" ? "none" : undefined }}>
+          <div className="lib-list-stack" data-testid="libListStack">
+            {visibleLibrary.map((item, idx) => {
+              const prj = item.projectId ? wb.projects.find((p) => p.id === item.projectId) : null;
+              const sched = assetSchedule(item.id, cal.events, cal.todayIso);
+              const isSelected = Boolean(wb.librarySelectedIds?.includes(item.id));
+              return (
+                <article key={item.id} className={`card lib-card lib-list-row${isSelected ? " selected-card" : ""}`} data-testid={`lib-card-${idx}`}>
+                  <div className="od-row" style={{ gap: "12px", flex: "1 1 320px", minWidth: 0 }}>
+                    <button type="button" className={`pill-btn ${isSelected ? "pill-sky" : "pill-light"} pill-sm`} style={{ padding: "3px 8px", fontSize: "11px" }} aria-label="Select asset" data-testid={`libSelect-${item.id}`} onClick={() => act({ type: "library/toggleSelect", assetId: item.id })}>{isSelected ? "✓" : "○"}</button>
+                    <span className="badge-pill badge-neutral" style={{ flexShrink: 0 }}>{typeLabel(item.type)}</span>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                        <strong style={{ fontSize: "14.5px" }} className="od-truncate">{item.title}</strong>
+                        {prj ? (
+                          <button type="button" className="badge-pill badge-sky" style={{ fontSize: "10px", cursor: "pointer" }} data-testid={`libProjectBadge-${item.id}`} onClick={() => act({ type: "library/setProjectFilter", projectId: item.projectId! })}>
+                            <UiIcon name={projectIcon(prj)} size={10} /> {prj.name.slice(0, 18)}
+                          </button>
+                        ) : null}
+                        {item.pinned ? <span className="badge-pill badge-amber" style={{ fontSize: "10px" }}>Pinned</span> : null}
+                        <ScheduleChip sched={sched} />
+                      </div>
+                      <div className="od-truncate" style={{ fontSize: "12px", color: "var(--ink-muted)" }}>{item.author} · {item.updated}</div>
+                    </div>
+                  </div>
+                  <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                    <button type="button" className={`pill-btn ${item.pinned ? "pill-sky" : "pill-light"} pill-sm`} aria-label="Pin favorite" data-testid={`libPin-${item.id}`} onClick={() => act({ type: "library/togglePin", assetId: item.id })}>
+                      <UiIcon name="pin" size={11} />
+                    </button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDialog", payload: { assetId: item.id } })}>Inspect</button>
+                    <button type="button" className={`pill-btn ${sched.kind === "scheduled" ? "pill-sky" : "pill-light"} pill-sm`} title={sched.kind === "none" ? "Schedule this asset" : `${sched.label} — open in Calendar`} data-testid={`libSchedule-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { assetId: item.id } })}>
+                      <UiIcon name="calendar" size={12} /> {sched.kind === "none" ? "" : "Open slot"}
+                    </button>
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`libCanvas-${item.id}`} onClick={() => sendToCanvas(item)}>+ Canvas</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libStudio-${item.id}`} onClick={() => sendToStudio(item)}>Studio</button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
       <div className="cards-3col lib-assets-only" id="libCardsGrid" data-testid="libCardsGrid" style={{ display: libTab === "setups" ? "none" : undefined }}>
         {visibleLibrary.map((item, idx) => {
           const prj = item.projectId ? wb.projects.find((p) => p.id === item.projectId) : null;
@@ -336,7 +595,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                     <UiIcon name="pin" size={11} />
                   </button>
                 </div>
-                <CardStage item={item} playing={playingId === item.id} onPlayToggle={togglePlaying} />
+                <CardStage item={item} playing={playingId === item.id} step={playingId === item.id ? auditionStep : 0} onPlayToggle={togglePlaying} />
                 <div>
                   <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer", lineHeight: 1.3 }}>{item.title}</h3>
                   <div style={{ fontSize: "11px", color: "var(--ink-subtle)", marginTop: "2px" }}>
@@ -365,17 +624,15 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                   )}
                 </div>
                 <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`libCanvas-${item.id}`} onClick={() => {
-                    const board = wb.canvas.boards[0];
-                    if (board) act({ type: "canvas/addNodeFromAsset", boardId: board.id, assetId: item.id, nodeId: `node-${Date.now()}`, x: 80, y: 80 });
-                  }}>+ Canvas</button>
-                  <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libStudio-${item.id}`} onClick={() => act({ type: "asset/toStudio", assetId: item.id, slot: item.type === "video" ? "vid" : item.type === "audio" ? "aud" : item.type === "music" ? "mus" : "pic" })}>Studio</button>
+                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`libCanvas-${item.id}`} onClick={() => sendToCanvas(item)}>+ Canvas</button>
+                  <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`libStudio-${item.id}`} onClick={() => sendToStudio(item)}>Studio</button>
                 </div>
               </div>
             </article>
           );
         })}
       </div>
+      )}
       {/* CV-50 L16：setups tab 内容面板（原型 L5915 libSetupsGrid + L5796
           buildLibrarySetupsHtml）——workflow 卡（Open workflow / Use as template）
           与平台 CLI 卡。Use as template 走现有 workflow/create 复制语义（原型
