@@ -90,9 +90,9 @@ const KEY_SHAPE = /^(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,})/;
 /** Whole-value placeholder words rejected at the video call face. Mirrors
  * Rust `PLACEHOLDER_MODEL_VALUES` in crates/plugins/src/video_gen.rs. Matching
  * is whole-value after lowercase; a provider id merely containing one of these
- * words (e.g. `fal-ai/kling-video`) is deliberately still accepted. The legacy
- * configured-by-user sentinel is concatenated at runtime so the S1 static gate
- * (zero literal sentinel in production source) stays clean. */
+ * words is deliberately still accepted. The legacy configured-by-user sentinel
+ * is concatenated at runtime so the S1 static gate (zero literal sentinel in
+ * production source) stays clean. */
 const PLACEHOLDER_MODEL_VALUES = new Set([
   "user-" + "configured", "placeholder", "changeme", "todo", "fixture",
   "mock", "dummy", "test", "none", "null", "undefined",
