@@ -229,7 +229,9 @@ describe("T4 项目页（P01/P02/P03/P07/P08/P10/P11）", () => {
   });
 
   it("AC-74-P07-1 Checks 里程碑 → nav=studio + studio.mode=write（O-2=A）", async () => {
-    mountView("project"); await settle();
+    // 种子 mode=picture（非目标值）：确保断言真正在检验 setMode 写入，而非初始值假绿（M05）。
+    mountView("project", (d) => { d.studio.mode = "picture"; }); await settle();
+    expect(data().studio.mode).toBe("picture");
     await click(byId("prjMilestone-Checks"));
     expect(data().activeNav).toBe("studio");
     expect(data().studio.mode).toBe("write");
@@ -238,8 +240,11 @@ describe("T4 项目页（P01/P02/P03/P07/P08/P10/P11）", () => {
   });
 
   it("AC-74-P08-1 四模式入口写 studio.mode=write/picture/video/music", async () => {
+    // 每轮种子 mode 设为与目标不同的哨兵值：确保断言检验 setMode 写入，非初始值假绿（M06）。
     for (const mode of ["write", "picture", "video", "music"]) {
-      mountView("project"); await settle();
+      const sentinel = mode === "picture" ? "audio" : "picture";
+      mountView("project", (d) => { d.studio.mode = sentinel; }); await settle();
+      expect(data().studio.mode).toBe(sentinel);
       await click(byId(`prjModeEntry-${mode}`));
       expect(data().activeNav).toBe("studio");
       expect(data().studio.mode).toBe(mode);
@@ -443,9 +448,12 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
 
   it("AC-74-T08-1 标题/正文写回 + lastChecks=null", async () => {
     mountView("studio", (d) => { d.studio.lastChecks = { complianceOk: true, driftOk: true }; }); await settle();
+    // 先单独改标题并断言 lastChecks 清空：确保 setTitle 的 lastChecks:null 被独立检验，
+    // 不被随后 setBody 的同名逻辑掩盖（M16 反假绿）。
     await type(byId("studioTitleInput"), "新标题");
-    await type(byId("studioBodyInput"), "新正文");
     expect(data().studio.title).toBe("新标题");
+    expect(data().studio.lastChecks).toBeNull();
+    await type(byId("studioBodyInput"), "新正文");
     expect(data().studio.body).toBe("新正文");
     expect(data().studio.lastChecks).toBeNull();
     const back = await roundTrip();
