@@ -49,6 +49,9 @@ export const PLUGIN_DEFINITIONS: readonly PluginDefinition[] = [
   { id: "skill-event-calendar", name: "Event Calendar", key: "none", category: "calendar", artifactCategory: "calendar", lowPriority: false, platformCapability: false },
   { id: "subtitle-translate", name: "Subtitle & Translation", key: "none", category: "subtitle", artifactCategory: "subtitle", lowPriority: false, platformCapability: false },
   { id: "video-reframe", name: "Video Reframe", key: "none", category: "video", artifactCategory: "video", lowPriority: false, platformCapability: false },
+  // CV-70: the only BYOK model-generation video entry. `video-reframe` stays
+  // `key:"none"` (deterministic ffmpeg transform, not a model call).
+  { id: "ai-video-gen", name: "AI Video Generator", key: "video", category: "video", artifactCategory: "video", lowPriority: false, platformCapability: false },
 ];
 
 export const PLUGIN_IDS: readonly string[] = PLUGIN_DEFINITIONS.map((plugin) => plugin.id);

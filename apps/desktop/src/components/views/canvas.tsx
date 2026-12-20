@@ -19,8 +19,10 @@ import {
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode } from "../../bridge-contract.draft";
+import { engineList } from "../../bridge";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
+import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { RailGrip, UiIcon, type UiIconName } from "../icons";
@@ -286,6 +288,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [variants, setVariants] = useState(1);
   const [pluginOutcome, setPluginOutcome] = useState<CanvasPluginOutcome | null>(null);
   const [runningPlugin, setRunningPlugin] = useState(false);
+  // CV-70 video panel state. `model_ref` is an engine_id from engine.list;
+  // the model value itself is never collected here (I2 / AC-M-2).
+  const [videoEngines, setVideoEngines] = useState<EngineView[]>([]);
+  const [videoModelRef, setVideoModelRef] = useState("");
+  const [videoAspect, setVideoAspect] = useState<VideoGenAspect>("9:16");
+  const [videoDurationS, setVideoDurationS] = useState(5);
+  const [videoCostCapUsd, setVideoCostCapUsd] = useState(5);
+  const [videoConfirmUnknownPrice, setVideoConfirmUnknownPrice] = useState(false);
+  const [videoIdemSeq, setVideoIdemSeq] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
 
@@ -326,6 +337,25 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     setPluginOutcome(null);
   }, [boardId]);
 
+  // CV-70: read the api engines from `engine.list` — the only model/key read
+  // face for video. Zero egress, zero key material in the response.
+  useEffect(() => {
+    if (pluginId !== "ai-video-gen") return;
+    let cancelled = false;
+    void engineList()
+      .then((value) => {
+        if (cancelled) return;
+        const rows = (value as { engines?: EngineView[] } | undefined)?.engines ?? [];
+        const engines = rows.filter((row) => row.engine_id);
+        setVideoEngines(engines);
+        setVideoModelRef((prev) => prev || engines[0]?.engine_id || "");
+      })
+      .catch(() => {
+        if (!cancelled) setVideoEngines([]);
+      });
+    return () => { cancelled = true; };
+  }, [pluginId]);
+
   // 有 Provider 且 store board 的 viewport 从外部变化时（如 undo/切板），同步回本地渲染态。
   useEffect(() => {
     if (!hasProvider) return;
@@ -351,13 +381,37 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
   const q = query.trim().toLowerCase();
 
+  const videoState = pluginId === "ai-video-gen"
+    ? evaluateVideoGenState(videoEngines, videoModelRef)
+    : null;
+
   const runSelectedPlugin = async () => {
     if (!selNode || runningPlugin) return;
+    // Optimistic feedback synchronously on click (jsdom 口径 ≤45ms；真机
+    // 手感以 Victoria 实测为准，不写成已实测)。
     setRunningPlugin(true);
     setPluginOutcome(null);
-    const outcome = await runCanvasPlugin(pluginId, selNode, { apiKey: pluginKey, n: variants });
+    const options =
+      pluginId === "ai-video-gen"
+        ? {
+            apiKey: pluginKey,
+            n: variants,
+            video: {
+              modelRef: videoModelRef,
+              aspect: videoAspect,
+              durationS: videoDurationS,
+              costCapUsd: videoCostCapUsd,
+              idempotencyKey: `video-${selNode.id}-${videoIdemSeq}`,
+              confirmUnknownPrice: videoConfirmUnknownPrice,
+              prompt: selNode.body,
+              promptSourceNodeId: selNode.id,
+            },
+          }
+        : { apiKey: pluginKey, n: variants };
+    const outcome = await runCanvasPlugin(pluginId, selNode, options);
     setRunningPlugin(false);
     setPluginOutcome(outcome);
+    if (pluginId === "ai-video-gen") setVideoIdemSeq((seq) => seq + 1);
     if (outcome.ok && outcome.nodes.length) setNodes((prev) => [...prev, ...outcome.nodes]);
   };
 
@@ -959,6 +1013,32 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                       <>
                         <input className="input" type="password" aria-label="Image key" data-testid="canvas-plugin-key" placeholder="Your image key (BYOK)" value={pluginKey} onChange={(e) => setPluginKey(e.target.value)} />
                         <input className="input" type="number" min={1} aria-label="Variant count" data-testid="canvas-plugin-variants" value={variants} onChange={(e) => setVariants(Number(e.target.value) || 1)} />
+                      </>
+                    ) : null}
+                    {pluginId === "ai-video-gen" ? (
+                      <>
+                        <select className="select" aria-label="Video model" data-testid="canvas-video-model" value={videoModelRef} onChange={(e) => setVideoModelRef(e.target.value)}>
+                          <option value="">Select an api engine...</option>
+                          {videoEngines.map((engine) => (
+                            <option key={engine.engine_id} value={engine.engine_id}>
+                              {engine.engine_id}{engine.model ? ` · ${engine.model}` : " · no model"}
+                            </option>
+                          ))}
+                        </select>
+                        <select className="select" aria-label="Video aspect" data-testid="canvas-video-aspect" value={videoAspect} onChange={(e) => setVideoAspect(e.target.value as VideoGenAspect)}>
+                          <option value="16:9">16:9</option>
+                          <option value="9:16">9:16</option>
+                          <option value="1:1">1:1</option>
+                        </select>
+                        <input className="input" type="number" min={1} max={30} aria-label="Video duration" data-testid="canvas-video-duration" value={videoDurationS} onChange={(e) => setVideoDurationS(Number(e.target.value) || 1)} />
+                        <input className="input" type="number" min={0.01} max={5} step={0.01} aria-label="Video cost cap" data-testid="canvas-video-cost-cap" value={videoCostCapUsd} onChange={(e) => setVideoCostCapUsd(Number(e.target.value) || 5)} />
+                        <label className="field-label">
+                          <input type="checkbox" aria-label="Confirm unknown price" data-testid="canvas-video-confirm-unknown" checked={videoConfirmUnknownPrice} onChange={(e) => setVideoConfirmUnknownPrice(e.target.checked)} />
+                          未知价按上限继续（费用自付）
+                        </label>
+                        {/* Prompt 只读展示，取自 prompt_source_node_id 节点文本，供用户可见确认 */}
+                        <div className="section-sub" data-testid="canvas-video-prompt-preview">Prompt（只读确认）：{selNode.body}</div>
+                        <div className="badge-pill badge-neutral" data-testid="canvas-video-state">{videoState?.state ?? "unconfigured"}</div>
                       </>
                     ) : null}
                     <div className="od-cluster">
