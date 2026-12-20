@@ -151,7 +151,9 @@ const KNOWN_HINTS: ReadonlySet<string> = new Set(
       "draft.save",
       "draft.delete",
       "engine.secret.set",
-      "plugin.video_gen",
+      // CV-70 独占：视频生成方法字面量禁止出现在 bridge.ts 以外的任何前端
+      // 文件（cv70-video-boundary.test.ts AC-V-1 静态门禁）。草稿会话不会产生
+      // 视频生成错误，这里不列；未知文案回退 GENERIC_HINT 仍安全。
       "adapter.probe",
     ] as Array<CrevvMethod | undefined>).map((method) => errorHint(code, undefined, method)),
   ),
