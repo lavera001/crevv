@@ -776,7 +776,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <textarea className="textarea" id="setInstructionsInput" rows={5} value={rulesDraft ?? s.instructions} data-testid="setInstructionsInput" onChange={(e) => setRulesDraft(e.target.value)} />
             <div className="od-row" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setSaveRules" onClick={() => { act({ type: "settings/setInstructions", text: rulesDraft ?? s.instructions }); act({ type: "ui/toast", text: "Rules saved" }); }}>Save Rules</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setSaveRules" onClick={() => { const next = rulesDraft ?? s.instructions; if (!(next ?? "").trim()) return; act({ type: "settings/setInstructions", text: next }); act({ type: "ui/toast", text: "Rules saved" }); }}>Save Rules</button>
             </div>
           </div>
         </>

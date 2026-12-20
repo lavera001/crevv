@@ -83,7 +83,10 @@ function communityCards(list: CommunityTemplate[], act: (a: WorkbenchAction) => 
             <span className="badge-pill badge-sky">{typeLabel(c.type)}</span>
             <span className="badge-pill badge-neutral">{(c.steps || []).length} steps</span>
           </div>
-          <button type="button" className="pill-btn pill-light pill-sm" data-testid={`comSave-${c.id}`} onClick={() => act({ type: "community/toggleSaved", communityId: c.id })}>
+          <button type="button" className="pill-btn pill-light pill-sm" data-testid={`comSave-${c.id}`} onClick={() => {
+            act({ type: "community/toggleSaved", communityId: c.id });
+            act({ type: "ui/toast", text: c.saved ? `Removed "${c.title}" from Saved` : `Saved "${c.title}"` });
+          }}>
             <UiIcon name="bookmark" size={12} /> {c.saved ? "Saved" : "Save"}
           </button>
         </div>
