@@ -47,7 +47,10 @@ impl EngineKind {
 
 /// Persisted engine entry. `base_url`, `model`, and `key_ref` apply to api
 /// engines only; a CLI engine carries a `command` + `args` instead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Eq` removed: `f64` (price_per_call_usd) is only `PartialEq`. Four derives
+// in this file must drop `Eq` together (ADR-1 / O-6); no `HashSet`/`BTreeSet`
+// of these types exists in the workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineEntry {
     pub kind: EngineKind,
     pub engine_id: String,
@@ -59,6 +62,11 @@ pub struct EngineEntry {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional USD-per-call price used as the sole source for video cost
+    /// estimation (ADR-1 / O-6). `None` = unknown price; old `engines.json`
+    /// files without the field deserialize to `None` with no migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_per_call_usd: Option<f64>,
     /// `file://~/.crevv/keys/<engineId>.key` — a reference; the key itself
     /// lives only in the encrypted secret file (SPEC §3.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +90,7 @@ impl EngineEntry {
             args: Vec::new(),
             base_url: None,
             model: None,
+            price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
             created_at: None,
@@ -90,7 +99,7 @@ impl EngineEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub version: u32,
     #[serde(default)]
@@ -202,6 +211,21 @@ pub fn save_engine_config(root: &Path, config: &EngineConfig) -> Result<(), Engi
         .map_err(|err| EngineConfigError::new(format!("引擎配置写入失败：{err}")))
 }
 
+/// ADR-1 / O-6: validate the optional USD-per-call price. `None` (unknown)
+/// is always allowed; a present value must be finite and within `0..=10000`.
+/// Kept shared so the RPC face (`-32602` via `EngineError::InvalidParam`)
+/// and the on-disk config face cannot drift apart.
+pub(crate) fn validate_price_per_call(price: Option<f64>) -> Result<(), String> {
+    if let Some(v) = price {
+        if !v.is_finite() || v < 0.0 || v > 10_000.0 {
+            return Err(format!(
+                "pricePerCallUsd 必须 is finite 且 0 <= n <= 10000（收到 {v:?}）"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate the full config: unique ids, non-empty required fields, and
 /// kind-appropriate fields.
 fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
@@ -222,11 +246,19 @@ fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
                 engine.engine_id
             )));
         }
+        validate_price_per_call(engine.price_per_call_usd)
+            .map_err(EngineConfigError::new)?;
         match engine.kind {
             EngineKind::Cli => {
                 if engine.command.as_deref().unwrap_or("").trim().is_empty() {
                     return Err(EngineConfigError::new(format!(
                         "引擎配置有误：CLI 引擎 `{}` 的命令不能为空",
+                        engine.engine_id
+                    )));
+                }
+                if engine.price_per_call_usd.is_some() {
+                    return Err(EngineConfigError::new(format!(
+                        "引擎配置有误：CLI 引擎 `{}` 是本地命令，免计费，不能配置 pricePerCallUsd",
                         engine.engine_id
                     )));
                 }
@@ -287,7 +319,7 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<(), String> {
 }
 
 /// Param shape of `engine.config.save` (SPEC §3.3 row 10).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EngineConfigSaveParams {
     pub kind: EngineKind,
     #[serde(alias = "engineId")]
@@ -300,6 +332,8 @@ pub struct EngineConfigSaveParams {
     pub base_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, alias = "pricePerCallUsd")]
+    pub price_per_call_usd: Option<f64>,
     #[serde(default, alias = "keyRef")]
     pub key_ref: Option<String>,
     /// api engines: opt-in for private-network targets. Defaults to refuse.
@@ -316,10 +350,18 @@ pub fn save_engine_entry(
     if params.engine_id.trim().is_empty() {
         return Err(EngineError::InvalidParam("engineId 不能为空".into()));
     }
+    validate_price_per_call(params.price_per_call_usd)
+        .map_err(EngineError::InvalidParam)?;
     if params.kind == EngineKind::Cli {
         if params.command.as_deref().unwrap_or("").trim().is_empty() {
             return Err(EngineError::InvalidParam(format!(
                 "CLI 引擎 `{}` 的 command 不能为空",
+                params.engine_id
+            )));
+        }
+        if params.price_per_call_usd.is_some() {
+            return Err(EngineError::InvalidParam(format!(
+                "CLI 引擎 `{}` 是本地命令，免计费，不能配置 pricePerCallUsd",
                 params.engine_id
             )));
         }
@@ -364,6 +406,7 @@ pub fn save_engine_entry(
         existing.args = params.args.clone().unwrap_or_default();
         existing.base_url = params.base_url.clone();
         existing.model = params.model.clone();
+        existing.price_per_call_usd = params.price_per_call_usd;
         // keyRef set here only via engine.secret.set output; an explicit
         // key_ref param would carry key material into the config face, so it
         // is ignored — see `wire_key_ref` for the blessed path.
@@ -378,6 +421,7 @@ pub fn save_engine_entry(
         entry.args = params.args.clone().unwrap_or_default();
         entry.base_url = params.base_url.clone();
         entry.model = params.model.clone();
+        entry.price_per_call_usd = params.price_per_call_usd;
         entry.allow_private = params.allow_private;
         entry.created_at = Some(now.clone());
         entry.updated_at = Some(now);
@@ -402,11 +446,14 @@ pub fn wire_key_ref(root: &Path, engine_id: &str, key_ref: &str) -> Result<(), E
 }
 
 /// One row of `engine.list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EngineListEntry {
     pub kind: &'static str,
     pub engine_id: String,
     pub name: String,
+    /// Optional USD-per-call price, echoed on api rows (ADR-1 / O-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_per_call_usd: Option<f64>,
     /// CLI only: whether the command resolved on this machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<bool>,
@@ -479,6 +526,7 @@ pub fn engine_list(
                     kind: "cli",
                     engine_id: engine.engine_id.clone(),
                     name: engine.command.clone().unwrap_or_default(),
+                    price_per_call_usd: None,
                     installed: Some(installed),
                     path,
                     key_configured: None,
@@ -493,6 +541,7 @@ pub fn engine_list(
                         .base_url
                         .clone()
                         .unwrap_or_else(|| engine.engine_id.clone()),
+                    price_per_call_usd: engine.price_per_call_usd,
                     installed: None,
                     path: None,
                     key_configured: Some(secret::has_key(key_root, &engine.engine_id)),
@@ -580,6 +629,7 @@ mod tests {
             args: None,
             base_url: Some("https://api.openai.com/v1".into()),
             model: Some("gpt-test".into()),
+            price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
         }
@@ -641,6 +691,7 @@ mod tests {
             args: None,
             base_url: None,
             model: None,
+            price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
         };
@@ -667,6 +718,7 @@ mod tests {
             args: None,
             base_url: None,
             model: None,
+            price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
         };
@@ -823,6 +875,7 @@ mod tests {
             args: None,
             base_url: None,
             model: None,
+            price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
         };
@@ -875,5 +928,106 @@ mod tests {
         let mapped: EngineError = SecretError::EncryptFailed.into();
         assert!(matches!(mapped, EngineError::SaveFailed(_)));
         assert!(!mapped.to_string().contains(CANARY));
+    }
+
+    // ---- CV-70 / T1 (ADR-1 · O-6) price_per_call_usd contract ----
+
+    #[test]
+    fn price_per_call_usd_round_trips_and_echoes_in_engine_list() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let mut p = api_params("priced");
+        p.price_per_call_usd = Some(0.42);
+        let saved = save_engine_entry(tmp.path(), &p).unwrap();
+        assert_eq!(saved.price_per_call_usd, Some(0.42));
+
+        let loaded = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(loaded.engines[0].price_per_call_usd, Some(0.42));
+        assert_eq!(loaded.version, ENGINE_CONFIG_VERSION);
+
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        let api_row = rows.iter().find(|r| r.engine_id == "priced").unwrap();
+        assert_eq!(api_row.price_per_call_usd, Some(0.42));
+        let json = serde_json::to_value(&api_row).unwrap();
+        assert_eq!(json["price_per_call_usd"], serde_json::json!(0.42));
+        // The price is a config field, never a key material echo.
+        assert!(!json.to_string().contains(CANARY));
+    }
+
+    #[test]
+    fn price_per_call_usd_rejects_out_of_range_and_non_finite() {
+        let tmp = tempdir().unwrap();
+        for bad in [
+            -0.01_f64,
+            10_000.01_f64,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let mut p = api_params("bad-price");
+            p.price_per_call_usd = Some(bad);
+            assert!(
+                matches!(
+                    save_engine_entry(tmp.path(), &p),
+                    Err(EngineError::InvalidParam(_))
+                ),
+                "price {bad:?} must be refused"
+            );
+        }
+        // Boundary values are accepted.
+        for good in [0.0_f64, 10_000.0_f64, 5.0_f64] {
+            let mut p = api_params(&format!("good-{good}"));
+            p.price_per_call_usd = Some(good);
+            assert!(save_engine_entry(tmp.path(), &p).is_ok());
+        }
+    }
+
+    #[test]
+    fn cli_engine_rejects_price_per_call_usd() {
+        let tmp = tempdir().unwrap();
+        let mut p = EngineConfigSaveParams {
+            kind: EngineKind::Cli,
+            engine_id: "c-price".into(),
+            command: Some("sh".into()),
+            args: None,
+            base_url: None,
+            model: None,
+            price_per_call_usd: Some(1.0),
+            key_ref: None,
+            allow_private: false,
+        };
+        assert!(matches!(
+            save_engine_entry(tmp.path(), &p),
+            Err(EngineError::InvalidParam(_))
+        ));
+        p.price_per_call_usd = None;
+        assert!(save_engine_entry(tmp.path(), &p).is_ok());
+    }
+
+    #[test]
+    fn old_engines_json_without_price_deserializes_to_none() {
+        let tmp = tempdir().unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "engines": [{
+                "kind": "api",
+                "engine_id": "legacy",
+                "base_url": "https://api.openai.com/v1",
+                "model": "legacy-model"
+            }]
+        });
+        std::fs::write(
+            engine_config_path(tmp.path()),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(loaded.version, ENGINE_CONFIG_VERSION);
+        assert_eq!(loaded.engines.len(), 1);
+        assert_eq!(loaded.engines[0].price_per_call_usd, None);
+        // Round-trip keeps the field omitted (default null / omitted).
+        save_engine_config(tmp.path(), &loaded).unwrap();
+        let text = std::fs::read_to_string(engine_config_path(tmp.path())).unwrap();
+        assert!(!text.contains("price_per_call_usd"));
     }
 }
