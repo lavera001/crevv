@@ -131,6 +131,7 @@ export const shellCss = `
 
   --sidebar-w: ${layout.sidebarExpandedWidth};
   --sidebar-collapsed-w: ${layout.sidebarCollapsedWidth};
+  --sidebar-backdrop: ${colors.sidebarBackdrop};
 
   --font-display: ${fonts.display};
   --font-sans: ${fonts.prototypeSans};
@@ -170,6 +171,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* Shell layout: App.tsx (frozen) is a flex row of <Sidebar/> + <main>. */
 .main-area { display: flex; flex-direction: column; min-width: 0; min-height: 100vh; width: 100%; }
+
+/* CV-53 P1 S08: narrow-screen menu bar. Hidden on desktop, shown at <=920px. */
+.mobile-bar {
+  display: none; align-items: center; justify-content: space-between;
+  padding: 10px 14px; background: var(--surface-chrome); border-bottom: 1px solid var(--hair);
+  -webkit-backdrop-filter: blur(24px) saturate(120%); backdrop-filter: blur(24px) saturate(120%);
+  position: sticky; top: 0; z-index: 35;
+}
+.mobile-brand { display: inline-flex; align-items: center; font-family: var(--font-display); font-size: 18px; font-weight: 800; letter-spacing: -0.6px; color: var(--ink-strong); }
 
 /* Spacious collapsible sidebar */
 .sidebar {
@@ -584,6 +594,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .brand-lockup-fallback { display: none; font-family: var(--font-display); font-size: 22px; font-weight: 800; letter-spacing: -0.9px; color: var(--ink-strong); }
 
 @media (max-width: 920px) {
+  /* CV-53 P1 S08: sidebar becomes an off-canvas drawer toggled by the menu button. */
+  .mobile-bar { display: flex; }
+  .sidebar {
+    position: fixed; left: 0; top: 0; width: var(--sidebar-w);
+    transform: translateX(-105%); transition: transform 180ms ease;
+    box-shadow: var(--shadow-elevated);
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar-backdrop { position: fixed; inset: 0; background: var(--sidebar-backdrop); z-index: 38; }
+  .sidebar-backdrop[hidden] { display: none; }
   .topbar { padding: 12px 16px; }
   .view-wrap { padding: 16px 16px 32px; }
   .cards-3col, .cards-2col { grid-template-columns: 1fr; }

@@ -49,9 +49,15 @@ export function Sidebar({ active, onNavigate }: Props) {
   const open = useOpenDialog();
   const dispatch = useWorkbenchDispatch();
   const data = useWorkbenchData();
-  const flyoutOpen = useWorkbenchUi().accountFlyoutOpen;
-  registerNavigator(onNavigate);
-  const [collapsed, setCollapsed] = useState(false);
+  const ui = useWorkbenchUi();
+  const flyoutOpen = ui.accountFlyoutOpen;
+  const mobileNavOpen = ui.mobileNavOpen;
+  const collapsed = data.sidebarCollapsed;
+  const navigate = (id: PageId) => {
+    dispatch({ type: "ui/setMobileNav", open: false });
+    onNavigate(id);
+  };
+  registerNavigator(navigate);
   const [recentExpanded, setRecentExpanded] = useState(true);
   // 账户浮层经 authBus 改写 localStorage 后（Switch account / Save Profile），
   // 重读用户显示（原型 renderSidebar 的等价物）。
@@ -66,11 +72,23 @@ export function Sidebar({ active, onNavigate }: Props) {
   const visibleProjects = wsProjects.length ? wsProjects : data.projects;
 
   return (
-    <aside className={`sidebar${collapsed ? " sidebar-collapsed" : ""}`} data-testid="sidebar" aria-label="Main navigation">
-      <div className="sidebar-top">
+    <>
+      <div
+        className="sidebar-backdrop"
+        data-testid="sidebarBackdrop"
+        hidden={!mobileNavOpen}
+        aria-hidden="true"
+        onClick={() => dispatch({ type: "ui/setMobileNav", open: false })}
+      />
+      <aside
+        className={`sidebar${collapsed ? " sidebar-collapsed" : ""}${mobileNavOpen ? " open" : ""}`}
+        data-testid="sidebar"
+        aria-label="Main navigation"
+      >
+        <div className="sidebar-top">
         <div className="brand-bar">
           <div className="brand-left">
-            <button type="button" className="brand-lockup-btn" aria-label="crevv — Home" onClick={() => onNavigate("home")}>
+            <button type="button" className="brand-lockup-btn" aria-label="crevv — Home" onClick={() => navigate("home")}>
               <BrandLockup />
               <BrandMascot />
             </button>
@@ -80,7 +98,7 @@ export function Sidebar({ active, onNavigate }: Props) {
             className="sidebar-collapse-btn"
             aria-label="Collapse or expand sidebar"
             title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"}
-            onClick={() => setCollapsed((v) => !v)}
+            onClick={() => dispatch({ type: "sidebar/toggleCollapsed" })}
           >
             <UiIcon name="sidebarCollapse" size={17} />
           </button>
@@ -116,7 +134,7 @@ export function Sidebar({ active, onNavigate }: Props) {
                       type="button"
                       className={`nav-item${item.id === active ? " active" : ""}`}
                       data-testid={`nav-${item.id}`}
-                      onClick={() => onNavigate(item.id)}
+                      onClick={() => navigate(item.id)}
                     >
                       <span className="nav-item-left">
                         <NavIcon id={item.id} />
@@ -165,7 +183,7 @@ export function Sidebar({ active, onNavigate }: Props) {
                   className={`recent-item${isActive ? " active" : ""}`}
                   data-testid={index === 0 ? "nav-project" : `recent-project-${project.id}`}
                   title={project.name}
-                  onClick={() => onNavigate("project")}
+                  onClick={() => navigate("project")}
                 >
                   <span className="recent-item-left">
                     <span className="recent-proj-icon" aria-hidden="true">
@@ -229,7 +247,7 @@ export function Sidebar({ active, onNavigate }: Props) {
         </div>
 
         {/* Contract-only hooks the prototype has no visible control for. */}
-        <button type="button" className="sr-only" data-testid="nav-settings" onClick={() => onNavigate("settings")}>
+        <button type="button" className="sr-only" data-testid="nav-settings" onClick={() => navigate("settings")}>
           Settings
         </button>
         <button type="button" className="sr-only" data-testid="nav-workspace" onClick={() => open("inviteDialog")}>
@@ -239,6 +257,7 @@ export function Sidebar({ active, onNavigate }: Props) {
         {/* 账户浮层（参考 #accountFlyout：sidebar-bottom-stack 内、fixed 定位弹出）。 */}
         <AccountFlyout />
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

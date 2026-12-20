@@ -18,6 +18,13 @@ import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
+import {
+  useWorkbenchDispatchOptional,
+  useWorkbenchStoreOptional,
+  useWorkbenchUiOptional,
+} from "../state/WorkbenchProvider";
+import { redoWithToast, undoWithToast } from "../state/historyUi";
+import { canRedo, canUndo } from "../state/selectors";
 
 export type ViewState = "populated" | "loading" | "empty" | "error";
 
@@ -52,8 +59,35 @@ export function PageFrame({
   children: ReactNode;
 }) {
   const persona = MOCK_WORKBENCH.personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ?? MOCK_WORKBENCH.personas[0];
+  // 纯视觉单测可能不挂 Provider；这里用可选读法降级，不抛错。
+  const store = useWorkbenchStoreOptional();
+  const ui = useWorkbenchUiOptional();
+  const dispatch = useWorkbenchDispatchOptional();
+  const past = store?.past ?? [];
+  const future = store?.future ?? [];
+  const mobileNavOpen = ui?.mobileNavOpen ?? false;
+  const showHistory = past.length > 0 || future.length > 0;
+  const openMenu = () => dispatch?.({ type: "ui/setMobileNav", open: true });
   return (
     <div className="main-area" data-testid={`page-${id}`}>
+      <div className="mobile-bar">
+        <button
+          type="button"
+          className="pill-btn pill-light pill-sm"
+          data-testid="mobileMenuBtn"
+          aria-label="Open menu"
+          aria-expanded={mobileNavOpen}
+          onClick={openMenu}
+        >
+          <svg className="od-icon" style={{ width: 16, height: 16 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+          Menu
+        </button>
+        <span className="mobile-brand" aria-hidden="true">crevv</span>
+      </div>
       <header className="topbar">
         <div>
           <div className="od-cluster topbar-title-row">
@@ -71,6 +105,28 @@ export function PageFrame({
             <span className="persona-chip-dot">{persona.initial ?? persona.name.slice(0, 1)}</span>
             <span>{persona.name}</span>
           </DialogTrigger>
+          {showHistory && store ? (
+            <>
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="topbarUndoBtn"
+                disabled={!canUndo(store)}
+                onClick={() => undoWithToast(store, dispatch ?? (() => {}))}
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="topbarRedoBtn"
+                disabled={!canRedo(store)}
+                onClick={() => redoWithToast(store, dispatch ?? (() => {}))}
+              >
+                Redo
+              </button>
+            </>
+          ) : null}
           <button type="button" className="pill-btn pill-dark pill-sm" data-testid="topbarQuickStudioBtn" onClick={() => navigateTo("studio")}>
             + Studio
           </button>

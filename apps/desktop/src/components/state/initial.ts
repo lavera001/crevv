@@ -74,6 +74,7 @@ export function createInitialWorkbenchUi(): WorkbenchUi {
     openDialog: null,
     dialogPayload: null,
     accountFlyoutOpen: false,
+    mobileNavOpen: false,
     homePopover: null,
     canvasSkillOpen: false,
     selectedWireId: "",

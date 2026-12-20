@@ -71,6 +71,7 @@ export type WorkbenchAction =
   | { type: "ui/closeDialog" }
   | { type: "ui/toast"; text: string | null }
   | { type: "ui/setAccountFlyout"; open: boolean }
+  | { type: "ui/setMobileNav"; open: boolean }
   // 历史
   | { type: "history/checkpoint"; label: string }
   | { type: "history/undo" }

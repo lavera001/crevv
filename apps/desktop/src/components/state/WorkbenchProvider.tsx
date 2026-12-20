@@ -22,6 +22,7 @@ import {
 } from "react";
 import type { PageId } from "../../nav";
 import type { WorkbenchAction } from "./actions";
+import { redoWithToast, undoWithToast } from "./historyUi";
 import { createInitialWorkbenchData, createInitialWorkbenchUi } from "./initial";
 import { workbenchReducer } from "./reducer";
 import type { WorkbenchData, WorkbenchStore, WorkbenchUi } from "./types";
@@ -101,6 +102,11 @@ export function useWorkbenchStore(): WorkbenchStore {
   return store;
 }
 
+/** 无 Provider 的独立渲染（纯视觉单测）降级读法：不抛错，返回 null。 */
+export function useWorkbenchStoreOptional(): WorkbenchStore | null {
+  return useContext(StoreContext);
+}
+
 /**
  * 选择器 hook：fn(store 片段) 按引用比较。selector 在每次 data/ui 更新时
  * 重算，引用不变则不触发重渲染。
@@ -112,21 +118,34 @@ export function useWorkbenchSelector<T>(fn: (data: WorkbenchData, ui: WorkbenchU
 }
 
 /**
- * 全局 ⌘Z / ⌘⇧Z。焦点在 INPUT / TEXTAREA / SELECT（含 contentEditable）时
- * 不拦截，交给原生编辑（与参考 L7464 一致）。返回 cleanup。
+ * 全局 ⌘Z / ⌘⇧Z 与 `[`。焦点在 INPUT / TEXTAREA / SELECT（含 contentEditable）时
+ * 不拦截，交给原生编辑（与参考 L7464 / L7467 一致）。返回 cleanup。
  */
 export function useWorkbenchHotkeys(): void {
   const dispatch = useWorkbenchDispatch();
+  const store = useWorkbenchStore();
+  // 用 ref 取最新快照：状态变化不重绑 document 监听。
+  const storeRef = useRef(store);
+  storeRef.current = store;
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+    const isTyping = (event: KeyboardEvent): boolean => {
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
-      const typing =
-        tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target?.isContentEditable ?? false);
-      if (typing) return;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target?.isContentEditable ?? false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      // `[`：折叠 / 展开侧栏（无 meta/ctrl、非输入态）。
+      if (event.key === "[" && !event.metaKey && !event.ctrlKey) {
+        if (isTyping(event)) return;
+        event.preventDefault();
+        dispatch({ type: "sidebar/toggleCollapsed" });
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+      if (isTyping(event)) return;
       event.preventDefault();
-      dispatch({ type: event.shiftKey ? "history/redo" : "history/undo" });
+      if (event.shiftKey) redoWithToast(storeRef.current, dispatch);
+      else undoWithToast(storeRef.current, dispatch);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
