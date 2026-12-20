@@ -46,6 +46,9 @@ export interface StudioMediaState extends StudioState {
   // CV-50 T20/T21：分发计划名与自动批准开关（原型 studio.distributionPlan.name/autoApprove）。
   planName?: string;
   autoApprove?: boolean;
+  // CV-73 H28-3（Muse-N4：无条件断言）：草稿送 Studio 时携带的图片 mediaId。
+  // 冻结契约 StudioState 不新增字段，只在容器扩展上追加可选位。
+  mediaId?: string;
 }
 
 /**
@@ -62,9 +65,29 @@ export interface ChatMessageExtra {
     published: boolean;
   };
   angles?: Array<{ label: string; body: string }>;
+  // CV-73 H28：原型 msg.draft（Quick Post 草稿载体）；优先于 angle 生成 QP。
+  draft?: {
+    title: string;
+    body: string;
+    hashtags?: string[];
+    mediaId?: string;
+    platforms?: string[];
+  };
 }
 
 export type ChatMessageWithExtra = ChatMessage & ChatMessageExtra;
+
+/**
+ * CV-73 H17（D-3 按选项 A 执行，待 Victoria 裁定）：在冻结的 HomeLocalFile
+ * 契约上追加可选 size/excerpt，沿用 ChatMessageExtra 先例——只在容器类型扩展，
+ * 不改冻结文件 bridge-contract.draft.ts。
+ */
+export interface HomeLocalFileExtra {
+  size?: number;
+  excerpt?: string;
+}
+
+export type HomeLocalFileWithExtra = HomeLocalFile & HomeLocalFileExtra;
 
 /** CV-50：线程消息的 messages 数组元素带 Quick Post / angles 扩展。 */
 export type ChatThreadWithExtra = Omit<ChatThread, "messages"> & { messages: ChatMessageWithExtra[] };

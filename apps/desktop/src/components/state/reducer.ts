@@ -158,7 +158,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       if (target.id === store.data.activePersonaId) return store;
-      return { ...store, data: syncStudioPlatforms({ ...store.data, activePersonaId: target.id }) };
+      // D-5 按选项 A 执行，待 Victoria 裁定：实质变更补 dirty:true（对齐 CV-71 Z03）。
+      return { ...store, data: syncStudioPlatforms({ ...store.data, activePersonaId: target.id }), dirty: true };
     }
 
     // ------------------------------------------------------------------
@@ -340,17 +341,22 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     // ------------------------------------------------------------------
     // Home（H06 H13；入栈范围不含 Home 草稿——spec §6 第 1 条清单无 Home）
     // ------------------------------------------------------------------
+    // D-5 按选项 A 执行，待 Victoria 裁定：以下 Home 实质变更分支补 dirty:true；
+    // 无变化分支返回原 store 引用（INV-73-06 no-op 精确）。
     case "home/setComposerDraft":
-      return { ...store, data: { ...store.data, homeComposerDraft: action.text } };
+      if (store.data.homeComposerDraft === action.text) return store;
+      return { ...store, data: { ...store.data, homeComposerDraft: action.text }, dirty: true };
     case "home/setIntent":
-      return { ...store, data: { ...store.data, homeComposerIntent: action.intent } };
+      if (store.data.homeComposerIntent === action.intent) return store;
+      return { ...store, data: { ...store.data, homeComposerIntent: action.intent }, dirty: true };
     case "home/selectThread": {
       const target = store.data.chatThreads.find((t) => t.id === action.threadId);
       if (!target) {
         warnInvalid(`home/selectThread: unknown threadId "${action.threadId}"`);
         return store;
       }
-      return { ...store, data: { ...store.data, activeThreadId: target.id } };
+      if (target.id === store.data.activeThreadId) return store;
+      return { ...store, data: { ...store.data, activeThreadId: target.id }, dirty: true };
     }
 
     // ------------------------------------------------------------------
@@ -361,12 +367,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const studio = { ...nextData.studio, mode: action.mode };
       if (action.rightTab) studio.rightTab = action.rightTab;
       nextData.studio = studio;
+      // D-5 按选项 A 执行，待 Victoria 裁定：Studio 模式实质变更补 dirty:true。
       const history = pushHistory(store, "Studio mode");
-      return { ...store, ...history, data: nextData };
+      return { ...store, ...history, data: nextData, dirty: true };
     }
     case "studio/setRightTab": {
       if (store.data.studio.rightTab === action.tab) return store;
-      return { ...store, data: { ...store.data, studio: { ...store.data.studio, rightTab: action.tab } } };
+      // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
+      return { ...store, data: { ...store.data, studio: { ...store.data.studio, rightTab: action.tab } }, dirty: true };
     }
     case "studio/setGenPrompt": {
       type GenPrompts = NonNullable<WorkbenchStore["data"]["studio"]["genPrompts"]>;
@@ -515,14 +523,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           return store;
         }
         const data = { ...store.data, personas: [...store.data.personas, p], activePersonaId: p.id };
-        return { ...store, data: syncStudioPlatforms(data) };
+        // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
+        return { ...store, data: syncStudioPlatforms(data), dirty: true };
       }
       if (!store.data.personas.some((x) => x.id === p.id)) {
         warnInvalid(`persona/upsert: unknown id "${p.id}"`);
         return store;
       }
       const personas = store.data.personas.map((x) => (x.id === p.id ? p : x));
-      return { ...store, data: syncStudioPlatforms({ ...store.data, personas }) };
+      // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
+      return { ...store, data: syncStudioPlatforms({ ...store.data, personas }), dirty: true };
     }
     case "persona/delete": {
       if (store.data.personas.length <= 1) return store;
@@ -532,7 +542,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       }
       const personas = store.data.personas.filter((x) => x.id !== action.personaId);
       const activePersonaId = store.data.activePersonaId === action.personaId ? action.fallbackId : store.data.activePersonaId;
-      return { ...store, data: syncStudioPlatforms({ ...store.data, personas, activePersonaId }) };
+      // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
+      return { ...store, data: syncStudioPlatforms({ ...store.data, personas, activePersonaId }), dirty: true };
     }
     case "calendar/upsertEvent": {
       const ev = action.event;
@@ -828,7 +839,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const nodes = [...(board.nodes ?? []), node];
       const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes } : b));
       // AC-22 / 原型 createCanvasNodeAt：建节点按 pushHistory 进撤销栈。
-      return { ...store, ...pushHistory(store, "Create canvas node"), data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+      // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
+      return { ...store, ...pushHistory(store, "Create canvas node"), data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
     }
     case "workflow/promoteCanvas": {
       const wf = action.workflow;
@@ -849,6 +861,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           activeWorkflowId: wf.id,
           workflowRunStep: 0,
         },
+        // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true（M-73-H10 必红点）。
+        dirty: true,
       };
     }
     case "workflow/create": {
@@ -1067,6 +1081,9 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             t.id === thread.id ? { ...t, messages: [...t.messages, action.message] } : t,
           ),
           homeComposerDraft: "",
+          // D-5 按选项 A 执行，待 Victoria 裁定：对齐原型 :3898-3899，发送后清空附件。
+          chatAttachedIds: [],
+          homeLocalFiles: [],
           projects: action.project ? [...store.data.projects, action.project] : store.data.projects,
         },
         dirty: true,
@@ -1103,23 +1120,91 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       };
     }
     case "reply/toProject": {
-      const exists = store.data.projects.some((p) => p.id === action.project.id);
-      if (!exists) return { ...store, data: { ...store.data, projects: [...store.data.projects, action.project] }, dirty: true };
-      return store;
+      // D-4 按选项 A 执行，待 Victoria 裁定：建关联 project+board+thread 并切激活；
+      // 所有 id 由调用方生成，reducer 保持纯函数（INV-73-11）。
+      const { project, board, thread } = action;
+      if (!project?.id || !board?.id || !thread?.id) {
+        warnInvalid("reply/toProject: missing id");
+        return store;
+      }
+      const projects = store.data.projects.some((p) => p.id === project.id)
+        ? store.data.projects
+        : [...store.data.projects, project];
+      const boards = store.data.canvas.boards.some((b) => b.id === board.id)
+        ? store.data.canvas.boards
+        : [...store.data.canvas.boards, board];
+      const threads = store.data.chatThreads.some((t) => t.id === thread.id)
+        ? store.data.chatThreads
+        : [...store.data.chatThreads, thread];
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          projects,
+          chatThreads: threads,
+          canvas: { ...store.data.canvas, boards, activeBoardId: board.id },
+          activeProjectId: project.id,
+          activeThreadId: thread.id,
+        },
+        dirty: true,
+      };
     }
     case "reply/toStudio": {
       const thread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
       const msg = thread?.messages.find((m) => m.id === action.messageId);
       if (!msg) return store;
+      // H28-3 / Muse-N4：hashtags 与 mediaId 钉死为无条件断言（原型 :8234-8238）。
+      const src = msg.draft ?? msg.quickPost;
+      const hashtags = src?.hashtags ? [...src.hashtags] : [];
+      const mediaId = src?.mediaId ?? "";
       return {
         ...store,
-        data: { ...store.data, studio: { ...store.data.studio, title: msg.quickPost?.title ?? msg.text.slice(0, 40), body: msg.quickPost?.body ?? msg.text } },
+        data: {
+          ...store.data,
+          studio: {
+            ...store.data.studio,
+            mode: "write",
+            title: src?.title ?? msg.text.slice(0, 40),
+            body: src?.body ?? msg.text,
+            hashtags,
+            mediaId,
+          },
+        },
         dirty: true,
       };
     }
     case "reply/toCanvas": {
-      // 只把草稿带入 Studio 内容（Canvas 节点创建属 CV-51，本卡不碰 Canvas 组件）。
-      return workbenchReducer(store, { type: "reply/toStudio", messageId: action.messageId });
+      // H28-4：复用既有 canvas/createNode 纯 reducer 语义，在当前画板 (120,120)
+      // 新增 kind:"write" 节点；零改 canvas.tsx，id 由调用方生成（INV-73-11）。
+      // M-73-H28d：此处若恢复转发 reply/toStudio 则必红。
+      const msgThread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
+      const msg = msgThread?.messages.find((m) => m.id === action.messageId);
+      if (!msg || !action.nodeId) return store;
+      const boardId = store.data.canvas.activeBoardId;
+      const board = store.data.canvas.boards.find((b) => b.id === boardId);
+      if (!board) return store;
+      if ((board.nodes ?? []).some((n) => n.id === action.nodeId)) return store;
+      const src = msg.draft ?? msg.quickPost;
+      const node: CanvasNodeT = {
+        id: action.nodeId,
+        kind: "write",
+        title: src?.title ?? msg.text.slice(0, 40),
+        x: 120,
+        y: 120,
+        w: 320,
+        locked: false,
+        version: "v1",
+        body: src?.body ?? msg.text,
+        locks: [],
+      };
+      const nodes = [...(board.nodes ?? []), node];
+      const boards = store.data.canvas.boards.map((b) => (b.id === boardId ? { ...b, nodes } : b));
+      return {
+        ...store,
+        ...pushHistory(store, "Create canvas node"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
     }
     // Project
     case "project/setBrief": {

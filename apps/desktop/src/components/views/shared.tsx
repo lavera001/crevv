@@ -59,15 +59,16 @@ export function PageFrame({
   canvasMode?: boolean;
   children: ReactNode;
 }) {
-  // S09/O-2=A：chip 优先读 store 的人设（activePersonaId），无 Provider 时回落 MOCK。
+  // S09/O-2=A（CV-72）：chip 优先读 store 的人设（activePersonaId），无 Provider 时回落 MOCK。
+  // D-2 按选项 A 执行，待 Victoria 裁定：CV-73 仅改 :61 人设数据源，优先读
+  // store?.data.personas/activePersonaId；无 Provider 回落 MOCK_WORKBENCH。
+  // CV-72 控 topbarPersonaBtn 点击去向（S09）、CV-71 控 Save Draft（S14），三卡分区、串行 rebase。
+  // 纯视觉单测可能不挂 Provider；这里用可选读法降级，不抛错。
   const store = useWorkbenchStoreOptional();
+  const personaSource = store?.data ?? MOCK_WORKBENCH;
+  const persona = personaSource.personas.find((p) => p.id === personaSource.activePersonaId) ?? personaSource.personas[0];
   const ui = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
-  const persona =
-    store?.data.personas.find((p) => p.id === store.data.activePersonaId) ??
-    store?.data.personas[0] ??
-    MOCK_WORKBENCH.personas.find((p) => p.id === MOCK_WORKBENCH.activePersonaId) ??
-    MOCK_WORKBENCH.personas[0];
   const past = store?.past ?? [];
   const future = store?.future ?? [];
   const mobileNavOpen = ui?.mobileNavOpen ?? false;

@@ -26,7 +26,8 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
   const dispatch = useWorkbenchDispatch();
   const board = data.canvas.boards.find((b) => b.id === data.canvas.activeBoardId) ?? data.canvas.boards[0];
   const selectedIds = board?.selectedNodeIds ?? [];
-  const [name, setName] = useState(board ? `${board.name} Loop` : "");
+  // H10-1（原型 :4706）：默认名 `${board.name.replace(" Board","")} · Closed Loop`。
+  const [name, setName] = useState(board ? `${board.name.replace(" Board", "")} · Closed Loop` : "");
 
   const nodes = board?.nodes ?? [];
   const scopedNodes = selectedIds.length
@@ -39,7 +40,7 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
       dispatch({ type: "ui/toast", text: "Add at least one node before promoting" });
       return;
     }
-    const finalName = name.trim() || `${board.name} Loop`;
+    const finalName = name.trim() || `${board.name.replace(" Board", "")} · Closed Loop`;
     const steps: WorkflowStep[] = [
       { id: "cs-1", kind: "collect", title: "Collect Fresh Persona Signals", tool: "News Signal MCP", provider: "mcp-2", detail: "Inject next topic into dynamic input slots", enabled: true },
       ...scopedNodes.map((node, idx) => ({
@@ -116,6 +117,15 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
             Promote Selection ({selectedIds.length})
           </button>
         ) : null}
+        {/* H10-1：显式 Cancel 按钮，关闭且不新增 workflow。 */}
+        <button
+          type="button"
+          data-testid="promote-cancel"
+          onClick={onClose}
+          style={{ border: "1px solid var(--rule-mid)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--ink-ui)", cursor: "pointer" }}
+        >
+          Cancel
+        </button>
       </div>
     </Modal>
   );

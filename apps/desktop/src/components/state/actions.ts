@@ -16,7 +16,6 @@ import type {
   CalendarEvent,
   ChatMessage,
   ChatThread,
-  HomeLocalFile,
   LibraryAsset,
   Persona,
   Project,
@@ -124,14 +123,24 @@ export type WorkbenchAction =
   | { type: "chat/unlinkTool"; kind: string; id: string }
   | { type: "chat/attachAsset"; assetId: string }
   | { type: "chat/detachAsset"; assetId: string }
-  | { type: "chat/addLocalFile"; file: HomeLocalFile }
+  // D-3 按选项 A 执行，待 Victoria 裁定：接受可选 size/excerpt 扩展（不改冻结契约）。
+  | { type: "chat/addLocalFile"; file: import("./types").HomeLocalFileWithExtra }
   | { type: "chat/removeLocalFile"; id: string }
   | { type: "chat/send"; message: ChatMessage; intent: "quick" | "project"; project?: Project }
   | { type: "quickpost/update"; messageId: string; patch: Partial<Pick<ChatMessage, "text">> & { quickPost?: QuickPostDraft } }
   | { type: "reply/toQuickPost"; id: string; messageId: string; quickPost: QuickPostDraft }
-  | { type: "reply/toProject"; messageId: string; project: Project }
+  // D-4 按选项 A 执行，待 Victoria 裁定：建关联 project+board+thread 并切激活；
+  // id 全部由调用方生成，reducer 保持纯函数。
+  | {
+      type: "reply/toProject";
+      messageId: string;
+      project: Project;
+      board: import("../../bridge-contract.draft").CanvasBoard;
+      thread: import("./types").ChatThreadWithExtra;
+    }
   | { type: "reply/toStudio"; messageId: string }
-  | { type: "reply/toCanvas"; messageId: string }
+  // H28-4：id 由调用方生成；reducer 纯函数复用 createNode 语义建 write 节点。
+  | { type: "reply/toCanvas"; messageId: string; nodeId: string }
   // Project（复用 project/rename(name)、project/switch）
   | { type: "project/setBrief"; projectId: string; brief: string }
   // Studio（复用 studio/setMode、studio/setRightTab、studio/setContent）
