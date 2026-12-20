@@ -512,11 +512,15 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     const more = ui.getByTestId("wfMoreBtn");
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await click(more);
-    expect(ui.getByTestId("wfMoreBtn").getAttribute("aria-expanded")).toBe("true");
-    const menu = document.querySelector('#wfMorePopover');
-    expect(menu?.getAttribute("role")).toBe("menu");
-    expect(menu?.hasAttribute("hidden")).toBe(false);
-    expect((menu?.textContent ?? "").length).toBeGreaterThan(0);
+    // F1 返修：与 W09-1 同类「点菜单→读 DOM 属性」，改等待断言（轮询重查询）消除
+    // React 19 并发调度下菜单展开后的瞬态节点竞态；属性真缺失时 vi.waitFor 超时仍真红。
+    await vi.waitFor(() => {
+      expect(ui.getByTestId("wfMoreBtn").getAttribute("aria-expanded")).toBe("true");
+      const menu = document.querySelector('#wfMorePopover');
+      expect(menu?.getAttribute("role")).toBe("menu");
+      expect(menu?.hasAttribute("hidden")).toBe(false);
+      expect((menu?.textContent ?? "").length).toBeGreaterThan(0);
+    });
   });
   it("AC-76-W07-2 持久化：paused 经 serialize→hydrate 往返保留、演示点击不污染（D-1 A）", async () => {
     const ui = mount("workflows");
@@ -529,10 +533,17 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
   it("AC-76-W09-1 试运行 Demo：data-demo + demo toast、不写 runStep（D-1 A）", async () => {
     const ui = mount("workflows");
     await click(ui.getByTestId("wfMoreBtn"));
-    const btn = ui.getByTestId("wfDryRunBtn");
-    expect(btn.getAttribute("data-demo")).toBe("true");
+    // F1 返修：原为单点 getAttribute，全量实跑下 React 19 并发调度在菜单展开后
+    // 短暂返回未带 data-demo 的瞬态节点（Qwen 9 次 2 红，日志栈 :533）。改等待断言：
+    // vi.waitFor 每次轮询都重新 getByTestId 查询 DOM，直到属性稳定为 "true" 才放行；
+    // 若属性真被移除（M-76-W09 删 data-demo），waitFor 超时抛错——仍真红，不会假绿。
+    await vi.waitFor(() => {
+      const el = ui.getByTestId("wfDryRunBtn");
+      expect(el.getAttribute("data-demo")).toBe("true");
+    });
+    // 点击前重新查询取当前节点，避免 waitFor 返回后到点击间若有待定并发更新导致节点被替换。
     const before = ui.state().workflowRunStep;
-    await click(btn);
+    await click(ui.getByTestId("wfDryRunBtn"));
     expect(ui.state().toast).toMatch(/demo/i);
     expect(ui.state().workflowRunStep).toBe(before);
   });
