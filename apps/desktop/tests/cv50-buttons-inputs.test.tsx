@@ -898,21 +898,29 @@ describe("CV-50 B4 Campaigns：可证伪接线", () => {
     expect((ui.state().campaigns as Array<{ id: string; autoApprove: boolean }>).find((p) => p.id === "plan-1")?.autoApprove).toBe(!before);
   });
 
-  it("G08 Prepare schedule 写回 draft 计划槽与计划状态", async () => {
+  // CV-76 D-1 A（Victoria 2026-12-21 02:16 裁定）：演示按钮不写回真实状态，
+  // 真实执行归 CV-54。按计划 §9 R1「按 A 分支语义更新必要断言并留痕」修改本用例：
+  // 旧断言（写 draft 槽 + status=prepared）不再适用，改为断言 demo 标记 + toast + 零写回。
+  it("G08 Prepare schedule 演示态：data-demo + demo toast + 零写回（CV-76 D-1 A）", async () => {
     const ui = mountView("campaigns");
-    await click(ui.getByTestId("campPrepareBtn"));
+    const btn = ui.getByTestId("campPrepareBtn");
+    expect(btn.getAttribute("data-demo")).toBe("true");
+    await click(btn);
     const slots = (ui.state().planSlots as Array<{ planId: string; status: string }>).filter((s) => s.planId === "plan-1");
-    expect(slots.length).toBeGreaterThan(0);
-    expect(slots.every((s) => s.status === "draft")).toBe(true);
-    expect((ui.state().campaigns as Array<{ id: string; status: string }>).find((p) => p.id === "plan-1")?.status).toBe("prepared");
+    expect(slots.length).toBe(0);
+    expect((ui.state().campaigns as Array<{ id: string; status: string }>).find((p) => p.id === "plan-1")?.status).not.toBe("prepared");
+    expect(ui.state().toast).toMatch(/demo/i);
   });
 
-  it("G08b Confirm & Publish 写回 published 计划槽", async () => {
+  // CV-76 D-1 A 留痕：同上，Publish 旧断言（写 published 槽）改为 demo 语义。
+  it("G08b Confirm & Publish 演示态：data-demo + demo toast + 零写回（CV-76 D-1 A）", async () => {
     const ui = mountView("campaigns");
-    await click(ui.getByTestId("campPublishBtn"));
+    const btn = ui.getByTestId("campPublishBtn");
+    expect(btn.getAttribute("data-demo")).toBe("true");
+    await click(btn);
     const slots = (ui.state().planSlots as Array<{ planId: string; status: string }>).filter((s) => s.planId === "plan-1");
-    expect(slots.length).toBeGreaterThan(0);
-    expect(slots.every((s) => s.status === "published")).toBe(true);
+    expect(slots.length).toBe(0);
+    expect(ui.state().toast).toMatch(/demo/i);
   });
 
   it("G09 Save as Workflow 新建工作流并导航", async () => {
@@ -1023,11 +1031,16 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(wf?.schedule).toBe("Every Monday");
   });
 
-  it("W07 Pause 写回 workflow.paused", async () => {
+  // CV-76 D-1 A（Victoria 2026-12-21 02:16 裁定）：暂停为演示态，不写 paused，
+  // 真实执行归 CV-54。按计划 §9 R1「按 A 分支语义更新必要断言并留痕」修改本用例。
+  it("W07 Pause 演示态：data-demo + demo toast + paused 不写回（CV-76 D-1 A）", async () => {
     const ui = mountView("workflows");
+    const btn = ui.getByTestId("wfPauseBtn");
+    expect(btn.getAttribute("data-demo")).toBe("true");
     const before = (ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused;
-    await click(ui.getByTestId("wfPauseBtn"));
-    expect((ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused).toBe(!before);
+    await click(btn);
+    expect((ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused).toBe(before);
+    expect(ui.state().toast).toMatch(/demo/i);
   });
 
   it("W07b More 菜单开合写回 UI 临时态（不入撤销栈）", async () => {
