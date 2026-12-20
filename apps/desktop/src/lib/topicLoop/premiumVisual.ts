@@ -27,7 +27,7 @@ import { DedupSet, premiumKey } from "./checkpoint";
 import { SOCIAL_SIZE_PRESETS, isPresetDimensions, SYSTEM_FONT_STACK, ENGLISH_HOLIDAY_PRESETS } from "../pluginPresets";
 
 export class PremiumVisualError extends Error {
-  readonly code: "no_key" | "audit_failed" | "not_editable" | "invalid_dimensions" | "gate_denied" | "no_executor_record";
+  readonly code: "no_model" | "no_key" | "audit_failed" | "not_editable" | "invalid_dimensions" | "gate_denied" | "no_executor_record";
   constructor(code: PremiumVisualError["code"], detail: string) {
     super(`[${code}] ${detail}`);
     this.name = "PremiumVisualError";
@@ -54,14 +54,16 @@ function logCall(
   script: string,
   status: "ok" | "failed",
   model_id: string,
+  modelMissing?: boolean,
 ): void {
   ledger.record({
     call_id: `call-${script}-${ledger.all().length + 1}`,
     timestamp: new Date().toISOString(),
     script_name: script,
-    model_id, // 由调用方从 engine.list 的 model 注入；缺失时传空串 + model_missing:true（AC-M-6）
+    model_id, // 由调用方从 engine.list 的 model 注入；缺失路径由 no_model 闸传空串
     status,
     cost_visible: script === "call_image_gen" ? "user-billed" : "0",
+    ...(modelMissing ? { model_missing: true } : {}),
   });
 }
 
@@ -139,6 +141,14 @@ export function renderPremiumVisual(input: RenderInput): RenderedArtifact {
 
   // 尺寸白名单。
   assertPresetDimensions(input.width, input.height);
+
+  // BYOK 模型 ID 门禁（§4.3 / ADR-8）：先判 model 再判 key（§4.4 A/C，
+  // model_missing 优先 key_missing）。缺失即结构化 no_model + ledger failed
+  // + model_id:"" + model_missing:true，零出网、不写假 ID。
+  if (!input.modelId || !input.modelId.trim()) {
+    logCall(input.ledger, "call_image_gen", "failed", "", true);
+    throw new PremiumVisualError("no_model", "缺失模型 ID：未指定 modelId，未发起网络请求");
+  }
 
   // BYOK 门禁：3D 视觉生成只走用户 key，缺 key 不出网、不调 call_image_gen。
   if (!input.userKey.trim()) {
