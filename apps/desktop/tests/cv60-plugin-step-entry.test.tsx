@@ -170,7 +170,7 @@ describe("CV-60 M07 插件卡步级入口", () => {
     expect(card.textContent).not.toContain("Needs a key");
   });
 
-  it("AC-PENTRY-9 Ping 只本地反馈，不写 lastPing、不发网络请求", async () => {
+  it("AC-PENTRY-9 Ping 只本地反馈，写回 lastPing、不发网络请求（CV-75 D-25 裁定 A 同步更新）", async () => {
     const { getByTestId } = await renderPlugins();
     const target = store().data.plugins.find((p) => p.installed)!;
     expect(target).toBeTruthy();
@@ -186,8 +186,10 @@ describe("CV-60 M07 插件卡步级入口", () => {
       const result = getByTestId("plugin-config-ping-result");
       expect(result.textContent).toContain(`Last ping: ${lastPingBefore ?? "never"}`);
       await click(getByTestId("plugin-ping"));
-      expect(getByTestId("plugin-config-ping-result").textContent).toMatch(/\d+ms · OK/);
-      expect(store().data.plugins.find((p) => p.id === target!.id)!.lastPing).toBe(lastPingBefore);
+      const pinged = getByTestId("plugin-config-ping-result").textContent ?? "";
+      expect(pinged).toMatch(/\d+ms · OK/);
+      // CV-75 D-25（Victoria 2026-12-21 裁定选项 A）：对齐原型 :9405，Ping 写回 plugin.lastPing（仍零网络）。
+      expect(store().data.plugins.find((p) => p.id === target!.id)!.lastPing).toBe(pinged);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
