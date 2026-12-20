@@ -100,6 +100,37 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
     dispatch({ type: "ui/openDialog", id: "calendarDialog", payload: { presetAssetId: asset.id } });
   };
 
+  /// CV-75 D19（D-12 选项 A）：Replace Image 真写回 —— data URL + naturalWidth/Height
+  /// 写 imageSrc/w/h + updated='Just now' + toast；非图片 / 空选择 no-op（零网络）。
+  const replaceImage = (file: File | undefined | null) => {
+    if (!file) return;
+    if (!String(file.type || "").startsWith("image/")) return;
+    const apply = (url: string, w: number, h: number) => {
+      dispatch({
+        type: "asset/update",
+        assetId: asset.id,
+        patch: { imageSrc: url, w, h, updated: "Just now" },
+      });
+      dispatch({ type: "ui/toast", text: "Replaced asset image" });
+      setReplaceName(file.name);
+    };
+    if (typeof FileReader === "undefined") return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result ?? "");
+      if (!url) return;
+      try {
+        const img = new Image();
+        img.onload = () => apply(url, img.naturalWidth || img.width || 960, img.naturalHeight || img.height || 720);
+        img.onerror = () => apply(url, 960, 720);
+        img.src = url;
+      } catch {
+        apply(url, 960, 720);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   return (
     <Modal id="assetDetailDialog" title={DIALOG_TITLES.assetDetailDialog} wide onClose={onClose}>
       <div
@@ -131,11 +162,14 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
             data-testid="asset-replace-image"
             type="file"
             accept="image/*"
-            onChange={(event) => setReplaceName(event.target.files?.[0]?.name ?? "")}
+            onChange={(event) => {
+              // CV-75 D19（D-12 选项 A）：有 onChange 即改素材（原型 :9812-9817）。
+              replaceImage(event.target.files?.[0]);
+            }}
             style={{ fontSize: 12 }}
           />
           <div data-testid="asset-replace-status" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-            {replaceName ? `Selected: ${replaceName} (not uploaded)` : "No replacement selected"}
+            {replaceName ? `Replaced: ${replaceName}` : "No replacement selected"}
           </div>
         </div>
       </div>

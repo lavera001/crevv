@@ -86,6 +86,26 @@ function formatDisplayTime(timeStr: string): string {
   return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
 }
 
+/// CV-75 C09：原型 addDaysIso()（+1d 与 week 翻周共用，跨月/跨年 ISO 合法）。
+function addDaysIso(iso: string, days: number): string {
+  const [y, m, d] = String(iso || "").split("-").map(Number);
+  const dt = new Date(y || 1970, (m || 1) - 1, (d || 1) + Number(days || 0));
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+/// CV-75 C02：原型 getDynamicWeekDates()（week 视图 7 列，首日 = anchor 所在周周日）。
+function getDynamicWeekDates(anchorIso: string): string[] {
+  const parts = String(anchorIso || "").split("-").map(Number);
+  const base = new Date(parts[0] || 1970, (parts[1] || 1) - 1, parts[2] || 1);
+  const start = new Date(base);
+  start.setDate(base.getDate() - base.getDay());
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+}
+
 /// 原型 buildCalendarKpiHtml()：三张状态卡。
 function KpiStrip({ events, statusFilter, onFilter }: { events: CalendarEvent[]; statusFilter: string; onFilter?: (key: string) => void }) {
   const cnt = (st: string) => events.filter((e) => e.status === st).length;
@@ -289,7 +309,103 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     cells.push({ iso, day: d, wdIdx, dayEvs });
   }
 
-  const headerLabel = `${MONTH_NAMES[cal.month]} ${cal.year}`;
+  // ── CV-75 C02/C06/C09 视图层处理器（全部只写共享 store，零网络） ────────────
+  const weekDates = getDynamicWeekDates(cal.focusedDate || cal.todayIso);
+  const monthPrefix = `${cal.year}-${String(cal.month + 1).padStart(2, "0")}`;
+  const agendaList = (cal.agendaScope === "all"
+    ? filteredEvents
+    : filteredEvents.filter((ev) => String(ev.date || "").startsWith(monthPrefix))
+  ).slice().sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+  /// C02：header 文案按视图切换（原型 renderCalendar）。
+  const headerLabel =
+    cal.viewMode === "week" ? `Week of ${weekDates[0]}`
+    : cal.viewMode === "agenda" && cal.agendaScope === "all" ? "All Scheduled & Published"
+    : `${MONTH_NAMES[cal.month]} ${cal.year}`;
+
+  /// C09：Publish 保持一步写回（cv50 C09 断言不变）+ 原型 toast。
+  const onPublish = (ev: CalendarEvent) => {
+    act({ type: "calendar/publishEvent", eventId: ev.id });
+    act({ type: "ui/toast", text: `Published "${ev.title}" after your confirm` });
+  };
+  /// C09：+1d 写回 date+1（跨月/跨年合法）+ 原型 toast。
+  const onMove = (ev: CalendarEvent) => {
+    const iso = addDaysIso(ev.date, 1);
+    act({ type: "calendar/moveEvent", eventId: ev.id, date: iso });
+    act({ type: "ui/toast", text: `Moved "${ev.title}" to ${iso}` });
+  };
+  /// C09：Studio › 断线修补（不再开 calendarDialog；原型 :8952-8970）。
+  const onStudio = (ev: CalendarEvent) => {
+    const types = new Set(
+      (ev.assetIds ?? []).map((id) => wb.library.find((a) => a.id === id)?.type).filter(Boolean) as string[],
+    );
+    const summary = String(ev.bundleSummary || "").toLowerCase();
+    act({ type: "studio/setTitle", title: ev.title });
+    act({ type: "studio/setBody", body: ev.body });
+    act({ type: "studio/setHashtags", hashtags: [...(ev.hashtags ?? [])] });
+    act({ type: "studio/setPlatforms", platforms: [...(ev.platforms ?? [])] });
+    (["write", "picture", "video", "audio", "music"] as const).forEach((layer) => {
+      const bySummary = layer === "video" ? summary.includes("video")
+        : layer === "picture" ? summary.includes("pic") || !summary.includes("text only")
+        : false;
+      act({ type: "studio/setLayer", layer, value: types.has(layer) || bySummary });
+    });
+    act({ type: "studio/setRightTab", tab: "distribute" });
+    act({ type: "studio/setLastChecks", checks: null });
+    act({ type: "nav/set", nav: "studio" });
+    navigateTo("studio");
+    act({ type: "ui/toast", text: `Loaded "${ev.title}" into Studio › Distribute` });
+  };
+  const onCopy = (ev: CalendarEvent) =>
+    act({ type: "calendar/copyEvent", eventId: ev.id, newId: `ev-copy-${ev.id.replace(/^ev-/, "")}-${stamp()}` });
+  const onOpenEvent = (ev: CalendarEvent) =>
+    act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id } });
+  const onDragDay = (ev: CalendarEvent, iso: string) => act({ type: "calendar/moveEvent", eventId: ev.id, date: iso });
+
+  /// C02：翻页语义按视图区分（原型 :8959-8975；month 保持 cv50 C01 既有行为）。
+  const prevPeriod = () => {
+    if (cal.viewMode === "week") {
+      const d = addDaysIso(cal.focusedDate || cal.todayIso, -7);
+      act({ type: "calendar/setFocusedDate", date: d });
+      act({ type: "calendar/setMonth", year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) - 1 });
+      return;
+    }
+    if (cal.viewMode === "agenda") act({ type: "calendar/setAgendaScope", scope: "month" });
+    act({ type: "calendar/setMonth", year: cal.month === 0 ? cal.year - 1 : cal.year, month: cal.month === 0 ? 11 : cal.month - 1 });
+  };
+  const nextPeriod = () => {
+    if (cal.viewMode === "week") {
+      const d = addDaysIso(cal.focusedDate || cal.todayIso, 7);
+      act({ type: "calendar/setFocusedDate", date: d });
+      act({ type: "calendar/setMonth", year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) - 1 });
+      return;
+    }
+    if (cal.viewMode === "agenda") act({ type: "calendar/setAgendaScope", scope: "month" });
+    act({ type: "calendar/setMonth", year: cal.month === 11 ? cal.year + 1 : cal.year, month: cal.month === 11 ? 0 : cal.month + 1 });
+  };
+  const goToday = () => {
+    act({ type: "calendar/setMonth", year: Number(cal.todayIso.slice(0, 4)), month: Number(cal.todayIso.slice(5, 7)) - 1 });
+    act({ type: "calendar/setFocusedDate", date: cal.todayIso });
+  };
+
+  /// C06（D-2 选项 A）：Auto-Slot 走纯 reducer（drafts → scheduled / studio bundle 落库）。
+  const runAutoSlot = () => {
+    const drafts = cal.events.filter((e) => e.status === "draft");
+    act({ type: "calendar/autoSlot", newAssetId: `lib-auto-${Date.now()}`, newEventId: `ev-auto-${Date.now()}` });
+    act({
+      type: "ui/toast",
+      text: drafts.length
+        ? `Auto-scheduled ${drafts.length} draft(s)`
+        : "Auto-slotted the Studio bundle — it is saved to Library as scheduled",
+    });
+  };
+
+  const resetFilters = () => {
+    act({ type: "calendar/setFilter", key: "personaFilter", value: "all" });
+    act({ type: "calendar/setFilter", key: "platformFilter", value: "all" });
+    act({ type: "calendar/setFilter", key: "statusFilter", value: "all" });
+    act({ type: "calendar/setFilter", key: "searchQuery", value: "" });
+  };
 
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "14px" } as React.CSSProperties}>
@@ -351,10 +467,10 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
       <div className="card" style={{ padding: "14px 16px" }}>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="od-cluster">
-            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Previous" data-testid="calPrevMonth" onClick={() => act({ type: "calendar/setMonth", year: cal.month === 0 ? cal.year - 1 : cal.year, month: cal.month === 0 ? 11 : cal.month - 1 })}>‹</button>
+            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Previous" data-testid="calPrevMonth" onClick={prevPeriod}>‹</button>
             <strong style={{ fontSize: "15px", minWidth: "155px", textAlign: "center" }} data-testid="cal-month-label">{headerLabel}</strong>
-            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Next" data-testid="calNextMonth" onClick={() => act({ type: "calendar/setMonth", year: cal.month === 11 ? cal.year + 1 : cal.year, month: cal.month === 11 ? 0 : cal.month + 1 })}>›</button>
-            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="calToday" onClick={() => act({ type: "calendar/setMonth", year: Number(cal.todayIso.slice(0, 4)), month: Number(cal.todayIso.slice(5, 7)) - 1 })}>Today</button>
+            <button type="button" className="pill-btn pill-light pill-sm" aria-label="Next" data-testid="calNextMonth" onClick={nextPeriod}>›</button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="calToday" onClick={goToday}>Today</button>
             <div className="seg-tabs">
               <button type="button" className={`seg-tab${cal.viewMode === "month" ? " active" : ""}`} data-testid="cal-view-month" onClick={() => act({ type: "calendar/setView", viewMode: "month" })}>Month</button>
               <button type="button" className={`seg-tab${cal.viewMode === "week" ? " active" : ""}`} data-testid="cal-view-week" onClick={() => act({ type: "calendar/setView", viewMode: "week" })}>Week</button>
@@ -381,7 +497,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
               <option value="published">Published</option>
               <option value="draft">Draft</option>
             </select>
-            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="calAutoSlot" onClick={() => act({ type: "ui/toast", text: "Auto-Slot (demo — real scheduling belongs to CV-54)" })}>
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="calAutoSlot" onClick={runAutoSlot}>
               <UiIcon name="sparkles" size={12} /> Auto-Slot
             </button>
             <button type="button" className="pill-btn pill-outline pill-sm" data-testid="calLoadStudioDraft" onClick={() => act({ type: "calendar/loadStudioDraft", payload: { studioDraft: true, from: "calendar" } })}>
@@ -393,6 +509,98 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
+      {/* CV-75 C02（D-10 选项 A）：week / agenda 视图真实渲染；month 默认态零漂移。 */}
+      {cal.viewMode === "week" ? (
+        <div className="card" data-testid="cal-week-view">
+          <div className="cal-week-grid" data-testid="cal-week-grid">
+            {weekDates.map((iso, i) => {
+              const dayEvs = filteredEvents
+                .filter((e) => e.date === iso)
+                .sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")));
+              return (
+                <div
+                  className={`cal-cell${iso === cal.todayIso ? " today" : ""}`}
+                  data-cal-cell-date={iso}
+                  key={iso}
+                  style={{ minHeight: "220px" }}
+                >
+                  <div className="od-row" style={{ justifyContent: "space-between", marginBottom: "4px", paddingBottom: "6px", borderBottom: "1px solid var(--rule-soft)" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700 }}>{DAY_LABELS[i]} {iso.slice(5).replace("-", "·")}</span>
+                    <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px", fontSize: "11px" }} data-testid={`calAdd-${iso}`} aria-label={`Schedule on ${iso}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { date: iso } })}>+</button>
+                  </div>
+                  {dayEvs.length ? dayEvs.map((ev) => (
+                    <div className={`cal-ev-chip ${ev.status}`} key={ev.id} data-testid={`cal-week-event-${ev.id}`} data-cal-drag-ev={ev.id}>
+                      <div className="od-row" style={{ justifyContent: "space-between", gap: "4px" }}>
+                        <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", fontWeight: 700 }}>{formatDisplayTime(ev.time)}</span>
+                        <span className="od-cluster" style={{ "--od-gap": "2px" } as React.CSSProperties}>
+                          {(ev.platforms || []).slice(0, 3).map((pid) => (
+                            <PlatformMark key={pid} id={pid} size={9} />
+                          ))}
+                        </span>
+                      </div>
+                      <button type="button" style={{ textAlign: "left", fontWeight: 700, fontSize: "11.5px" }} className="od-clamp-2" data-testid={`cal-week-event-${ev.id}-title`} onClick={() => onOpenEvent(ev)}>{ev.title}</button>
+                      <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "3px" }}>
+                        {ev.status !== "published" ? (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Publish</button>
+                        ) : (
+                          <span style={{ fontSize: "10px" }}>Live</span>
+                        )}
+                        <button type="button" style={{ fontSize: "10px", fontWeight: 700 }} data-testid={`cal-week-event-${ev.id}-studio`} onClick={() => onStudio(ev)}>Studio ›</button>
+                      </div>
+                    </div>
+                  )) : (
+                    <div style={{ fontSize: "11.5px", color: "var(--ink-subtle)", padding: "8px 2px" }}>Open slot</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : cal.viewMode === "agenda" ? (
+        <div className="card" data-testid="cal-agenda-view">
+          <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", paddingBottom: "6px", borderBottom: "1px solid var(--rule-soft)" }}>
+              <span style={{ fontSize: "12.5px", color: "var(--ink-muted)" }} data-testid="cal-agenda-count">Showing {agendaList.length} post(s)</span>
+              <div className="seg-tabs" style={{ padding: "3px" }}>
+                <button type="button" className={`seg-tab${cal.agendaScope !== "all" ? " active" : ""}`} style={{ padding: "4px 10px", fontSize: "11.5px" }} data-testid="cal-agenda-scope-month" onClick={() => act({ type: "calendar/setAgendaScope", scope: "month" })}>This Month</button>
+                <button type="button" className={`seg-tab${cal.agendaScope === "all" ? " active" : ""}`} style={{ padding: "4px 10px", fontSize: "11.5px" }} data-testid="cal-agenda-scope-all" onClick={() => act({ type: "calendar/setAgendaScope", scope: "all" })}>All Dates</button>
+              </div>
+            </div>
+            {agendaList.length ? agendaList.map((ev) => {
+              const per = wb.personas.find((p) => p.id === ev.personaId) ?? wb.personas[0];
+              return (
+                <div className="card-subtle od-row" key={ev.id} data-testid={`cal-agenda-row-${ev.id}`} style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+                  <div className="od-stack" style={{ "--od-gap": "4px", flex: "1 1 320px" } as React.CSSProperties}>
+                    <div className="od-cluster">
+                      <span className={`badge-pill ${ev.status === "published" ? "badge-active" : ev.status === "scheduled" ? "badge-sky" : "badge-neutral"}`}>{ev.status}</span>
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}>{ev.date} {formatDisplayTime(ev.time)}</span>
+                      <span className="badge-pill badge-neutral">{per?.name ?? "—"}</span>
+                      {ev.bundleSummary ? <span className="badge-pill badge-violet">{ev.bundleSummary}</span> : null}
+                      {(ev.platforms || []).map((pid) => (
+                        <PlatformMark key={pid} id={pid} size={11} />
+                      ))}
+                    </div>
+                    <strong style={{ fontSize: "14.5px" }}>{ev.title}</strong>
+                    <span className="od-clamp-2" style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{ev.body}</span>
+                  </div>
+                  <div className="od-cluster">
+                    {ev.status !== "published" ? <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-publish-${ev.id}`} onClick={() => onPublish(ev)}>Publish Now</button> : null}
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-move-${ev.id}`} onClick={() => onMove(ev)}>+1d</button>
+                    <button type="button" className="pill-btn pill-sky pill-sm" data-testid={`cal-agenda-studio-${ev.id}`} onClick={() => onStudio(ev)}>Open in Studio</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-duplicate-${ev.id}`} onClick={() => onCopy(ev)}>Duplicate</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-edit-${ev.id}`} onClick={() => onOpenEvent(ev)}>Edit</button>
+                  </div>
+                </div>
+              );
+            }) : (
+              <div className="card-subtle od-stack" data-testid="cal-agenda-empty" style={{ textAlign: "center", padding: "24px", alignItems: "center", "--od-gap": "10px" } as React.CSSProperties}>
+                <span className="section-sub">No posts match this filter.</span>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="calResetFiltersBtn" onClick={resetFilters}>Reset Filters</button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="card" data-testid="cal-month-grid">
         <div className="cal-board-scroll">
           <div className="cal-weekdays">
@@ -433,17 +641,12 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                       key={ev.id}
                       ev={ev}
                       testid={`cal-event-${ev.id.replace("ev-", "")}`}
-      onOpen={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id } })}
-      onPublish={() => act({ type: "calendar/publishEvent", eventId: ev.id })}
-      onMove={() => {
-        const [y, m, d] = ev.date.split("-").map(Number);
-        const dt = new Date(y, m - 1, d + 1);
-        const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-        act({ type: "calendar/moveEvent", eventId: ev.id, date: iso });
-      }}
-      onCopy={() => act({ type: "calendar/copyEvent", eventId: ev.id, newId: `ev-copy-${ev.id.replace(/^ev-/, "")}-${stamp()}` })}
-      onStudio={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id, openStudio: true } })}
-      onDragDay={(iso) => act({ type: "calendar/moveEvent", eventId: ev.id, date: iso })}
+                      onOpen={() => onOpenEvent(ev)}
+                      onPublish={() => onPublish(ev)}
+                      onMove={() => onMove(ev)}
+                      onCopy={() => onCopy(ev)}
+                      onStudio={() => onStudio(ev)}
+                      onDragDay={(iso) => onDragDay(ev, iso)}
                     />
                   ))}
                   {(marksByDate.get(cell.iso) ?? []).map((mark) => {
@@ -466,6 +669,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 

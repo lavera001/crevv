@@ -50,10 +50,14 @@ export function PluginConfigDialog({ onClose, payload }: DialogProps) {
     // 本地演示反馈，不出网、不写真实凭据（原型 ping 也是本地随机延迟值）。
     const result = `${12 + Math.floor(Math.random() * 18)}ms · OK`;
     setPingResult(result);
+    // CV-75 D25（D-5 选项 A 最小补丁）：原型 :9405-9406 同时写回 p.lastPing。
+    dispatch({ type: "plugin/setLastPing", pluginId: plugin.id, lastPing: result });
   };
 
   const goToKeys = () => {
     onClose();
+    // CV-75 D25：原型 :9407 写 settings.section='models' + providerTab='api-providers'。
+    dispatch({ type: "settings/setSection", section: "models", providerTab: "api-providers" });
     dispatch({ type: "nav/set", nav: "settings" });
   };
 

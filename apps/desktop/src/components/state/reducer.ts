@@ -90,6 +90,23 @@ function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): Workbe
   };
 }
 
+/// CV-75：原型 addDaysIso()（calendar/autoSlot 的 nextOpen 用，纯日期算术）。
+function addDaysIso(iso: string, days: number): string {
+  const [y, m, d] = String(iso || "").split("-").map(Number);
+  const dt = new Date(y || 1970, (m || 1) - 1, (d || 1) + Number(days || 0));
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+/// CV-75：原型 sanitizeTimeHHMM()（与 dialogs/calendarDialog.tsx 同算法，状态层自带一份，
+/// 避免 state 层反向依赖 dialog 组件）。
+function sanitizeHHMM(raw: string, fallback = "18:00"): string {
+  const match = String(raw || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return fallback;
+  const h = Math.min(23, Math.max(0, Number(match[1])));
+  const min = Math.min(59, Math.max(0, Number(match[2])));
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+
 export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction): WorkbenchStore {
   switch (action.type) {
     // ------------------------------------------------------------------
@@ -595,7 +612,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       const events = store.data.calendar.events.filter((x) => x.id !== action.eventId);
-      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events } } };
+      // CV-75 INV-75-03：删除是实质变更，补 dirty:true（既有 filter 语义不变）。
+      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events } }, dirty: true };
     }
     case "asset/create": {
       const a = action.asset;
@@ -607,7 +625,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`asset/create: duplicate id "${a.id}"`);
         return store;
       }
-      return { ...store, data: { ...store.data, library: [a, ...store.data.library] } };
+      // CV-75 INV-75-03：新增素材置 dirty:true（no-op 分支上面已提前返回）。
+      return { ...store, data: { ...store.data, library: [a, ...store.data.library] }, dirty: true };
     }
     case "asset/update": {
       if (!store.data.library.some((x) => x.id === action.assetId)) {
@@ -615,7 +634,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       const library = store.data.library.map((x) => (x.id === action.assetId ? { ...x, ...action.patch } : x));
-      return { ...store, data: { ...store.data, library } };
+      // CV-75 INV-75-03：更新素材置 dirty:true。
+      return { ...store, data: { ...store.data, library }, dirty: true };
     }
     case "asset/duplicate": {
       const src = store.data.library.find((x) => x.id === action.assetId);
@@ -628,7 +648,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       const copy: LibraryAssetT = { ...src, id: action.newId, title: `${src.title} (Copy)` };
-      return { ...store, data: { ...store.data, library: [copy, ...store.data.library] } };
+      // CV-75 INV-75-03：复制素材置 dirty:true（原型不入撤销栈，保持）。
+      return { ...store, data: { ...store.data, library: [copy, ...store.data.library] }, dirty: true };
     }
     case "asset/delete": {
       if (!store.data.library.some((x) => x.id === action.assetId)) {
@@ -638,7 +659,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const library = store.data.library.filter((x) => x.id !== action.assetId);
       const librarySelectedIds = store.data.librarySelectedIds.filter((id) => id !== action.assetId);
       const history = pushHistory(store, "Delete asset");
-      return { ...store, ...history, data: { ...store.data, library, librarySelectedIds } };
+      // CV-75 INV-75-03：删除素材置 dirty:true（pushHistory 已保留）。
+      return { ...store, ...history, data: { ...store.data, library, librarySelectedIds }, dirty: true };
     }
     case "asset/attachToChat": {
       if (!store.data.library.some((x) => x.id === action.assetId)) {
@@ -672,7 +694,18 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         studio.musicId = asset.id;
         if (asset.body && !asset.body.startsWith("Imported ")) studio.musicPrompt = asset.body;
       }
-      return { ...store, data: { ...store.data, studio } };
+      return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/setLayer": {
+      if ((store.data.studio.bundleLayers[action.layer] ?? false) === action.value) return store;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          studio: { ...store.data.studio, bundleLayers: { ...store.data.studio.bundleLayers, [action.layer]: action.value } },
+        },
+        dirty: true,
+      };
     }
     case "canvas/addNodeFromAsset": {
       const asset = store.data.library.find((x) => x.id === action.assetId);
@@ -696,7 +729,13 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const boards = store.data.canvas.boards.map((b) =>
         b.id === action.boardId ? { ...b, nodes: [...(b.nodes ?? []), node] } : b,
       );
-      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+      // CV-75 L15（AC-75-L15-1）：对齐原型 createCanvasNodeAt —— 落节点入撤销栈 + dirty。
+      return {
+        ...store,
+        ...pushHistory(store, "Add asset node"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
     }
     case "canvas/selectNodes": {
       const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
@@ -921,20 +960,39 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`plugin/updateConfig: unknown id "${action.pluginId}"`);
         return store;
       }
+      const target = store.data.plugins.find((x) => x.id === action.pluginId)!;
+      if (target.keyId === action.keyId && target.modeRule === action.modeRule) return store;
       const plugins = store.data.plugins.map((x) =>
         x.id === action.pluginId ? { ...x, keyId: action.keyId, modeRule: action.modeRule } : x,
       );
-      return { ...store, data: { ...store.data, plugins } };
+      // CV-75 D25（D-5 选项 A 最小补丁）：写回置 dirty:true；同值 no-op 已在上方返回原引用。
+      return { ...store, data: { ...store.data, plugins }, dirty: true };
+    }
+    case "plugin/setLastPing": {
+      if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
+        warnInvalid(`plugin/setLastPing: unknown id "${action.pluginId}"`);
+        return store;
+      }
+      const target = store.data.plugins.find((x) => x.id === action.pluginId)!;
+      if (target.lastPing === action.lastPing) return store;
+      const plugins = store.data.plugins.map((x) =>
+        x.id === action.pluginId ? { ...x, lastPing: action.lastPing } : x,
+      );
+      // CV-75 D25（AC-75-D25-2）：原型 :9405-9406 写 p.lastPing = '<ms>ms · OK'；零网络。
+      return { ...store, data: { ...store.data, plugins }, dirty: true };
     }
     case "plugin/uninstall": {
       if (!store.data.plugins.some((x) => x.id === action.pluginId)) {
         warnInvalid(`plugin/uninstall: unknown id "${action.pluginId}"`);
         return store;
       }
+      const target = store.data.plugins.find((x) => x.id === action.pluginId)!;
+      if (target.installed === false && target.enabled === false) return store;
       const plugins = store.data.plugins.map((x) =>
         x.id === action.pluginId ? { ...x, installed: false, enabled: false } : x,
       );
-      return { ...store, data: { ...store.data, plugins } };
+      // CV-75 D25（D-5 选项 A 最小补丁）：卸载置 dirty:true。
+      return { ...store, data: { ...store.data, plugins }, dirty: true };
     }
     // CV-60：筛选/搜索只写 ui；Install / 启停写 plugins[]，与 CV-49 plugin action 一样不入撤销栈。
     case "plugins/setFilter":
@@ -1769,6 +1827,192 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return {
         ...store,
         data: { ...store.data, settings: { ...store.data.settings, mcpServers: [...(store.data.settings.mcpServers ?? []), action.server] } },
+        dirty: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // CV-75 资产 / 日历 / 画布 / 全局 P2（17 条）——追加纯分支，不改既有语义
+    // ------------------------------------------------------------------
+    case "library/setSort": {
+      const current = store.data.librarySort ?? "recent";
+      if (action.sort === current) return store;
+      return { ...store, data: { ...store.data, librarySort: action.sort }, dirty: true };
+    }
+    case "library/bulkDelete": {
+      const delSet = new Set(action.ids ?? []);
+      if (!delSet.size) return store;
+      const library = store.data.library.filter((a) => !delSet.has(a.id));
+      if (library.length === store.data.library.length) return store;
+      // 原型 #libBulkDeleteBtn：pushUndoSnapshot('Bulk delete assets') + 清空选中。
+      const history = pushHistory(store, "Bulk delete assets");
+      return { ...store, ...history, data: { ...store.data, library, librarySelectedIds: [] }, dirty: true };
+    }
+    case "calendar/setFocusedDate": {
+      if ((store.data.calendar.focusedDate ?? "") === action.date) return store;
+      return {
+        ...store,
+        data: { ...store.data, calendar: { ...store.data.calendar, focusedDate: action.date } },
+        dirty: true,
+      };
+    }
+    case "calendar/setAgendaScope": {
+      if (store.data.calendar.agendaScope === action.scope) return store;
+      return {
+        ...store,
+        data: { ...store.data, calendar: { ...store.data.calendar, agendaScope: action.scope } },
+        dirty: true,
+      };
+    }
+    case "calendar/autoSlot": {
+      // 原型 #calAutoSlotBtn :8939-8949：纯本地确定性排期，零网络。
+      const cal = store.data.calendar;
+      const events = cal.events ?? [];
+      const drafts = events.filter((e) => e.status === "draft");
+      const occ = new Set(events.filter((e) => e.status !== "draft").map((e) => e.date));
+      const nextOpen = (): string => {
+        for (let i = 1; i <= 45; i++) {
+          const c = addDaysIso(cal.todayIso, i);
+          if (!occ.has(c)) {
+            occ.add(c);
+            return c;
+          }
+        }
+        const fb = addDaysIso(cal.todayIso, occ.size + 1);
+        occ.add(fb);
+        return fb;
+      };
+      if (drafts.length) {
+        const nextEvents = events.map((e) =>
+          e.status === "draft"
+            ? { ...e, status: "scheduled", date: nextOpen(), time: sanitizeHHMM(e.time, "18:00") }
+            : e,
+        );
+        return { ...store, data: { ...store.data, calendar: { ...cal, events: nextEvents } }, dirty: true };
+      }
+      // 无 drafts：把 Studio bundle 落库为一条 scheduled 事件（原型 :8945-8949）。
+      if (!action.newEventId) {
+        warnInvalid("calendar/autoSlot: missing newEventId");
+        return store;
+      }
+      if (events.some((e) => e.id === action.newEventId)) {
+        warnInvalid(`calendar/autoSlot: duplicate eventId "${action.newEventId}"`);
+        return store;
+      }
+      const s = store.data.studio;
+      const title = String(s.title || "").trim() || "Studio Slot";
+      const projectId = store.data.activeProjectId;
+      const keyOf = (t: string) => String(t || "").toLowerCase().replace(/\s+/g, " ");
+      const hit = store.data.library.find(
+        (a) => (a.type || "write") === "write" && keyOf(a.title) === keyOf(title) && (a.projectId || "") === (projectId || ""),
+      );
+      let library = store.data.library;
+      let autoAssetId = hit?.id ?? "";
+      if (!hit) {
+        if (!action.newAssetId) {
+          warnInvalid("calendar/autoSlot: missing newAssetId");
+          return store;
+        }
+        if (library.some((a) => a.id === action.newAssetId)) {
+          warnInvalid(`calendar/autoSlot: duplicate assetId "${action.newAssetId}"`);
+          return store;
+        }
+        const asset: LibraryAssetT = {
+          id: action.newAssetId,
+          projectId,
+          type: "write",
+          title,
+          body: s.body || "",
+          tags: (s.hashtags ?? []).map((h) => String(h).replace(/^#/, "")).slice(0, 4),
+          author: "You",
+          updated: "Just now",
+          pinned: false,
+          imageSrc: "",
+          w: 0,
+          h: 0,
+          alt: "",
+          origin: "creator",
+        };
+        library = [asset, ...library];
+        autoAssetId = asset.id;
+      }
+      const studioIds = [s.videoId, s.audioId, s.musicId, ...(s.pictureGallery ?? []).map((f) => f.libId)].filter(
+        (id): id is string => Boolean(id),
+      );
+      const assetIds = Array.from(new Set([autoAssetId, ...studioIds].filter(Boolean)));
+      const event: CalendarEventT = {
+        id: action.newEventId,
+        date: nextOpen(),
+        time: "18:00",
+        title,
+        body: s.body || "",
+        status: "scheduled",
+        personaId: store.data.activePersonaId,
+        platforms: [...(s.selectedPlatforms ?? [])],
+        hashtags: [...(s.hashtags ?? [])],
+        bundleSummary: "Bundle",
+        projectId,
+        assetIds,
+      };
+      return {
+        ...store,
+        data: { ...store.data, library, calendar: { ...cal, events: [...events, event] } },
+        dirty: true,
+      };
+    }
+    case "canvas/setSkillOpen": {
+      if ((store.ui.canvasSkillOpen ?? false) === action.open) return store;
+      return { ...store, ui: { ...store.ui, canvasSkillOpen: action.open } };
+    }
+    case "canvas/setSkillQuery": {
+      if ((store.ui.canvasSkillQuery ?? "") === action.text) return store;
+      return { ...store, ui: { ...store.ui, canvasSkillQuery: action.text } };
+    }
+    case "canvas/toggleSkill": {
+      const skills = store.data.canvas.skills ?? [];
+      if (!skills.some((sk) => sk.id === action.skillId)) {
+        warnInvalid(`canvas/toggleSkill: unknown skillId "${action.skillId}"`);
+        return store;
+      }
+      const nextSkills = skills.map((sk) => (sk.id === action.skillId ? { ...sk, enabled: !sk.enabled } : sk));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, skills: nextSkills } }, dirty: true };
+    }
+    case "canvas/setNodeLocked": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/setNodeLocked: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const node = (board.nodes ?? []).find((n) => n.id === action.nodeId);
+      if (!node) {
+        warnInvalid(`canvas/setNodeLocked: unknown nodeId "${action.nodeId}"`);
+        return store;
+      }
+      const nextLocked = action.locked === undefined ? !node.locked : action.locked;
+      if (nextLocked === node.locked) return store;
+      const nodes = (board.nodes ?? []).map((n) => (n.id === action.nodeId ? { ...n, locked: nextLocked } : n));
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes } : b));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "canvas/removeNodes": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/removeNodes: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const drop = new Set(action.nodeIds ?? []);
+      if (!drop.size || !(board.nodes ?? []).some((n) => drop.has(n.id))) return store;
+      const nodes = (board.nodes ?? []).filter((n) => !drop.has(n.id));
+      const wires = (board.wires ?? []).filter((w) => !drop.has(w.from) && !drop.has(w.to));
+      const selectedNodeIds = (board.selectedNodeIds ?? []).filter((id) => !drop.has(id));
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, nodes, wires, selectedNodeIds } : b,
+      );
+      // 原型 #canvasFloatDeleteBtn / #canvasDeleteNodeBtn：pushUndoSnapshot('Remove node')。
+      return {
+        ...store,
+        ...pushHistory(store, "Remove node"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
         dirty: true,
       };
     }

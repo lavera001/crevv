@@ -128,6 +128,9 @@ export interface WorkbenchData {
   libraryPinnedOnly: boolean;
   librarySearch: string;
   librarySelectedIds: string[];
+  /// CV-75 L05（D-6 选项 A）：排序下拉写回（原型 state.librarySort；冻结 WorkbenchState
+  /// 已有同名字段，本容器以可选字段承接，不设默认值 → 缺省回落 "recent"）。
+  librarySort?: string;
   /// CV-50 L12：当前试听中的音频/乐谱资产 id（null=未在播；与原型 libAuditionId
   /// 单实例语义一致——同一 id 再点即停，换 id 即切换）。
   libraryPlayingId: string | null;
@@ -160,6 +163,8 @@ export interface WorkbenchUi {
   mobileNavOpen?: boolean;
   homePopover: "attach" | "reference" | "engine" | null;
   canvasSkillOpen: boolean;
+  /// CV-75 V20（D-13 选项 A）：Skill 面板搜索词（会话临时态，不入撤销栈、不持久化）。
+  canvasSkillQuery?: string;
   selectedWireId: string;
   toast: { id: number; text: string } | null;
   pendingConfirms: Record<string, number>;

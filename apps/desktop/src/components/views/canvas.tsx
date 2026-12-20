@@ -17,8 +17,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
+  useWorkbenchUiOptional,
 } from "../state/WorkbenchProvider";
-import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode } from "../../bridge-contract.draft";
+import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode, type CanvasNodeKind } from "../../bridge-contract.draft";
 import { engineList } from "../../bridge";
 import {
   createDraftSession,
@@ -262,6 +263,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   // 无 Provider 的裸 render（既有 m1/pages/plugin 视觉快照测试）回退本地 state。
   // 回退路径仅为兼容既有测试，不参与生产数据流；两种路径的手势数学完全一致。
   const sharedData = useWorkbenchDataOptional();
+  const sharedUi = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const hasProvider = !!sharedData && !!dispatch;
   const wb = MOCK_WORKBENCH;
@@ -283,7 +285,22 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [zoom, setZoom] = useState(board.zoom);
   const [pan, setPan] = useState({ x: board.panX, y: board.panY });
   const [query, setQuery] = useState(canvas.searchQuery);
-  const [skillOpen, setSkillOpen] = useState(false);
+  /// CV-75 V20（D-13 选项 A）：Skill 面板开合/搜索词以 store 为准（ui.canvasSkillOpen /
+  /// ui.canvasSkillQuery）；无 Provider 的视觉快照测试回落本地 state。
+  const [localSkillOpen, setLocalSkillOpen] = useState(false);
+  const [localSkillQuery, setLocalSkillQuery] = useState("");
+  const skillOpen = sharedUi ? Boolean(sharedUi.canvasSkillOpen) : localSkillOpen;
+  const skillQuery = sharedUi ? (sharedUi.canvasSkillQuery ?? "") : localSkillQuery;
+  const setSkillOpen = (open: boolean) => {
+    if (sharedUi && dispatch) dispatch({ type: "canvas/setSkillOpen", open });
+    else setLocalSkillOpen(open);
+  };
+  const setSkillQuery = (text: string) => {
+    if (sharedUi && dispatch) dispatch({ type: "canvas/setSkillQuery", text });
+    else setLocalSkillQuery(text);
+  };
+  /// CV-75 V05：框选选框可视几何（屏幕坐标，相对 stage）。
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [preset, setPreset] = useState(canvas.nodeComposerPreset);
   // 阶段 B：本地节点表作为渲染源；插件产物节点直接插入这里，不回退 mock 快照。
@@ -441,6 +458,14 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     void session.start();
   }
 
+  /// CV-75 V05：选中集单一真相 —— 本地渲染态 + 共享 store 一起写（INV-75-04）。
+  function selectNodes(ids: string[]): void {
+    setSelectedIds(ids);
+    if (dispatchRef.current) dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: ids });
+  }
+
+  /// CV-75 V27（D-14 选项 A）：Fork 真落库 —— 走既有 canvas/createNode（入栈 + dirty），
+  /// 并写回选中集（原型 forkCanvasNode / createCanvasNodeAt setCanvasBoardSelection）。
   function forkNode(): void {
     if (!selNode) return;
     const copy: CanvasNode = {
@@ -453,11 +478,127 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       locked: false,
       locks: [],
     };
+    const d = dispatchRef.current;
+    if (d) {
+      d({ type: "canvas/createNode", boardId: boardIdRef.current, node: copy });
+      d({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: [copy.id] });
+    } else {
+      setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), copy] }));
+    }
     setNodes((prev) => [...prev, copy]);
     setSelectedIds([copy.id]);
     dispatch?.({ type: "ui/toast", text: `Forked node · ${copy.id}` });
   }
+
+  /// CV-75 V27：Lock 翻转（原型 [data-canvas-lock-node] / 浮条 Lock 按钮）。
+  function toggleNodeLock(nodeId: string): void {
+    const target = nodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    const nextLocked = !target.locked;
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/setNodeLocked", boardId: boardIdRef.current, nodeId, locked: nextLocked });
+    } else {
+      setLocalBoard((b) => ({ ...b, nodes: (b.nodes ?? []).map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n)) }));
+    }
+    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n)));
+  }
+
+  /// CV-75 V27：删除选中节点 + 关联 wire（原型 #canvasFloatDeleteBtn / #canvasDeleteNodeBtn）。
+  function deleteSelectedNodes(): void {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/removeNodes", boardId: boardIdRef.current, nodeIds: ids });
+    } else {
+      const drop = new Set(ids);
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: (b.nodes ?? []).filter((n) => !drop.has(n.id)),
+        wires: (b.wires ?? []).filter((w) => !drop.has(w.from) && !drop.has(w.to)),
+      }));
+    }
+    const drop = new Set(ids);
+    setNodes((prev) => prev.filter((n) => !drop.has(n.id)));
+    setSelectedIds([]);
+  }
+
+  /// CV-75 V27（D-14 选项 A）：Chain › —— 按原型 nextMap 建后继节点 + 连线
+  /// （createNode / addWire 各自入栈，id 由调用方生成，addWire 自带自环/重复守卫）。
+  const CHAIN_NEXT: Record<string, CanvasNodeKind> = {
+    memory: "write", write: "picture", picture: "video", video: "compliance",
+    audio: "video", music: "compliance", compliance: "write",
+  };
+  function chainNext(): void {
+    if (!selNode) return;
+    const kind = CHAIN_NEXT[selNode.kind] ?? "picture";
+    const childId = `cn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const child: CanvasNode = {
+      id: childId,
+      kind,
+      title: `${typeLabel(kind)} v1`,
+      x: selNode.x + 320,
+      y: selNode.y,
+      w: kind === "write" || kind === "video" ? 280 : 260,
+      locked: kind === "memory",
+      version: kind === "memory" ? "Bible" : "v1",
+      body: "",
+      locks: kind === "memory" ? ["Character Bible"] : [],
+    };
+    const d = dispatchRef.current;
+    if (d) {
+      d({ type: "canvas/createNode", boardId: boardIdRef.current, node: child });
+      d({ type: "canvas/addWire", boardId: boardIdRef.current, wireId: `w-${Date.now()}`, from: selNode.id, to: childId });
+      d({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: [childId] });
+    } else {
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: [...(b.nodes ?? []), child],
+        wires: [...(b.wires ?? []), { id: `w-${Date.now()}`, from: selNode.id, to: childId }],
+      }));
+    }
+    setNodes((prev) => [...prev, child]);
+    setSelectedIds([childId]);
+  }
+
+  /// CV-75 V27：Send cluster → Studio（原型 sendClusterToStudio :4263-4300；
+  /// 零网络、不改 X03 生成语义）。
+  function sendClusterToStudio(): void {
+    if (!selectedIds.length) return;
+    const cluster = upstreamContext({ ...board, nodes }, selectedIds);
+    const wn = cluster.find((n) => n.kind === "write");
+    const pics = cluster.filter((n) => n.kind === "picture");
+    const vid = cluster.find((n) => n.kind === "video");
+    const aud = cluster.find((n) => n.kind === "audio");
+    const mus = cluster.find((n) => n.kind === "music");
+    const d = dispatchRef.current;
+    if (!d) return;
+    d({ type: "history/checkpoint", label: "Send Canvas Cluster to Studio" });
+    const layers = { write: Boolean(wn), picture: pics.length > 0, video: Boolean(vid), audio: Boolean(aud), music: Boolean(mus) };
+    if (!Object.values(layers).some(Boolean)) layers.write = true;
+    (["write", "picture", "video", "audio", "music"] as const).forEach((layer) =>
+      d({ type: "studio/setLayer", layer, value: layers[layer] }),
+    );
+    d({ type: "studio/setLastChecks", checks: null });
+    if (wn) {
+      d({ type: "studio/setTitle", title: wn.title });
+      d({ type: "studio/setBody", body: wn.body });
+    }
+    if (vid?.assetId) d({ type: "asset/toStudio", assetId: vid.assetId, slot: "vid" });
+    if (aud?.assetId) d({ type: "asset/toStudio", assetId: aud.assetId, slot: "aud" });
+    if (mus?.assetId) d({ type: "asset/toStudio", assetId: mus.assetId, slot: "mus" });
+    const mode = wn ? "write" : pics.length ? "picture" : vid ? "video" : aud ? "audio" : mus ? "music" : "write";
+    d({ type: "studio/setMode", mode });
+    d({ type: "nav/set", nav: "studio" });
+    navigateTo("studio");
+    d({ type: "ui/toast", text: `Loaded ${cluster.length} wired Canvas node(s) into Studio bundle` });
+  }
+
   const q = query.trim().toLowerCase();
+  /// CV-75 V20（D-13 选项 A）：Skill 面板按 name/desc 过滤（原型 :4451 列表过滤）。
+  const skillQ = skillQuery.trim().toLowerCase();
+  const skillList = (canvas.skills ?? []).filter(
+    (sk) => !skillQ || `${sk.name} ${sk.desc}`.toLowerCase().includes(skillQ),
+  );
 
   const videoState = pluginId === "ai-video-gen"
     ? evaluateVideoGenState(videoEngines, videoModelRef)
@@ -628,7 +769,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       let sel = selectedIds;
       if (e.shiftKey) sel = sel.includes(nid) ? sel.filter((x) => x !== nid) : [...sel, nid];
       else if (!sel.includes(nid)) sel = [nid];
-      setSelectedIds(sel);
+      // CV-75 V05（INV-75-04 单一真相）：节点选中同样写回 store（原型 setCanvasBoardSelection）。
+      selectNodes(sel);
       const starts: Record<string, { x: number; y: number }> = {};
       sel.forEach((id) => {
         const nd = nodesRef.current.find((n) => n.id === id);
@@ -695,6 +837,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       } else if (op.type === "marquee") {
         const cx = e.clientX - op.left, cy = e.clientY - op.top;
         if (Math.abs(cx - op.startX) > 4 || Math.abs(cy - op.startY) > 4) op.moved = true;
+        // CV-75 V05（D-15 选项 A）：选框可视 —— 屏幕坐标（相对 stage）与原型 :7803-7813 同式。
+        if (op.moved) {
+          setMarquee({
+            left: Math.min(op.startX, cx),
+            top: Math.min(op.startY, cy),
+            width: Math.abs(cx - op.startX),
+            height: Math.abs(cy - op.startY),
+          });
+        }
       }
     };
     const onUp = (e: PointerEvent) => {
@@ -737,6 +888,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       }
       if (op.type === "marquee") {
         dragOp.current = null;
+        setMarquee(null);
         if (op.moved) {
           const cx = e.clientX - op.left, cy = e.clientY - op.top;
           const wx1 = (Math.min(op.startX, cx) - vp.panX) / vp.zoom, wy1 = (Math.min(op.startY, cy) - vp.panY) / vp.zoom;
@@ -748,7 +900,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           setSelectedIds(hit);
           if (dispatchRef.current) dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: hit });
         } else {
-          setSelectedIds([]);
+          // CV-75 V05（D-15 选项 A）：未拖动也要写回空选中集（消除本地/store 双源漂移）。
+          selectNodes([]);
         }
         return;
       }
@@ -865,7 +1018,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         onContextMenu={onContextMenu}
         onDoubleClick={onDoubleClick}
         onClick={(e) => {
-          if (e.target === e.currentTarget) setSelectedIds([]);
+          // CV-75 V05（D-15 选项 A）：点 stage 空白写回空选中集（store 单一真相）。
+          if (e.target === e.currentTarget) selectNodes([]);
         }}
       >
         <div className="canvas-hud-top" data-testid="canvas-hud">
@@ -901,16 +1055,23 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" key={t.kind} className="canvas-tool-btn" data-testid={`canvas-tool-${i + 3}`} title={`Add ${typeLabel(t.kind)} node`}><UiIcon name={t.icon} size={15} /></button>
           ))}
           <div className="canvas-tool-sep"></div>
-          <button type="button" className={`canvas-tool-btn skill-accent${skillOpen ? " active" : ""}`} data-testid="canvas-tool-9" title="Skill Marketplace" onClick={() => setSkillOpen((v) => !v)}><UiIcon name="sparkles" size={15} /></button>
+          <button type="button" className={`canvas-tool-btn skill-accent${skillOpen ? " active" : ""}`} data-testid="canvas-tool-9" title="Skill Marketplace" onClick={() => setSkillOpen(!skillOpen)}><UiIcon name="sparkles" size={15} /></button>
           {skillOpen ? (
             <div className="canvas-skill-popover" data-testid="canvasSkillPopover">
               <div className="od-row skill-pop-head"><strong className="skill-pop-title"><UiIcon name="sparkles" size={13} /> Skill Marketplace</strong><button type="button" className="pill-btn pill-light pill-sm skill-pop-close" aria-label="Close" onClick={() => setSkillOpen(false)}>×</button></div>
-              <input className="input skill-pop-search" type="search" placeholder="Search craft & check skills..." aria-label="Search skills" />
+              <input className="input skill-pop-search" type="search" placeholder="Search craft & check skills..." aria-label="Search skills" data-testid="canvasSkillSearchInput" value={skillQuery} onChange={(e) => setSkillQuery(e.target.value)} />
               <div className="od-stack skill-pop-list">
-                {canvas.skills.map((sk) => (
-                  <div key={sk.id} className="card-subtle od-row skill-pop-row">
+                {skillList.map((sk) => (
+                  <div key={sk.id} className="card-subtle od-row skill-pop-row" data-testid={`canvasSkillRow-${sk.id}`}>
                     <div><strong className="skill-pop-name">{sk.name}</strong><div className="skill-pop-desc">{sk.desc}</div></div>
-                    <button type="button" className={`pill-btn pill-sm skill-pop-toggle ${sk.enabled ? "pill-dark" : "pill-light"}`}>{sk.enabled ? "Active" : "Enable"}</button>
+                    <button
+                      type="button"
+                      className={`pill-btn pill-sm skill-pop-toggle ${sk.enabled ? "pill-dark" : "pill-light"}`}
+                      data-testid={`canvasSkillToggle-${sk.id}`}
+                      onClick={() => dispatch?.({ type: "canvas/toggleSkill", skillId: sk.id })}
+                    >
+                      {sk.enabled ? "Active" : "Enable"}
+                    </button>
                   </div>
                 ))}
               </div>
@@ -963,7 +1124,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 style={{ left: px(n.x), top: px(n.y), width: px(nodeWidth(n)), opacity: dimmed ? 0.25 : undefined }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSelectedIds([n.id]);
+                  // Shift 多选由 pointerdown 处理（原型同款，点击不得压平多选集）。
+                  if (e.shiftKey) return;
+                  if (!selectedIds.includes(n.id)) selectNodes([n.id]);
                 }}
               >
                 <div className="node-port in" data-port-in={n.id} aria-hidden="true"></div>
@@ -973,7 +1136,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     <span className={`badge-pill ${KIND_BADGE[n.kind] ?? "badge-neutral"}`}>{typeLabel(n.kind)}</span>
                     <span className="node-version">{n.version || "v1"}</span>
                   </div>
-                  <button type="button" className="pill-btn pill-light pill-sm node-lock-btn" aria-label={n.locked ? "Locked" : "Lock"}><UiIcon name={n.locked ? "lock" : "unlock"} size={11} /></button>
+                  <button type="button" className="pill-btn pill-light pill-sm node-lock-btn" aria-label={n.locked ? "Locked" : "Lock"} data-testid={`canvasNodeLock-${n.id}`} onClick={() => toggleNodeLock(n.id)}><UiIcon name={n.locked ? "lock" : "unlock"} size={11} /></button>
                 </div>
                 <div className="canvas-node-title" data-testid={`canvas-node-title-${n.id}`}>{n.title}</div>
                 <NodeBody node={n} />
@@ -988,13 +1151,16 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
           {selNode && meta ? (
             <>
-              <div className="node-float-toolbar" style={{ left: px(selNode.x), top: px(Math.max(-52, selNode.y - 46)) }}>
-                <button type="button" className="pill-btn pill-dark pill-sm float-act"><UiIcon name="sparkles" size={11} /> {meta.act}</button>
-                <button type="button" className="pill-btn pill-sky pill-sm float-pill">Chain ›</button>
+              <div className="node-float-toolbar" data-node-float-ui="1" style={{ left: px(selNode.x), top: px(Math.max(-52, selNode.y - 46)) }}>
+                {/* CV-75 V27（D-14 选项 A）：六钮全部真接线（原型 data-node-quick-act /
+                    data-canvas-chain-next / data-canvas-fork / data-canvas-lock-node /
+                    data-canvas-send-studio / #canvasFloatDeleteBtn）。 */}
+                <button type="button" className="pill-btn pill-dark pill-sm float-act" data-testid="canvasFloatAct" onClick={() => runNodeGeneration("generate")}><UiIcon name="sparkles" size={11} /> {meta.act}</button>
+                <button type="button" className="pill-btn pill-sky pill-sm float-pill" data-testid="canvasFloatChain" onClick={chainNext}>Chain ›</button>
                 <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasNodeFork" data-canvas-fork onClick={forkNode}>Fork</button>
-                <button type="button" className="pill-btn pill-light pill-sm float-pill">{selNode.locked ? "Locked" : "Lock"}</button>
-                <button type="button" className="pill-btn pill-outline pill-sm float-pill" onClick={() => navigateTo("studio")}>Studio</button>
-                <button type="button" className="pill-btn pill-danger pill-sm float-delete" aria-label="Delete node">×</button>
+                <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasFloatLock" onClick={() => toggleNodeLock(selNode.id)}>{selNode.locked ? "Locked" : "Lock"}</button>
+                <button type="button" className="pill-btn pill-outline pill-sm float-pill" data-testid="canvasFloatStudio" onClick={sendClusterToStudio}>Studio</button>
+                <button type="button" className="pill-btn pill-danger pill-sm float-delete" data-testid="canvasFloatDelete" aria-label="Delete node" onClick={deleteSelectedNodes}>×</button>
               </div>
               <div className="node-attached-composer" style={{ left: px(selNode.x), top: px(composerTop) }}>
                 <div className="od-row composer-head">
@@ -1038,6 +1204,13 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           ) : null}
         </div>
 
+        {/* CV-75 V05（D-15 选项 A）：选框可视（原型 #canvasMarqueeEl hidden + 屏幕坐标定位）。 */}
+        <div
+          className="canvas-marquee"
+          data-testid="canvasMarquee"
+          hidden={!marquee}
+          style={marquee ? { left: px(marquee.left), top: px(marquee.top), width: px(marquee.width), height: px(marquee.height) } : undefined}
+        ></div>
         <div className="canvas-hud-bottom">
           <span className="canvas-hud-pill hud-hint">Pinch zoom · Two-finger pan · Space+drag · Double-click board · Drop files</span>
         </div>
@@ -1156,13 +1329,13 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                     <div className="od-row side-lock-row">
                       <input className="input side-lock-input" type="text" placeholder="Add lock (e.g. Scarf Blue)" aria-label="Add lock" />
-                      <button type="button" className="pill-btn pill-light pill-sm">Lock</button>
+                      <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasInspectorLock" onClick={() => toggleNodeLock(selNode.id)}>{selNode.locked ? "Locked" : "Lock"}</button>
                     </div>
                   </div>
                   <div className="od-cluster">
                     <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasInspectorFork" data-canvas-fork onClick={forkNode}><UiIcon name="fork" size={12} /> Fork</button>
-                    <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => navigateTo("studio")}><UiIcon name="edit" size={12} /> Send Cluster → Studio</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Delete node"><UiIcon name="trash" size={12} /></button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasInspectorStudio" onClick={sendClusterToStudio}><UiIcon name="edit" size={12} /> Send Cluster → Studio</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" data-testid="canvasInspectorDelete" aria-label="Delete node" onClick={deleteSelectedNodes}><UiIcon name="trash" size={12} /></button>
                   </div>
                 </>
               ) : null}

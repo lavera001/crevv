@@ -40,7 +40,12 @@ const STATUS_OPTIONS = [
 export function CalendarDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
-  const editingId = typeof payload?.editingId === "string" ? payload.editingId : "";
+  // CV-75 D12（D-16 选项 A）：兼容 project.tsx:231 的 {eventId,title} 旧载荷（不改 project.tsx）；
+  // 命中同一 existing → Delete 渲染且 Save 走编辑而非新建重复事件。
+  const editingId =
+    typeof payload?.editingId === "string" ? payload.editingId
+    : typeof payload?.eventId === "string" ? payload.eventId
+    : "";
   const existing = data.calendar.events.find((e) => e.id === editingId);
 
   const payloadTitle = typeof payload?.title === "string" ? payload.title : undefined;
