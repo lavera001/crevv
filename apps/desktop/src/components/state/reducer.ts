@@ -476,6 +476,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       };
     case "ui/setAccountFlyout":
       return { ...store, ui: { ...store.ui, accountFlyoutOpen: action.open } };
+    case "ui/setMobileNav":
+      return { ...store, ui: { ...store.ui, mobileNavOpen: action.open } };
 
     // ------------------------------------------------------------------
     // CV-49 其余弹窗（SPEC-DESKTOP-DIALOGS-001）

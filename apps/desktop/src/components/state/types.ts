@@ -132,6 +132,9 @@ export interface WorkbenchUi {
   openDialog: DialogId | null;
   dialogPayload: Record<string, unknown> | null;
   accountFlyoutOpen: boolean;
+  /** CV-53 P1：窄屏侧栏抽屉开合（会话临时态，不持久化、不入撤销快照）。
+   *  可选：白名单禁改的 localSave.ts / 既有测试另有手工构造 WorkbenchUi 字面量。 */
+  mobileNavOpen?: boolean;
   homePopover: "attach" | "reference" | "engine" | null;
   canvasSkillOpen: boolean;
   selectedWireId: string;
