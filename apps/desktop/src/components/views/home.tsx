@@ -13,9 +13,11 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
-import { useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
 import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type HomeEngine, type Project } from "../../bridge-contract.draft";
+import { persistAuth, readAuthState } from "../AuthGate";
+import { notifyAuthChanged } from "../authBus";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -56,6 +58,46 @@ function SkeletonHome() {
   );
 }
 
+/// 原型 COMPLIANCE_PROFILES (:1880-1885)：本地合规词表检查，零出网。
+const COMPLIANCE_PROFILES: Array<{ id: string; label: string; banned: string[] }> = [
+  { id: "cn-xhs", label: "RedNote / Xiaohongshu", banned: ["100%", "guaranteed", "best ever", "miracle", "secret link", "free money", "#1", "最", "第一", "绝对"] },
+  { id: "cn-wechat", label: "WeChat / Channels", banned: ["instant profit", "click immediately", "guaranteed", "miracle", "第一", "绝对"] },
+  { id: "cn-douyin", label: "Douyin / Short Video", banned: ["100%", "top 1", "secret link", "free money", "最", "绝对"] },
+  { id: "global", label: "Global (IG / X / YT / LinkedIn)", banned: ["guaranteed return", "free money", "miracle cure"] },
+];
+
+function formatTagsText(tags: string[]): string {
+  return (tags || []).map((t) => (t.startsWith("#") ? t : `#${t}`)).join(" ");
+}
+
+function normalizeTag(raw: string): string {
+  const cleaned = raw.trim().replace(/^#+/, "").replace(/\s+/g, "");
+  return cleaned ? `#${cleaned}` : "";
+}
+
+function suggestHashtagsForContext(text = "", mode = "write", per?: { tagline?: string }, language = "EN"): string[] {
+  const s = `${text} ${per?.tagline ?? ""}`.toLowerCase();
+  const isZh = language.toLowerCase().startsWith("zh");
+  const tags = new Set<string>();
+  if (isZh) {
+    if (s.includes("coffee") || s.includes("pour") || s.includes("咖啡")) tags.add("#手沖日常");
+    if (s.includes("35mm") || s.includes("camera") || s.includes("lens") || s.includes("攝影")) tags.add("#極簡攝影");
+    if (s.includes("harbor") || s.includes("novel") || s.includes("故事")) tags.add("#連載小說");
+    if (mode === "video") tags.add("#短片分鏡");
+    if (mode === "audio" || mode === "music") tags.add("#播客配樂");
+    tags.add("#創作者工作流");
+  } else {
+    if (s.includes("coffee") || s.includes("pour")) tags.add("#MorningPour");
+    if (s.includes("35mm") || s.includes("camera") || s.includes("lens")) tags.add("#35mmMinimal");
+    if (s.includes("harbor") || s.includes("noir") || s.includes("novel")) tags.add("#SerialFiction");
+    if (mode === "picture") tags.add("#VisualCraft");
+    if (mode === "video") tags.add("#StoryboardReel");
+    if (mode === "audio" || mode === "music") tags.add("#SoundDesign");
+    tags.add("#CreatorWorkflow");
+  }
+  return Array.from(tags).slice(0, 5);
+}
+
 type Popover = "plus" | "atref" | "engine" | null;
 
 export function HomeView({ state = "populated" }: { state?: ViewState }) {
@@ -80,6 +122,30 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // MOCK 容器不含 homeComposerIntent；无 Provider 时回退原型默认 quick，外观零漂移。
   const intent = wb.homeComposerIntent ?? "quick";
   const [renameOpen, setRenameOpen] = useState(false);
+  const [homePlanArmed, setHomePlanArmed] = useState(false);
+  const [qpArmedId, setQpArmedId] = useState<string | null>(null);
+  const qpTagInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+  const planSeqRef = useRef(0);
+  const qpPublishSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!homePlanArmed && qpArmedId === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (homePlanArmed) {
+        const insideHomeBtn = target?.closest?.('[data-testid="homePublishBtn"]');
+        const insideSummary = target?.closest?.('[data-testid="homePlanSummary"]');
+        if (!insideHomeBtn && !insideSummary) setHomePlanArmed(false);
+      }
+      if (qpArmedId !== null) {
+        const insideQpBtn = target?.closest?.(`[data-testid="qp-publish-${qpArmedId}"]`);
+        if (!insideQpBtn) setQpArmedId(null);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [homePlanArmed, qpArmedId]);
+
   const thread: ChatThreadWithExtra | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
 
   /// H14/H15：Enter 与 Send 共用。intent=project 时按原型创建项目空间。
@@ -290,27 +356,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               className="pill-btn pill-dark pill-sm home-publish-btn"
               disabled={!homeTargets.length}
               data-testid="homePublishBtn"
+              data-armed={homePlanArmed ? "true" : "false"}
+              aria-pressed={homePlanArmed}
               onClick={() => {
-                const planId = `plan-${Date.now()}`;
-                act({
-                  type: "campaign/create",
-                  campaign: {
-                    id: planId,
-                    name: studio.title || "Untitled post",
-                    kind: "distribution",
-                    startDate: new Date().toISOString().slice(0, 10),
-                    days: 1,
-                    perDay: 1,
-                    platforms: homeTargets,
-                    personaId: per.id,
-                    autoApprove: Boolean((studio as { autoApprove?: boolean }).autoApprove),
-                    status: "scheduled",
-                    assetIds: [],
-                  },
-                });
+                if (!homeTargets.length) return;
+                setHomePlanArmed(true);
               }}
             >
-              <UiIcon name="bolt" size={12} /> Confirm &amp; Publish
+              <UiIcon name="bolt" size={12} /> {homePlanArmed ? "Confirm below ↓" : "Confirm & Publish"}
             </button>
             <span className="home-path-foot">
               <DialogTrigger id="promoteWorkflowDialog" testid="homePathWorkflowBtn" className="home-path-linkbtn">
@@ -322,6 +375,78 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
         </div>
+        {homePlanArmed ? (
+          <div className="home-plan-summary" data-testid="homePlanSummary">
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <strong style={{ fontSize: "12.5px" }}>
+                  Distribution plan · {(studio.title || "Untitled post").slice(0, 30)}
+                </strong>
+                <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                  {homeTargets.length} item{homeTargets.length === 1 ? "" : "s"} · 1 per destination · today
+                </div>
+              </div>
+              <span className="badge-pill badge-active">Manual approval</span>
+            </div>
+            <div className="od-cluster">
+              {homeTargets.map((id) => (
+                <span key={id} className="badge-pill badge-active">
+                  {PLATFORM_NAME[id] ?? id}
+                </span>
+              ))}
+            </div>
+            <div className="od-cluster">
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                data-testid="homePlanConfirmBtn"
+                onClick={() => {
+                  planSeqRef.current += 1;
+                  const planId = `plan-${Date.now()}-${planSeqRef.current}`;
+                  act({
+                    type: "campaign/create",
+                    campaign: {
+                      id: planId,
+                      name: studio.title || "Untitled post",
+                      kind: "distribution",
+                      startDate: new Date().toISOString().slice(0, 10),
+                      days: 1,
+                      perDay: 1,
+                      platforms: homeTargets,
+                      personaId: per.id,
+                      autoApprove: Boolean((studio as { autoApprove?: boolean }).autoApprove),
+                      status: "scheduled",
+                      assetIds: [],
+                    },
+                  });
+                  setHomePlanArmed(false);
+                  act({ type: "ui/toast", text: `Published distribution plan to ${homeTargets.length} destination${homeTargets.length === 1 ? "" : "s"}` });
+                }}
+              >
+                Confirm &amp; Publish
+              </button>
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="homePlanDraftBtn"
+                onClick={() => setHomePlanArmed(false)}
+              >
+                Keep as drafts
+              </button>
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="homePlanCancelBtn"
+                onClick={() => setHomePlanArmed(false)}
+              >
+                Cancel
+              </button>
+            </div>
+            <span style={{ fontSize: 11, color: "var(--ink-subtle)" }}>
+              Nothing has been sent yet. Confirm sends to the destinations above.
+            </span>
+          </div>
+        ) : null}
         <div className="od-cluster home-studio-quick">
           <span className="home-studio-quick-label">Or start in Studio:</span>
           {(["write", "picture", "video", "music"] as const).map((mode) => (
@@ -354,8 +479,58 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             <div key={msg.id} className={`chat-msg ${msg.role}`}>
               <div className="chat-bubble od-stack" data-testid={`chat-bubble-${index + 1}`}>
                 <div>{msg.text}</div>
-                {qp ? (
+                {qp ? (() => {
+                  const qpLang = wb.settings?.general?.language ?? "EN";
+                  const addTagFromInput = () => {
+                    const input = qpTagInputsRef.current[msg.id];
+                    const norm = normalizeTag(input?.value ?? "");
+                    if (norm && !qp.hashtags.includes(norm)) {
+                      patchQp({ hashtags: [...qp.hashtags, norm] });
+                    }
+                    if (input) input.value = "";
+                  };
+                  const togglePlatform = (pid: string) => {
+                    const next = qp.platforms.includes(pid)
+                      ? qp.platforms.filter((p) => p !== pid)
+                      : [...qp.platforms, pid];
+                    patchQp({ platforms: next });
+                  };
+                  const platChoices = Array.from(new Set([...connectedPlats, ...qp.platforms])).slice(0, 5);
+                  const picAssets = wb.library.filter((a) => a.type === "picture");
+                  const xLen = `${qp.body}\n${formatTagsText(qp.hashtags)}`.trim().length;
+                  const complianceId = (per as { complianceDefault?: string }).complianceDefault || "global";
+                  const profile = COMPLIANCE_PROFILES.find((c) => c.id === complianceId) ?? COMPLIANCE_PROFILES[COMPLIANCE_PROFILES.length - 1];
+                  const hay = `${qp.title} ${qp.body}`.toLowerCase();
+                  const claimFlags = profile.banned.filter((w) => hay.includes(w.toLowerCase()));
+                  const isQpArmed = qpArmedId === msg.id;
+                  return (
                   <div className="quickpost-card od-stack" data-testid={`quickpost-card-${msg.id}`}>
+                    <div className="od-cluster">
+                      {platChoices.map((pid) => {
+                        const active = qp.platforms.includes(pid);
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            className={`pill-btn pill-sm ${active ? "pill-dark" : "pill-light"}`}
+                            data-testid={`qp-toggle-plat-${msg.id}-${pid}`}
+                            data-active={active ? "1" : "0"}
+                            aria-pressed={active}
+                            onClick={() => togglePlatform(pid)}
+                          >
+                            {pid}
+                          </button>
+                        );
+                      })}
+                      {qp.platforms.includes("x") ? (
+                        <span className="badge-pill badge-active" data-testid={`qp-x-counter-${msg.id}`}>
+                          X {xLen}/280{xLen > 280 ? " (thread)" : ""}
+                        </span>
+                      ) : null}
+                      <span className="badge-pill badge-active" data-testid={`qp-compliance-${msg.id}`}>
+                        {claimFlags.length ? `${claimFlags.length} claim flag${claimFlags.length === 1 ? "" : "s"}` : "No claim flags"}
+                      </span>
+                    </div>
                     <input
                       className="input"
                       data-testid={`qp-title-${msg.id}`}
@@ -387,54 +562,143 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       ))}
                       <input
                         className="input"
+                        ref={(el) => { qpTagInputsRef.current[msg.id] = el; }}
                         data-testid={`qp-tag-input-${msg.id}`}
                         placeholder="+ #tag"
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            const value = e.currentTarget.value.trim();
-                            if (value) patchQp({ hashtags: [...qp.hashtags, value.startsWith("#") ? value : `#${value}`] });
-                            e.currentTarget.value = "";
+                            e.preventDefault();
+                            addTagFromInput();
                           }
                         }}
                       />
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`qp-add-tag-${msg.id}`}
+                        onClick={addTagFromInput}
+                      >
+                        Add tag
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`qp-suggest-tags-${msg.id}`}
+                        onClick={() => patchQp({ hashtags: suggestHashtagsForContext(qp.body, "write", per, qpLang) })}
+                      >
+                        Suggest
+                      </button>
                     </div>
                     <div className="od-cluster">
-                      {qp.platforms.map((pid) => (
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`qp-swap-pic-${msg.id}`}
+                        onClick={() => {
+                          if (!picAssets.length) {
+                            patchQp({ mediaId: "lib-2" });
+                            return;
+                          }
+                          const curIdx = picAssets.findIndex((a) => a.id === qp.mediaId);
+                          const nextAsset = picAssets[(curIdx + 1) % picAssets.length];
+                          patchQp({ mediaId: nextAsset.id });
+                        }}
+                      >
+                        {qp.mediaId ? "Swap photo" : "Attach photo"}
+                      </button>
+                      {qp.mediaId ? (
                         <button
-                          key={pid}
                           type="button"
-                          className={`pill-btn pill-sm ${qp.published ? "pill-dark" : "pill-light"}`}
-                          data-testid={`qp-toggle-plat-${msg.id}-${pid}`}
-                          onClick={() => patchQp({ platforms: qp.platforms.filter((p) => p !== pid) })}
+                          className="pill-btn pill-outline pill-sm"
+                          data-testid={`qp-clear-pic-${msg.id}`}
+                          onClick={() => patchQp({ mediaId: "" })}
                         >
-                          {pid}
+                          Clear photo
                         </button>
-                      ))}
+                      ) : null}
                     </div>
                     <div className="od-cluster">
                       <button
                         type="button"
                         className="pill-btn pill-dark pill-sm"
                         data-testid={`qp-publish-${msg.id}`}
+                        data-armed={isQpArmed ? "true" : "false"}
+                        aria-pressed={isQpArmed}
                         onClick={() => {
+                          if (!isQpArmed) {
+                            setQpArmedId(msg.id);
+                            return;
+                          }
+                          setQpArmedId(null);
                           const connected = qp.platforms.filter((pid) => per.accounts?.[pid]?.connected);
                           if (!connected.length) return;
                           patchQp({ published: true });
+                          const now = Date.now();
+                          qpPublishSeqRef.current += 1;
+                          const eventId = `ev-qp-${now}-${qpPublishSeqRef.current}`;
+                          act({
+                            type: "calendar/upsertEvent",
+                            createLibraryAsset: true,
+                            newAssetId: `lib-${eventId}`,
+                            event: {
+                              id: eventId,
+                              date: wb.calendar.todayIso,
+                              time: "18:00",
+                              title: qp.title || "Quick Post",
+                              body: qp.body,
+                              status: "published",
+                              personaId: per.id,
+                              platforms: [...qp.platforms],
+                              hashtags: [...qp.hashtags],
+                              bundleSummary: "Quick Post",
+                              projectId: wb.activeProjectId,
+                              assetIds: [],
+                            },
+                          });
+                          const platNames = qp.platforms.map((pid) => PLATFORM_NAME[pid] ?? pid).join(" + ") || "Social";
+                          act({
+                            type: "closedLoop/addAnalytics",
+                            item: {
+                              id: `an-${now}-${qpPublishSeqRef.current}`,
+                              title: `${qp.title || "Published Post"} (${platNames})`,
+                              reads: "1.2K initial",
+                              saves: "94",
+                              insight: `Dispatched Quick Post with ${qp.hashtags.slice(0, 3).join(" ") || "curated tags"} — early saves trending +18% above baseline.`,
+                              applied: false,
+                            },
+                          });
+                          const auth = readAuthState();
+                          const nextQuota = Math.min(auth.user.quotaLimit, auth.user.quotaUsed + 8);
+                          persistAuth({ ...auth, user: { ...auth.user, quotaUsed: nextQuota } });
+                          notifyAuthChanged();
+                          act({ type: "ui/toast", text: "Quick Post published after your confirm & synced to Analytics" });
                         }}
                       >
-                        Confirm &amp; Publish
+                        {isQpArmed ? "Confirm & publish?" : qp.published ? "Publish again" : "Confirm & Publish"}
                       </button>
                       <button
                         type="button"
                         className="pill-btn pill-sky pill-sm"
                         data-testid={`qp-schedule-${msg.id}`}
-                        onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { title: qp.title, body: qp.body } })}
+                        onClick={() =>
+                          act({
+                            type: "ui/openDialog",
+                            id: "calendarDialog",
+                            payload: {
+                              title: qp.title,
+                              body: qp.body,
+                              platforms: [...qp.platforms],
+                              hashtags: [...qp.hashtags],
+                            },
+                          })
+                        }
                       >
                         Schedule
                       </button>
                     </div>
                   </div>
-                ) : null}
+                  );
+                })() : null}
                 {msg.angles?.map((ang, ai) => (
                   <button
                     key={ai}

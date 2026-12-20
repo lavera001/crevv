@@ -41,6 +41,7 @@ export function useLocalSave(): void {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hydratedRef = useRef(false);
   const skipHydrationWriteRef = useRef(false);
+  const prevAutoSaveRef = useRef<boolean | null>(null);
 
   // 用户可见提示走 store 的 ui/toast（读盘恢复、超限、写失败）。
   useEffect(() => {
@@ -69,6 +70,7 @@ export function useLocalSave(): void {
       if (cancelled) return;
       skipHydrationWriteRef.current = true;
       hydratedRef.current = true;
+      prevAutoSaveRef.current = result.data.settings.general.autoSave;
       dispatch({ type: "persist/hydrate", data: result.data });
       if (result.notice) dispatch({ type: "ui/toast", text: result.notice });
     });
@@ -80,18 +82,34 @@ export function useLocalSave(): void {
   // 自动保存通道：只在 data 引用变化时排程；ui/dirty 变化不触发写盘。
   useEffect(() => {
     if (!hydratedRef.current) return;
+    const autoSave = store.data.settings.general.autoSave;
     if (skipHydrationWriteRef.current) {
       skipHydrationWriteRef.current = false;
+      prevAutoSaveRef.current = autoSave;
+      return;
+    }
+    const prevAutoSave = prevAutoSaveRef.current;
+    prevAutoSaveRef.current = autoSave;
+    if (prevAutoSave === true && autoSave === false) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      void saveWorkbench(storeRef.current).then((res) => {
+        if (res.ok) dispatch({ type: "persist/markSaved" });
+      });
       return;
     }
     if (isAutoSavePaused()) return;
-    if (!store.data.settings.general.autoSave) return;
+    if (!autoSave) return;
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
-      void saveWorkbench(storeRef.current);
+      void saveWorkbench(storeRef.current).then((res) => {
+        if (res.ok) dispatch({ type: "persist/markSaved" });
+      });
     }, LOCAL_SAVE_DEBOUNCE_MS);
-  }, [store.data]);
+  }, [store.data, dispatch]);
 
   // 卸载清理：不留悬挂 timer；注册由各自 effect 的 cleanup 注销。
   useEffect(

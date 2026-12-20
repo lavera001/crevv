@@ -43,15 +43,24 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   const editingId = typeof payload?.editingId === "string" ? payload.editingId : "";
   const existing = data.calendar.events.find((e) => e.id === editingId);
 
+  const payloadTitle = typeof payload?.title === "string" ? payload.title : undefined;
+  const payloadBody = typeof payload?.body === "string" ? payload.body : undefined;
+  const payloadHashtags = Array.isArray(payload?.hashtags)
+    ? payload.hashtags.filter((t): t is string => typeof t === "string")
+    : undefined;
+  const payloadPlatforms = Array.isArray(payload?.platforms)
+    ? payload.platforms.filter((p): p is string => typeof p === "string")
+    : undefined;
+
   const [date, setDate] = useState(existing?.date ?? data.calendar.todayIso);
   const [time, setTime] = useState(existing?.time ?? "18:00");
   const [personaId, setPersonaId] = useState(existing?.personaId ?? data.activePersonaId);
   const [status, setStatus] = useState(existing?.status ?? "scheduled");
-  const [title, setTitle] = useState(existing?.title ?? data.studio.title);
-  const [body, setBody] = useState(existing?.body ?? data.studio.body);
-  const [tags, setTags] = useState((existing?.hashtags ?? data.studio.hashtags).join(" "));
+  const [title, setTitle] = useState(existing?.title ?? payloadTitle ?? data.studio.title);
+  const [body, setBody] = useState(existing?.body ?? payloadBody ?? data.studio.body);
+  const [tags, setTags] = useState((existing?.hashtags ?? payloadHashtags ?? data.studio.hashtags).join(" "));
   const [channels, setChannels] = useState<string[]>(
-    existing?.platforms ?? [...data.studio.selectedPlatforms],
+    existing?.platforms ?? (payloadPlatforms ? [...payloadPlatforms] : [...data.studio.selectedPlatforms]),
   );
   const [armed, setArmed] = useState(false);
 
