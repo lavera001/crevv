@@ -1,0 +1,403 @@
+// draftSession.ts — CV-54 共享草稿生成会话（Lane A，T0/T6）
+//
+// 职责：把 UI 的三个生成入口（Home / Studio / Canvas）与 core 的 draft RPC
+// 串起来：乐观排队 → 等首进度 → 拉帧累积 → 终态一次提交；取消幂等且保留
+// 已生成前缀；失败保留草稿并用新 attempt_id 一键重试。
+//
+// 硬约束（规格 §2.2 / §7 AC-13/15/16）：
+// - 高频流式帧只累积在本模块私有 ref（快照只读拷贝），**绝不 dispatch reducer**；
+//   终态由调用方一次性提交。
+// - 一切 front→core 调用只经 bridge.ts 的 11 个包装（AC-CV54-5），本文件不 invoke。
+// - -32001 与上游错误只透出 method-aware 友好文案，绝不回显 raw key/报文。
+// - 不碰真实账号/真实 key/真实网络；transport 可注入，默认全 mock 友好。
+
+import {
+  draftCancel,
+  draftGenerate,
+  draftProgress,
+  draftStatus,
+  errorHint,
+  type CrevvMethod,
+} from "../bridge";
+
+export type DraftFrameKind = "token" | "thinking" | "progress";
+
+/** 与 core crates/core/src/draft/mod.rs DraftFrame 对齐（wire 形状）。 */
+export type DraftFrame = {
+  kind: DraftFrameKind;
+  text?: string;
+  finish?: string;
+};
+
+export type DraftAck = {
+  request_id: number;
+  draft_id: string;
+  attempt_id: number;
+};
+
+export type DraftStatusWire = {
+  request_id: number;
+  attempt_id: number;
+  draft_id: string;
+  status: string;
+  text: string;
+  kept_chars: number;
+  queued_frames: number;
+  done: boolean;
+  error?: string;
+};
+
+export type DraftProgressWire = {
+  frames: DraftFrame[];
+  excess?: number;
+  terminal?: string;
+};
+
+export type DraftCancelWire = {
+  cancelled: boolean;
+  kept_chars: number;
+  status: string;
+};
+
+/** 唯一允许的 front→core 通道；测试可注入 mock，生产默认 bridge 包装。 */
+export type DraftTransport = {
+  generate: (params: {
+    engine: string;
+    engine_id: string;
+    one_liner: string;
+    persona?: string;
+    request_id: number;
+  }) => Promise<unknown>;
+  progress: (params: { request_id: number }) => Promise<unknown>;
+  status: (params: { request_id: number; attempt_id?: number }) => Promise<unknown>;
+  cancel: (params: { request_id: number }) => Promise<unknown>;
+};
+
+export const defaultDraftTransport: DraftTransport = {
+  generate: draftGenerate,
+  progress: draftProgress,
+  status: draftStatus,
+  cancel: draftCancel,
+};
+
+export type DraftPhase =
+  | "idle"
+  | "queued"
+  | "waiting"
+  | "streaming"
+  | "succeeded"
+  | "cancelled"
+  | "failed";
+
+/** 只读快照：UI 拿它渲染，不拿它写回流式帧。 */
+export type DraftSnapshot = {
+  requestId: number;
+  attemptId: number | null;
+  draftId: string | null;
+  phase: DraftPhase;
+  text: string;
+  keptChars: number;
+  frameCount: number;
+  firstProgressMs: number | null;
+  stalled: boolean;
+  terminal?: string;
+  error?: string;
+};
+
+export type DraftSessionOptions = {
+  /** "cli" 或 "api"；与 core DraftRequest.engine 一致。 */
+  engine: "cli" | "api";
+  engineId: string;
+  oneLiner: string;
+  persona?: string;
+  transport?: DraftTransport;
+  /** 默认 120ms；仅影响轮询频率，不是首字预算。 */
+  pollIntervalMs?: number;
+  /** 首进度预算，默认 1000ms（规格 §3）。 */
+  firstProgressMs?: number;
+  /** 无进度事故告警，默认 3000ms（规格 §3）。 */
+  stallMs?: number;
+  now?: () => number;
+  /** 生成请求号来源；重试必须换号，避免 core "已在生成中"。 */
+  nextRequestId?: () => number;
+  onPhase?: (phase: DraftPhase, snapshot: DraftSnapshot) => void;
+  onFrame?: (frame: DraftFrame, snapshot: DraftSnapshot) => void;
+  onFirstProgress?: (snapshot: DraftSnapshot) => void;
+  onStall?: (snapshot: DraftSnapshot) => void;
+  onTerminal?: (snapshot: DraftSnapshot) => void;
+  onError?: (hint: string, snapshot: DraftSnapshot) => void;
+};
+
+export type DraftSessionController = {
+  start: () => Promise<void>;
+  cancel: () => Promise<DraftCancelWire>;
+  retry: () => Promise<void>;
+  snapshot: () => DraftSnapshot;
+  dispose: () => void;
+};
+
+const GENERIC_HINT = "生成失败：请重试或检查引擎配置";
+
+/** 只放行 bridge 已知友好文案，杜绝任何 raw peer 文本/key 回显。 */
+const KNOWN_HINTS: ReadonlySet<string> = new Set(
+  [-32602, -32002, -32003, -32000, -32004, -32005, -32001].flatMap((code) =>
+    ([
+      undefined,
+      "draft.generate",
+      "draft.cancel",
+      "draft.status",
+      "draft.progress",
+      "draft.read",
+      "draft.save",
+      "draft.delete",
+      "engine.secret.set",
+      // CV-70 独占：视频生成方法字面量禁止出现在 bridge.ts 以外的任何前端
+      // 文件（cv70-video-boundary.test.ts AC-V-1 静态门禁）。草稿会话不会产生
+      // 视频生成错误，这里不列；未知文案回退 GENERIC_HINT 仍安全。
+      "adapter.probe",
+    ] as Array<CrevvMethod | undefined>).map((method) => errorHint(code, undefined, method)),
+  ),
+);
+
+function sanitizeHint(value: unknown): string {
+  if (typeof value !== "string") return GENERIC_HINT;
+  if (KNOWN_HINTS.has(value)) return value;
+  // core 自产中文提示可放行（不含 key/URL/Bearer），其余一律折叠为通用文案。
+  const looksLikeSafeChinese = /^(?:[\u4e00-\u9fff]|[：:，,。！! \-\d]){2,60}$/.test(value);
+  return looksLikeSafeChinese && !/sk-|AIza|Bearer|https?:/i.test(value) ? value : GENERIC_HINT;
+}
+
+function safeHintFrom(err: unknown): string {
+  return err instanceof Error ? sanitizeHint(err.message) : GENERIC_HINT;
+}
+
+/** CLI 首进度占位帧（core cli_placeholder_frame()）。 */
+export function isPlaceholderFrame(frame: DraftFrame): boolean {
+  return frame.kind === "progress" && typeof frame.text === "string" && frame.text.includes("生成中");
+}
+
+let requestSeq = 0;
+function defaultNextRequestId(): number {
+  requestSeq += 1;
+  return Date.now() * 1000 + requestSeq;
+}
+
+const TERMINAL_PHASES: ReadonlySet<DraftPhase> = new Set(["succeeded", "cancelled", "failed"]);
+
+export function createDraftSession(options: DraftSessionOptions): DraftSessionController {
+  const transport = options.transport ?? defaultDraftTransport;
+  const pollIntervalMs = options.pollIntervalMs ?? 120;
+  const stallMs = options.stallMs ?? 3000;
+  const now = options.now ?? (() => Date.now());
+  const nextRequestId = options.nextRequestId ?? defaultNextRequestId;
+
+  // 私有可变状态：流式帧只写这里，绝不写外部 store/reducer。
+  let requestId = 0;
+  let attemptId: number | null = null;
+  let draftId: string | null = null;
+  let phase: DraftPhase = "idle";
+  let text = "";
+  let keptChars = 0;
+  let frameCount = 0;
+  let firstProgressMsSeen: number | null = null;
+  let stalled = false;
+  let terminalWire: string | undefined;
+  let errorHintText: string | undefined;
+  let startedAt = 0;
+  let lastFrameAt = 0;
+  let generation = 0;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let firstProgressNotified = false;
+  let stallNotified = false;
+  let lastCancel: DraftCancelWire | null = null;
+
+  const snap = (): DraftSnapshot => ({
+    requestId,
+    attemptId,
+    draftId,
+    phase,
+    text,
+    keptChars,
+    frameCount,
+    firstProgressMs: firstProgressMsSeen,
+    stalled,
+    ...(terminalWire ? { terminal: terminalWire } : {}),
+    ...(errorHintText ? { error: errorHintText } : {}),
+  });
+
+  const emitPhase = (next: DraftPhase) => {
+    phase = next;
+    options.onPhase?.(next, snap());
+  };
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const schedule = (myGeneration: number) => {
+    if (disposed || myGeneration !== generation || TERMINAL_PHASES.has(phase)) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void poll(myGeneration);
+    }, pollIntervalMs);
+  };
+
+  async function settle(terminal: string, myGeneration: number): Promise<void> {
+    if (myGeneration !== generation || disposed) return;
+    clearTimer();
+    terminalWire = terminal;
+    // 终态从 status 取权威 text/kept_chars；失败时只取安全文案。
+    try {
+      const wire = (await transport.status({ request_id: requestId, attempt_id: attemptId ?? undefined })) as DraftStatusWire | undefined;
+      if (myGeneration !== generation || disposed) return;
+      if (wire && typeof wire.text === "string" && wire.text.length) text = wire.text;
+      if (wire && typeof wire.kept_chars === "number") keptChars = wire.kept_chars;
+      if (wire && typeof wire.attempt_id === "number") attemptId = wire.attempt_id;
+      if (wire && typeof wire.draft_id === "string") draftId = wire.draft_id;
+      if (terminal === "failed" && wire?.error) errorHintText = sanitizeHint(wire.error);
+    } catch {
+      // status 不可达时保留本地已累积前缀，不误报 key/raw。
+    }
+    const next: DraftPhase = terminal === "succeeded" ? "succeeded" : terminal === "cancelled" ? "cancelled" : "failed";
+    emitPhase(next);
+    options.onTerminal?.(snap());
+  }
+
+  function fail(err: unknown, myGeneration: number): void {
+    if (myGeneration !== generation || disposed || TERMINAL_PHASES.has(phase)) return;
+    clearTimer();
+    terminalWire = "failed";
+    errorHintText = safeHintFrom(err);
+    emitPhase("failed");
+    options.onError?.(errorHintText, snap());
+    options.onTerminal?.(snap());
+  }
+
+  async function poll(myGeneration: number): Promise<void> {
+    if (disposed || myGeneration !== generation || TERMINAL_PHASES.has(phase)) return;
+    try {
+      const wire = (await transport.progress({ request_id: requestId })) as DraftProgressWire | undefined;
+      if (disposed || myGeneration !== generation || TERMINAL_PHASES.has(phase)) return;
+      const frames = Array.isArray(wire?.frames) ? wire.frames : [];
+      for (const frame of frames) {
+        if (typeof frame?.text === "string" && frame.text.length) {
+          text += frame.text;
+          frameCount += 1;
+          lastFrameAt = now();
+          if (firstProgressMsSeen === null) {
+            firstProgressMsSeen = Math.max(0, lastFrameAt - startedAt);
+            if (!firstProgressNotified) {
+              firstProgressNotified = true;
+              options.onFirstProgress?.(snap());
+            }
+          }
+          if (phase !== "streaming") emitPhase("streaming");
+          options.onFrame?.(frame, snap());
+        }
+      }
+      if (wire?.terminal) {
+        await settle(wire.terminal, myGeneration);
+        return;
+      }
+      if (now() - lastFrameAt >= stallMs) {
+        stalled = true;
+        if (!stallNotified) {
+          stallNotified = true;
+          options.onStall?.(snap());
+        }
+      }
+      schedule(myGeneration);
+    } catch (err) {
+      fail(err, myGeneration);
+    }
+  }
+
+  async function start(): Promise<void> {
+    const myGeneration = ++generation;
+    clearTimer();
+    requestId = nextRequestId();
+    attemptId = null;
+    draftId = null;
+    text = "";
+    keptChars = 0;
+    frameCount = 0;
+    firstProgressMsSeen = null;
+    stalled = false;
+    terminalWire = undefined;
+    errorHintText = undefined;
+    firstProgressNotified = false;
+    stallNotified = false;
+    lastCancel = null;
+    startedAt = now();
+    lastFrameAt = startedAt;
+
+    // 乐观反馈：必须在任何 await 之前同步发出（≤45ms 可见反馈）。
+    emitPhase("queued");
+
+    try {
+      const ack = (await transport.generate({
+        engine: options.engine,
+        engine_id: options.engineId,
+        one_liner: options.oneLiner,
+        ...(options.persona ? { persona: options.persona } : {}),
+        request_id: requestId,
+      })) as DraftAck | undefined;
+      if (disposed || myGeneration !== generation) return;
+      if (ack && typeof ack.request_id === "number") requestId = ack.request_id;
+      if (ack && typeof ack.attempt_id === "number") attemptId = ack.attempt_id;
+      if (ack && typeof ack.draft_id === "string") draftId = ack.draft_id;
+      lastFrameAt = now();
+      emitPhase("waiting");
+      void poll(myGeneration);
+    } catch (err) {
+      fail(err, myGeneration);
+    }
+  }
+
+  async function cancel(): Promise<DraftCancelWire> {
+    if (lastCancel) return lastCancel;
+    if (TERMINAL_PHASES.has(phase)) {
+      lastCancel = { cancelled: false, kept_chars: keptChars, status: phase };
+      return lastCancel;
+    }
+    generation += 1; // 使在飞 poll 失效
+    clearTimer();
+    let wire: DraftCancelWire | undefined;
+    try {
+      wire = (await transport.cancel({ request_id: requestId })) as DraftCancelWire | undefined;
+    } catch {
+      // 重复/终态取消在 core 幂等；即使 transport 报错也不抖落前缀。
+    }
+    if (typeof wire?.kept_chars === "number") keptChars = wire.kept_chars;
+    lastCancel = {
+      cancelled: Boolean(wire?.cancelled),
+      kept_chars: keptChars,
+      status: wire?.status ?? "cancelled",
+    };
+    terminalWire = "cancelled";
+    emitPhase("cancelled");
+    options.onTerminal?.(snap());
+    return lastCancel;
+  }
+
+  async function retry(): Promise<void> {
+    // 重试保留原输入，换 request_id → core 分配新 attempt_id；前缀留在 UI 侧由调用方决定。
+    await start();
+  }
+
+  return {
+    start,
+    cancel,
+    retry,
+    snapshot: snap,
+    dispose: () => {
+      disposed = true;
+      generation += 1;
+      clearTimer();
+    },
+  };
+}

@@ -15,7 +15,12 @@
  */
 
 import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type StudioState } from "../../bridge-contract.draft";
-import { useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import {
+  createDraftSession,
+  type DraftPhase,
+  type DraftSessionController,
+} from "../../lib/draftSession";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -116,6 +121,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   // CV-50 T11：图片槽选择是会话临时态（原型 s.activePicIdx 存 state，容器字段未冻结扩展）。
   const [activePicIdx, setActivePicIdx] = useState(0);
   const [previewIndex, setPreviewIndex] = useState(0);
+  // CV-54 X02：会话态只存组件 ref/local state，流式帧绝不 dispatch reducer（AC-13）。
+  const sessionRef = useRef<DraftSessionController | null>(null);
+  const streamRef = useRef("");
+  const [draftPhase, setDraftPhase] = useState<DraftPhase>("idle");
+  const [streamText, setStreamText] = useState("");
+  const [draftError, setDraftError] = useState<string | null>(null);
   const s: StudioState = wb.studio;
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
   const personaAccounts = per.accounts ?? {};
@@ -164,13 +175,68 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const readMin = Math.max(1, Math.ceil(wc / 180));
   const scenarioLabel = WRITE_SCENARIOS.find((x) => x.id === s.writeScenario) ?? WRITE_SCENARIOS[0];
 
-  /// CV-50 T07：本地演示生成（不接 core、不出网），可撤销。原型 L8150 把提示写入标题/正文。
-  /// 所有临时 UI 态走 dispatch；提示本身已经由 studio/setGenPrompt 写回 store。
-  function generateDraft() {
+  /// CV-54 X02（AC-CV54-2）：仅 write 模式接 core 草稿生成。
+  /// 乐观态/流式帧只写本地 state + ref；终态一次性 dispatch 写回标题/正文（不进 reducer 高频帧）。
+  const inFlight = draftPhase === "queued" || draftPhase === "waiting" || draftPhase === "streaming";
+
+  function generateDraft(): void {
+    if (s.mode !== "write" || inFlight) return;
+    setDraftError(null);
+    streamRef.current = "";
+    setStreamText("");
     const prompt = (genPrompts.write ?? "").trim() || `A ${scenarioLabel.label.toLowerCase()} about morning light`;
-    act({ type: "history/checkpoint", label: "Generate draft" });
-    act({ type: "studio/setTitle", title: prompt.slice(0, 60) });
-    act({ type: "studio/setBody", body: `${prompt}\n\n${prompt}` });
+    const engineRows = (wb as unknown as { homeEngines?: Array<{ id: string; kind: string }> }).homeEngines ?? [];
+    const engineEntry = engineRows.find((e) => e.id === wb.homeEngineId);
+    const engine = engineEntry?.kind?.toLowerCase() === "llm" ? "api" : "cli";
+    const engineId = wb.homeEngineId ?? "cli-crevv";
+
+    const session = createDraftSession({
+      engine,
+      engineId,
+      oneLiner: prompt,
+      ...(per?.name ? { persona: per.name } : {}),
+      pollIntervalMs: 120,
+      onPhase: (phase) => setDraftPhase(phase),
+      onFrame: (frame) => {
+        // 本地 ref 累积；local state 只用于可见流式回显，不 dispatch reducer。
+        if (typeof frame.text === "string" && frame.text.length) {
+          streamRef.current += frame.text;
+          setStreamText(streamRef.current);
+        }
+      },
+      onError: (hint) => {
+        setDraftError(hint);
+        act({ type: "ui/toast", text: hint });
+      },
+      onTerminal: (snap) => {
+        if (snap.phase === "succeeded") {
+          act({ type: "history/checkpoint", label: "Generate draft" });
+          const lines = snap.text.split("\n").filter(Boolean);
+          act({ type: "studio/setTitle", title: (lines[0] ?? prompt).slice(0, 60) });
+          act({ type: "studio/setBody", body: snap.text || prompt });
+          streamRef.current = "";
+          setStreamText("");
+        } else if (snap.phase === "cancelled") {
+          act({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字草稿` });
+        } else if (snap.phase === "failed") {
+          act({ type: "ui/toast", text: `${snap.error ?? "生成失败：请重试或检查引擎配置"}（原草稿已保留）` });
+        }
+      },
+    });
+    sessionRef.current = session;
+    void session.start();
+  }
+
+  function cancelDraft(): void {
+    void sessionRef.current?.cancel();
+  }
+
+  function retryDraft(): void {
+    if (inFlight) return;
+    setDraftError(null);
+    streamRef.current = "";
+    setStreamText("");
+    void sessionRef.current?.retry();
   }
 
   const populated = (
@@ -276,6 +342,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         </div>
       </div>
 
+      {s.mode !== "write" ? (
+        <div className="field-hint" data-testid="studioModeNotWired" style={{ marginBottom: "10px" }}>
+          本卡不接：{typeLabel(s.mode)} 生成由 CV-70 等卡负责（CV-54 仅接 write 文本草稿）
+        </div>
+      ) : null}
+
       <div className="studio-grid" data-testid="studio-grid">
         <div className="od-stack" style={{ "--od-gap": "14px" } as React.CSSProperties}>
           {/* 原型 write 模式舞台（默认态；picture/video/audio/music 见回报的非默认残留） */}
@@ -321,9 +393,17 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   placeholder="Topic, premise, or scene (e.g. 'Rainy Kyoto walk with one 35mm prime')..."
                   style={{ flex: 1, minWidth: 210 }}
                 />
-                <button type="button" className="pill-btn pill-dark pill-sm" id="studioWriteGenBtn" data-testid="studioGenerateDraftBtn" onClick={generateDraft}>
-                  <UiIcon name="bolt" size={12} /> Generate Draft
+                <button type="button" className="pill-btn pill-dark pill-sm" id="studioWriteGenBtn" data-testid="studioGenerateDraftBtn" onClick={inFlight ? cancelDraft : generateDraft}>
+                  <UiIcon name="bolt" size={12} /> {inFlight ? "Stop" : "Generate Draft"}
                 </button>
+                {(draftPhase === "cancelled" || draftPhase === "failed") ? (
+                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioRetryBtn" onClick={retryDraft}>Retry</button>
+                ) : null}
+              </div>
+              <div className="od-row" data-testid="studioDraftStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", minHeight: "16px", gap: "8px" }}>
+                {streamText ? <span data-testid="studioDraftStream">{streamText.slice(-120)}</span> : null}
+                {draftError ? <span data-testid="studioDraftError">{draftError}</span> : null}
+                {inFlight ? <span data-testid="studioDraftPhase">{draftPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
               </div>
             </div>
             <div>
@@ -369,7 +449,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-cluster">
                 <input className="input" data-testid="studioPicGenPrompt" value={genPrompts.picture ?? ""} placeholder="Describe new visual or improvement..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "picture", text: e.target.value })} />
                 <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioPicReplaceGenBtn" onClick={() => act({ type: "studio/setTitle", title: (genPrompts.picture ?? "").slice(0, 60) || s.title })}>Replace Active</button>
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "Picture generation is a demo (CV-54 owns real core)" })}>+ Generate New</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：图片生成由 CV-70 等卡负责" })}>+ Generate New</button>
               </div>
               <div className="pic-gallery-strip">
                 {gallery.map((pic, idx) => (
@@ -391,7 +471,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               <strong>Video Storyboard</strong>
               <div className="od-cluster">
                 <input className="input" data-testid="studioVidGenPrompt" value={genPrompts.video ?? ""} placeholder="Describe cuts &amp; character outfit continuity..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "video", text: e.target.value })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "Storyboard generation is a demo (CV-54)" })}>Generate Storyboard</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：分镜生成由 CV-70 等卡负责" })}>Generate Storyboard</button>
               </div>
               {(s.videoShots ?? []).map((sh, idx) => (
                 <div key={sh.id} className="video-shot-row od-row" data-testid={`studioShot-${idx}`}>
@@ -412,7 +492,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               <strong>Audio narration</strong>
               <div className="od-cluster">
                 <input className="input" data-testid="studioAudGenPrompt" value={genPrompts.audio ?? ""} placeholder="Topic or spoken narration cue..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "audio", text: e.target.value })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "Audio generation is a demo (CV-54)" })}>Generate</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：音频生成由 CV-70 等卡负责" })}>Generate</button>
               </div>
               <textarea className="textarea" data-testid="studioAudioTranscript" value={s.audioTranscript ?? ""} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setAudioTranscript", text: e.target.value })} />
             </div>
@@ -423,7 +503,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-cluster">
                 <input className="input" data-testid="studioMusGenPrompt" value={genPrompts.music ?? ""} placeholder="Describe instruments, tempo &amp; scene sync..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "music", text: e.target.value })} />
                 <input type="range" min={60} max={140} data-testid="studioMusBpmRange" value={s.musicBpm ?? 96} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setMusicParams", patch: { musicBpm: Number(e.target.value) } })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "Music generation is a demo (CV-54)" })}>Compose</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：音乐生成由 CV-70 等卡负责" })}>Compose</button>
               </div>
             </div>
           ) : null}

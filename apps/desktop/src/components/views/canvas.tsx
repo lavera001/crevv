@@ -20,6 +20,11 @@ import {
 } from "../state/WorkbenchProvider";
 import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode } from "../../bridge-contract.draft";
 import { engineList } from "../../bridge";
+import {
+  createDraftSession,
+  type DraftPhase,
+  type DraftSessionController,
+} from "../../lib/draftSession";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
@@ -297,6 +302,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [videoCostCapUsd, setVideoCostCapUsd] = useState(5);
   const [videoConfirmUnknownPrice, setVideoConfirmUnknownPrice] = useState(false);
   const [videoIdemSeq, setVideoIdemSeq] = useState(0);
+  // CV-54 X03：节点生成会话态（本地 state/ref，流式帧不进 reducer）。
+  const [composerPrompt, setComposerPrompt] = useState("");
+  const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
+  const [genStream, setGenStream] = useState("");
+  const genStreamRef = useRef("");
+  const genSessionRef = useRef<DraftSessionController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
 
@@ -379,6 +390,73 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const frames = board.frames ?? [];
   const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
   const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
+
+  // CV-54 X03（AC-CV54-3）：Generate / Refine 以选中节点为上下文调 core 草稿；
+  // Fork 只克隆节点分支，不调生成。限定在 X03 工具条，不改其它插件区块。
+  const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
+
+  function runNodeGeneration(action: "generate" | "refine"): void {
+    if (!selNode || genInFlight) return;
+    genStreamRef.current = "";
+    setGenStream("");
+    const engineRows = (wb as unknown as { homeEngines?: Array<{ id: string; kind: string }> }).homeEngines ?? [];
+    const entry = engineRows.find((e) => e.id === wb.homeEngineId);
+    const engine = entry?.kind?.toLowerCase() === "llm" ? "api" : "cli";
+    const engineId = wb.homeEngineId ?? "cli-crevv";
+    const prompt = composerPrompt.trim() || selNode.title;
+    const oneLiner = action === "refine"
+      ? `Refine ${selNode.kind} node "${selNode.title}" (${preset}): ${prompt}`
+      : `Generate ${selNode.kind} node from "${selNode.title}": ${prompt}`;
+    const targetId = selNode.id;
+
+    const session = createDraftSession({
+      engine,
+      engineId,
+      oneLiner,
+      pollIntervalMs: 120,
+      onPhase: (p) => setGenPhase(p),
+      onFrame: (frame) => {
+        if (typeof frame.text === "string" && frame.text.length) {
+          genStreamRef.current += frame.text;
+          setGenStream(genStreamRef.current);
+        }
+      },
+      onTerminal: (snap) => {
+        if (snap.phase === "succeeded") {
+          // 终态一次写回节点（渲染源 nodes 是本地 state；高频帧从不写这里）。
+          setNodes((prev) => prev.map((n) => n.id === targetId
+            ? { ...n, body: snap.text || n.body, title: action === "generate" ? (snap.text.split("\n").find(Boolean) ?? n.title).slice(0, 60) : n.title }
+            : n));
+          setGenStream("");
+          genStreamRef.current = "";
+          dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
+        } else if (snap.phase === "cancelled") {
+          dispatch?.({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字前缀` });
+        } else if (snap.phase === "failed") {
+          dispatch?.({ type: "ui/toast", text: `${snap.error ?? "生成失败：请重试或检查引擎配置"}（节点草稿已保留）` });
+        }
+      },
+    });
+    genSessionRef.current = session;
+    void session.start();
+  }
+
+  function forkNode(): void {
+    if (!selNode) return;
+    const copy: CanvasNode = {
+      ...selNode,
+      id: `${selNode.id}-fork-${Date.now()}`,
+      title: `${selNode.title} (fork)`,
+      x: selNode.x + 28,
+      y: selNode.y + 28,
+      version: "v1",
+      locked: false,
+      locks: [],
+    };
+    setNodes((prev) => [...prev, copy]);
+    setSelectedIds([copy.id]);
+    dispatch?.({ type: "ui/toast", text: `Forked node · ${copy.id}` });
+  }
   const q = query.trim().toLowerCase();
 
   const videoState = pluginId === "ai-video-gen"
@@ -913,7 +991,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
               <div className="node-float-toolbar" style={{ left: px(selNode.x), top: px(Math.max(-52, selNode.y - 46)) }}>
                 <button type="button" className="pill-btn pill-dark pill-sm float-act"><UiIcon name="sparkles" size={11} /> {meta.act}</button>
                 <button type="button" className="pill-btn pill-sky pill-sm float-pill">Chain ›</button>
-                <button type="button" className="pill-btn pill-light pill-sm float-pill">Fork</button>
+                <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasNodeFork" data-canvas-fork onClick={forkNode}>Fork</button>
                 <button type="button" className="pill-btn pill-light pill-sm float-pill">{selNode.locked ? "Locked" : "Lock"}</button>
                 <button type="button" className="pill-btn pill-outline pill-sm float-pill" onClick={() => navigateTo("studio")}>Studio</button>
                 <button type="button" className="pill-btn pill-danger pill-sm float-delete" aria-label="Delete node">×</button>
@@ -933,7 +1011,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     <button type="button" key={n.id} className="kbd-chip composer-ref">@{n.title.slice(0, 14)}</button>
                   ))}
                 </div>
-                <textarea className="textarea composer-prompt" rows={2} placeholder={`Describe changes for this ${selNode.kind} node (type @ or click preset above)...`}></textarea>
+                <textarea className="textarea composer-prompt" rows={2} data-testid="canvasComposerPrompt" value={composerPrompt} onChange={(e) => setComposerPrompt(e.target.value)} placeholder={`Describe changes for this ${selNode.kind} node (type @ or click preset above)...`}></textarea>
+                <div className="od-row" data-testid="canvasGenStatus" style={{ fontSize: "11px", color: "var(--ink-muted)", minHeight: "14px" }}>
+                  {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
+                  {genInFlight ? <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+                </div>
                 <div className="od-row composer-actions">
                   <div className="od-cluster composer-actions-left">
                     <button type="button" className="pill-btn pill-light pill-sm composer-small"><UiIcon name="upload" size={11} /> Upload</button>
@@ -946,9 +1028,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     </select>
                   </div>
                   <div className="od-cluster composer-actions-right">
-                    <button type="button" className="pill-btn pill-outline pill-sm composer-small">Generate</button>
-                    <button type="button" className="pill-btn pill-sky pill-sm composer-small">Fork</button>
-                    <button type="button" className="pill-btn pill-dark pill-sm composer-run">Refine</button>
+                    <button type="button" className="pill-btn pill-outline pill-sm composer-small" data-testid="canvasNodeGenerate" data-node-quick-act="generate" onClick={() => runNodeGeneration("generate")}>Generate</button>
+                    <button type="button" className="pill-btn pill-sky pill-sm composer-small" data-testid="canvasNodeForkComposer" data-canvas-fork onClick={forkNode}>Fork</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm composer-run" data-testid="canvasNodeRefine" data-node-quick-act="refine" onClick={() => runNodeGeneration("refine")}>Refine</button>
                   </div>
                 </div>
               </div>
@@ -1078,7 +1160,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                   </div>
                   <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-sky pill-sm"><UiIcon name="fork" size={12} /> Fork</button>
+                    <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasInspectorFork" data-canvas-fork onClick={forkNode}><UiIcon name="fork" size={12} /> Fork</button>
                     <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => navigateTo("studio")}><UiIcon name="edit" size={12} /> Send Cluster → Studio</button>
                     <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Delete node"><UiIcon name="trash" size={12} /></button>
                   </div>

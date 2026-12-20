@@ -38,6 +38,79 @@ import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./sh
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
 import { navigateTo } from "../navigate";
+// CV-54 T5 BYOK 接线：唯一经 bridge 的 engine 通道；零 key 字面量、零直调 invoke。
+import { engineConfigSave, engineList, engineSecretSet } from "../../bridge";
+
+/// CV-54 AC-CV54-10 SSRF 前端门禁：仅 HTTPS 或 loopback 明文 HTTP；
+/// 禁 userinfo / query / fragment 携带 key。真正的信任边界在 core 的
+/// validate_draft_endpoint，这里只做「显然不安全」的前置拦截 + 友好文案。
+export function engineEndpointAllowed(baseUrl: string): boolean {
+  if (!baseUrl.trim()) return false;
+  let u: URL;
+  try { u = new URL(baseUrl); } catch { return false; }
+  if (u.username || u.password || u.search || u.hash) return false;
+  if (u.protocol === "https:") return true;
+  if (u.protocol === "http:") {
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "127.0.0.1" || host === "::1" || host === "localhost";
+  }
+  return false;
+}
+
+/// CV-54 AC-CV54-9：cli 免 key，base_url/key_ref 必为 None（不传）；
+/// api 仅带 base_url/model，模型 ID 由 EngineEntry.model 提供，零硬编码。
+export function buildEngineConfig(input: {
+  kind: "cli" | "api";
+  engine_id: string;
+  base_url?: string;
+  model?: string;
+}) {
+  if (input.kind === "cli") return { kind: "cli" as const, engine_id: input.engine_id };
+  return {
+    kind: "api" as const,
+    engine_id: input.engine_id,
+    base_url: input.base_url,
+    model: input.model,
+  };
+}
+
+/// CV-54 T5 Save 流程：SSRF 前置门禁 → engineConfigSave →（有 key 才）engineSecretSet
+/// 写一次 → engineList 刷新（零 key 字段）。所有写操作经 bridge，错误只回友好文案，
+/// 绝不回显 key / passphrase / raw 报文。notify 回调隔离 store 写入以便单测。
+export async function saveApiProvider(
+  sel: string,
+  label: string,
+  draft: { baseUrl?: string; model?: string; secret?: string },
+  passphrase: string,
+  clearPassphrase: () => void,
+  notify: (action: WorkbenchAction) => void,
+): Promise<void> {
+  const baseUrl = String(draft.baseUrl ?? "");
+  const secret = String(draft.secret ?? "");
+  if (!engineEndpointAllowed(baseUrl)) {
+    notify({ type: "ui/toast", text: "端点未通过安全门禁：仅允许 HTTPS 或本机 loopback HTTP" });
+    return;
+  }
+  if (secret && !passphrase.trim()) {
+    notify({ type: "ui/toast", text: "请先填写本地 keyring 口令后再保存 key" });
+    return;
+  }
+  const engineId = `byok-${sel}`;
+  try {
+    await engineConfigSave(buildEngineConfig({ kind: "api", engine_id: engineId, base_url: baseUrl || undefined, model: draft.model }));
+    if (secret) {
+      // key 写一次，返回恰 {stored:true}；key 与口令都不回显。
+      await engineSecretSet({ engine_id: engineId, key: secret, passphrase });
+    }
+    await engineList();
+    notify({ type: "settings/setProvider", providerId: sel, patch: { name: label } });
+    notify({ type: "ui/toast", text: secret ? `Saved ${label} · key stored locally` : `Saved ${label}` });
+    clearPassphrase();
+  } catch {
+    // 友好文案，绝不回显 raw key / 对端报文。
+    notify({ type: "ui/toast", text: "保存失败：请检查引擎配置与本地口令" });
+  }
+}
 
 const ERROR = "设置读取失败：请确认 crevv-core 正在运行";
 const SECTIONS = ["models", "memory", "mcp", "media", "instructions", "privacy", "about", "backup"];
@@ -119,6 +192,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
   const [cliCmdDraft, setCliCmdDraft] = useState("");
   const [baseUrlUnlocked, setBaseUrlUnlocked] = useState(false);
+  // CV-54 T5：本地 keyring 口令（core engineSecretSet 要求非空，空口令 -32602）。
+  // 仅内存态，不写 store / 不入日志 / 不随 key 一起回显。
+  const [providerPassphrase, setProviderPassphrase] = useState("");
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
   const [mediaKeyShown, setMediaKeyShown] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
@@ -363,6 +439,10 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setProviderGetKey" onClick={() => act({ type: "ui/toast", text: `Get key: ${p.label}` })}>Get key ↗</button>
             </div>
             <div className="field-hint">Stored locally on this device.</div>
+            <div className="od-row" style={{ gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
+              <input className="input" id="providerPassphrase" type="password" placeholder="Local keyring passphrase" value={providerPassphrase} onChange={(e) => setProviderPassphrase(e.target.value)} aria-label="Local keyring passphrase" data-testid="setProviderPassphrase" style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} />
+            </div>
+            <div className="field-hint">Required to store the key in this device's keyring; never uploaded.</div>
           </div>
 
           <div>
@@ -400,8 +480,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No shared pool, no demo token. A blank key saves nothing.</span>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderTest" onClick={() => act({ type: "ui/toast", text: `Tested ${p.label}` })}>Test</button>
-              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setProviderSave" onClick={() => { act({ type: "settings/setProvider", providerId: sel, patch: { name: p.label } }); act({ type: "ui/toast", text: `Saved ${p.label}` }); }}>{hasKey ? "Update provider" : "Save provider"}</button>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderTest" onClick={() => { act({ type: "ui/toast", text: `Tested ${p.label}` }); }}>Test</button>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setProviderSave" onClick={() => { void saveApiProvider(sel, p.label, d, providerPassphrase, () => setProviderPassphrase(""), act); }}>{hasKey ? "Update provider" : "Save provider"}</button>
             </div>
           </div>
         </div>

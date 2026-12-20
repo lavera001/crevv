@@ -28,6 +28,10 @@ import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
+// CV-54 T1 X01：草稿生成会话只经 draftSession → bridge；本地 state/ref 承载流式帧。
+import {
+  createDraftSession, type DraftPhase, type DraftSessionController,
+} from "../../lib/draftSession";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "会话加载失败：请确认 crevv-core 正在运行";
@@ -127,6 +131,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const qpTagInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
   const planSeqRef = useRef(0);
   const qpPublishSeqRef = useRef(0);
+  // CV-54 T1（AC-1/13/15/16）：Home 生成会话态；流式帧只写本地 ref/state，不进 reducer。
+  const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
+  const [genStream, setGenStream] = useState("");
+  const [genFinal, setGenFinal] = useState<string | null>(null);
+  const [genError, setGenError] = useState<string | null>(null);
+  const genStreamRef = useRef("");
+  const genSessionRef = useRef<DraftSessionController | null>(null);
+  const genInputRef = useRef("");
 
   useEffect(() => {
     if (!homePlanArmed && qpArmedId === null) return;
@@ -149,6 +161,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const thread: ChatThreadWithExtra | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
 
   /// H14/H15：Enter 与 Send 共用。intent=project 时按原型创建项目空间。
+  /// CV-54 T1：CV-71 合入后共享热点已串行；此处仅追加 X01 生成接线（sendMessage 与
+  /// homeSendBtn 分区），不改发布按钮与 quick-post 卡分区。用户消息仍走 chat/send（零回归），
+  /// 随后已配置引擎时走 draftGenerate → 乐观占位 → 流式本地回显 → 终态一次写回。
   function sendMessage() {
     if (!dispatch || !thread) return;
     const text = (wb.homeComposerDraft ?? "").trim();
@@ -173,7 +188,57 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             } satisfies Project)
           : undefined,
     });
+    // CV-54 T1：已配置引擎才接 core 草稿（D-4 全 mock，无真实 key/账号）。
+    if (!eng || !eng.id) return;
+    genInputRef.current = text;
+    genStreamRef.current = "";
+    setGenStream("");
+    setGenFinal(null);
+    setGenError(null);
+    const engine = eng.kind === "LLM" ? "api" : "cli";
+    const session = createDraftSession({
+      engine,
+      engineId: eng.id,
+      oneLiner: text,
+      persona: per?.name,
+      pollIntervalMs: 120,
+      onPhase: (p) => setGenPhase(p),
+      onFrame: (frame) => {
+        if (typeof frame.text === "string" && frame.text.length) {
+          genStreamRef.current += frame.text;
+          setGenStream(genStreamRef.current); // 只写本地，绝不 dispatch reducer
+        }
+      },
+      onTerminal: (snap) => {
+        if (snap.phase === "succeeded") {
+          setGenFinal(snap.text || genStreamRef.current);
+          genStreamRef.current = "";
+          setGenStream("");
+        } else if (snap.phase === "cancelled") {
+          setGenError(`已停止，保留 ${snap.keptChars} 字前缀`);
+        } else if (snap.phase === "failed") {
+          setGenError(snap.error ?? "生成失败：请重试或检查引擎配置");
+        }
+      },
+    });
+    genSessionRef.current = session;
+    void session.start();
   }
+
+  function cancelGeneration() {
+    void genSessionRef.current?.cancel();
+  }
+
+  function retryGeneration() {
+    const text = genInputRef.current;
+    if (!text) return;
+    setGenError(null);
+    setGenFinal(null);
+    genStreamRef.current = "";
+    setGenStream("");
+    void genSessionRef.current?.retry();
+  }
+  const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const studio = wb.studio;
   const personaAccounts = per.accounts ?? {};
   const connectedPlats = Object.keys(personaAccounts).filter((id) => personaAccounts[id]?.connected);
@@ -806,6 +871,17 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           }}
         ></textarea>
 
+        {/* CV-54 T1 X01：生成占位/流式/终态/错误反馈（本地态，终稿不写 reducer）。 */}
+        {(genInFlight || genStream || genFinal || genError) ? (
+          <div className="home-gen-feedback" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)" }}>
+            {genInFlight ? <span data-testid="homeGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+            {genStream && !genFinal ? <span data-testid="homeGenStream">{genStream.slice(-140)}</span> : null}
+            {genFinal ? <span data-testid="homeGenFinal" className="badge-pill badge-active">草稿已生成 · {genFinal.slice(0, 40)}</span> : null}
+            {genError ? <span data-testid="homeGenError">{genError}</span> : null}
+            {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>重试</button> : null}
+          </div>
+        ) : null}
+
         <div className="composer-toolbar">
           <div className="od-cluster composer-tools">
             <span className="pop-anchor">
@@ -933,8 +1009,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               ) : null}
             </span>
-            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="homeSendBtn" onClick={sendMessage}>
-              {intent === "project" ? "Start New Project ›" : "Draft Quick Post"}
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="homeSendBtn" data-home-gen-action={genInFlight ? "cancel" : "generate"} onClick={genInFlight ? cancelGeneration : sendMessage}>
+              {genInFlight ? "Stop" : intent === "project" ? "Start New Project ›" : "Draft Quick Post"}
             </button>
           </div>
         </div>
