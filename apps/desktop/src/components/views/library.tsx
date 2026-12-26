@@ -21,6 +21,7 @@ import {
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { navigateTo } from "../navigate";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
@@ -445,19 +446,19 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div className="lib-toolbar-tools">
             <input className="input" id="libSearchInput" type="search" value={wb.librarySearch ?? ""} placeholder="Search assets" style={{ padding: "7px 11px" }} data-testid="libSearchInput" onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "library/setSearch", text: e.target.value })} />
-            <select className="select" id="libProjectFilterSelect" aria-label="Filter by project" value={wb.libraryProjectFilter ?? "all"} data-testid="libProjectFilterSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => act({ type: "library/setProjectFilter", projectId: e.target.value })}>
+            <DarkSelect className="select" id="libProjectFilterSelect" aria-label="Filter by project" value={wb.libraryProjectFilter ?? "all"} data-testid="libProjectFilterSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => act({ type: "library/setProjectFilter", projectId: e.target.value })}>
               <option value="all">All Projects</option>
               {wb.projects.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
               <option value="unassigned">Unassigned</option>
-            </select>
-            <select className="select" id="libSortSelect" aria-label="Sort assets" value={sortMode} data-testid="libSortSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => changeSort(e.target.value)}>
+            </DarkSelect>
+            <DarkSelect className="select" id="libSortSelect" aria-label="Sort assets" value={sortMode} data-testid="libSortSelect" onChange={(e: ChangeEvent<HTMLSelectElement>) => changeSort(e.target.value)}>
               <option value="recent">Recent</option>
               <option value="pinned">Pinned First</option>
               <option value="alpha">Title A–Z</option>
               <option value="type">By Modality</option>
-            </select>
+            </DarkSelect>
             <div className="seg-tabs lib-view-toggle" role="group" aria-label="Layout">
               <button type="button" className={`seg-tab${wb.libraryViewMode === "grid" ? " active" : ""}`} data-lib-view="grid" data-testid="libViewGrid" aria-label="Grid view" title="Grid view" onClick={() => act({ type: "library/setViewMode", mode: "grid" })}>
                 <UiIcon name="grid" size={13} />

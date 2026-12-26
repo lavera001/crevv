@@ -33,8 +33,12 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
       kind: "Page", title: `Go to ${item.label}`, sub: "Navigation", action: `nav:${item.id}`,
     })),
     ...data.projects
-      .filter((p) => p.workspaceId === data.activeWorkspaceId)
-      .map((p) => ({ kind: "Project", title: p.name, sub: "Open Project", action: `project:${p.id}` })),
+      .slice()
+      .sort((a, b) => Number(b.workspaceId === data.activeWorkspaceId) - Number(a.workspaceId === data.activeWorkspaceId))
+      .map((p) => {
+        const ws = data.workspaces.find((w) => w.id === p.workspaceId);
+        return { kind: "Project", title: p.name, sub: ws ? `Open Project · ${ws.name}` : "Open Project", action: `project:${p.id}` };
+      }),
     ...data.library.map((it) => ({
       kind: labelForType(it.type), title: it.title, sub: "Open in Studio", action: `studio:${it.id}`,
     })),

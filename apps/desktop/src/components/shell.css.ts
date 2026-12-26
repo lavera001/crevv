@@ -312,13 +312,44 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .recent-add-btn:hover { background: var(--ground-rail); color: var(--ink-strong); }
 .recent-list { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
 .sidebar.sidebar-collapsed .recent-list { display: flex !important; margin-top: 0; gap: 4px; }
+.recent-item-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+  transition: background 140ms ease;
+}
+.recent-item-row:hover { background: var(--ground-rail); }
+.recent-item-row.active { background: rgba(195, 254, 19, 0.10); }
 .recent-item {
-  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 5px 10px; border-radius: 8px; font-size: 12.5px; color: var(--ink-ui); text-align: left;
   transition: background 140ms ease, color 140ms ease;
 }
-.recent-item:hover { background: var(--ground-rail); }
-.recent-item.active { background: var(--sky-soft); color: var(--sky-ink); font-weight: 600; }
+.recent-item:hover { background: transparent; }
+.recent-item.active { background: transparent; color: var(--sky-ink); font-weight: 600; }
+.recent-delete-btn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-subtle);
+  opacity: 0;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+}
+.recent-item-row:hover .recent-delete-btn,
+.recent-item-row.active .recent-delete-btn,
+.recent-delete-btn:focus-visible {
+  opacity: 1;
+}
+.recent-delete-btn:hover { background: var(--red-bg); color: var(--red-ink); }
+.sidebar.sidebar-collapsed .recent-delete-btn { display: none !important; }
+.recent-empty-note { padding: 6px 10px; font-size: 11.5px; color: var(--ink-subtle); }
 .recent-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 0; }
 .recent-proj-icon { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(255,255,255,0.055); color: #a3a3a3; }
 .recent-proj-time { font-size: 10.5px; color: var(--ink-subtle); flex-shrink: 0; }
@@ -451,19 +482,21 @@ dialog.modal::backdrop {
 .modal-title { font-size: 16.5px; font-weight: 700; color: var(--ink-strong); margin: 0; }
 .close-x {
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
+  border: 1px solid var(--rule-light);
   background: var(--ground-rail);
-  color: var(--ink-strong);
-  font-size: 18px;
+  color: var(--ink-muted);
+  font-size: 14px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
-.close-x:hover { background: var(--btn-light-hover); }
+.close-x:hover { background: var(--btn-light-hover); color: var(--ink-strong); border-color: var(--rule-mid); }
 .modal-body { flex: 1 1 auto; min-height: 0; padding: 18px 20px; overflow-y: auto; }
 
 /* cv48 只增：账户浮层 Layout Density = Compact 的全局生效（原型 L161/L447/L455）。 */
@@ -471,12 +504,12 @@ body.density-compact { font-size: 14px; }
 body.density-compact .view-wrap { padding: 14px 18px 28px; }
 body.density-compact .card { padding: 13px; }
 
-/* Topbar & view wrap */
+/* Topbar & view wrap: frosted translucent glass matching reference HTML */
 .topbar {
   position: sticky; top: 0; z-index: 30;
-  background: rgba(16, 16, 18, 0.92);
-  -webkit-backdrop-filter: blur(20px) saturate(125%);
-  backdrop-filter: blur(20px) saturate(125%);
+  background: rgba(20, 20, 20, 0.26);
+  -webkit-backdrop-filter: blur(34px) saturate(135%);
+  backdrop-filter: blur(34px) saturate(135%);
   border-bottom: 1px solid var(--hair);
   padding: 13px 26px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
 }
@@ -525,7 +558,93 @@ select.select {
   cursor: pointer;
 }
 select.select:hover { border-color: var(--rule-mid); }
-select.select option { background: var(--surface-modal); color: var(--ink-primary); }
+select.select option { background: #1a1a1c; color: var(--ink-primary); }
+
+/* Custom opaque dark dropdown menu (replaces native WKWebView light popup) */
+.dark-select-menu {
+  z-index: 1200;
+  background: #1a1a1c;
+  border: 1px solid var(--hair-strong);
+  border-radius: 10px;
+  padding: 4px;
+  overflow-y: auto;
+  box-shadow: var(--shadow-elevated), var(--glass-edge);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dark-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--ink-ui);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+.dark-select-option:hover,
+.dark-select-option.is-active {
+  background: #27272b;
+  color: var(--ink-strong);
+}
+.dark-select-option.is-selected {
+  background: rgba(195, 254, 19, 0.14);
+  color: var(--sky-accent);
+  font-weight: 600;
+}
+.dark-select-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.dark-select-option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dark-select-check { flex-shrink: 0; font-size: 11px; color: var(--sky-accent); }
+
+/* Brand accent checkboxes & radios (eliminate system blue across WKWebView) */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--sky-accent);
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--rule-mid);
+  background: var(--field-bg);
+  vertical-align: middle;
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+input[type="checkbox"] { border-radius: 4px; }
+input[type="radio"] { border-radius: 50%; }
+input[type="checkbox"]:hover,
+input[type="radio"]:hover { border-color: rgba(195, 254, 19, 0.65); }
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  background-color: var(--sky-accent);
+  border-color: var(--sky-accent);
+}
+input[type="checkbox"]:checked::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: #0a0a0a;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+input[type="radio"]:checked::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0a0a0a;
+}
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .pill-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;

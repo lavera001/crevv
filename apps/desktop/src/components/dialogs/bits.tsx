@@ -10,6 +10,7 @@
 
 import { useState, type ReactNode } from "react";
 import { colors, radius, spacing, type as typeTokens } from "../../tokens";
+import { DarkSelect } from "../ui/DarkSelect";
 
 export interface DialogProps {
   onClose: () => void;
@@ -96,19 +97,14 @@ export function DialogSelect({
       <label htmlFor={id} className="field-label" style={{ marginBottom: 0 }}>
         {label}
       </label>
-      <select
+      <DarkSelect
         id={id}
         data-testid={id}
         className="select"
         value={value}
+        options={options}
         onChange={(event) => onChange(event.target.value)}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      />
     </div>
   );
 }

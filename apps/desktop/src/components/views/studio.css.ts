@@ -130,4 +130,22 @@ export const studioCss = `
 
 /* State chips may keep the accent tint; secondary toolbar buttons stay neutral. */
 .habit-layer-chip.pill-sky, .habit-chip.pill-sky { background: rgba(195, 254, 19, 0.12); border-color: rgba(195, 254, 19, 0.40); color: #ffffff; }
+
+/* Single high-contrast active highlight for Studio right-side tabs */
+.studio-right-tabs .seg-tab {
+  color: var(--ink-muted);
+  border: 1px solid transparent;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.studio-right-tabs .seg-tab:hover:not(.active) {
+  color: var(--ink-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+.studio-right-tabs .seg-tab.active,
+.studio-right-tabs .seg-tab.is-active {
+  background: var(--nav-active);
+  color: #0a0a0a;
+  border-color: var(--nav-active);
+  font-weight: 700;
+}
 `;

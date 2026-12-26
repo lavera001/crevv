@@ -141,7 +141,8 @@ describe("m1 visual — topbar and sidebar chrome", () => {
     expect(getByTestId("nav-calendar").querySelector(".nav-pill-count")?.textContent).toBe("2");
     expect(getByTestId("nav-project").className).toContain("recent-item");
     expect(getByTestId("nav-project").textContent).toContain("Morning Pour & 35mm");
-    expect(document.querySelectorAll(".recent-item").length).toBe(2);
+    // Filtered by active persona (per-maya owns prj-1 in ws-personal; per-noir owns prj-2).
+    expect(document.querySelectorAll(".recent-item").length).toBe(1);
     expect(getByTestId("nav-projects").textContent).toBe(NAV_BOTTOM.projects);
     expect(getByTestId("nav-workspace").textContent).toBe(NAV_BOTTOM.workspace);
     expect(getByTestId("nav-settings").className).toBe("sr-only");

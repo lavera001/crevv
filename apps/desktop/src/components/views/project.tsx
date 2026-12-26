@@ -12,15 +12,16 @@
  * 卡的按钮移到标题下方；里程碑与各项计数随 mock 对齐原型默认态。
  */
 
-import { MOCK_CALENDAR, MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
+import { MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
 import { useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
-import type { ChatMessageWithExtra } from "../state/types";
+import type { ChatMessageWithExtra, ProjectWithPersona } from "../state/types";
 import { PageStates } from "../ui/PageStates";
+import { ArmedButton } from "../dialogs/bits";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
@@ -71,11 +72,37 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const act = (a: WorkbenchAction) => dispatch?.(a);
   /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
-  const prj = wb.projects.find((p: Project) => p.id === wb.activeProjectId) ?? wb.projects[0];
+  const personaProjects = (wb.projects as ProjectWithPersona[]).filter(
+    (p) => !p.personaId || p.personaId === wb.activePersonaId,
+  );
+  const prj =
+    personaProjects.find((p) => p.id === wb.activeProjectId) ??
+    personaProjects[0] ??
+    null;
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
   const engines = (MOCK_WORKBENCH as unknown as { homeEngines: Array<{ id: string; kind: string; name: string }> }).homeEngines ?? [];
   const eng = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
-  const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? wb.chatThreads?.[0];
+  // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回项目独立线程。
+  const [copilotDraft, setCopilotDraft] = useState("");
+  if (!prj) {
+    return (
+      <PageFrame id="project" title="Projects" subtitle="Brief, deliverables, linked assets, Calendar slots & synced Copilot">
+        <div className="card od-stack" data-testid="project-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+          <strong style={{ fontSize: "16px" }}>No projects for {per?.name ?? "this persona"} yet</strong>
+          <p className="section-sub" style={{ margin: 0 }}>Start a new project from Home or create one directly in this workspace.</p>
+          <div className="od-cluster">
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="prjEmptyNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workspaceDialog", payload: { focusField: "newProjectNameInput" } })}>
+              <UiIcon name="plus" size={13} /> New Project
+            </button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjEmptyHomeBtn" onClick={() => go("home")}>
+              Go to Home
+            </button>
+          </div>
+        </div>
+      </PageFrame>
+    );
+  }
+  const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? null;
   const board = wb.canvas.boards.find((b) => b.id === prj.boardId) ?? wb.canvas.boards[0];
   const s: StudioState = wb.studio;
   const memRules = wb.settings.memoryEntries ?? [];
@@ -86,7 +113,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
       ? { cls: "badge-active", label: "Checks passed" }
       : { cls: "badge-amber", label: "Needs a check pass" }
     : { cls: "badge-neutral", label: "Not Scanned" };
-  const isScheduledOrPub = MOCK_CALENDAR.events.some((ev) => ev.title.toLowerCase().includes((s.title || prj.name).slice(0, 16).toLowerCase()));
+  const calEvents = wb.calendar?.events ?? [];
+  const isScheduledOrPub = calEvents.some((ev) => ev.title.toLowerCase().includes((s.title || prj.name).slice(0, 16).toLowerCase()));
   const shots = s.videoShots ?? [];
   const milestones = [
     { label: "Brief", done: prj.brief.trim().length > 10, nav: "project", mode: "" },
@@ -99,15 +127,26 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   ];
   const doneMilestones = milestones.filter((m) => m.done).length;
   const projectAssets = wb.library.filter((x: { projectId?: string }) => x.projectId === prj.id);
-  const projectEvents = MOCK_CALENDAR.events.filter((e) => e.projectId === prj.id);
-  // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回线程。
-  const [copilotDraft, setCopilotDraft] = useState("");
+  const projectEvents = calEvents.filter((e) => e.projectId === prj.id);
   function sendCopilot(text: string) {
     const value = text.trim();
-    if (!value || !thread) return;
-    act({ type: "chat/send", message: { id: `m-${Date.now()}`, role: "user", text: value }, intent: "quick" });
-    // CV-74 任务6 / O-8=A：#Tags chip 追加消息外，还做确定性 hashtag 写回（M07）。
-    // visual/video 副作用归 CV-54/CV-70，本卡不验。
+    if (!value || !prj) return;
+    const msg = { id: `m-${Date.now()}`, role: "user" as const, text: value };
+    act({
+      type: "chat/send",
+      message: msg,
+      intent: "quick",
+      threadId: prj.threadId,
+      projectThread: thread
+        ? undefined
+        : {
+            id: prj.threadId || `th-${prj.id}`,
+            workspaceId: prj.workspaceId,
+            title: prj.name,
+            updated: "Just now",
+            messages: [msg],
+          },
+    });
     if (value.toLowerCase().includes("tag")) {
       act({ type: "studio/setHashtags", hashtags: suggestHashtagsForContext(s.body, s.mode) });
     }
@@ -148,6 +187,18 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               <DialogTrigger id="promoteWorkflowDialog" testid="prjPromoteWfBtn" className="pill-btn pill-sky pill-sm">
                 <UiIcon name="workflow" size={13} /> Promote
               </DialogTrigger>
+              <ArmedButton
+                testId="prjDeleteBtn"
+                label="Delete"
+                armedLabel="Confirm delete?"
+                onArmed={() => {
+                  const deletedName = prj.name;
+                  const hadOthers = personaProjects.length > 1;
+                  act({ type: "project/delete", projectId: prj.id });
+                  act({ type: "ui/toast", text: `Deleted project "${deletedName}"` });
+                  if (!hadOthers) go("home");
+                }}
+              />
             </div>
           </div>
           <div>

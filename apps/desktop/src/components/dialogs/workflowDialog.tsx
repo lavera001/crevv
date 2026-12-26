@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { spacing } from "../../tokens";
 import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
-import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogRow, type DialogProps } from "./bits";
@@ -21,11 +21,44 @@ export const WORKFLOW_TEMPLATE_STEPS: WorkflowStep[] = [
   { id: "s5", kind: "publish", title: "Distribute", tool: "Your platform CLI", provider: "pcli-x", detail: "Hand off after you approve", enabled: true },
 ];
 
-export function WorkflowDialog({ onClose }: DialogProps) {
+export function WorkflowDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
+  const ui = useWorkbenchUi();
   const [name, setName] = useState("");
   const [schedule, setSchedule] = useState("Weekly");
+
+  const deleteId = (payload?.deleteId ?? ui.dialogPayload?.deleteId) as string | undefined;
+  const deleteTarget = deleteId ? data.workflows.find((w) => w.id === deleteId) : undefined;
+
+  if (deleteId) {
+    const confirmDelete = () => {
+      const fallbackId = data.workflows.find((w) => w.id !== deleteId)?.id ?? "";
+      dispatch({ type: "workflow/delete", workflowId: deleteId, fallbackId });
+      dispatch({ type: "ui/toast", text: `Deleted workflow "${deleteTarget?.name ?? deleteId}"` });
+      onClose();
+    };
+    return (
+      <Modal id="workflowDialog" title="Delete Workflow" onClose={onClose}>
+        <div style={{ display: "grid", gap: spacing.md }}>
+          <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-ui)", lineHeight: 1.5 }}>
+            Delete <strong>{deleteTarget?.name ?? "this workflow"}</strong>?
+            {data.workflows.length <= 1
+              ? " This is your last workflow — you can create a new one anytime."
+              : " This removes it from your workspace list."}
+          </p>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: spacing.sm, marginTop: spacing.sm }}>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="workflow-cancel-delete" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="pill-btn pill-danger pill-sm" data-testid="workflow-confirm-delete" onClick={confirmDelete}>
+              Delete workflow
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
 
   const create = () => {
     const finalName = name.trim() || "Custom Creator Loop";
