@@ -26,6 +26,7 @@ import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
+import { isPlatformLiveConnected, useBlueskyState, type BlueskyConnectionState } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
@@ -69,13 +70,8 @@ function planSpanLabel(plan: Campaign): string {
   return a === b ? a : `${a} → ${b}`;
 }
 
-function planPersona(plan: Campaign) {
-  return MOCK_WORKBENCH.personas.find((p) => p.id === plan.personaId) ?? MOCK_WORKBENCH.personas[0];
-}
-
-function planChannelSummary(plan: Campaign): { confirmed: number; total: number } {
-  const per = planPersona(plan);
-  const confirmed = (plan.platforms || []).filter((pid) => Boolean(per.accounts?.[pid]?.connected)).length;
+function planChannelSummary(plan: Campaign, bluesky: BlueskyConnectionState): { confirmed: number; total: number } {
+  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky)).length;
   return { confirmed, total: (plan.platforms || []).length };
 }
 
@@ -226,6 +222,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   // CV-58 营销标记热区（marksByDate / bridge_marketing_calendar_list / 地区多选）本卡不改。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const bluesky = useBlueskyState();
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const cal = wb.calendar;
@@ -427,7 +424,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
             published: planSlots.filter((ev) => ev.status === "published").length,
             total: planSlots.length,
           };
-          const ch = planChannelSummary(plan);
+          const ch = planChannelSummary(plan, bluesky);
           return (
             <div className="cal-plan-row" key={plan.id} data-testid={`cal-plan-${plan.id}`}>
               <div className="od-stack" style={{ "--od-gap": "3px", minWidth: 0 } as React.CSSProperties}>

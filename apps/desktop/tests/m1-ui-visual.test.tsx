@@ -231,9 +231,9 @@ describe("m1 visual — home and project structure", () => {
     const { getByTestId } = render(<HomeView />);
     const chips = Array.from(document.querySelectorAll(".home-studio-quick .pill-btn")).map((b) => b.textContent?.trim());
     expect(chips).toEqual(["Draft", "Images", "Video", "Audio"]);
-    expect(getByTestId("home-step-destinations").querySelectorAll(".home-path-chips .plat-mark").length).toBe(3);
-    expect(getByTestId("home-step-destinations").textContent).toContain("3 chosen · 8 connected");
-    expect(getByTestId("home-step-destinations").textContent).toContain("29 more coming soon");
+    expect(getByTestId("home-step-destinations").querySelectorAll(".home-path-chips .plat-mark").length).toBe(0);
+    expect(getByTestId("home-step-destinations").textContent).toContain("0 chosen · 0 connected");
+    expect(getByTestId("home-step-destinations").textContent).toContain("36 more coming soon");
     expect(getByTestId("home-step-finalise").textContent).toContain("2 workflows");
   });
 
@@ -297,10 +297,9 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     // 右卡：Distribute tab 激活、连接摘要、3 行 Preview only、Coming soon (29)
     const tabs = getByTestId("studio-seg-tabs");
     expect(tabs.querySelector(".seg-tab.active")?.textContent).toBe("Distribute");
-    expect(page).toContain("8 connected · 4 ready to connect · 29 coming soon");
-    expect((page.match(/Preview only/g) ?? []).length).toBe(3);
+    expect(page).toContain("0 connected · 4 ready to connect · 29 coming soon");
+    expect(page).toContain("Local note only · unverified");
     expect(page).toContain("Coming soon (29)");
-    expect(page).toContain("Needs your confirmation");
     expect(page).toContain("Manual approval");
   });
 
@@ -342,7 +341,7 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     const today = getLocalTodayParts().todayIso;
     const planStart = addDaysLocalIso(today, 1);
     const planEnd = addDaysLocalIso(planStart, 14);
-    expect(plans).toContain(`90 items · ${planStart} → ${planEnd} · 3/3 channels`);
+    expect(plans).toContain(`90 items · ${planStart} → ${planEnd} · 0/3 channels`);
     expect(plans).toContain("no slots written");
     expect(plans).toContain("Harbor Noir Ch.5 Teaser Week");
     // KPI：2 scheduled / 1 published / 1 draft

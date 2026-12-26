@@ -135,18 +135,40 @@ function emitNotice(text: string): void {
 
 // ── 纯函数：剥离 / 归一化 / 包络 / 体积 / 密钥形态 / 类型校验 ────────────────
 
+const DRAFT_SECRET_KEYS = new Set(["secret", "apikey", "passphrase", "token", "credential"]);
+
+function stripDraftSecrets(drafts: unknown): Record<string, Record<string, unknown>> | undefined {
+  if (!drafts || typeof drafts !== "object" || Array.isArray(drafts)) return undefined;
+  const cleaned: Record<string, Record<string, unknown>> = {};
+  for (const [pid, entry] of Object.entries(drafts as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const safe: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(entry as Record<string, unknown>)) {
+      if (!DRAFT_SECRET_KEYS.has(k.toLowerCase())) safe[k] = v;
+    }
+    cleaned[pid] = safe;
+  }
+  return cleaned;
+}
+
 /**
- * 归一化往返判据：删 settings.apiKeys 的副本，其余保持原样（键序无关）。
- * 浅拷贝即可——apiKeys 是唯一被剥离的键，其余嵌套对象按引用复用，不改动原值。
+ * 归一化往返判据：删 settings.apiKeys 与 providerDrafts 中的敏感字段，其余保持原样。
  */
 export function normalizeForCompare(data: WorkbenchData): WorkbenchData {
   if (data === null || typeof data !== "object") return data;
-  const settings = data.settings as (WorkbenchData["settings"] & { apiKeys?: unknown }) | undefined;
-  if (settings === null || typeof settings !== "object" || !("apiKeys" in settings)) {
+  const settings = data.settings as
+    | (WorkbenchData["settings"] & { apiKeys?: unknown; providerDrafts?: unknown })
+    | undefined;
+  if (settings === null || typeof settings !== "object") {
     return { ...data };
   }
-  const { apiKeys: _dropped, ...rest } = settings;
-  return { ...data, settings: rest as WorkbenchData["settings"] };
+  const { apiKeys: _dropped, providerDrafts, ...rest } = settings;
+  const nextSettings: Record<string, unknown> = { ...rest };
+  if (providerDrafts !== undefined) {
+    const safeDrafts = stripDraftSecrets(providerDrafts);
+    if (safeDrafts !== undefined) nextSettings.providerDrafts = safeDrafts;
+  }
+  return { ...data, settings: nextSettings as unknown as WorkbenchData["settings"] };
 }
 
 /**

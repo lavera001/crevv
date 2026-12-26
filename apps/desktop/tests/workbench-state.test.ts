@@ -63,7 +63,7 @@ describe("project/switch (S06) — studio 交换", () => {
     // prj-2 无存档时沿用当前 studio，并随目标项目 Persona (per-noir) 同步已连接平台。
     expect(s1.data.studio.title).toBe(studio1.title);
     expect(s1.data.studio.body).toBe(studio1.body);
-    expect(s1.data.studio.selectedPlatforms).toEqual(["instagram", "x"]);
+    expect(s1.data.studio.selectedPlatforms).toEqual(["instagram", "rednote", "x"]);
     expect(s1.data.activePersonaId).toBe("per-noir");
   });
 
@@ -202,14 +202,17 @@ describe("Library / Campaigns / Workflows / Settings", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
-  it("settings/updateProviderDraft (E10) 写回 provider 草稿字段；settings 不入栈", () => {
+  it("settings/updateProviderDraft (E10) 写回 provider 草稿字段（剥离敏感字段）；settings 不入栈", () => {
     const s0 = createStore();
-    const providerId = s0.data.settings.apiKeys?.[0]?.id;
-    expect(providerId).toBeTruthy();
-    const s1 = workbenchReducer(s0, { type: "settings/updateProviderDraft", providerId: providerId as string, patch: { model: "test-model", maxTokens: "8192" } });
-    const provider = s1.data.settings.apiKeys?.find((k) => k.id === providerId);
-    expect(provider?.model).toBe("test-model");
-    expect((provider as unknown as Record<string, unknown>).maxTokens).toBe("8192");
+    const s1 = workbenchReducer(s0, {
+      type: "settings/updateProviderDraft",
+      providerId: "openai",
+      patch: { model: "test-model", maxTokens: "8192", secret: "must-strip" },
+    });
+    const drafts = (s1.data.settings as unknown as { providerDrafts?: Record<string, Record<string, unknown>> }).providerDrafts;
+    expect(drafts?.openai?.model).toBe("test-model");
+    expect(drafts?.openai?.maxTokens).toBe("8192");
+    expect(drafts?.openai?.secret).toBeUndefined();
     expect(s1.past).toHaveLength(0);
   });
 });

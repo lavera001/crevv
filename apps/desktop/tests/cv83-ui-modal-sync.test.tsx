@@ -165,7 +165,7 @@ describe("CV-83 Calendar syncs to local system date and aligns Schedule & Publis
     expect(view.getByTestId("dialog-calendarDialog")).toBeTruthy();
     expect((view.getByTestId("calendar-date") as HTMLInputElement).value).toBe("2027-03-20");
     expect(view.getByTestId("calendar-import-studio").textContent).toContain("Import Active Studio");
-    expect(view.getByTestId("calendar-channels").querySelectorAll(".plat-mark").length).toBeGreaterThan(0);
+    expect(view.getByTestId("calendar-no-channels")).toBeTruthy();
     await click(view.getByTestId("modal-close"));
 
     const existing = render(
@@ -207,7 +207,7 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
     expect(view.getByTestId("persona-info-blocks").textContent).toContain("Measured and crisp");
   });
 
-  it("Manage button opens Connect Social Account with platform icon, title, handle input, Disconnect and Save Handle", async () => {
+  it("Add note button opens Social dialog with neutral Local note only badge", async () => {
     const view = render(
       <WorkbenchProvider>
         <DialogHost>
@@ -215,13 +215,11 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
         </DialogHost>
       </WorkbenchProvider>,
     );
-    await click(view.getByTestId("personaManage-instagram"));
+    await click(view.getByTestId("personaNote-instagram"));
     expect(view.getByTestId("modal-title").textContent).toBe("Connect Social Account");
     expect(view.getByTestId("social-platform").querySelector(".plat-mark")).toBeTruthy();
     expect(view.getByTestId("social-platform").textContent).toContain("Instagram for Maya Creates");
-    expect(view.getByTestId("dialog-socialAuthDialog").textContent).toContain("Handle / Channel Name");
-    expect(view.getByTestId("social-disconnect").textContent).toBe("Disconnect");
-    expect(view.getByTestId("social-connect").textContent).toBe("Save Handle");
+    expect(view.getByTestId("social-local-note-badge").textContent).toContain("Local note only · unverified");
   });
 
   it("Spaces & Projects highlights active space and updates project list on creating a new space", async () => {

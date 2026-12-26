@@ -23,12 +23,21 @@ use crate::draft::{
     build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
     DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, FrameKind, TerminalSlot,
 };
+use crate::engine::cli_catalog::{scan_clis, CliScanParams};
 use crate::engine::secret::{self as engine_secret, KeyRoot};
 use crate::engine::{
-    engine_list, engine_secret_set, find_engine, save_engine_entry, EngineConfigSaveParams,
-    EngineError, EngineKind, EngineSecretSetParams,
+    delete_engine_entry, engine_list, engine_secret_set, find_engine, save_engine_entry,
+    EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
 };
+use crate::keyring::{KeyringStore, OsKeyringStore, SecretString};
 use crate::probe as probe_logic;
+use crate::publish::{
+    probe_session, HttpVerb, ProbeOutcome, XrpcCall, XrpcFailure, XrpcTransport, OFFICIAL_HOST,
+};
+use crate::session::{
+    connect as social_session_connect, disconnect_reporting as social_session_disconnect,
+    load_session as social_load_session, SessionError,
+};
 
 // CV-70 T3: the video call boundary is owned by `crevv-plugins`; dispatch only
 // wires the three wire methods, resolves the engine/key, and carries domain
@@ -112,6 +121,147 @@ struct VideoRuntime {
     ledger: VideoGenLedger,
     calls: HashMap<String, VideoCallRecord>,
     by_idempotency: HashMap<String, String>,
+}
+
+/// Minimal production XRPC transport pinned to `https://bsky.social` with
+/// redirects disabled. Tests replace this with `FakeTransport`.
+struct BlueskyUreqTransport {
+    dials: usize,
+    calls: Vec<XrpcCall>,
+}
+
+impl Default for BlueskyUreqTransport {
+    fn default() -> Self {
+        Self {
+            dials: 0,
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl XrpcTransport for BlueskyUreqTransport {
+    fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+        self.dials += 1;
+        self.calls.push(call.clone());
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let config = ureq::config::Config::builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .https_only(true)
+            .timeout_connect(Some(std::time::Duration::from_secs(5)))
+            .timeout_global(Some(std::time::Duration::from_secs(10)))
+            .tls_config(tls_config)
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let url = format!("https://{OFFICIAL_HOST}/xrpc/{}", call.nsid);
+        let resp = match call.verb {
+            HttpVerb::Get => {
+                let mut req = agent.get(&url);
+                if let Some(auth) = &call.auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.call()
+            }
+            HttpVerb::Post => {
+                let mut req = agent.post(&url);
+                if let Some(auth) = &call.auth {
+                    req = req.header("Authorization", auth);
+                }
+                match &call.body {
+                    Some(body) => {
+                        let bytes = serde_json::to_vec(body).map_err(|_| XrpcFailure::dial())?;
+                        req.header("Content-Type", "application/json").send(&bytes[..])
+                    }
+                    None => req.send_empty(),
+                }
+            }
+        }
+        .map_err(|err| match err {
+            ureq::Error::Timeout(_) => XrpcFailure::timeout(),
+            _ => XrpcFailure::dial(),
+        })?;
+
+        let status = resp.status().as_u16();
+        let body_text = resp.into_body().read_to_string().unwrap_or_default();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
+        if (200..300).contains(&status) {
+            return Ok(parsed);
+        }
+        if (300..400).contains(&status) {
+            return Err(XrpcFailure::rejected());
+        }
+        if status >= 500 {
+            return Err(XrpcFailure::server(status));
+        }
+        let err_name = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        Err(XrpcFailure::xrpc(err_name, status))
+    }
+
+    fn dials(&self) -> usize {
+        self.dials
+    }
+
+    fn redirects_followed(&self) -> usize {
+        0
+    }
+
+    fn calls(&self) -> Vec<XrpcCall> {
+        self.calls.clone()
+    }
+}
+
+struct SocialRuntime {
+    keyring: Box<dyn KeyringStore + Send>,
+    transport: Box<dyn XrpcTransport + Send>,
+    endpoint: String,
+}
+
+impl Default for SocialRuntime {
+    fn default() -> Self {
+        Self {
+            keyring: Box::new(OsKeyringStore),
+            transport: Box::new(BlueskyUreqTransport::default()),
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+        }
+    }
+}
+
+struct DynKeyring<'a>(&'a dyn KeyringStore);
+impl KeyringStore for DynKeyring<'_> {
+    fn set(&self, key_ref: &str, secret: &SecretString) -> Result<(), crate::keyring::KeyringError> {
+        self.0.set(key_ref, secret)
+    }
+    fn get(&self, key_ref: &str) -> Result<SecretString, crate::keyring::KeyringError> {
+        self.0.get(key_ref)
+    }
+    fn delete(&self, key_ref: &str) -> Result<(), crate::keyring::KeyringError> {
+        self.0.delete(key_ref)
+    }
+}
+
+struct DynTransport<'a>(&'a mut dyn XrpcTransport);
+impl XrpcTransport for DynTransport<'_> {
+    fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+        self.0.call(call)
+    }
+    fn dials(&self) -> usize {
+        self.0.dials()
+    }
+    fn redirects_followed(&self) -> usize {
+        self.0.redirects_followed()
+    }
+    fn calls(&self) -> Vec<XrpcCall> {
+        self.0.calls()
+    }
 }
 
 /// Wire shapes for the 11 M3 methods (T1 freeze). Snake_case is the canonical
@@ -365,6 +515,9 @@ pub struct Core {
     unlocked_keys: HashMap<String, Vec<u8>>,
     /// CV-70 video call state + audit ledger. No concrete provider transport.
     video: VideoRuntime,
+    /// Social session keyring + transport (injectable for tests; never uses real
+    /// keychain or network in unit tests).
+    social: SocialRuntime,
 }
 
 impl Core {
@@ -416,6 +569,7 @@ impl Core {
                 drafts: DraftRuntime::default(),
                 unlocked_keys: HashMap::new(),
                 video: VideoRuntime::default(),
+                social: SocialRuntime::default(),
             };
         }
 
@@ -430,6 +584,7 @@ impl Core {
                         drafts: DraftRuntime::default(),
                         unlocked_keys: HashMap::new(),
                         video: VideoRuntime::default(),
+                        social: SocialRuntime::default(),
                     };
                 }
             };
@@ -446,6 +601,7 @@ impl Core {
                     drafts: DraftRuntime::default(),
                     unlocked_keys: HashMap::new(),
                     video: VideoRuntime::default(),
+                    social: SocialRuntime::default(),
                 },
                 Err(message) => Self {
                     adapters: AdapterSupervisor::new_with_launchers(cli, None),
@@ -454,6 +610,7 @@ impl Core {
                     drafts: DraftRuntime::default(),
                     unlocked_keys: HashMap::new(),
                     video: VideoRuntime::default(),
+                    social: SocialRuntime::default(),
                 },
             }
         } else {
@@ -465,6 +622,7 @@ impl Core {
                 drafts: DraftRuntime::default(),
                 unlocked_keys: HashMap::new(),
                 video: VideoRuntime::default(),
+                social: SocialRuntime::default(),
             }
         }
     }
@@ -516,8 +674,13 @@ impl Core {
             "draft.save" => self.draft_save(request),
             "draft.delete" => self.draft_delete(request),
             "engine.list" => self.engine_list(request),
+            "engine.cli.scan" => self.engine_cli_scan(request),
             "engine.config.save" => self.engine_config_save(request),
+            "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
+            "social.connect" => self.social_connect(request),
+            "social.status" => self.social_status(request),
+            "social.disconnect" => self.social_disconnect(request),
             "plugin.video_gen" => self.plugin_video_gen(request),
             "plugin.video_gen.status" => self.plugin_video_gen_status(request),
             "plugin.video_gen.cancel" => self.plugin_video_gen_cancel(request),
@@ -2059,6 +2222,337 @@ impl Core {
         }
     }
 
+    /// `engine.cli.scan`: read-only scan of the canonical 29-entry CLI catalog
+    /// with concurrent `--version` probes (3s timeout per CLI).
+    fn engine_cli_scan(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "engine.cli.scan: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let params: CliScanParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        format!("engine.cli.scan 参数格式错误：{err}"),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        match scan_clis(&root, &params) {
+            Ok(result) => (
+                ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.cli.scan", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.config.delete`: idempotent removal of a saved engine entry and
+    /// its encrypted key file (if any). Zero secret echo.
+    fn engine_config_delete(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "engineId")]
+            engine_id: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "engine.config.delete 参数格式错误（需要 engine_id）",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match delete_engine_entry(&root, &key_root, &params.engine_id) {
+            Ok(result) => {
+                self.unlocked_keys.remove(&params.engine_id);
+                (
+                    ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (
+                engine_error_response(request.id, "engine.config.delete", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `social.connect`: explicit Bluesky login via `createSession`. Rejects
+    /// non-Bluesky platforms and never echoes password or tokens.
+    fn social_connect(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "social.connect: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let platform = match request.params.get("platform") {
+            None | Some(serde_json::Value::Null) => "bluesky",
+            Some(serde_json::Value::String(s)) => s.trim(),
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "social.connect: platform must be a string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if platform != "bluesky" {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "This platform does not support live connection yet",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let identifier = match request.params.get("identifier").and_then(|v| v.as_str()) {
+            Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.connect: identifier is required",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let password_raw = match request.params.get("password").and_then(|v| v.as_str()) {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                return (
+                    error(request.id, -32602, "social.connect: password is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let password = SecretString::new(password_raw.to_string());
+        let mut transport = DynTransport(self.social.transport.as_mut());
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        match social_session_connect(
+            &mut transport,
+            &keyring,
+            &self.social.endpoint,
+            &identifier,
+            &password,
+        ) {
+            Ok(tokens) => {
+                let checked_at = adapter_config::rfc3339_now();
+                (
+                    ok(
+                        request.id,
+                        serde_json::json!({
+                            "platforms": [{
+                                "platform": "bluesky",
+                                "status": "connected",
+                                "handle": tokens.handle,
+                                "did": tokens.did,
+                                "checked_at": checked_at,
+                            }]
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (
+                error(request.id, social_error_code(&err), err.to_string()),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `social.status`: read-only session probe. Never calls `createSession`;
+    /// when no session exists, returns `disconnected` with zero network traffic.
+    fn social_status(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "social.status: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let requested_platform = match request.params.get("platform") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "social.status: platform must be a string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let checked_at = adapter_config::rfc3339_now();
+        let mut platforms = Vec::new();
+
+        if let Some(p) = requested_platform {
+            if p != "bluesky" {
+                platforms.push(serde_json::json!({
+                    "platform": p,
+                    "status": "unsupported",
+                    "handle": serde_json::Value::Null,
+                }));
+                return (
+                    ok(request.id, serde_json::json!({ "platforms": platforms })),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        let stored = match social_load_session(&keyring) {
+            Ok(session) => session,
+            Err(SessionError::NoSession) => None,
+            Err(err) => {
+                return (
+                    error(request.id, social_error_code(&err), err.to_string()),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        let (status, handle, did) = match stored {
+            None => ("disconnected", None, None),
+            Some(tokens) => {
+                let mut transport = DynTransport(self.social.transport.as_mut());
+                match probe_session(&mut transport, &keyring, &self.social.endpoint, Some(&tokens))
+                {
+                    ProbeOutcome::LoggedIn => {
+                        let latest = social_load_session(&keyring).ok().flatten();
+                        let h = latest
+                            .as_ref()
+                            .map(|t| t.handle.clone())
+                            .unwrap_or(tokens.handle);
+                        let d = latest
+                            .as_ref()
+                            .map(|t| t.did.clone())
+                            .unwrap_or(tokens.did);
+                        ("connected", Some(h), Some(d))
+                    }
+                    ProbeOutcome::Unreachable => {
+                        ("unreachable", Some(tokens.handle), Some(tokens.did))
+                    }
+                    ProbeOutcome::LoggedOut => ("disconnected", None, None),
+                }
+            }
+        };
+
+        platforms.push(serde_json::json!({
+            "platform": "bluesky",
+            "status": status,
+            "handle": handle,
+            "did": did,
+            "checked_at": checked_at,
+        }));
+        (
+            ok(request.id, serde_json::json!({ "platforms": platforms })),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `social.disconnect`: idempotent logout. Always clears local keyring
+    /// entry even when remote `deleteSession` fails.
+    fn social_disconnect(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.disconnect: params must be an object",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        if let Some(p) = request.params.get("platform") {
+            match p {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(s) if s.trim() == "bluesky" => {}
+                serde_json::Value::String(_) => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            "This platform does not support live connection yet",
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+                _ => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            "social.disconnect: platform must be a string",
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+        }
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        let stored = match social_load_session(&keyring) {
+            Ok(session) => session,
+            Err(SessionError::NoSession) => None,
+            Err(err) => {
+                return (
+                    error(request.id, social_error_code(&err), err.to_string()),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let remote_deleted = match stored {
+            None => false,
+            Some(tokens) => {
+                let mut transport = DynTransport(self.social.transport.as_mut());
+                match social_session_disconnect(
+                    &mut transport,
+                    &keyring,
+                    &self.social.endpoint,
+                    &tokens,
+                ) {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        return (
+                            error(request.id, social_error_code(&err), err.to_string()),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+            }
+        };
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "disconnected": true,
+                    "remote_deleted": remote_deleted,
+                }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
     /// `engine.config.save`: validate + persist one engine entry; keyRef is
     /// wired only by `engine.secret.set`.
     fn engine_config_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
@@ -2488,6 +2982,14 @@ fn draft_error_response(id: u64, err: DraftError) -> JsonRpcResponse {
             error(id, -32003, message)
         }
         DraftError::Cancelled => error(id, -32000, message),
+    }
+}
+
+fn social_error_code(err: &SessionError) -> i64 {
+    match err {
+        SessionError::EndpointRejected => -32602,
+        SessionError::NoSession | SessionError::AuthRejected | SessionError::ManualReauth => -32001,
+        SessionError::StoreUnavailable => -32000,
     }
 }
 
@@ -8089,5 +8591,203 @@ for raw in sys.stdin:
         let allowed_body = allowed.result.unwrap();
         assert_eq!(allowed_body["ok"], true);
         assert_eq!(allowed_body["cost_visible"], "user-billed");
+    }
+
+    #[test]
+    fn social_dispatch_connect_status_disconnect_and_zero_secret_leakage() {
+        use crate::publish::{FakeTransport, MemoryKeyring};
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        let password_canary = "app-pw-canary-9988";
+        let access_canary = "access-jwt-canary-1122";
+        let refresh_canary = "refresh-jwt-canary-3344";
+
+        // 1. status with no session => disconnected, zero network calls.
+        let keyring = std::sync::Arc::new(MemoryKeyring::default());
+        struct SharedKeyring(std::sync::Arc<MemoryKeyring>);
+        impl KeyringStore for SharedKeyring {
+            fn set(&self, k: &str, s: &SecretString) -> Result<(), crate::keyring::KeyringError> {
+                self.0.set(k, s)
+            }
+            fn get(&self, k: &str) -> Result<SecretString, crate::keyring::KeyringError> {
+                self.0.get(k)
+            }
+            fn delete(&self, k: &str) -> Result<(), crate::keyring::KeyringError> {
+                self.0.delete(k)
+            }
+        }
+        let shared_transport = std::sync::Arc::new(std::sync::Mutex::new(FakeTransport::new(vec![])));
+        struct SharedTransport(std::sync::Arc<std::sync::Mutex<FakeTransport>>);
+        impl XrpcTransport for SharedTransport {
+            fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+                self.0.lock().unwrap().call(call)
+            }
+            fn dials(&self) -> usize {
+                self.0.lock().unwrap().dials()
+            }
+            fn redirects_followed(&self) -> usize {
+                self.0.lock().unwrap().redirects_followed()
+            }
+            fn calls(&self) -> Vec<XrpcCall> {
+                self.0.lock().unwrap().calls()
+            }
+        }
+        core.social = SocialRuntime {
+            keyring: Box::new(SharedKeyring(keyring.clone())),
+            transport: Box::new(SharedTransport(shared_transport.clone())),
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+        };
+
+        let (resp, _) = core.dispatch(&cv70_request(1, "social.status", serde_json::json!({})));
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["platform"], "bluesky");
+        assert_eq!(res["platforms"][0]["status"], "disconnected");
+        assert_eq!(shared_transport.lock().unwrap().dials, 0);
+
+        // 2. unsupported non-bluesky status and connect rejection.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "social.status",
+            serde_json::json!({ "platform": "instagram" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["platform"], "instagram");
+        assert_eq!(res["platforms"][0]["status"], "unsupported");
+
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "social.connect",
+            serde_json::json!({ "platform": "x", "identifier": "a", "password": password_canary }),
+        ));
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32602);
+        assert!(!err.message.contains(password_canary));
+
+        // 3. connect success returns social.status shape without tokens/password.
+        shared_transport.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "accessJwt": access_canary,
+            "refreshJwt": refresh_canary,
+            "did": "did:plc:alice",
+            "handle": "alice.bsky.social",
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "social.connect",
+            serde_json::json!({ "platform": "bluesky", "identifier": "alice.bsky.social", "password": password_canary }),
+        ));
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(!serialized.contains(password_canary));
+        assert!(!serialized.contains(access_canary));
+        assert!(!serialized.contains(refresh_canary));
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["status"], "connected");
+        assert_eq!(res["platforms"][0]["handle"], "alice.bsky.social");
+        assert_eq!(res["platforms"][0]["did"], "did:plc:alice");
+
+        // 4. status connected.
+        shared_transport.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice",
+            "handle": "alice.bsky.social",
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(5, "social.status", serde_json::json!({})));
+        assert_eq!(resp.result.unwrap()["platforms"][0]["status"], "connected");
+
+        // 5. status unreachable on network failure.
+        shared_transport
+            .lock()
+            .unwrap()
+            .script
+            .push_back(Err(XrpcFailure::dial()));
+        let (resp, _) = core.dispatch(&cv70_request(6, "social.status", serde_json::json!({})));
+        assert_eq!(resp.result.unwrap()["platforms"][0]["status"], "unreachable");
+
+        // 6. disconnect when remote delete fails still clears local session.
+        shared_transport
+            .lock()
+            .unwrap()
+            .script
+            .push_back(Err(XrpcFailure::server(503)));
+        let (resp, _) = core.dispatch(&cv70_request(7, "social.disconnect", serde_json::json!({})));
+        assert_eq!(
+            resp.result.unwrap(),
+            serde_json::json!({ "disconnected": true, "remote_deleted": false })
+        );
+        assert!(keyring.stored().is_empty());
+
+        // 7. disconnect again is idempotent.
+        let (resp, _) = core.dispatch(&cv70_request(8, "social.disconnect", serde_json::json!({})));
+        assert_eq!(
+            resp.result.unwrap(),
+            serde_json::json!({ "disconnected": true, "remote_deleted": false })
+        );
+
+        // 8. invalid credentials error has zero password echo.
+        shared_transport
+            .lock()
+            .unwrap()
+            .script
+            .push_back(Err(XrpcFailure::xrpc("AuthenticationRequired", 401)));
+        let (resp, _) = core.dispatch(&cv70_request(
+            9,
+            "social.connect",
+            serde_json::json!({ "platform": "bluesky", "identifier": "alice.bsky.social", "password": password_canary }),
+        ));
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32001);
+        assert!(!err.message.contains(password_canary));
+        assert!(!err.message.contains(access_canary));
+
+        // 9. publish.* must remain unregistered in dispatch.
+        for method in ["publish.preflight", "publish.post", "publish.test_post"] {
+            let (resp, _) = core.dispatch(&cv70_request(10, method, serde_json::json!({})));
+            assert_eq!(resp.error.unwrap().code, -32601, "{method} must not be registered");
+        }
+    }
+
+    #[test]
+    fn engine_cli_scan_and_config_delete_dispatch_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(tmp.path().to_path_buf());
+
+        // Non-object params -> -32602.
+        let (resp, _) = core.dispatch(&cv70_request(1, "engine.cli.scan", serde_json::json!([])));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // Relative custom path -> -32602.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "engine.cli.scan",
+            serde_json::json!({ "custom_paths": { "claude": "relative/claude" } }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // Valid scan returns 29 entries.
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "engine.cli.scan",
+            serde_json::json!({ "include_version": false }),
+        ));
+        let res = resp.result.unwrap();
+        assert!(res["scanned_at"].as_str().is_some());
+        assert_eq!(res["clis"].as_array().unwrap().len(), 29);
+
+        // Delete missing engine is idempotent.
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "engine.config.delete",
+            serde_json::json!({ "engine_id": "missing" }),
+        ));
+        assert_eq!(
+            resp.result.unwrap(),
+            serde_json::json!({ "deleted": false, "secret_deleted": false })
+        );
+
+        // Bad delete params -> -32602.
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "engine.config.delete",
+            serde_json::json!({}),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
     }
 }

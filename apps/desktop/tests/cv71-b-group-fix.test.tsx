@@ -20,6 +20,7 @@ import { CalendarDialog } from "../src/components/dialogs/calendarDialog";
 import { HomeView } from "../src/components/views/home";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import {
   normalizeForCompare,
   resetLocalSaveForTests,
@@ -127,6 +128,7 @@ function mountApp(opts: {
     useEffect(() => {
       if (opts.withLocalSave) return;
       const data = createInitialWorkbenchData();
+      data.studio.selectedPlatforms = ["bluesky"];
       opts.patch?.(data);
       dispatch({ type: "persist/hydrate", data });
       setReady(true);
@@ -148,9 +150,11 @@ function mountApp(opts: {
 
   const utils = render(
     <WorkbenchProvider>
-      <Capture />
-      {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
-      <Inner />
+      <SocialStatusProvider>
+        <Capture />
+        {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
+        <Inner />
+      </SocialStatusProvider>
     </WorkbenchProvider>,
   );
 
@@ -177,6 +181,17 @@ async function flushMicrotasks(turns = 5): Promise<void> {
 describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
   beforeEach(() => {
     localStorage.clear();
+    setInvoke(async (command) => {
+      if (command === "bridge_social_status") {
+        return {
+          ok: true,
+          result: {
+            platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+          },
+        };
+      }
+      return { ok: true, result: { saved: true } };
+    });
     resetLocalSaveForTests();
   });
   afterEach(() => {
@@ -276,6 +291,17 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
 describe("CV-71 H26 Quick Post edit controls", () => {
   beforeEach(() => {
     localStorage.clear();
+    setInvoke(async (command) => {
+      if (command === "bridge_social_status") {
+        return {
+          ok: true,
+          result: {
+            platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+          },
+        };
+      }
+      return { ok: true, result: { saved: true } };
+    });
     resetLocalSaveForTests();
   });
   afterEach(() => {
@@ -313,16 +339,16 @@ describe("CV-71 H26 Quick Post edit controls", () => {
   it("AC-71-H26-2 / INV-71-4 平台按钮双向开关且不串消息", async () => {
     const ui = mountApp({ patch: seedTwoQuickPosts });
     await flushMicrotasks();
-    const xToggle = ui.getByTestId("qp-toggle-plat-m-qp-a-x");
+    const xToggle = ui.getByTestId("qp-toggle-plat-m-qp-a-bluesky");
     await click(xToggle);
     const getQp = (id: string) =>
       (ui.data().chatThreads[0].messages.find((m) => m.id === id) as { quickPost: ReturnType<typeof makeQuickPost> }).quickPost;
 
-    expect(getQp("m-qp-a").platforms).toContain("x");
+    expect(getQp("m-qp-a").platforms).toContain("bluesky");
     expect(getQp("m-qp-b").body).toBe("Keep B untouched");
 
-    await click(ui.getByTestId("qp-toggle-plat-m-qp-a-x"));
-    expect(getQp("m-qp-a").platforms).not.toContain("x");
+    await click(ui.getByTestId("qp-toggle-plat-m-qp-a-bluesky"));
+    expect(getQp("m-qp-a").platforms).not.toContain("bluesky");
     expect(getQp("m-qp-b").platforms).toContain("x");
   });
 
@@ -467,6 +493,17 @@ describe("CV-71 H26 Quick Post edit controls", () => {
 describe("CV-71 H27 Quick Post Publish & Schedule", () => {
   beforeEach(() => {
     localStorage.clear();
+    setInvoke(async (command) => {
+      if (command === "bridge_social_status") {
+        return {
+          ok: true,
+          result: {
+            platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+          },
+        };
+      }
+      return { ok: true, result: { saved: true } };
+    });
     resetLocalSaveForTests();
   });
   afterEach(() => {
@@ -487,7 +524,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
           title: "QP Launch Title",
           body: "QP Launch Body",
           hashtags: ["#launch", "#crevv"],
-          platforms: ["instagram", "x"],
+          platforms: ["bluesky"],
           published,
         }),
       } as WorkbenchData["chatThreads"][number]["messages"][number],
@@ -585,7 +622,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
     expect((ui.getByTestId("calendar-title") as HTMLInputElement).value).toBe("QP Launch Title");
     expect((ui.getByTestId("calendar-body") as HTMLTextAreaElement).value).toBe("QP Launch Body");
     expect((ui.getByTestId("calendar-tags") as HTMLInputElement).value).toBe("#launch #crevv");
-    expect(ui.getByTestId("calendar-channel-x").getAttribute("data-active")).toBe("1");
+    expect(ui.getByTestId("calendar-channel-bluesky").getAttribute("data-active")).toBe("1");
     const qp = (ui.data().chatThreads[0].messages[0] as { quickPost: ReturnType<typeof makeQuickPost> }).quickPost;
     expect(qp.published).toBe(false);
     expect(ui.data().calendar.events.length).toBe(beforeEvents);
@@ -621,6 +658,17 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
 describe("CV-71 S14 & Z03 Save Draft and autoSave state machine", () => {
   beforeEach(() => {
     localStorage.clear();
+    setInvoke(async (command) => {
+      if (command === "bridge_social_status") {
+        return {
+          ok: true,
+          result: {
+            platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+          },
+        };
+      }
+      return { ok: true, result: { saved: true } };
+    });
     resetLocalSaveForTests();
   });
   afterEach(() => {

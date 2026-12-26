@@ -20,6 +20,14 @@
 
 import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type Persona } from "../../bridge-contract.draft";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import {
+  LOCAL_NOTE_BADGE,
+  countLiveConnectedChannels,
+  isLocalNoteSaved,
+  isPlatformLiveConnected,
+  useBlueskyState,
+  type BlueskyConnectionState,
+} from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -37,34 +45,136 @@ function platformCliFor(platId: string): boolean {
   return (MOCK_WORKBENCH.settings.platformClis ?? []).some((p) => p.destination === platId && p.status === "Ready");
 }
 
-/// 原型 platformHasAdapter()（L1851）：adapter / BYO / 已就绪平台 CLI。
+/// 原型 platformHasAdapter()：adapter / BYO / 已就绪平台 CLI / Bluesky (live session).
 function platformHasAdapter(platId: string): boolean {
+  if (platId === "bluesky") return true;
   const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
   return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
 }
 
-/// 原型 renderDestCard()（L6293）：单张目的地卡。
-function DestCard({ per, pid, act }: { per: Persona; pid: string; act: (a: WorkbenchAction) => void }) {
+/// 单张目的地卡：仅 Bluesky 在 real social.status === "connected" 时显示绿 Connected；
+/// 非 Bluesky 若保存了本地 handle，一律显示中性 badge-neutral "Local note only · unverified"。
+function DestCard({
+  per,
+  pid,
+  bluesky,
+  act,
+}: {
+  per: Persona;
+  pid: string;
+  bluesky: BlueskyConnectionState;
+  act: (a: WorkbenchAction) => void;
+}) {
   const acc = per.accounts?.[pid] ?? { connected: false, handle: "", followers: "" };
   const canConnect = platformHasAdapter(pid);
+  const isBluesky = pid === "bluesky";
+  const isLive = isPlatformLiveConnected(pid, bluesky);
+  const isNote = isLocalNoteSaved(pid, acc);
   const isByo = BYO_PLATFORMS.has(pid);
+
   let badgeCls = "badge-soon";
   let badgeText = "Coming soon";
   let sub = "No adapter shipped yet";
-  let action: React.ReactNode = null;
-  if (acc.connected) {
+  let action: React.ReactNode = (
+    <button
+      type="button"
+      className="pill-btn pill-light pill-sm"
+      data-testid={`personaNote-${pid}`}
+      onClick={() =>
+        act({
+          type: "ui/openDialog",
+          id: "socialAuthDialog",
+          payload: { platformId: pid, personaId: per.id },
+        })
+      }
+    >
+      Add note
+    </button>
+  );
+
+  if (isLive) {
     badgeCls = "badge-active";
     badgeText = "Connected";
-    sub = `${acc.handle || "connected"}${acc.followers ? ` · ${acc.followers}` : ""}`;
+    sub = bluesky.handle || acc.handle || "connected";
     action = (
-      <button type="button" className="pill-btn pill-light pill-sm" data-testid={`personaManage-${pid}`} onClick={() => act({ type: "ui/openDialog", id: "socialAuthDialog", payload: { platformId: pid, personaId: per.id, manage: true } })}>Manage</button>
+      <button
+        type="button"
+        className="pill-btn pill-light pill-sm"
+        data-testid={`personaManage-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id, manage: true },
+          })
+        }
+      >
+        Manage
+      </button>
+    );
+  } else if (isBluesky && bluesky.status === "unreachable") {
+    badgeCls = "badge-neutral";
+    badgeText = "Unreachable";
+    sub = bluesky.handle ? `${bluesky.handle} · could not verify` : "Could not reach Bluesky";
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-dark pill-sm"
+        data-testid={`personaConnect-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id },
+          })
+        }
+      >
+        Reconnect
+      </button>
+    );
+  } else if (isNote) {
+    badgeCls = "badge-neutral";
+    badgeText = LOCAL_NOTE_BADGE;
+    sub = acc.handle || "local note";
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-light pill-sm"
+        data-testid={`personaManage-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id, manage: true },
+          })
+        }
+      >
+        Edit note
+      </button>
     );
   } else if (canConnect) {
     badgeCls = "badge-neutral";
     badgeText = "Not linked";
-    sub = isByo ? "You supply the webhook or token" : "No handle connected yet";
+    sub = isBluesky
+      ? "Connect with your Bluesky handle & app password"
+      : isByo
+        ? "Local note only — you supply the webhook"
+        : "No handle saved yet";
     action = (
-      <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`personaConnect-${pid}`} onClick={() => act({ type: "ui/openDialog", id: "socialAuthDialog", payload: { platformId: pid, personaId: per.id } })}>Connect</button>
+      <button
+        type="button"
+        className="pill-btn pill-dark pill-sm"
+        data-testid={`personaConnect-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id },
+          })
+        }
+      >
+        {isBluesky ? "Connect" : "Add note"}
+      </button>
     );
   }
   return (
@@ -85,7 +195,23 @@ function DestCard({ per, pid, act }: { per: Persona; pid: string; act: (a: Workb
 }
 
 /// 原型 renderDestSection()（L6317）：组头 + accounts-grid；组空即不渲染。
-function DestSection({ label, sub, list, per, testid, act }: { label: string; sub: string; list: string[]; per: Persona; testid: string; act: (a: WorkbenchAction) => void }) {
+function DestSection({
+  label,
+  sub,
+  list,
+  per,
+  bluesky,
+  testid,
+  act,
+}: {
+  label: string;
+  sub: string;
+  list: string[];
+  per: Persona;
+  bluesky: BlueskyConnectionState;
+  testid: string;
+  act: (a: WorkbenchAction) => void;
+}) {
   if (!list.length) return null;
   return (
     <>
@@ -98,7 +224,7 @@ function DestSection({ label, sub, list, per, testid, act }: { label: string; su
       </div>
       <div className="accounts-grid" data-testid={testid}>
         {list.map((pid) => (
-          <DestCard key={pid} per={per} pid={pid} act={act} />
+          <DestCard key={pid} per={per} pid={pid} bluesky={bluesky} act={act} />
         ))}
       </div>
     </>
@@ -139,15 +265,21 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const bluesky = useBlueskyState();
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const personas = store?.personas ?? MOCK_WORKBENCH.personas;
   const per = personas.find((p) => p.id === wb.activePersonaId) ?? personas[0];
-  const linked = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected);
-  const connectable = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && platformHasAdapter(p.id));
-  const unbuilt = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && !platformHasAdapter(p.id));
+  const linked = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky));
+  const connectable = MOCK_DESTINATIONS.filter(
+    (p) => !isPlatformLiveConnected(p.id, bluesky) && platformHasAdapter(p.id),
+  );
+  const unbuilt = MOCK_DESTINATIONS.filter(
+    (p) => !isPlatformLiveConnected(p.id, bluesky) && !platformHasAdapter(p.id),
+  );
   const unbuiltGlobal = unbuilt.filter((p) => isGlobal(p.id));
   const unbuiltCn = unbuilt.filter((p) => !isGlobal(p.id));
+  const liveConnectedCount = countLiveConnectedChannels(bluesky);
   const sections = [
     { testid: "persona-group-0", list: linked.map((p) => p.id) },
     { testid: "persona-group-1", list: connectable.map((p) => p.id) },
@@ -188,7 +320,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
               <p className="section-sub">{per.tagline}</p>
             </div>
           </div>
-          <span className="badge-pill badge-sky">{MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected).length} connected channels</span>
+          <span className="badge-pill badge-sky">{liveConnectedCount} connected channels</span>
         </div>
         <div className="cards-3col" data-testid="persona-info-blocks">
           <div className="card-subtle">
@@ -210,7 +342,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
         {sections.map((s, i) => (
-          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} testid={s.testid} act={act} />
+          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} bluesky={bluesky} testid={s.testid} act={act} />
         ))}
       </div>
     </div>

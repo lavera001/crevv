@@ -148,8 +148,8 @@ describe("P1..P6 CV-52 local-save properties（固定 seed LCG + SELFCHECK）", 
       await saveWorkbench(store);
       const loaded = await loadWorkbench();
       expect(normalizeForCompare(loaded.data)).toEqual(normalizeForCompare(store.data));
-      // apiKeys 因写盘剥离不参与往返，但内存侧必须回填（BYOK 不空）。
-      expect((loaded.data.settings as unknown as { apiKeys: unknown[] }).apiKeys.length).toBeGreaterThan(0);
+      // apiKeys 写盘剥离且初始为空，零模拟密钥回填。
+      expect((loaded.data.settings as unknown as { apiKeys: unknown[] }).apiKeys).toEqual([]);
     }
   });
 

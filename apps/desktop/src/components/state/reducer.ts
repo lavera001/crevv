@@ -636,16 +636,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, ...history, data: { ...store.data, workflows } };
     }
     case "settings/updateProviderDraft": {
-      // 兼容双写：apiKeys（历史测试/既有消费方按 provider.id 取 model/maxTokens）
-      // + providerDrafts（CV-50 UI 的 providerDraftFor() 派生源）。两处互不干扰。
+      // Security: never allow API keys, passphrases, or tokens into Redux/store state.
+      const forbiddenKeys = new Set(["secret", "apikey", "passphrase", "token", "credential"]);
+      const safePatch: Record<string, string> = {};
+      for (const [k, v] of Object.entries(action.patch ?? {})) {
+        if (!forbiddenKeys.has(k.toLowerCase())) safePatch[k] = v;
+      }
       const apiKeys = (store.data.settings.apiKeys ?? []).map((k) =>
-        k.id === action.providerId ? { ...k, ...(action.patch as Partial<typeof k>) } : k,
+        k.id === action.providerId ? { ...k, ...(safePatch as Partial<typeof k>) } : k,
       );
       const providerDrafts = {
         ...((store.data.settings as SettingsStateLike).providerDrafts ?? {}),
         [action.providerId]: {
           ...(((store.data.settings as SettingsStateLike).providerDrafts ?? {})[action.providerId] ?? {}),
-          ...action.patch,
+          ...safePatch,
         },
       };
       return {

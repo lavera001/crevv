@@ -22,6 +22,14 @@ import {
 } from "../../bridge-contract.draft";
 import { layout, spacing } from "../../tokens";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import {
+  LOCAL_NOTE_BADGE,
+  countLiveConnectedChannels,
+  isLocalNoteSaved,
+  isPlatformLiveConnected,
+  useBlueskyState,
+  type BlueskyConnectionState,
+} from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import { navigateTo } from "../navigate";
 import { PageStates } from "../ui/PageStates";
@@ -89,13 +97,23 @@ function platformHasAdapter(platId: string): boolean {
   return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
 }
 
-/// 原型 planChannelState()：渠道就绪徽章。
-function planChannelState(plan: Campaign, pid: string): { label: string; cls: string } {
-  const per = planPersona(plan);
-  const acc = (per.accounts ?? {})[pid] ?? {};
-  if (acc.connected) {
+/// 渠道就绪徽章：仅 Bluesky 实时连接显示绿色 Connected；非 Bluesky 本地记录一律中性徽章。
+function planChannelState(
+  plan: Campaign,
+  per: Persona,
+  pid: string,
+  bluesky: BlueskyConnectionState,
+): { label: string; cls: string } {
+  const acc = (per.accounts ?? {})[pid];
+  if (isPlatformLiveConnected(pid, bluesky)) {
     if (plan.dryRunAt) return { label: "Dry-run OK", cls: "badge-sky" };
-    return { label: platformHasAdapter(pid) ? "Adapter connected" : "Connected", cls: "badge-active" };
+    return { label: "Connected", cls: "badge-active" };
+  }
+  if (isLocalNoteSaved(pid, acc)) {
+    return { label: LOCAL_NOTE_BADGE, cls: "badge-neutral" };
+  }
+  if (pid === "bluesky") {
+    return { label: bluesky.status === "unreachable" ? "Unreachable" : "Ready to connect", cls: "badge-neutral" };
   }
   return platformHasAdapter(pid) ? { label: "Ready to connect", cls: "badge-neutral" } : { label: "Coming soon", cls: "badge-soon" };
 }
@@ -117,9 +135,8 @@ function planSlotCounts(plan: Campaign, events?: typeof MOCK_WORKBENCH.calendar.
 }
 
 /// 原型 planChannelSummary()。
-function planChannelSummary(plan: Campaign) {
-  const per = planPersona(plan);
-  const confirmed = (plan.platforms || []).filter((pid) => per.accounts?.[pid]?.connected).length;
+function planChannelSummary(plan: Campaign, bluesky: BlueskyConnectionState) {
+  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky)).length;
   return { confirmed, total: (plan.platforms || []).length };
 }
 
@@ -140,6 +157,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const bluesky = useBlueskyState();
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const go = (nav: Parameters<typeof navigateTo>[0]) => {
@@ -149,10 +167,10 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
   const activePlanId = store?.activePlanId ?? "plan-1";
   const plan = plans.find((p) => p.id === activePlanId) ?? plans[0];
-  const per = planPersona(plan);
+  const per = (store?.personas ?? MOCK_WORKBENCH.personas).find((p) => p.id === plan.personaId) ?? planPersona(plan);
   const total = planTotal(plan);
   const counts = planSlotCounts(plan, store?.calendar.events);
-  const ch = planChannelSummary(plan);
+  const ch = planChannelSummary(plan, bluesky);
   const statusBadge =
     plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
   const dates = planDateList(plan);
@@ -166,7 +184,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   // 真实执行归 CV-54；此处仅 toast + data-demo="true"，零持久化副作用。
   const activeCli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === MOCK_WORKBENCH.settings.activeCliId);
   const runsOnName = activeCli?.name ?? "Crevv CLI";
-  const personaConnectedCount = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected).length;
+  const personaConnectedCount = countLiveConnectedChannels(bluesky);
   const assetChips = (plan.assetIds || []).map((id) => {
     const it = MOCK_WORKBENCH.library.find((x) => x.id === id);
     return it ? (
@@ -381,7 +399,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="plan-channel-grid">
               {(plan.platforms || []).map((pid) => {
-                const st = planChannelState(plan, pid);
+                const st = planChannelState(plan, per, pid, bluesky);
                 return (
                   <div className="od-row" key={pid} style={{ justifyContent: "space-between", gap: "8px", padding: "5px 8px", border: "1px solid var(--rule-light)", borderRadius: "8px" }}>
                     <div className="od-row" style={{ "--od-gap": "7px", minWidth: 0 } as React.CSSProperties}>
@@ -397,7 +415,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               })}
             </div>
             <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-              {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && per.accounts?.[p.id]?.connected)
+              {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && isPlatformLiveConnected(p.id, bluesky))
                 .slice(0, 6)
                 .map((p) => (
                   <button type="button" key={p.id} className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id} data-testid={`campAddChannel-${p.id}`} onClick={() => act({ type: "campaign/togglePlatform", planId: plan.id, platform: p.id })}>

@@ -22,6 +22,12 @@ import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
+import {
+  LOCAL_NOTE_BADGE,
+  isLocalNoteSaved,
+  isPlatformLiveConnected,
+  useBlueskyState,
+} from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import type { ChatThreadWithExtra, ProjectWithPersona } from "../state/types";
 import { PageStates } from "../ui/PageStates";
@@ -164,6 +170,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 时读写共享 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const bluesky = useBlueskyState();
   // CV-50：有 Provider 读 store；无 Provider（纯视觉单测）降级为 MOCK 本身，
   // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
   // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
@@ -379,12 +386,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const studio = wb.studio;
   const personaAccounts = per.accounts ?? {};
-  const connectedPlats = Object.keys(personaAccounts).filter((id) => personaAccounts[id]?.connected);
-  const homeTargets = studio.selectedPlatforms.filter((id) => personaAccounts[id]?.connected);
-  // 原型 homeSoonCount：目的地总表里「未连接且没有适配器」的数量（不是 persona 账号表的补集）。
+  const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky)).map((d) => d.id);
+  const localNotePlats = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id])).map((d) => d.id);
+  const homeTargets = studio.selectedPlatforms.filter((id) => isPlatformLiveConnected(id, bluesky));
   const readyAdapterIds = new Set(wb.settings.platformClis.filter((c) => c.status === "Ready").map((c) => c.destination));
-  const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && !d.adapter && !d.byo && !readyAdapterIds.has(d.id)).length;
-  const homeAdapters = wb.settings.platformClis.filter((c) => c.status === "Ready").length;
+  const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnected(d.id, bluesky) && !d.adapter && !d.byo && !readyAdapterIds.has(d.id)).length;
+  const homeAdapters = connectedPlats.length;
   const connectedClis = (wb.settings.installedClis ?? []).filter((c) => c.status);
   const homeLayerCount = Object.values(studio.bundleLayers).filter(Boolean).length;
   const gated = wb.workflows.filter((w) => w.steps.some((s) => s.kind === "approval" && s.enabled)).length;
@@ -572,6 +579,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               {homeTargets.length} chosen · {connectedPlats.length} connected
               <br />
               <span className="home-path-subtle">{homeSoonCount} more coming soon</span>
+              {localNotePlats.length ? (
+                <>
+                  <br />
+                  <span className="badge-pill badge-neutral" data-testid="home-local-notes">
+                    {localNotePlats.length} · {LOCAL_NOTE_BADGE}
+                  </span>
+                </>
+              ) : null}
             </span>
           </button>
           <span className="home-path-link" aria-hidden="true"></span>
@@ -860,7 +875,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                             return;
                           }
                           setQpArmedId(null);
-                          const connected = qp.platforms.filter((pid) => per.accounts?.[pid]?.connected);
+                          const connected = qp.platforms.filter((pid) => isPlatformLiveConnected(pid, bluesky));
                           if (!connected.length) return;
                           patchQp({ published: true });
                           const now = Date.now();

@@ -325,16 +325,14 @@ describe("CV-76 T7 活动（G01–G08）", () => {
     expect(roundTrip(ui.data()).plans.find((p) => p.id === "plan-1")!.expanded).toBe(true);
   });
 
-  it("AC-76-G06-1 改渠道：增删翻转且 store platforms 含/不含目标", async () => {
+  it("AC-76-G06-1 改渠道：未连接平台不伪造可添加按钮；可移除已有渠道", async () => {
     const ui = mount("campaigns");
-    const add = allByPrefix("campAddChannel-").find((e) => e.dataset.testid === "campAddChannel-youtube");
-    expect(add).toBeTruthy();
-    await click(add!);
-    expect(ui.state().plans[0].platforms).toContain("youtube");
     expect(q("campAddChannel-youtube")).toBeNull();
-    expect(q("campRemoveChannel-youtube")).toBeTruthy();
-    await click(ui.getByTestId("campRemoveChannel-youtube"));
-    expect(ui.state().plans[0].platforms).not.toContain("youtube");
+    const remove = allByPrefix("campRemoveChannel-")[0];
+    expect(remove).toBeTruthy();
+    const pid = remove.dataset.testid!.replace("campRemoveChannel-", "");
+    await click(remove);
+    expect(ui.state().plans[0].platforms).not.toContain(pid);
   });
   it("AC-76-G06-2 Connect more：跳 persona、渠道无重复键", async () => {
     const ui = mount("campaigns");
@@ -345,9 +343,10 @@ describe("CV-76 T7 活动（G01–G08）", () => {
   });
   it("AC-76-G06-3 持久化：渠道集合往返保留", async () => {
     const ui = mount("campaigns");
-    const add = allByPrefix("campAddChannel-").find((e) => e.dataset.testid === "campAddChannel-youtube");
-    await click(add!);
-    expect(roundTrip(ui.data()).plans[0].platforms).toContain("youtube");
+    const remove = allByPrefix("campRemoveChannel-")[0];
+    const pid = remove.dataset.testid!.replace("campRemoveChannel-", "");
+    await click(remove);
+    expect(roundTrip(ui.data()).plans[0].platforms).not.toContain(pid);
   });
 
   it("AC-76-G07-1 自动批准：翻转 aria-checked 读回、toast 非唯一证据", async () => {
@@ -783,16 +782,16 @@ describe("CV-76 T8 设置（E03–E18）", () => {
     expect(roundTrip(ui.data()).settings.section).toBe("models");
   });
 
-  it("AC-76-E06-1 Rescan：toast + settings.cli 写回（rescanMessage）", async () => {
+  it("AC-76-E06-1 Rescan：触发 engine.cli.scan 而不造伪造 rescanMessage", async () => {
     const ui = mount("settings");
     await click(ui.getByTestId("setCliRescan"));
-    expect(ui.state().toast).toMatch(/Rescann/i);
-    expect(ui.state().settings.rescanMessage).toBe("Rescanned");
+    expect(ui.getByTestId("setCliScanError")).toBeTruthy();
+    expect(ui.state().settings.rescanMessage).toBe("");
   });
-  it("AC-76-E06-2 持久化：rescan 写回往返保留", async () => {
+  it("AC-76-E06-2 持久化：settings section 往返保留", async () => {
     const ui = mount("settings");
     await click(ui.getByTestId("setCliRescan"));
-    expect(roundTrip(ui.data()).settings.rescanMessage).toBe("Rescanned");
+    expect(roundTrip(ui.data()).settings.section).toBe("models");
   });
 
   it("AC-76-E11-1 媒体 provider：masked-only 写回、key show 翻转、无明文（D-2 A）", async () => {

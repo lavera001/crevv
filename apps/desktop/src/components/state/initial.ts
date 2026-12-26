@@ -50,6 +50,7 @@ export function createInitialWorkbenchData(): WorkbenchData {
     personas: wb.personas.map((per) => ({
       ...per,
       workspaceId: per.id === "per-noir" ? "ws-editorial" : "ws-personal",
+      accounts: {},
     })),
     activeWorkspaceId: wb.activeWorkspaceId,
     activeProjectId: wb.activeProjectId,
@@ -91,7 +92,17 @@ export function createInitialWorkbenchData(): WorkbenchData {
     communitySavedOnly: false,
     communitySort: "remixes",
     plugins: wb.plugins,
-    settings: wb.settings,
+    settings: {
+      ...wb.settings,
+      activeCliId: "",
+      installedClis: [],
+      apiKeys: [],
+      platformClis: (wb.settings.platformClis ?? []).map((pc) => ({
+        ...pc,
+        ver: "",
+        status: "Not scanned",
+      })),
+    },
     notifications: wb.notifications ?? [],
   };
 }

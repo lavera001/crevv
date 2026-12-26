@@ -22,7 +22,7 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 24] = [
+pub const BRIDGE_METHODS: [&str; 26] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -41,7 +41,9 @@ pub const BRIDGE_METHODS: [&str; 24] = [
     "draft.save",
     "draft.delete",
     "engine.list",
+    "engine.cli.scan",
     "engine.config.save",
+    "engine.config.delete",
     "engine.secret.set",
     "marketing.calendar.list",
     // CV-70 · video generation boundary (owner review / O-4).
@@ -398,9 +400,19 @@ pub fn engine_list() -> BridgeResponse {
     forward("engine.list", serde_json::json!({}))
 }
 
+/// Read-only scan of the canonical CLI catalog with concurrent `--version` probes.
+pub fn engine_cli_scan(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.scan", params)
+}
+
 /// Validate + persist one engine entry (CLI command or api baseURL/model).
 pub fn engine_config_save(params: serde_json::Value) -> BridgeResponse {
     forward("engine.config.save", params)
+}
+
+/// Idempotent deletion of one engine entry and its local secret key file.
+pub fn engine_config_delete(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.config.delete", params)
 }
 
 /// Write-only api key path: encrypt + store, response `{"stored": true}`.
@@ -467,7 +479,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 24);
+        assert_eq!(BRIDGE_METHODS.len(), 26);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -489,7 +501,9 @@ mod tests {
                 "draft.save",
                 "draft.delete",
                 "engine.list",
+                "engine.cli.scan",
                 "engine.config.save",
+                "engine.config.delete",
                 "engine.secret.set",
                 "marketing.calendar.list",
                 "plugin.video_gen",
@@ -610,7 +624,9 @@ mod tests {
             "bridge_draft_save",
             "bridge_draft_delete",
             "bridge_engine_list",
+            "bridge_engine_cli_scan",
             "bridge_engine_config_save",
+            "bridge_engine_config_delete",
             "bridge_engine_secret_set",
             "bridge_marketing_calendar_list",
             "bridge_plugin_video_gen",
@@ -636,7 +652,9 @@ mod tests {
             "draft_save",
             "draft_delete",
             "engine_list",
+            "engine_cli_scan",
             "engine_config_save",
+            "engine_config_delete",
             "engine_secret_set",
             "marketing_calendar_list",
             "plugin_video_gen",

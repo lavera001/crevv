@@ -247,7 +247,7 @@ describe("CV-49 D04–D06 · 人设编辑", () => {
     expect(data().personas.length).toBe(3);
     const created = data().personas.find((p) => p.name === "Nova Writes")!;
     expect(created.id).toMatch(/^per-/);
-    expect(created.accounts?.instagram?.connected).toBe(true);
+    expect(created.accounts?.instagram?.connected).toBe(false);
     expect(created.accounts?.tiktok?.connected).toBe(false);
     expect(data().activePersonaId).toBe(created.id);
   });
@@ -293,20 +293,25 @@ describe("CV-49 D08–D12 · 排期与发布", () => {
     expect((g.getByTestId("calendar-title") as HTMLInputElement).value).toBe(data().studio.title);
   });
 
-  it("D09 切换 Persona 后渠道按钮重绘为该人设已连接平台", async () => {
+  it("D09 切换 Persona 后无伪造已连接平台（仅 Bluesky 实时连接可选）", async () => {
     const g = await openDialog("calendarDialog");
     await setSelect(g.getByTestId("calendar-persona"), "per-noir");
     const channels = Array.from(document.querySelectorAll<HTMLElement>("[data-cal-modal-plat]")).map((el) => el.dataset.calModalPlat!);
-    expect(channels).toContain("x");
-    expect(channels).not.toContain("rednote");
+    expect(channels).toEqual([]);
   });
 
-  it("D10 渠道开关可切换 selected", async () => {
-    const g = await openDialog("calendarDialog", { payload: { editingId: "ev-1" } });
-    const btn = g.getByTestId("calendar-channel-instagram");
-    const before = btn.dataset.active;
-    await click(btn);
-    expect(g.getByTestId("calendar-channel-instagram").dataset.active).not.toBe(before);
+  it("D10 非 Bluesky 本地记录仅展示中性徽章，不作为已连接渠道开关", async () => {
+    const g = await openDialog("calendarDialog", {
+      payload: { editingId: "ev-1" },
+      patch: (d) => {
+        const per = d.personas.find((p) => p.id === d.activePersonaId)!;
+        per.accounts = {
+          ...(per.accounts ?? {}),
+          instagram: { connected: false, handle: "@ig_note", followers: "", isDefault: false },
+        };
+      },
+    });
+    expect(g.getByTestId("calendar-local-note-instagram").textContent).toContain("Local note only · unverified");
   });
 
   it("D11 Save 空标题拒绝；hashtag 归一；新建回填 Library asset", async () => {
@@ -573,8 +578,7 @@ describe("CV-49 D24–D25 · 插件配置", () => {
 
 // ---------------------------------------------------------------------------
 describe("CV-49 D26–D27 · 社媒连接", () => {
-  it("D27 普通平台 Handle 写回并同步 studio 平台过滤（断开的平台被移除）", async () => {
-    // 先让 studio 选中一个当前人设未连接的平台（tiktok），连接其他账号后应被过滤掉。
+  it("D27 普通平台仅保存本地记录（connected 保持 false）", async () => {
     const g = await openDialog("socialAuthDialog", {
       payload: { platformId: "tiktok" },
       patch: (d) => { d.studio.selectedPlatforms = ["instagram", "tiktok"]; },
@@ -582,34 +586,43 @@ describe("CV-49 D26–D27 · 社媒连接", () => {
     await setInput(g.getByTestId("social-handle"), "@novatok");
     await click(g.getByTestId("social-connect"));
     const per = data().personas.find((p) => p.id === data().activePersonaId)!;
-    expect(per.accounts!.tiktok.connected).toBe(true);
+    expect(per.accounts!.tiktok.connected).toBe(false);
     expect(per.accounts!.tiktok.handle).toBe("@novatok");
-    // connect 后 tiktok 已连接，instagram+tiktok 都保留；再 disconnect 验证过滤。
-    expect(data().studio.selectedPlatforms).toContain("tiktok");
+    expect(g.getByTestId("workbench-toast").textContent).toContain("unverified");
   });
 
-  it("D27 BYO 平台 Endpoint+Token 写本地演示态、不明文 token、不出网", async () => {
+  it("D27 BYO 平台 Endpoint 保存为本地记录、不存明文 token、connected 为 false", async () => {
     const g = await openDialog("socialAuthDialog", { payload: { platformId: "telegram" } });
     await setInput(g.getByTestId("social-endpoint"), "local-webhook");
     await setInput(g.getByTestId("social-token"), "demo-token");
     await click(g.getByTestId("social-connect"));
     const acc = data().personas.find((p) => p.id === data().activePersonaId)!.accounts!.telegram as Record<string, unknown>;
     expect(acc.byo).toBe(true);
+    expect(acc.connected).toBe(false);
     expect(acc.endpoint).toBe("local-webhook");
-    expect(acc.channel).toBe("demo-token");
-    expect(g.getByTestId("workbench-toast").textContent).toContain("stored on this device");
+    expect(acc.channel).toBeUndefined();
+    expect(g.getByTestId("workbench-toast").textContent).toContain("unverified");
   });
 
-  it("D27 BYO Endpoint 空拒绝；Disconnect 一次点击直接清账号并同步平台", async () => {
+  it("D27 BYO Endpoint 空拒绝；Remove note 清除本地记录", async () => {
     const g = await openDialog("socialAuthDialog", { payload: { platformId: "telegram" } });
     await click(g.getByTestId("social-connect"));
-    expect(g.getByTestId("workbench-toast").textContent).toContain("Paste the endpoint or token first");
+    expect(g.getByTestId("workbench-toast").textContent).toContain("Paste the endpoint first");
+    await reopen(g.getByTestId, "socialAuthDialog", {
+      platformId: "instagram",
+      patch: (d: import("../src/components/state/types").WorkbenchData) => {
+        const per = d.personas.find((p) => p.id === d.activePersonaId)!;
+        per.accounts = { instagram: { connected: false, handle: "@ig_note", followers: "", isDefault: false } };
+      },
+    });
+    // Ensure a local note exists via saving first.
+    await setInput(g.getByTestId("social-handle"), "@ig_note");
+    await click(g.getByTestId("social-connect"));
     await reopen(g.getByTestId, "socialAuthDialog", { platformId: "instagram" });
     await click(g.getByTestId("social-disconnect"));
     const acc = data().personas.find((p) => p.id === data().activePersonaId)!.accounts!.instagram;
     expect(acc.connected).toBe(false);
     expect(acc.handle).toBe("");
-    expect(data().studio.selectedPlatforms).not.toContain("instagram");
   });
 });
 

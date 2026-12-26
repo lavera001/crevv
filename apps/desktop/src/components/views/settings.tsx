@@ -15,9 +15,8 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
-import { useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import {
-  AVAILABLE_CLI_CATALOG,
   BYOK_PROVIDERS,
   MARKETING_CALENDAR_REGIONS,
   MARKETING_CALENDAR_STORAGE_KEY,
@@ -37,12 +36,51 @@ import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
+import { LOCAL_NOTE_BADGE } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import type { SettingsStateExtra } from "../state/types";
 import { hydrateWorkbench, serializeWorkbench } from "../state/persist";
 import { navigateTo } from "../navigate";
-// CV-54 T5 BYOK 接线：唯一经 bridge 的 engine 通道；零 key 字面量、零直调 invoke。
-import { engineConfigSave, engineList, engineSecretSet } from "../../bridge";
+import {
+  engineCliScan,
+  engineConfigDelete,
+  engineConfigSave,
+  engineList,
+  engineSecretSet,
+  type CliScanRow,
+} from "../../bridge";
+
+type EngineListRow = {
+  kind: "cli" | "api";
+  engine_id: string;
+  name: string;
+  installed?: boolean;
+  path?: string;
+  key_configured?: boolean;
+  model?: string;
+};
+
+function parseEngineList(raw: unknown): EngineListRow[] {
+  if (!raw || typeof raw !== "object") return [];
+  const rows = (raw as { engines?: unknown }).engines;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(
+    (r): r is EngineListRow => Boolean(r && typeof r === "object" && typeof (r as { engine_id?: unknown }).engine_id === "string"),
+  );
+}
+
+function cliStatusBadge(status: CliScanRow["status"]): { label: string; cls: string } {
+  switch (status) {
+    case "installed":
+      return { label: "Installed", cls: "badge-active" };
+    case "found_not_launchable":
+      return { label: "Not launchable", cls: "badge-neutral" };
+    case "error":
+      return { label: "Scan error", cls: "badge-neutral" };
+    default:
+      return { label: "Not found", cls: "badge-neutral" };
+  }
+}
 
 /// CV-54 AC-CV54-10 SSRF 前端门禁：仅 HTTPS 或 loopback 明文 HTTP；
 /// 禁 userinfo / query / fragment 携带 key。真正的信任边界在 core 的
@@ -196,9 +234,16 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
   const [cliCmdDraft, setCliCmdDraft] = useState("");
   const [baseUrlUnlocked, setBaseUrlUnlocked] = useState(false);
-  // CV-54 T5：本地 keyring 口令（core engineSecretSet 要求非空，空口令 -32602）。
-  // 仅内存态，不写 store / 不入日志 / 不随 key 一起回显。
+  // Component-local secret & passphrase: NEVER written to store or localSave.
+  const [providerApiKeyDraft, setProviderApiKeyDraft] = useState("");
   const [providerPassphrase, setProviderPassphrase] = useState("");
+  const [engineRows, setEngineRows] = useState<EngineListRow[]>([]);
+  const [cliScanRows, setCliScanRows] = useState<CliScanRow[]>([]);
+  const [cliScannedAt, setCliScannedAt] = useState<string | null>(null);
+  const [cliScanning, setCliScanning] = useState(false);
+  const [cliScanError, setCliScanError] = useState<string | null>(null);
+  const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
+  const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
   const [mediaKeyShown, setMediaKeyShown] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
@@ -210,7 +255,65 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const setSection = (next: string) => { setSectionLocal(next); act({ type: "settings/setSection", section: next }); };
   const setProviderTab = (next: string) => { setProviderTabLocal(next); act({ type: "settings/setSection", section: section, providerTab: next }); };
   const installedClis = s.installedClis ?? [];
-  const apiKeys = s.apiKeys ?? [];
+  const apiEngineRows = engineRows.filter((e) => e.kind === "api");
+
+  // Clear typed API key & passphrase on unmount so plaintext never lingers.
+  useEffect(() => {
+    return () => {
+      setProviderApiKeyDraft("");
+      setProviderPassphrase("");
+    };
+  }, []);
+
+  const refreshEngines = useCallback(async () => {
+    try {
+      const res = await engineList();
+      setEngineRows(parseEngineList(res));
+    } catch {
+      // Keep current list on transient bridge absence.
+    }
+  }, []);
+
+  const runCliScan = useCallback(async (overridePaths?: Record<string, string>) => {
+    setCliScanning(true);
+    setCliScanError(null);
+    const activeCustom: Record<string, string> = {};
+    const source = overridePaths ?? customPaths;
+    for (const [k, v] of Object.entries(source)) {
+      const trimmed = v.trim();
+      if (trimmed) activeCustom[k] = trimmed;
+    }
+    try {
+      const res = await engineCliScan(
+        Object.keys(activeCustom).length ? { custom_paths: activeCustom } : {},
+      );
+      if (res && Array.isArray(res.clis)) {
+        setCliScanRows(res.clis);
+        setCliScannedAt(res.scanned_at ?? new Date().toISOString());
+      }
+      await refreshEngines();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not scan local CLIs";
+      setCliScanError(msg);
+      act({ type: "ui/toast", text: msg });
+    } finally {
+      setCliScanning(false);
+    }
+  }, [customPaths, refreshEngines]);
+
+  // Auto-run read-only scan once when opening Settings → Local CLI.
+  useEffect(() => {
+    if (section === "models" && providerTab === "local-cli") {
+      void runCliScan();
+    }
+  }, [section, providerTab]);
+
+  // Load saved API engines when opening API providers tab.
+  useEffect(() => {
+    if (section === "models" && providerTab === "api-providers") {
+      void refreshEngines();
+    }
+  }, [section, providerTab, refreshEngines]);
 
   // CV-58: marketing calendar regions. Stored as the raw encode() string in
   // an independent localStorage key; malformed values fall back to the default.
@@ -251,61 +354,144 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     );
   };
 
-  // ---- Settings → Models: local-cli pane（原型 buildLocalCliPaneHtml L6737-6825）----
+  const useCliRow = async (cli: CliScanRow) => {
+    const customPath = customPaths[cli.cli_id]?.trim();
+    const command = customPath || cli.path || "";
+    if (!command) {
+      act({ type: "ui/toast", text: `${cli.name} is not installed yet` });
+      return;
+    }
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineConfigSave({
+        kind: "cli",
+        engine_id: cli.engine_id ?? `cli-${cli.cli_id}`,
+        command,
+      });
+      await runCliScan();
+      act({ type: "ui/toast", text: `Saved ${cli.name} to Crevv` });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save CLI config" });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const removeCliRow = async (cli: CliScanRow) => {
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineConfigDelete({ engine_id: engineId });
+      await runCliScan();
+      act({ type: "ui/toast", text: `Removed ${cli.name} from Crevv` });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to remove CLI from Crevv" });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const copyInstallCommand = async (cli: CliScanRow) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cli.install_hint);
+      }
+    } catch {
+      // Clipboard may be unavailable in headless environments.
+    }
+    act({ type: "ui/toast", text: `Copied install command for ${cli.name} — rescan after installing` });
+  };
+
+  // ---- Settings → Models: local-cli pane ----
   const localCliPane = () => {
-    const installedIds = new Set(installedClis.map((c) => c.id));
     const qCli = (s.cliSearch ?? "").trim().toLowerCase();
-    const availCount = AVAILABLE_CLI_CATALOG.filter((c) => !installedIds.has(c.id)).length;
+    const agentRows = cliScanRows.filter((c) => c.group === "agent");
+    const platformRows = cliScanRows.filter((c) => c.group === "platform");
+    const savedClis = agentRows.filter((c) => c.saved || c.status === "installed");
+    const availableClis = agentRows.filter(
+      (c) =>
+        !c.saved &&
+        c.status !== "installed" &&
+        (!qCli || `${c.name} ${c.org} ${c.commands.join(" ")}`.toLowerCase().includes(qCli)),
+    );
     const modelOptions = Array.from(new Set(["CLI default", "claude-sonnet-4-5", "gpt-5.2", "gemini-4-hydrogen", "deepseek-v4.1-flash"]));
     return (
       <>
         <p className="section-sub" style={{ marginBottom: "14px" }}>Choose which CLI runs your prompts.</p>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
-          <strong style={{ fontSize: "13px" }}>Installed CLIs ({installedClis.length})</strong>
+          <strong style={{ fontSize: "13px" }}>Installed CLIs ({savedClis.length})</strong>
           <div className="od-cluster">
-            {s.rescanMessage ? <span className="badge-pill badge-active">{s.rescanMessage}</span> : null}
-            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" onClick={() => { act({ type: "settings/cliAction", cliId: "__all__", action: "rescan" }); act({ type: "ui/toast", text: "Rescanned installed CLIs" }); }}><UiIcon name="refresh" size={12} /> Rescan</button>
+            {cliScanning ? (
+              <span className="badge-pill badge-sky" data-testid="setCliScanning">Scanning…</span>
+            ) : cliScannedAt ? (
+              <span className="badge-pill badge-neutral" data-testid="setCliScannedAt">Scanned {cliScannedAt.slice(11, 19)}</span>
+            ) : null}
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" disabled={cliScanning} onClick={() => { void runCliScan(); }}><UiIcon name="refresh" size={12} /> Rescan</button>
           </div>
         </div>
-        <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
-          {installedClis.map((cli) => {
-            const active = s.activeCliId === cli.id;
+        {cliScanError ? (
+          <div className="prov-warn" data-testid="setCliScanError" style={{ marginBottom: "10px" }}>{cliScanError}</div>
+        ) : null}
+        <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties} data-testid="setInstalledCliList">
+          {savedClis.length ? savedClis.map((cli) => {
+            const badge = cliStatusBadge(cli.status);
+            const active = cli.saved;
+            const versionLabel = cli.version ? cli.version : "Version unknown";
             return (
-              <div className={`cli-provider-card${active ? " selected" : ""}`} key={cli.id}>
+              <div className={`cli-provider-card${active ? " selected" : ""}`} key={cli.cli_id} data-testid={`setCliCard-${cli.cli_id}`}>
                 <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
                   <div className="od-row" style={{ "--od-gap": "11px", minWidth: 0 } as CSSProperties}>
                     <span className="cli-logo-box" style={{ background: active ? "var(--sky-accent)" : "var(--ground-rail)", color: active ? "#0a0a0a" : "var(--ink-ui)" }}>{cli.name.slice(0, 1)}</span>
                     <div style={{ minWidth: 0 }}>
                       <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                         <strong>{cli.name}</strong>
-                        <span className="badge-pill badge-sky">Official</span>
-                        <span className="badge-pill badge-neutral">Many models</span>
-                        <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>v{cli.ver}</span>
+                        <span className="badge-pill badge-neutral">{cli.org}</span>
+                        <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`setCliVer-${cli.cli_id}`}>{versionLabel}</span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>
-                        Model <span style={{ color: "var(--ink-ui)", fontFamily: "var(--font-mono)" }}>{cli.model || "CLI default"}</span>
+                      <div style={{ fontSize: "11.5px", color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                        {cli.path ?? "Path unknown"}{cli.source ? ` · ${cli.source}` : ""}
                       </div>
+                      {cli.reason ? (
+                        <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>{cli.reason}</div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="od-cluster">
-                    {cli.status ? <span className="badge-pill badge-active">{cli.status}</span> : null}
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliTest-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "test" })}>Test</button>
-                    <button type="button" className={`pill-btn ${active ? "pill-dark" : "pill-light"} pill-sm`} data-testid={`setCliUse-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "use" })}>{active ? "Active" : "Use"}</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Uninstall CLI" data-testid={`setCliUninstall-${cli.id}`} onClick={() => act({ type: "settings/cliAction", cliId: cli.id, action: "uninstall" })}><UiIcon name="trash" size={12} /></button>
+                    <span className={`badge-pill ${badge.cls}`} data-testid={`setCliStatus-${cli.cli_id}`}>{badge.label}</span>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliTest-${cli.cli_id}`} disabled={cliScanning} onClick={() => { void runCliScan(); }}>Test</button>
+                    <button type="button" className={`pill-btn ${active ? "pill-dark" : "pill-light"} pill-sm`} data-testid={`setCliUse-${cli.cli_id}`} disabled={cli.status !== "installed" || cliActionBusy === cli.cli_id} onClick={() => { void useCliRow(cli); }}>{active ? "Active" : "Use"}</button>
+                    {cli.saved ? (
+                      <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove from Crevv" data-testid={`setCliRemove-${cli.cli_id}`} disabled={cliActionBusy === cli.cli_id} onClick={() => { void removeCliRow(cli); }}><UiIcon name="trash" size={12} /> Remove from Crevv</button>
+                    ) : null}
                   </div>
                 </div>
                 <div className="od-row" style={{ gap: "8px", alignItems: "flex-end", marginTop: "10px", flexWrap: "wrap" }}>
                   <div style={{ flex: 1, minWidth: "200px" }}>
-                    <label className="field-label" htmlFor={`cliModel-${cli.id}`}>MODEL · Built-in list</label>
-                    <DarkSelect className="select" id={`cliModel-${cli.id}`} value={cli.model || "CLI default"} data-testid={`setCliModel-${cli.id}`} onChange={(e) => act({ type: "settings/setCliModel", cliId: cli.id, model: e.target.value })}>
+                    <label className="field-label" htmlFor={`cliCustomPath-${cli.cli_id}`}>Custom binary path (absolute)</label>
+                    <input
+                      className="input"
+                      id={`cliCustomPath-${cli.cli_id}`}
+                      data-testid={`setCliCustomPath-${cli.cli_id}`}
+                      placeholder={cli.path ?? "/abs/path/to/binary"}
+                      value={customPaths[cli.cli_id] ?? ""}
+                      onChange={(e) => setCustomPaths((prev) => ({ ...prev, [cli.cli_id]: e.target.value }))}
+                      style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}
+                    />
+                  </div>
+                  <div style={{ flex: 1, minWidth: "180px" }}>
+                    <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`}>MODEL · Built-in list</label>
+                    <DarkSelect className="select" id={`cliModel-${cli.cli_id}`} defaultValue="CLI default" data-testid={`setCliModel-${cli.cli_id}`}>
                       {modelOptions.map((m) => <option value={m} key={m}>{m}</option>)}
                     </DarkSelect>
                   </div>
-                  <span style={{ fontSize: "11px", color: "var(--ink-subtle)", paddingBottom: "8px" }}>{cli.cmd ? `binary: ${cli.cmd}` : "runs in-process"}</span>
                 </div>
               </div>
             );
-          })}
+          }) : (
+            <div className="card-subtle section-sub" style={{ fontSize: "12px" }} data-testid="setNoInstalledClis">
+              {cliScanning ? "Scanning this machine for installed CLIs…" : "No installed CLIs detected yet. Use Scan machine below to check your PATH and standard install locations."}
+            </div>
+          )}
         </div>
 
         <button
@@ -317,35 +503,68 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           data-expanded={showAvailableClis ? "true" : "false"}
           onClick={() => setShowAvailableClis((v) => !v)}
         >
-          <strong style={{ fontSize: "13px" }}>{showAvailableClis ? "▾" : "▸"} Available CLIs ({availCount})</strong>
+          <strong style={{ fontSize: "13px" }}>{showAvailableClis ? "▾" : "▸"} Available CLIs ({availableClis.length})</strong>
           <span className="badge-pill badge-neutral">{showAvailableClis ? "Hide" : "Browse"}</span>
         </button>
         {showAvailableClis ? (
           <div className="card-subtle od-stack" style={{ "--od-gap": "10px", marginTop: "10px" } as CSSProperties}>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setCliScanMachine" disabled={cliScanning} onClick={() => { void runCliScan(); }}>
+                <UiIcon name="refresh" size={12} /> {cliScanning ? "Scanning…" : "Scan machine"}
+              </button>
+              <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
+                Read-only check of installed CLIs on this machine. Never downloads, installs, or logs in.
+              </span>
+            </div>
             <input className="input" id="settingsCliSearchInput" type="search" placeholder="Filter CLIs..." value={s.cliSearch ?? ""} data-testid="setCliSearch" onChange={(e) => act({ type: "settings/setCliSearch", text: e.target.value })} />
             <div className="cli-avail-grid" id="settingsAvailCliList">
-              {AVAILABLE_CLI_CATALOG.filter((c) => !installedIds.has(c.id) && (!qCli || `${c.name} ${c.org}`.toLowerCase().includes(qCli))).map((c) => (
-                <div className="cli-avail-card" key={c.id}>
-                  <div className="od-row" style={{ "--od-gap": "9px" } as CSSProperties}>
-                    <CliLogoBox name={c.name} size={26} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: "12.5px", fontWeight: 700 }}>{c.name}</div>
-                      <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{c.org}</div>
+              {availableClis.map((c) => {
+                const badge = cliStatusBadge(c.status);
+                return (
+                  <div className="cli-avail-card" key={c.cli_id} data-testid={`setAvailCli-${c.cli_id}`}>
+                    <div className="od-row" style={{ "--od-gap": "9px", justifyContent: "space-between" } as CSSProperties}>
+                      <div className="od-row" style={{ "--od-gap": "9px", minWidth: 0 } as CSSProperties}>
+                        <CliLogoBox name={c.name} size={26} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: "12.5px", fontWeight: 700 }}>{c.name}</div>
+                          <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{c.org}</div>
+                        </div>
+                      </div>
+                      <span className={`badge-pill ${badge.cls}`} data-testid={`setCliStatus-${c.cli_id}`}>{badge.label}</span>
+                    </div>
+                    <div className="path-pill">
+                      {c.reason ?? (c.commands.length ? `${c.name} (${c.commands.join(", ")}) was not found.` : "No CLI command configured")}
+                    </div>
+                    <input
+                      className="input"
+                      data-testid={`setCliCustomPath-${c.cli_id}`}
+                      placeholder="Custom absolute path (optional)"
+                      value={customPaths[c.cli_id] ?? ""}
+                      onChange={(e) => setCustomPaths((prev) => ({ ...prev, [c.cli_id]: e.target.value }))}
+                      style={{ fontFamily: "var(--font-mono)", fontSize: "11px", padding: "5px 8px" }}
+                    />
+                    <div className="od-row" style={{ justifyContent: "space-between" }}>
+                      <button type="button" className="pill-btn pill-light pill-sm" aria-label="Copy install command" data-testid={`setCliCopy-${c.cli_id}`} onClick={() => { void copyInstallCommand(c); }}><UiIcon name="copy" size={12} /></button>
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`setCliInstall-${c.cli_id}`}
+                        onClick={() => {
+                          if (c.status === "installed") {
+                            void useCliRow(c);
+                          } else {
+                            void copyInstallCommand(c);
+                          }
+                        }}
+                      >
+                        Install
+                      </button>
                     </div>
                   </div>
-                  <div className="path-pill">
-                    {c.broken
-                      ? `${c.name} was found but could not be launched — its wrapper or shim points at a missing target.`
-                      : <>{c.name} (<code>{c.cmd}</code>) was not found on your PATH.</>}
-                  </div>
-                  <div className="od-row" style={{ justifyContent: "space-between" }}>
-                    <button type="button" className="pill-btn pill-light pill-sm" aria-label="Copy install command" data-testid={`setCliCopy-${c.id}`} onClick={() => { act({ type: "settings/cliAction", cliId: c.id, action: "copy" }); act({ type: "ui/toast", text: `Copied install command for ${c.name}` }); }}><UiIcon name="copy" size={12} /></button>
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliInstall-${c.id}`} onClick={() => act({ type: "settings/cliAction", cliId: c.id, action: "install" })}>Install</button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
-            <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Crevv only probes your PATH. It never downloads a vendor CLI or creates an account for you.</div>
+            <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Crevv only checks your PATH and standard install directories. It never downloads a vendor CLI or creates an account for you.</div>
           </div>
         ) : null}
 
@@ -353,29 +572,45 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div>
               <strong style={{ fontSize: "13px" }}>Platform CLIs</strong>
-              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Adapters that talk to one destination. Install each CLI and authorize it with your own credentials.</div>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Adapters that talk to one destination. Non-Bluesky entries are unverified local records only.</div>
             </div>
-            <button type="button" className="pill-btn pill-light pill-sm"><UiIcon name="plus" size={12} /> Connect platform CLI…</button>
           </div>
-          {(s.platformClis || []).map((pc) => {
-            const ready = pc.status === "Ready";
+          {(platformRows.length ? platformRows : (s.platformClis || []).map((pc) => ({
+            cli_id: pc.id,
+            name: pc.name,
+            commands: [],
+            group: "platform" as const,
+            org: PLATFORM_NAME[pc.destination] ?? pc.destination,
+            install_hint: pc.note,
+            destination: pc.destination,
+            status: "not_found" as const,
+            path: null,
+            source: null,
+            saved: false,
+            engine_id: null,
+            reason: pc.note,
+            version: null,
+          }))).map((pc) => {
+            const dest = pc.destination ?? "x";
+            const badge = cliStatusBadge(pc.status);
             return (
-              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={pc.id}>
+              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={pc.cli_id}>
                 <div className="od-row" style={{ "--od-gap": "9px" } as CSSProperties}>
-                  <PlatformMark id={pc.destination} size={12} />
+                  <PlatformMark id={dest} size={12} />
                   <div>
                     <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                       <strong style={{ fontSize: "12.5px" }}>{pc.name}</strong>
                       <span className="badge-pill badge-neutral">Platform CLI</span>
+                      <span className="badge-pill badge-neutral">{LOCAL_NOTE_BADGE}</span>
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>→ {PLATFORM_NAME[pc.destination] ?? pc.destination} · {pc.note}</div>
+                    <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                      → {PLATFORM_NAME[dest] ?? dest}{pc.version ? ` · ${pc.version}` : ""}{pc.path ? ` · ${pc.path}` : ""}
+                    </div>
                   </div>
                 </div>
                 <div className="od-cluster">
-                  <span className={`badge-pill ${ready ? "badge-active" : "badge-neutral"}`}>{pc.status}</span>
-                  {ready
-                    ? <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setPlatDisconnect-${pc.id}`} onClick={() => act({ type: "settings/togglePlatformCli", cliId: pc.id })}>Disconnect</button>
-                    : <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`setPlatConnect-${pc.id}`} onClick={() => act({ type: "settings/togglePlatformCli", cliId: pc.id })}>Connect</button>}
+                  <span className={`badge-pill ${badge.cls}`}>{badge.label}</span>
+                  <button type="button" className="pill-btn pill-light pill-sm" onClick={() => { void copyInstallCommand(pc); }}>Install info</button>
                 </div>
               </div>
             );
@@ -405,23 +640,39 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     );
   };
 
-  // ---- Settings → Models: api-providers pane（原型 buildApiProvidersPaneHtml L6827-6916）----
+  // ---- Settings → Models: api-providers pane (driven strictly by engine.list) ----
   const apiProvidersPane = () => {
     const sel = s.selectedProviderId || "anthropic";
     const p = providerFor(sel);
     const d = providerDraftFor(s, sel);
-    const saved = apiKeys.filter((k) => k.provider === sel);
-    const hasKey = saved.length > 0;
+    const savedEngine = apiEngineRows.find((e) => e.engine_id === `byok-${sel}` || e.engine_id === sel);
+    const hasKey = Boolean(savedEngine?.key_configured);
     const models = p.models && p.models.length ? p.models : ["custom-model"];
     return (
       <>
         <div className="prov-chip-grid">
-          {BYOK_PROVIDERS.map((x) => (
-            <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setProviderChip-${x.id}`} onClick={() => { setProviderTab("api-providers"); act({ type: "settings/setProvider", providerId: x.id, patch: {} }); }}>
-              {x.label}
-              {apiKeys.some((k) => k.provider === x.id) ? <span className="prov-chip-dot" /> : null}
-            </button>
-          ))}
+          {BYOK_PROVIDERS.map((x) => {
+            const dotOn = apiEngineRows.some(
+              (e) => (e.engine_id === `byok-${x.id}` || e.engine_id === x.id) && e.key_configured,
+            );
+            return (
+              <button
+                type="button"
+                className={`prov-chip${x.id === sel ? " active" : ""}`}
+                key={x.id}
+                data-testid={`setProviderChip-${x.id}`}
+                onClick={() => {
+                  setProviderTab("api-providers");
+                  setProviderApiKeyDraft("");
+                  setProviderPassphrase("");
+                  act({ type: "settings/setProvider", providerId: x.id, patch: {} });
+                }}
+              >
+                {x.label}
+                {dotOn ? <span className="prov-chip-dot" data-testid={`setProviderDot-${x.id}`} /> : null}
+              </button>
+            );
+          })}
         </div>
 
         <div className="cli-provider-card od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
@@ -430,7 +681,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <strong style={{ fontSize: "14px" }}>{p.label} API</strong>
               <span className="badge-pill badge-neutral" title="Endpoint type">OpenAI-compatible</span>
             </div>
-            <span className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`}>{hasKey ? "Key saved on this device" : "Not configured yet"}</span>
+            <span className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`} data-testid="setProviderKeyBadge">
+              {hasKey ? "Key saved on this device" : "Not configured yet"}
+            </span>
           </div>
           <div className="prov-warn">
             Complete the required fields to save this provider. Your current setup will remain active.{hasKey ? " A key for this provider is already on this device — saving again replaces it." : ""}
@@ -446,15 +699,26 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div>
             <label className="field-label" htmlFor="providerApiKey">API key <span className="req">*</span></label>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
-              <input className="input" id="providerApiKey" type={(apiKeys.find((k) => k.id === sel)?.revealed) ? "text" : "password"} placeholder={p.hint} value={(d as Record<string, string>).secret ?? ""} onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { secret: e.target.value } })} style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} aria-label="Your API key" data-testid="setProviderApiKey" />
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderKeyShow" onClick={() => act({ type: "settings/toggleKeyReveal", providerId: sel })}>Show</button>
+              <input
+                className="input"
+                id="providerApiKey"
+                type="password"
+                placeholder={hasKey ? "Saved on this device — enter a new key to replace" : p.hint}
+                value={providerApiKeyDraft}
+                onChange={(e) => setProviderApiKeyDraft(e.target.value)}
+                style={{ flex: 1, minWidth: "180px" }}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Your API key"
+                data-testid="setProviderApiKey"
+              />
               <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setProviderGetKey" onClick={() => act({ type: "ui/toast", text: `Get key: ${p.label}` })}>Get key ↗</button>
             </div>
-            <div className="field-hint">Stored locally on this device.</div>
+            <div className="field-hint">Stored locally on this device (encrypted). Never revealed after saving.</div>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
               <input className="input" id="providerPassphrase" type="password" placeholder="Local keyring passphrase" value={providerPassphrase} onChange={(e) => setProviderPassphrase(e.target.value)} aria-label="Local keyring passphrase" data-testid="setProviderPassphrase" style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} />
             </div>
-            <div className="field-hint">Required to store the key in this device's keyring; never uploaded.</div>
+            <div className="field-hint">Required to encrypt and store the key locally; never uploaded.</div>
           </div>
 
           <div>
@@ -492,36 +756,101 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No shared pool, no demo token. A blank key saves nothing.</span>
             <div className="od-cluster">
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="setProviderTest" onClick={() => { act({ type: "ui/toast", text: `Tested ${p.label}` }); }}>Test</button>
-              <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setProviderSave" onClick={() => { void saveApiProvider(sel, p.label, d, providerPassphrase, () => setProviderPassphrase(""), act); }}>{hasKey ? "Update provider" : "Save provider"}</button>
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="setProviderTest"
+                onClick={() => {
+                  act({
+                    type: "ui/toast",
+                    text: hasKey ? "Saved on this device (not yet tested online)" : "Not configured",
+                  });
+                }}
+              >
+                Test
+              </button>
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                data-testid="setProviderSave"
+                onClick={() => {
+                  void saveApiProvider(
+                    sel,
+                    p.label,
+                    { baseUrl: d.baseUrl, model: d.model, secret: providerApiKeyDraft },
+                    providerPassphrase,
+                    () => {
+                      setProviderApiKeyDraft("");
+                      setProviderPassphrase("");
+                      void refreshEngines();
+                    },
+                    act,
+                  );
+                }}
+              >
+                {hasKey ? "Update provider" : "Save provider"}
+              </button>
             </div>
           </div>
         </div>
 
         <div style={{ marginTop: "16px" }}>
-          <div className="field-label">Saved on this device ({apiKeys.length})</div>
-          <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
-            {apiKeys.map((k) => {
-              const prov = providerFor(k.provider);
-              return (
-                <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={k.id}>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
-                      <strong style={{ fontSize: "12.5px" }}>{k.name}</strong>
-                      <span className="badge-pill badge-neutral">{prov.label}</span>
-                      {(k.access || []).map((a) => <span className="badge-pill badge-sky" key={a}>{a}</span>)}
-                      {k.lastTest ? <span className="badge-pill badge-active">{k.lastTest}</span> : null}
-                    </div>
-                    <div style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "2px" }}>{k.revealed ? k.secret : k.mask}{k.model ? ` · ${k.model}` : ""}</div>
+          <div className="field-label">Saved on this device ({apiEngineRows.length})</div>
+          <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties} data-testid="setSavedApiEngines">
+            {apiEngineRows.length ? apiEngineRows.map((eng) => (
+              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={eng.engine_id} data-testid={`setSavedApiRow-${eng.engine_id}`}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+                    <strong style={{ fontSize: "12.5px" }}>{eng.engine_id}</strong>
+                    <span className={`badge-pill ${eng.key_configured ? "badge-active" : "badge-neutral"}`}>
+                      {eng.key_configured ? "Saved on this device" : "No key saved"}
+                    </span>
                   </div>
-                  <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setKeyReveal-${k.id}`} onClick={() => act({ type: "settings/toggleKeyReveal", providerId: k.id })}>{k.revealed ? "Hide" : "Reveal"}</button>
-                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`setKeyTest-${k.id}`} onClick={() => act({ type: "ui/toast", text: `Tested ${k.name}` })}>Test</button>
-                    <button type="button" className="pill-btn pill-danger pill-sm" data-testid={`setKeyRemove-${k.id}`} onClick={() => act({ type: "settings/removeApiKey", providerId: k.id })}>Remove</button>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "2px" }}>
+                    {eng.name}{eng.model ? ` · ${eng.model}` : ""}
                   </div>
                 </div>
-              );
-            }) || <div className="card-subtle section-sub" style={{ fontSize: "12px" }}>No keys yet. Pick a provider above and paste your own key.</div>}
+                <div className="od-cluster">
+                  <button
+                    type="button"
+                    className="pill-btn pill-outline pill-sm"
+                    data-testid={`setKeyTest-${eng.engine_id}`}
+                    onClick={() => {
+                      act({
+                        type: "ui/toast",
+                        text: eng.key_configured
+                          ? "Saved on this device (not yet tested online)"
+                          : "Not configured",
+                      });
+                    }}
+                  >
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn pill-danger pill-sm"
+                    data-testid={`setKeyRemove-${eng.engine_id}`}
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          await engineConfigDelete({ engine_id: eng.engine_id });
+                          await refreshEngines();
+                          act({ type: "ui/toast", text: `Removed ${eng.engine_id}` });
+                        } catch {
+                          act({ type: "ui/toast", text: "Failed to remove provider" });
+                        }
+                      })();
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )) : (
+              <div className="card-subtle section-sub" style={{ fontSize: "12px" }}>
+                No keys yet. Pick a provider above and paste your own key.
+              </div>
+            )}
           </div>
           <div style={{ fontSize: "11px", color: "var(--ink-subtle)", marginTop: "8px" }}><UiIcon name="lock" size={10} /> Keys stay on this device.</div>
         </div>
@@ -677,7 +1006,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div className="seg-tabs" style={{ marginBottom: "16px" }}>
             <button type="button" className={`seg-tab${providerTab === "local-cli" ? " active" : ""}`} data-testid="setProviderTabLocal" onClick={() => setProviderTab("local-cli")}>Local CLI ({installedClis.length})</button>
-            <button type="button" className={`seg-tab${providerTab === "api-providers" ? " active" : ""}`} data-testid="setProviderTabApi" onClick={() => setProviderTab("api-providers")}>API providers ({apiKeys.length})</button>
+            <button type="button" className={`seg-tab${providerTab === "api-providers" ? " active" : ""}`} data-testid="setProviderTabApi" onClick={() => setProviderTab("api-providers")}>API providers ({apiEngineRows.length})</button>
           </div>
           {providerTab === "local-cli" ? localCliPane() : apiProvidersPane()}
         </>

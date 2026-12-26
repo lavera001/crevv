@@ -243,6 +243,18 @@ pub fn disconnect<T: XrpcTransport, S: KeyringStore>(
     base_url: &str,
     current: &SessionTokens,
 ) -> Result<(), SessionError> {
+    let _ = disconnect_reporting(transport, store, base_url, current)?;
+    Ok(())
+}
+
+/// Same as [`disconnect`], returning whether the remote `deleteSession` call
+/// succeeded. The local keyring entry is always cleared even on remote failure.
+pub fn disconnect_reporting<T: XrpcTransport, S: KeyringStore>(
+    transport: &mut T,
+    store: &S,
+    base_url: &str,
+    current: &SessionTokens,
+) -> Result<bool, SessionError> {
     let call = XrpcCall {
         nsid: "com.atproto.server.deleteSession",
         verb: HttpVerb::Post,
@@ -250,8 +262,9 @@ pub fn disconnect<T: XrpcTransport, S: KeyringStore>(
         query: None,
         body: None,
     };
-    let _ = guarded_call(transport, base_url, call);
-    clear_session(store)
+    let remote_deleted = guarded_call(transport, base_url, call).is_ok();
+    clear_session(store)?;
+    Ok(remote_deleted)
 }
 
 /// Map a `createSession` transport failure to a fixed, non-echoing error.

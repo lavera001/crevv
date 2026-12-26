@@ -25,6 +25,12 @@ import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
+import {
+  LOCAL_NOTE_BADGE,
+  isLocalNoteSaved,
+  isPlatformLiveConnected,
+  useBlueskyState,
+} from "../state/socialStatus";
 import type { StudioMode, WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { Modal } from "../ui/Modal";
@@ -149,6 +155,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const bluesky = useBlueskyState();
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   // CV-50 T11：图片槽选择是会话临时态（原型 s.activePicIdx 存 state，容器字段未冻结扩展）。
@@ -199,10 +206,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     const d = MOCK_DESTINATIONS.find((x) => x.id === id);
     return Boolean(d?.adapter || d?.byo || readyClis.has(id));
   };
-  const connectedChannels = MOCK_DESTINATIONS.filter((d) => personaAccounts[d.id]?.connected);
+  const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky));
+  const localNoteChannels = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id]));
   const selected = s.selectedPlatforms.filter((id) => connectedChannels.some((c) => c.id === id));
-  const reachable = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && hasAdapter(d.id));
-  const soon = MOCK_DESTINATIONS.filter((d) => !personaAccounts[d.id]?.connected && !hasAdapter(d.id));
+  const reachable = MOCK_DESTINATIONS.filter(
+    (d) => !isPlatformLiveConnected(d.id, bluesky) && !isLocalNoteSaved(d.id, personaAccounts[d.id]) && hasAdapter(d.id),
+  );
+  const soon = MOCK_DESTINATIONS.filter(
+    (d) => !isPlatformLiveConnected(d.id, bluesky) && !isLocalNoteSaved(d.id, personaAccounts[d.id]) && !hasAdapter(d.id),
+  );
 
   const planName = (s as StudioState & { planName?: string }).planName || `${(s.title || "Untitled post").slice(0, 34)} · distribution`;
   const auto = Boolean((s as StudioState & { autoApprove?: boolean }).autoApprove); // 原型默认 autoApprove: false
@@ -1140,7 +1152,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                           </div>
                         </div>
                         <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                          <span className="badge-pill badge-active">Connected</span>
+                          <span className={`badge-pill ${isPlatformLiveConnected(id, bluesky) ? "badge-active" : "badge-neutral"}`}>
+                            {isPlatformLiveConnected(id, bluesky) ? "Connected" : LOCAL_NOTE_BADGE}
+                          </span>
                           <span className={`badge-pill ${badgeCls}`}>{st.label}</span>
                         </div>
                       </div>
@@ -1153,6 +1167,22 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               ) : (
                 <div className="card-subtle section-sub" style={{ fontSize: "12px" }}>Pick at least one destination above.</div>
               )}
+              {localNoteChannels.length ? (
+                <div className="od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties} data-testid="studio-local-notes">
+                  {localNoteChannels.map((d) => (
+                    <div className="card-subtle od-row" style={{ justifyContent: "space-between", gap: "8px" }} key={d.id}>
+                      <div className="od-row" style={{ "--od-gap": "8px", minWidth: 0 } as React.CSSProperties}>
+                        <PlatformMark id={d.id} size={12} />
+                        <div style={{ minWidth: 0 }}>
+                          <div className="od-truncate" style={{ fontSize: "12px", fontWeight: 600 }}>{PLATFORM_TITLE[d.id] ?? d.id}</div>
+                          <div className="od-truncate" style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{personaAccounts[d.id]?.handle || "local note"}</div>
+                        </div>
+                      </div>
+                      <span className="badge-pill badge-neutral">{LOCAL_NOTE_BADGE}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             {soon.length ? (
