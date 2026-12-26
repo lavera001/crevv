@@ -23,6 +23,15 @@ export const workflowsCss = `
 
 /* Workflows: actions split into a primary line and a ... menu */
 .wf-head-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.wf-head-inputs { display: flex; align-items: center; }
+.wf-head-inputs .input {
+  height: 30px;
+  min-height: 30px;
+  line-height: 1;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+}
 .wf-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .wf-head-actions .badge-pill,
 .wf-head-actions .pill-btn,

@@ -261,8 +261,26 @@ describe("CV-85 Item 3: Global brand-lime checkbox and radio styles", () => {
 describe("CV-85 Item 4: Workflows card header vertical alignment", () => {
   it("uses flex center alignment and uniform control heights in workflowsCss", () => {
     expect(workflowsCss).toMatch(/\.wf-head-row\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;/);
+    expect(workflowsCss).toMatch(/\.wf-head-inputs \.input\s*\{[^}]*height:\s*30px;/);
     expect(workflowsCss).toMatch(/\.wf-head-actions\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;/);
     expect(workflowsCss).toMatch(/height:\s*30px;/);
+  });
+
+  it("renders Last run below .wf-head-row rather than inside it", () => {
+    const seed = createInitialWorkbenchData();
+    const { view } = withWorkbench(<WorkflowsView />, seed);
+    const head = view.getByTestId("workflow-head");
+    expect(head.classList.contains("wf-head-row")).toBe(true);
+    expect(head.textContent).not.toContain("Last run");
+    expect(head.querySelector('[data-testid="wfNameInput"]')).toBeTruthy();
+    expect(head.querySelector('[data-testid="wfScheduleInput"]')).toBeTruthy();
+    expect(head.querySelector('[data-testid="wfAutoApprove"]')).toBeTruthy();
+    expect(head.querySelector('[data-testid="wfPauseBtn"]')).toBeTruthy();
+    expect(head.querySelector('[data-testid="wfMoreBtn"]')).toBeTruthy();
+
+    const lastRunRow = head.nextElementSibling;
+    expect(lastRunRow?.textContent).toContain(`Last run · ${seed.workflows[0].lastRun}`);
+    expect(head.closest(".card")?.textContent).toContain(`Last run · ${seed.workflows[0].lastRun}`);
   });
 });
 
