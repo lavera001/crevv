@@ -51,12 +51,14 @@ export type CrevvMethod =
   | "draft.list"
   | "draft.read"
   | "draft.save"
+  | "draft.create"
   | "draft.delete"
   | "engine.list"
   | "engine.cli.scan"
   | "engine.config.save"
   | "engine.config.delete"
   | "engine.secret.set"
+  | "engine.secret.unlock"
   // M4 publish closure (CV-68). Names and shapes follow plan §6.3(b) and are
   // still subject to owner review / M2 protocol freeze — not a frozen contract.
   | "social.connect"
@@ -95,6 +97,8 @@ export function errorHint(code: number | undefined, message?: string, method?: C
           return "草稿未找到";
         case "engine.secret.set":
           return "请先配置引擎";
+        case "engine.secret.unlock":
+          return "未找到该引擎的密钥文件，请前往 Settings 配置 API Key";
         case "plugin.video_gen":
         case "plugin.video_gen.status":
         case "plugin.video_gen.cancel":
@@ -117,6 +121,22 @@ export function errorHint(code: number | undefined, message?: string, method?: C
   }
 }
 
+/// Structured error thrown by callBridge while preserving the readable
+/// Chinese message on `.message`.
+export class BridgeCallError extends Error {
+  readonly code?: number;
+  readonly rawMessage?: string;
+  readonly data?: unknown;
+
+  constructor(message: string, code?: number, rawMessage?: string, data?: unknown) {
+    super(message);
+    this.name = "BridgeCallError";
+    this.code = code;
+    this.rawMessage = rawMessage;
+    this.data = data;
+  }
+}
+
 /// Call one bridge command. Throws an Error whose message is the readable
 /// Chinese hint when the bridge answers not-ok. `method` is the originating
 /// JSON-RPC method, used for the method-aware -32001 wording.
@@ -127,7 +147,12 @@ export async function callBridge(
 ): Promise<unknown> {
   const response = await invoke(command, args);
   if (!response.ok) {
-    throw new Error(errorHint(response.code, response.message, method));
+    throw new BridgeCallError(
+      errorHint(response.code, response.message, method),
+      response.code,
+      response.message,
+      response.data,
+    );
   }
   return response.result;
 }
@@ -218,29 +243,70 @@ export function draftProgress(params: { request_id: number }): Promise<unknown> 
   return callBridge("bridge_draft_progress", { params }, "draft.progress");
 }
 
+export type DraftStatusWire = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type DraftRecordWire = {
+  draft_id: string;
+  one_liner: string;
+  engine: string;
+  engine_id: string;
+  persona?: string;
+  status: DraftStatusWire;
+  text: string;
+  created_at: string;
+  updated_at: string;
+  error?: string;
+  interrupted?: boolean;
+};
+
+export type DraftListResult = {
+  drafts: DraftRecordWire[];
+  next_cursor?: string;
+};
+
+export type EngineListRow = {
+  kind: "cli" | "api";
+  engine_id: string;
+  name: string;
+  price_per_call_usd?: number;
+  installed?: boolean;
+  path?: string;
+  key_configured?: boolean;
+  model?: string;
+};
+
+export type EngineListResult = {
+  engines: EngineListRow[];
+};
+
 /// One page of the draft store (oldest first): { drafts, next_cursor? }.
-export function draftList(params?: { cursor?: string }): Promise<unknown> {
-  return callBridge("bridge_draft_list", { params: params ?? {} }, "draft.list");
+export function draftList(params?: { cursor?: string }): Promise<DraftListResult> {
+  return callBridge("bridge_draft_list", { params: params ?? {} }, "draft.list") as Promise<DraftListResult>;
 }
 
 /// Full text + metadata of one draft (the DraftRecord row).
-export function draftRead(params: { draft_id: string }): Promise<unknown> {
-  return callBridge("bridge_draft_read", { params }, "draft.read");
+export function draftRead(params: { draft_id: string }): Promise<DraftRecordWire> {
+  return callBridge("bridge_draft_read", { params }, "draft.read") as Promise<DraftRecordWire>;
 }
 
 /// Overwrite draft text; pass the read row's updated_at for CAS.
-export function draftSave(params: { draft_id: string; text: string; updated_at?: string }): Promise<unknown> {
-  return callBridge("bridge_draft_save", { params }, "draft.save");
+export function draftSave(params: { draft_id: string; text: string; updated_at?: string }): Promise<DraftRecordWire> {
+  return callBridge("bridge_draft_save", { params }, "draft.save") as Promise<DraftRecordWire>;
+}
+
+/// Create a manual (non-generated) succeeded draft row.
+export function draftCreate(params?: { text?: string; persona?: string; one_liner?: string }): Promise<DraftRecordWire> {
+  return callBridge("bridge_draft_create", { params: params ?? {} }, "draft.create") as Promise<DraftRecordWire>;
 }
 
 /// Physically delete one draft: { deleted: true, draft_id }.
-export function draftDelete(params: { draft_id: string }): Promise<unknown> {
-  return callBridge("bridge_draft_delete", { params }, "draft.delete");
+export function draftDelete(params: { draft_id: string }): Promise<{ deleted: boolean; draft_id: string }> {
+  return callBridge("bridge_draft_delete", { params }, "draft.delete") as Promise<{ deleted: boolean; draft_id: string }>;
 }
 
 /// Configured CLI/api engines; zero key material in the response.
-export function engineList(): Promise<unknown> {
-  return callBridge("bridge_engine_list", undefined, "engine.list");
+export function engineList(): Promise<EngineListResult> {
+  return callBridge("bridge_engine_list", undefined, "engine.list") as Promise<EngineListResult>;
 }
 
 export type CliScanRow = {
@@ -309,6 +375,18 @@ export function engineSecretSet(params: {
   passphrase: string;
 }): Promise<unknown> {
   return callBridge("bridge_engine_secret_set", { params }, "engine.secret.set");
+}
+
+/// Unlock an encrypted api key in core memory; resolves { unlocked: true }.
+export function engineSecretUnlock(params: {
+  engine_id: string;
+  passphrase: string;
+}): Promise<{ unlocked: boolean }> {
+  return callBridge(
+    "bridge_engine_secret_unlock",
+    { params },
+    "engine.secret.unlock",
+  ) as Promise<{ unlocked: boolean }>;
 }
 
 // --- M4 social/publish surface (CV-68, plan §6.3(b)) -----------------------

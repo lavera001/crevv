@@ -22,7 +22,7 @@ use std::time::Duration;
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 26] = [
+pub const BRIDGE_METHODS: [&str; 28] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -39,12 +39,14 @@ pub const BRIDGE_METHODS: [&str; 26] = [
     "draft.list",
     "draft.read",
     "draft.save",
+    "draft.create",
     "draft.delete",
     "engine.list",
     "engine.cli.scan",
     "engine.config.save",
     "engine.config.delete",
     "engine.secret.set",
+    "engine.secret.unlock",
     "marketing.calendar.list",
     // CV-70 · video generation boundary (owner review / O-4).
     "plugin.video_gen",
@@ -70,6 +72,7 @@ pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
             Some("draft.status") | Some("draft.progress") => Some("请求 ID 无效或已过期"),
             Some("draft.read") | Some("draft.save") | Some("draft.delete") => Some("草稿未找到"),
             Some("engine.secret.set") => Some("请先配置引擎"),
+            Some("engine.secret.unlock") => Some("未找到该引擎的密钥文件，请前往 Settings 配置 API Key"),
             Some("plugin.video_gen")
             | Some("plugin.video_gen.status")
             | Some("plugin.video_gen.cancel") => {
@@ -390,6 +393,11 @@ pub fn draft_save(params: serde_json::Value) -> BridgeResponse {
     forward("draft.save", params)
 }
 
+/// Create a manual (non-generated) succeeded draft row.
+pub fn draft_create(params: serde_json::Value) -> BridgeResponse {
+    forward("draft.create", params)
+}
+
 /// Physical delete of one draft.
 pub fn draft_delete(params: serde_json::Value) -> BridgeResponse {
     forward("draft.delete", params)
@@ -418,6 +426,11 @@ pub fn engine_config_delete(params: serde_json::Value) -> BridgeResponse {
 /// Write-only api key path: encrypt + store, response `{"stored": true}`.
 pub fn engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     forward("engine.secret.set", params)
+}
+
+/// Unlock an encrypted api key in core process memory; response `{"unlocked": true}`.
+pub fn engine_secret_unlock(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.secret.unlock", params)
 }
 
 // --- CV-70 video generation forwards (ADR-5) -----------------------------
@@ -479,7 +492,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 26);
+        assert_eq!(BRIDGE_METHODS.len(), 28);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -499,12 +512,14 @@ mod tests {
                 "draft.list",
                 "draft.read",
                 "draft.save",
+                "draft.create",
                 "draft.delete",
                 "engine.list",
                 "engine.cli.scan",
                 "engine.config.save",
                 "engine.config.delete",
                 "engine.secret.set",
+                "engine.secret.unlock",
                 "marketing.calendar.list",
                 "plugin.video_gen",
                 "plugin.video_gen.status",
@@ -622,12 +637,14 @@ mod tests {
             "bridge_draft_list",
             "bridge_draft_read",
             "bridge_draft_save",
+            "bridge_draft_create",
             "bridge_draft_delete",
             "bridge_engine_list",
             "bridge_engine_cli_scan",
             "bridge_engine_config_save",
             "bridge_engine_config_delete",
             "bridge_engine_secret_set",
+            "bridge_engine_secret_unlock",
             "bridge_marketing_calendar_list",
             "bridge_plugin_video_gen",
             "bridge_plugin_video_gen_status",
@@ -650,12 +667,14 @@ mod tests {
             "draft_list",
             "draft_read",
             "draft_save",
+            "draft_create",
             "draft_delete",
             "engine_list",
             "engine_cli_scan",
             "engine_config_save",
             "engine_config_delete",
             "engine_secret_set",
+            "engine_secret_unlock",
             "marketing_calendar_list",
             "plugin_video_gen",
             "plugin_video_gen_status",

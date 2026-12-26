@@ -13,6 +13,7 @@ import {
   callShutdown,
   currentInvoke,
   draftCancel,
+  draftCreate,
   draftDelete,
   draftGenerate,
   draftList,
@@ -25,6 +26,7 @@ import {
   engineConfigSave,
   engineList,
   engineSecretSet,
+  engineSecretUnlock,
   errorHint,
   pluginVideoGen,
   pluginVideoGenCancel,
@@ -380,5 +382,28 @@ describe("the 20-command surface", () => {
     });
     expect(captured[1].args).toEqual({ params: {} });
     expect(captured[2].args).toEqual({ params: { engine_id: "byok-openai" } });
+  });
+
+  it("draft.create and engine.secret.unlock keep one top-level {params} key", async () => {
+    captureOk({ ok: true });
+    await draftCreate({ text: "manual text", persona: "Maya", one_liner: "note" });
+    await draftCreate();
+    await engineSecretUnlock({ engine_id: "byok-openai", passphrase: "secret-pass" });
+
+    expect(captured.map((c) => c.command)).toEqual([
+      "bridge_draft_create",
+      "bridge_draft_create",
+      "bridge_engine_secret_unlock",
+    ]);
+    for (const entry of captured) {
+      expect(Object.keys(entry.args ?? {})).toEqual(["params"]);
+    }
+    expect(captured[0].args).toEqual({
+      params: { text: "manual text", persona: "Maya", one_liner: "note" },
+    });
+    expect(captured[1].args).toEqual({ params: {} });
+    expect(captured[2].args).toEqual({
+      params: { engine_id: "byok-openai", passphrase: "secret-pass" },
+    });
   });
 });

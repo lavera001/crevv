@@ -118,6 +118,10 @@ pub struct DraftRecord {
     pub text: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<bool>,
 }
 
 /// One page of `draft.list`, oldest first.
@@ -271,9 +275,31 @@ impl DraftStore {
         row.status = status;
         row.text = text.to_string();
         row.updated_at = new_updated_at.to_string();
+        row.interrupted = None;
+        row.error = None;
         let saved = row.clone();
         self.store(&drafts)?;
         Ok(saved)
+    }
+
+    /// Transition orphaned `running`/`queued` rows left behind by an abrupt
+    /// exit into `failed` with `interrupted = true`, preserving partial text.
+    pub fn recover_orphaned(&self, now: &str) -> Result<usize, StoreError> {
+        let mut drafts = self.load()?;
+        let mut recovered = 0usize;
+        for row in &mut drafts {
+            if matches!(row.status, DraftStatus::Running | DraftStatus::Queued) {
+                row.status = DraftStatus::Failed;
+                row.interrupted = Some(true);
+                row.error = Some("生成在应用重启时被中断，已保留已有内容".into());
+                row.updated_at = now.to_string();
+                recovered += 1;
+            }
+        }
+        if recovered > 0 {
+            self.store(&drafts)?;
+        }
+        Ok(recovered)
     }
 
     /// Physical delete. Absent draft is an error (SPEC §3.3 row 8).
@@ -448,6 +474,8 @@ mod tests {
             text: text.to_string(),
             created_at: "2026-12-16T00:00:00Z".into(),
             updated_at: "2026-12-16T00:00:00Z".into(),
+            error: None,
+            interrupted: None,
         }
     }
 
@@ -731,5 +759,47 @@ mod tests {
         let missing = tmp.path().join("no").join("such").join("file");
         write_atomic(&missing, b"x").unwrap();
         assert_eq!(std::fs::read(&missing).unwrap(), b"x");
+    }
+
+    #[test]
+    fn recover_orphaned_transitions_running_and_queued_preserving_text() {
+        let tmp = tempdir().unwrap();
+        let store = fresh(tmp.path());
+        let mut running = record("d-run", "partial running text");
+        running.status = DraftStatus::Running;
+        let mut queued = record("d-q", "partial queued text");
+        queued.status = DraftStatus::Queued;
+        let done = record("d-ok", "finished text");
+        let mut cancelled = record("d-cancel", "cancelled prefix");
+        cancelled.status = DraftStatus::Cancelled;
+        store.insert(running).unwrap();
+        store.insert(queued).unwrap();
+        store.insert(done).unwrap();
+        store.insert(cancelled).unwrap();
+
+        let count = store.recover_orphaned("2026-12-26T12:00:00Z").unwrap();
+        assert_eq!(count, 2);
+
+        let r = store.read("d-run").unwrap();
+        assert_eq!(r.status, DraftStatus::Failed);
+        assert_eq!(r.interrupted, Some(true));
+        assert!(r.error.is_some());
+        assert_eq!(r.text, "partial running text");
+
+        let q = store.read("d-q").unwrap();
+        assert_eq!(q.status, DraftStatus::Failed);
+        assert_eq!(q.interrupted, Some(true));
+        assert_eq!(q.text, "partial queued text");
+
+        let ok_row = store.read("d-ok").unwrap();
+        assert_eq!(ok_row.status, DraftStatus::Succeeded);
+        assert_eq!(ok_row.interrupted, None);
+
+        let c_row = store.read("d-cancel").unwrap();
+        assert_eq!(c_row.status, DraftStatus::Cancelled);
+        assert_eq!(c_row.interrupted, None);
+
+        // Idempotent on second call.
+        assert_eq!(store.recover_orphaned("2026-12-26T12:01:00Z").unwrap(), 0);
     }
 }

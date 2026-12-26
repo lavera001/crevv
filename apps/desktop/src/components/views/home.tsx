@@ -13,9 +13,9 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard, type HomeEngine } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard } from "../../bridge-contract.draft";
 import { persistAuth, readAuthState } from "../AuthGate";
 import { notifyAuthChanged } from "../authBus";
 import {
@@ -31,6 +31,7 @@ import {
 import type { WorkbenchAction } from "../state/actions";
 import type { ChatThreadWithExtra, ProjectWithPersona } from "../state/types";
 import { PageStates } from "../ui/PageStates";
+import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
@@ -38,6 +39,15 @@ import { navigateTo } from "../navigate";
 import {
   createDraftSession, type DraftPhase, type DraftSessionController,
 } from "../../lib/draftSession";
+import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import {
+  defaultTitleFromText,
+  deleteSyncedDraft,
+  readSyncedDraft,
+  setDraftGenerating,
+  useDraftDeletion,
+  useSyncedDraft,
+} from "../../lib/draftSync";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "会话加载失败：请确认 crevv-core 正在运行";
@@ -174,13 +184,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读 store；无 Provider（纯视觉单测）降级为 MOCK 本身，
   // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
   // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
-  const engines = (MOCK_WORKBENCH as unknown as { homeEngines: HomeEngine[] }).homeEngines ?? [];
+  const { engines } = useAvailableEngines();
   const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
-  const eng: HomeEngine = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
+  const eng = selectActiveEngine(engines, wb.homeEngineId);
   const [popover, setPopover] = useState<Popover>(null);
 
   const wsThreads = (wb.chatThreads ?? []).filter((t) => !t.workspaceId || t.workspaceId === wb.activeWorkspaceId);
@@ -201,9 +211,19 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const [genStream, setGenStream] = useState("");
   const [genFinal, setGenFinal] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
+  const [genDraftId, setGenDraftId] = useState<string | null>(null);
+  const [noEngineNotice, setNoEngineNotice] = useState(false);
+  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
   const genInputRef = useRef("");
+  const genMessageIdRef = useRef<string | null>(null);
+  const syncedGenDraft = useSyncedDraft(genDraftId ?? undefined);
+  const handleDraftDeleted = useCallback((deletedId: string) => {
+    setGenDraftId((prev) => (prev === deletedId ? null : prev));
+    if (dispatch) dispatch({ type: "draft/clearDeleted", draftId: deletedId });
+  }, [dispatch]);
+  useDraftDeletion(handleDraftDeleted);
 
   // CV-73：reply 序号 ref（INV-73-11 唯一 id 来源）。
   const replySeqRef = useRef(0);
@@ -240,6 +260,15 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const thread: ChatThreadWithExtra | undefined = activeThreadId
     ? (wb.chatThreads ?? []).find((t) => t.id === activeThreadId) ?? visibleThreads.find((t) => t.id === activeThreadId)
     : undefined;
+  const lastBoundMsgDraftId = [...(thread?.messages ?? [])].reverse().find((m) => m.draftId)?.draftId ?? null;
+  useEffect(() => {
+    if (!genDraftId && lastBoundMsgDraftId) {
+      setGenDraftId(lastBoundMsgDraftId);
+    }
+  }, [genDraftId, lastBoundMsgDraftId]);
+  useEffect(() => {
+    if (eng) setNoEngineNotice(false);
+  }, [eng]);
 
   // H04-4 / H05-3（INV-73-02）：切线程/删线程时关闭改名行，避免把旧线程草稿写到新线程。
   useEffect(() => {
@@ -333,32 +362,59 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         threadId: thread.id,
       });
     }
-    // CV-54 T1：已配置引擎才接 core 草稿（D-4 全 mock，无真实 key/账号）。
-    if (!eng || !eng.id) return;
+    // Only invoke draft.generate when a real engine from engine.list is configured.
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      setGenError(null);
+      setGenFinal(null);
+      setGenStream("");
+      return;
+    }
+    setNoEngineNotice(false);
+    genMessageIdRef.current = msg.id;
+    startHomeGeneration(text, eng.kind, eng.engine_id, msg.id);
+  }
+
+  function startHomeGeneration(text: string, engine: "cli" | "api", engineId: string, msgId?: string | null) {
     genInputRef.current = text;
     genStreamRef.current = "";
     setGenStream("");
     setGenFinal(null);
     setGenError(null);
-    const engine = eng.kind === "LLM" ? "api" : "cli";
     const session = createDraftSession({
       engine,
-      engineId: eng.id,
+      engineId,
       oneLiner: text,
       persona: per?.name,
       pollIntervalMs: 120,
-      onPhase: (p) => setGenPhase(p),
+      onPhase: (p, snap) => {
+        setGenPhase(p);
+        if (snap.draftId) {
+          setDraftGenerating(snap.draftId, p === "queued" || p === "waiting" || p === "streaming");
+        }
+      },
       onFrame: (frame) => {
         if (typeof frame.text === "string" && frame.text.length) {
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current); // 只写本地，绝不 dispatch reducer
         }
       },
+      onSecretLocked: (lockedId) => {
+        setUnlockEngineId(lockedId || engineId);
+      },
       onTerminal: (snap) => {
+        if (snap.draftId) setDraftGenerating(snap.draftId, false);
         if (snap.phase === "succeeded") {
           setGenFinal(snap.text || genStreamRef.current);
           genStreamRef.current = "";
           setGenStream("");
+          if (snap.draftId) {
+            setGenDraftId(snap.draftId);
+            if (msgId) {
+              act({ type: "chat/attachDraftId", messageId: msgId, draftId: snap.draftId });
+            }
+            void readSyncedDraft(snap.draftId).catch(() => {});
+          }
         } else if (snap.phase === "cancelled") {
           setGenError(`已停止，保留 ${snap.keptChars} 字前缀`);
         } else if (snap.phase === "failed") {
@@ -368,6 +424,17 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     });
     genSessionRef.current = session;
     void session.start();
+  }
+
+  function openDraftInStudio(draftId: string) {
+    const text = syncedGenDraft.record?.text ?? genFinal ?? "";
+    act({
+      type: "studio/bindDraft",
+      draftId,
+      ...(text ? { title: defaultTitleFromText(text), body: text } : {}),
+    });
+    act({ type: "studio/setMode", mode: "write" });
+    go("studio");
   }
 
   function cancelGeneration() {
@@ -1121,11 +1188,62 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         ></textarea>
 
         {/* CV-54 T1 X01：生成占位/流式/终态/错误反馈（本地态，终稿不写 reducer）。 */}
-        {(genInFlight || genStream || genFinal || genError) ? (
-          <div className="home-gen-feedback" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)" }}>
+        {noEngineNotice ? (
+          <div className="home-gen-feedback od-cluster" data-testid="homeNoEngineNotice" style={{ fontSize: "12px", padding: "6px 2px", color: "var(--ink-muted)", gap: "8px" }}>
+            <span>尚未配置写作引擎，请先前往 Settings 添加本地 CLI 或 BYOK API 引擎。</span>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              data-testid="homeGoSettingsBtn"
+              onClick={() => {
+                act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                go("settings");
+              }}
+            >
+              前往 Settings
+            </button>
+          </div>
+        ) : null}
+        {(genInFlight || genStream || genFinal || genError || (genDraftId && syncedGenDraft.record)) ? (
+          <div className="home-gen-feedback od-cluster" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)", gap: "8px", flexWrap: "wrap" }}>
             {genInFlight ? <span data-testid="homeGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
             {genStream && !genFinal ? <span data-testid="homeGenStream">{genStream.slice(-140)}</span> : null}
-            {genFinal ? <span data-testid="homeGenFinal" className="badge-pill badge-active">草稿已生成 · {genFinal.slice(0, 40)}</span> : null}
+            {(() => {
+              const displayFinal = (genDraftId && syncedGenDraft.record?.status === "succeeded" ? syncedGenDraft.record.text : null) ?? genFinal;
+              return displayFinal ? (
+                <span data-testid="homeGenFinal" className="badge-pill badge-active">草稿已生成 · {displayFinal.slice(0, 40)}</span>
+              ) : null;
+            })()}
+            {genDraftId && syncedGenDraft.record?.interrupted ? (
+              <>
+                <span data-testid="homeGenInterrupted">上次生成在应用重启时中断，已保留已有内容</span>
+                <button
+                  type="button"
+                  className="pill-btn pill-outline pill-sm"
+                  data-testid="homeGenInterruptedDelete"
+                  onClick={() => {
+                    const id = genDraftId;
+                    void deleteSyncedDraft(id).then(() => {
+                      act({ type: "draft/clearDeleted", draftId: id });
+                      setGenDraftId(null);
+                      setGenFinal(null);
+                    }).catch(() => {});
+                  }}
+                >
+                  删除
+                </button>
+              </>
+            ) : null}
+            {genDraftId && !syncedGenDraft.deleted ? (
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="homeOpenDraftInStudioBtn"
+                onClick={() => openDraftInStudio(genDraftId)}
+              >
+                在 Studio 打开
+              </button>
+            ) : null}
             {genError ? <span data-testid="homeGenError">{genError}</span> : null}
             {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>重试</button> : null}
           </div>
@@ -1302,30 +1420,48 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-cluster composer-send">
             <span className="pop-anchor">
               <button type="button" className="pill-btn pill-outline pill-sm" data-testid="homeEnginePickerBtn" aria-expanded={popover === "engine"} onClick={() => setPopover(popover === "engine" ? null : "engine")}>
-                <span className={`badge-pill ${eng?.kind === "CLI" ? "badge-sky" : "badge-active"} engine-kind-badge`}>{eng?.kind}</span>
-                <span>{eng?.name}</span>
+                {eng ? (
+                  <>
+                    <span className={`badge-pill ${eng.kind === "cli" ? "badge-sky" : "badge-active"} engine-kind-badge`}>{engineKindLabel(eng)}</span>
+                    <span>{eng.name}</span>
+                  </>
+                ) : (
+                  <span>未配置引擎</span>
+                )}
               </button>
               {popover === "engine" ? (
                 <div className="composer-popover align-right">
-                  <div className="field-label popover-label">Choose CLI Runner or LLM ({engines.length} available)</div>
-                  {engines.map((e) => (
+                  <div className="field-label popover-label">Choose CLI Runner or API Engine ({engines.length} available)</div>
+                  {engines.length ? engines.map((e) => (
                     <button
                       type="button"
-                      key={e.id}
-                      className={`popover-option${e.id === eng?.id ? " active" : ""} engine-option`}
-                      data-testid={`homeEngineOption-${e.id}`}
+                      key={e.engine_id}
+                      className={`popover-option${e.engine_id === eng?.engine_id ? " active" : ""} engine-option`}
+                      data-testid={`homeEngineOption-${e.engine_id}`}
                       onClick={() => {
-                        act({ type: "home/setEngine", engineId: e.id });
+                        act({ type: "home/setEngine", engineId: e.engine_id });
                         setPopover(null);
                       }}
                     >
                       <div className="od-row engine-option-head">
                         <strong>{e.name}</strong>
-                        <span className={`badge-pill ${e.kind === "CLI" ? "badge-sky" : "badge-active"}`}>{e.kind} · {e.tag}</span>
+                        <span className={`badge-pill ${e.kind === "cli" ? "badge-sky" : "badge-active"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
                       </div>
-                      <span className="engine-option-desc">{e.desc}</span>
+                      <span className="engine-option-desc">{e.kind === "cli" ? (e.installed === false ? "CLI 未检测到" : "本地 CLI") : (e.key_configured ? "密钥已保存" : "未配置密钥")}</span>
                     </button>
-                  ))}
+                  )) : (
+                    <button
+                      type="button"
+                      className="popover-option"
+                      onClick={() => {
+                        setPopover(null);
+                        act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                        go("settings");
+                      }}
+                    >
+                      <span>前往 Settings 配置写作引擎</span>
+                    </button>
+                  )}
                 </div>
               ) : null}
             </span>
@@ -1335,6 +1471,17 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
+      <SecretUnlockModal
+        engineId={unlockEngineId}
+        onCancel={() => setUnlockEngineId(null)}
+        onUnlocked={() => {
+          const targetEngineId = unlockEngineId;
+          setUnlockEngineId(null);
+          if (genInputRef.current && targetEngineId) {
+            startHomeGeneration(genInputRef.current, "api", targetEngineId, genMessageIdRef.current);
+          }
+        }}
+      />
     </div>
   );
 

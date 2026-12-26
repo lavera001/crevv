@@ -6,8 +6,10 @@
 // quick-post 分区）。全程 mock invoke，网络 spy=0；无真实 key/账号/AI 调用。
 import { afterEach, describe, expect, it } from "vitest";
 import { act, useEffect, useState } from "react";
-import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
+import { resetDraftSyncForTests } from "../src/lib/draftSync";
+import { cleanup, render } from "./render-utils";
 import homeSource from "../src/components/views/home.tsx?raw";
 import { HomeView } from "../src/components/views/home";
 import {
@@ -17,6 +19,8 @@ import { createInitialWorkbenchData } from "../src/components/state/initial";
 
 afterEach(() => {
   cleanup();
+  resetEnginesCacheForTests();
+  resetDraftSyncForTests();
   setInvoke(async () => { throw new Error("bridge 未接入"); });
 });
 
@@ -64,6 +68,9 @@ function mockBridge(opts: { terminal?: string; failGenerate?: boolean; cancelKep
   let attempt = 0;
   setInvoke(async (command, args) => {
     captured.push({ command, args });
+    if (command === "bridge_engine_list") {
+      return { ok: true, result: { engines: [{ kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true }] } } satisfies BridgeResult;
+    }
     if (command === "bridge_draft_generate") {
       if (opts.failGenerate) return { ok: false, code: -32001, message: "raw" } satisfies BridgeResult;
       attempt += 1;

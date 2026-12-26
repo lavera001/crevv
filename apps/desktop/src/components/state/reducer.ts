@@ -1056,6 +1056,71 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
       return { ...store, ...pushHistory(store, "Create canvas node"), data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
     }
+    case "canvas/updateNode": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/updateNode: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const existing = (board.nodes ?? []).find((n) => n.id === action.nodeId);
+      if (!existing) {
+        warnInvalid(`canvas/updateNode: unknown nodeId "${action.nodeId}"`);
+        return store;
+      }
+      const nodes = (board.nodes ?? []).map((n) => (n.id === action.nodeId ? { ...n, ...action.patch } : n));
+      const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, nodes } : b));
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "chat/attachDraftId": {
+      if (!action.messageId || !action.draftId) return store;
+      const chatThreads = store.data.chatThreads.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => (m.id === action.messageId ? { ...m, draftId: action.draftId } : m)),
+      }));
+      return { ...store, data: { ...store.data, chatThreads }, dirty: true };
+    }
+    case "draft/clearDeleted": {
+      if (!action.draftId) return store;
+      const target = action.draftId;
+      const clearStudio = (st: typeof store.data.studio) => {
+        if (st.draftId !== target) return st;
+        const { draftId: _drop, customTitle: _dropTitle, ...rest } = st;
+        return { ...rest, body: "", title: "" };
+      };
+      const studio = clearStudio(store.data.studio);
+      const studioByProject: typeof store.data.studioByProject = {};
+      for (const [pid, st] of Object.entries(store.data.studioByProject ?? {})) {
+        studioByProject[pid] = clearStudio(st);
+      }
+      const chatThreads = store.data.chatThreads.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => {
+          if (m.draftId !== target) return m;
+          const { draftId: _drop, ...rest } = m;
+          return rest;
+        }),
+      }));
+      const boards = store.data.canvas.boards.map((b) => ({
+        ...b,
+        nodes: (b.nodes ?? []).map((n) => {
+          const nd = n as typeof n & { draftId?: string };
+          if (nd.draftId !== target) return n;
+          const { draftId: _drop, ...rest } = nd;
+          return rest;
+        }),
+      }));
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          studio,
+          studioByProject,
+          chatThreads,
+          canvas: { ...store.data.canvas, boards },
+        },
+        dirty: true,
+      };
+    }
     case "workflow/promoteCanvas": {
       const wf = action.workflow;
       if (!wf || !wf.id || !wf.name.trim()) {
@@ -1476,6 +1541,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             body: src?.body ?? msg.text,
             hashtags,
             mediaId,
+            ...(msg.draftId ? { draftId: msg.draftId } : {}),
           },
         },
         dirty: true,
@@ -1493,9 +1559,9 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (!board) return store;
       if ((board.nodes ?? []).some((n) => n.id === action.nodeId)) return store;
       const src = msg.draft ?? msg.quickPost;
-      const node: CanvasNodeT = {
+      const node = {
         id: action.nodeId,
-        kind: "write",
+        kind: "write" as const,
         title: src?.title ?? msg.text.slice(0, 40),
         x: 120,
         y: 120,
@@ -1504,6 +1570,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         version: "v1",
         body: src?.body ?? msg.text,
         locks: [],
+        ...(msg.draftId ? { draftId: msg.draftId } : {}),
       };
       const nodes = [...(board.nodes ?? []), node];
       const boards = store.data.canvas.boards.map((b) => (b.id === boardId ? { ...b, nodes } : b));
@@ -1538,6 +1605,34 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "studio/setBody": {
       const studio = { ...store.data.studio, body: action.body, lastChecks: null };
       return { ...store, data: { ...store.data, studio }, dirty: true };
+    }
+    case "studio/bindDraft": {
+      const targetPid = action.projectId ?? store.data.activeProjectId;
+      const base =
+        targetPid && targetPid !== store.data.activeProjectId
+          ? (store.data.studioByProject[targetPid] ?? store.data.studio)
+          : store.data.studio;
+      const nextStudio = {
+        ...base,
+        ...(action.draftId !== undefined ? { draftId: action.draftId } : {}),
+        ...(action.title !== undefined ? { title: action.title } : {}),
+        ...(action.body !== undefined ? { body: action.body } : {}),
+        ...(action.customTitle !== undefined ? { customTitle: action.customTitle } : {}),
+        lastChecks: null,
+      };
+      const studioByProject = targetPid
+        ? { ...store.data.studioByProject, [targetPid]: nextStudio }
+        : store.data.studioByProject;
+      const studio = !targetPid || targetPid === store.data.activeProjectId ? nextStudio : store.data.studio;
+      return { ...store, data: { ...store.data, studio, studioByProject }, dirty: true };
+    }
+    case "studio/clearDraftBinding": {
+      const { draftId: _drop, customTitle: _dropTitle, ...rest } = store.data.studio;
+      if (action.draftId && store.data.studio.draftId !== action.draftId) return store;
+      const studioByProject = store.data.activeProjectId
+        ? { ...store.data.studioByProject, [store.data.activeProjectId]: rest }
+        : store.data.studioByProject;
+      return { ...store, data: { ...store.data, studio: rest, studioByProject }, dirty: true };
     }
     case "studio/setPlanName": {
       const studio = { ...store.data.studio, planName: action.name };

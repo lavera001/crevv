@@ -2133,6 +2133,9 @@ describe("CV-75 V27 node float toolbar", () => {
 
   it("AC-75-V27-7 act 按钮：触发既有 runNodeGeneration（bridge_draft_generate，args 顶层键恰 params），零其它网络；无选中不崩", async () => {
     const captured = mockBridge((command) => {
+      if (command === "bridge_engine_list") {
+        return { engines: [{ kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true }] };
+      }
       if (command === "bridge_draft_generate") return { request_id: 11, draft_id: "d-11", attempt_id: 1 };
       if (command === "bridge_draft_progress") return { frames: [], terminal: "succeeded" };
       if (command === "bridge_draft_status") {
@@ -2141,14 +2144,15 @@ describe("CV-75 V27 node float toolbar", () => {
       return {};
     });
     const m = mount({ view: <CanvasView /> });
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
     await clickTid(m, "canvasFloatAct");
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 300)); });
     const gen = captured.find((c) => c.command === "bridge_draft_generate");
     expect(gen).toBeTruthy();
     expect(Object.keys(gen!.args ?? {})).toEqual(["params"]);
     expect((gen!.args!.params as { one_liner?: string }).one_liner ?? "").toContain("Generate write node from");
-    // 只走既有草稿桥接面，不新增其它网络命令
-    expect(captured.filter((c) => !c.command.startsWith("bridge_draft_"))).toEqual([]);
+    // 只走既有草稿与引擎列表桥接面，不新增其它网络命令
+    expect(captured.filter((c) => !c.command.startsWith("bridge_draft_") && c.command !== "bridge_engine_list")).toEqual([]);
     m.unmount();
 
     // 无选中节点（清空选中集）：浮条消失、无死按钮、不崩

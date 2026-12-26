@@ -7,9 +7,9 @@
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
     adapter_mcp_tools, adapter_probe, adapter_status, bridge_socket_path, draft_cancel,
-    draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save, draft_status,
-    engine_cli_scan, engine_config_delete, engine_config_save, engine_list, engine_secret_set,
-    marketing_calendar_list, ping,
+    draft_create, draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save,
+    draft_status, engine_cli_scan, engine_config_delete, engine_config_save, engine_list,
+    engine_secret_set, engine_secret_unlock, marketing_calendar_list, ping,
     plugin_video_gen, plugin_video_gen_cancel, plugin_video_gen_status, publish_post,
     publish_preflight, publish_test_post, shutdown, social_connect, social_disconnect,
     social_status, BridgeClient, BridgeError, BridgeResponse,
@@ -98,6 +98,11 @@ pub fn bridge_draft_save(params: serde_json::Value) -> BridgeResponse {
 }
 
 #[tauri::command]
+pub fn bridge_draft_create(params: serde_json::Value) -> BridgeResponse {
+    draft_create(params)
+}
+
+#[tauri::command]
 pub fn bridge_draft_delete(params: serde_json::Value) -> BridgeResponse {
     draft_delete(params)
 }
@@ -125,6 +130,11 @@ pub fn bridge_engine_config_delete(params: serde_json::Value) -> BridgeResponse 
 #[tauri::command]
 pub fn bridge_engine_secret_set(params: serde_json::Value) -> BridgeResponse {
     engine_secret_set(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_secret_unlock(params: serde_json::Value) -> BridgeResponse {
+    engine_secret_unlock(params)
 }
 
 #[tauri::command]

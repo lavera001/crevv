@@ -26,6 +26,8 @@ import { createInitialWorkbenchData } from "../src/components/state/initial";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import type { WorkbenchData } from "../src/components/state/types";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
+import { currentInvoke, setInvoke } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -890,40 +892,92 @@ describe("CV-73 H22 插入引用", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 describe("CV-73 H24 引擎菜单", () => {
   it("H24-1 切换+按钮/徽标/Step1 同步+关窗+dirty", async () => {
-    const ui = mount();
-    const before = ui.state();
-    await click(ui.getByTestId("homeEnginePickerBtn"));
-    const options = allByPrefix("homeEngineOption-");
-    const other = options.find((o) => o.dataset.testid !== `homeEngineOption-${before.engineId}`)!;
-    const newId = other.dataset.testid!.replace("homeEngineOption-", "");
-    await click(other);
-    const after = ui.state();
-    expect(after.engineId).toBe(newId);
-    expect(after.dirty).toBe(true);
-    expect(ui.getByTestId("homeEnginePickerBtn").getAttribute("aria-expanded")).toBe("false");
-    expect(ui.getByTestId("home-step-tools").textContent).toContain(other.querySelector("strong")?.textContent ?? "");
+    const prev = currentInvoke();
+    resetEnginesCacheForTests();
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [
+          { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
+          { kind: "api", engine_id: "byok-openai", name: "OpenAI API", key_configured: true, model: "gpt-4o" },
+        ] } };
+      }
+      return { ok: true, result: {} };
+    });
+    try {
+      const ui = mount();
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      const before = ui.state();
+      await click(ui.getByTestId("homeEnginePickerBtn"));
+      const options = allByPrefix("homeEngineOption-");
+      const other = options.find((o) => o.dataset.testid !== `homeEngineOption-${before.engineId}`)!;
+      const newId = other.dataset.testid!.replace("homeEngineOption-", "");
+      await click(other);
+      const after = ui.state();
+      expect(after.engineId).toBe(newId);
+      expect(after.dirty).toBe(true);
+      expect(ui.getByTestId("homeEnginePickerBtn").getAttribute("aria-expanded")).toBe("false");
+      expect(ui.getByTestId("home-step-tools").textContent).toContain(other.querySelector("strong")?.textContent ?? "");
+    } finally {
+      setInvoke(prev);
+      resetEnginesCacheForTests();
+    }
   });
 
   it("H24-2 新选中 .active + 再点当前 no-op", async () => {
-    const ui = mount();
-    const before = ui.state();
-    await click(ui.getByTestId("homeEnginePickerBtn"));
-    const current = ui.getByTestId(`homeEngineOption-${before.engineId}`);
-    expect(current.className).toContain("active");
-    const beforeState = ui.state();
-    await click(current);
-    expect(ui.state().dirty).toBe(beforeState.dirty);
+    const prev = currentInvoke();
+    resetEnginesCacheForTests();
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [
+          { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
+          { kind: "api", engine_id: "byok-openai", name: "OpenAI API", key_configured: true, model: "gpt-4o" },
+        ] } };
+      }
+      return { ok: true, result: {} };
+    });
+    try {
+      const ui = mount();
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      const before = ui.state();
+      await click(ui.getByTestId("homeEnginePickerBtn"));
+      const current = ui.getByTestId(`homeEngineOption-${before.engineId}`);
+      expect(current.className).toContain("active");
+      const beforeState = ui.state();
+      await click(current);
+      expect(ui.state().dirty).toBe(beforeState.dirty);
+    } finally {
+      setInvoke(prev);
+      resetEnginesCacheForTests();
+    }
   });
 
   it("H24-3 持久化往返：engineId 与按钮保持", async () => {
-    const ui = mount();
-    await click(ui.getByTestId("homeEnginePickerBtn"));
-    const other = allByPrefix("homeEngineOption-").find((o) => o.dataset.testid !== `homeEngineOption-${ui.state().engineId}`)!;
-    const newId = other.dataset.testid!.replace("homeEngineOption-", "");
-    await click(other);
-    const rerendered = mount(roundTrip(ui.data()));
-    expect(rerendered.state().engineId).toBe(newId);
-    expect(rerendered.getByTestId("homeEnginePickerBtn").textContent).toContain(other.querySelector("strong")?.textContent ?? "");
+    const prev = currentInvoke();
+    resetEnginesCacheForTests();
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [
+          { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
+          { kind: "api", engine_id: "byok-openai", name: "OpenAI API", key_configured: true, model: "gpt-4o" },
+        ] } };
+      }
+      return { ok: true, result: {} };
+    });
+    try {
+      const ui = mount();
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      await click(ui.getByTestId("homeEnginePickerBtn"));
+      const other = allByPrefix("homeEngineOption-").find((o) => o.dataset.testid !== `homeEngineOption-${ui.state().engineId}`)!;
+      const newId = other.dataset.testid!.replace("homeEngineOption-", "");
+      await click(other);
+      const rerendered = mount(roundTrip(ui.data()));
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      expect(rerendered.state().engineId).toBe(newId);
+      expect(rerendered.getByTestId("homeEnginePickerBtn").textContent).toContain(other.querySelector("strong")?.textContent ?? "");
+    } finally {
+      setInvoke(prev);
+      resetEnginesCacheForTests();
+    }
   });
 });
 
