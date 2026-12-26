@@ -626,7 +626,13 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                   }}
                 >
                   <div className="od-row" style={{ justifyContent: "space-between" }}>
-                    <button type="button" className="cal-cell-date">
+                    <button
+                      type="button"
+                      className="cal-cell-date"
+                      data-testid={`calDate-${cell.iso}`}
+                      data-cal-quick-date={cell.iso}
+                      onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { date: cell.iso } })}
+                    >
                       {cell.day} <span className="cal-cell-weekday-mobile">{DAY_LABELS[cell.wdIdx]}</span>
                     </button>
                     <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>

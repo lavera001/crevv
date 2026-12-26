@@ -10,11 +10,27 @@
  * 换数据源时外观零漂移。
  */
 
-import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
+import { MOCK_WORKBENCH, addDaysLocalIso, getLocalTodayParts } from "../../bridge-contract.draft";
 import type { WorkbenchData, WorkbenchUi } from "./types";
 
 export function createInitialWorkbenchData(): WorkbenchData {
   const wb = MOCK_WORKBENCH;
+  const localToday = getLocalTodayParts();
+  const sampleOffsets = [0, 2, -2, 4];
+  const calendar = {
+    ...wb.calendar,
+    year: localToday.year,
+    month: localToday.month,
+    todayIso: localToday.todayIso,
+    focusedDate: localToday.todayIso,
+    events: wb.calendar.events.map((ev, idx) =>
+      idx < sampleOffsets.length ? { ...ev, date: addDaysLocalIso(localToday.todayIso, sampleOffsets[idx]) } : ev,
+    ),
+  };
+  const plans = wb.campaigns.map((plan, idx) => ({
+    ...plan,
+    startDate: addDaysLocalIso(localToday.todayIso, idx === 0 ? 1 : 3),
+  }));
   return {
     // 导航与外壳
     activeNav: "home",
@@ -50,8 +66,8 @@ export function createInitialWorkbenchData(): WorkbenchData {
     librarySelectedIds: wb.librarySelectedIds ?? [],
     libraryPlayingId: null,
     // Calendar / Campaigns / Workflows
-    calendar: wb.calendar,
-    plans: wb.campaigns,
+    calendar,
+    plans,
     activePlanId: wb.campaigns[0]?.id ?? "",
     workflows: wb.workflows,
     activeWorkflowId: wb.workflows[0]?.id ?? "",

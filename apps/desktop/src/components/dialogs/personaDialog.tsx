@@ -6,8 +6,7 @@
  * 存在理由：#newPersonaBtn 与 #editCurrentPersonaBtn 共用一份表单，避免两套字段漂移；
  * 打开后可编辑、可保存、可删除，才满足清单 D04–D06。
  */
-import { useState } from "react";
-import { spacing } from "../../tokens";
+import { useState, type CSSProperties } from "react";
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
 import type { Persona } from "../../bridge-contract.draft";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
@@ -44,7 +43,7 @@ export function PersonaDialog({ onClose, payload }: DialogProps) {
 
   const [name, setName] = useState(existing?.name ?? "");
   const [tagline, setTagline] = useState(existing?.tagline ?? "");
-  const [voice, setVoice] = useState(existing?.voice ?? "");
+  const [voice, setVoice] = useState(existing?.voice || existing?.tone || "");
   const [audience, setAudience] = useState(existing?.audience ?? "");
   const [compliance, setCompliance] = useState(existing?.complianceDefault ?? "cn-xhs");
   const [drift, setDrift] = useState((existing?.driftTopics ?? []).join(", "));
@@ -77,7 +76,7 @@ export function PersonaDialog({ onClose, payload }: DialogProps) {
       audience: audience || "General readers",
       complianceDefault: compliance,
       driftTopics,
-      tone: base.tone || "Authentic",
+      tone: voice || base.tone || "Authentic",
     };
     dispatch({ type: "persona/upsert", persona, isNew: !isEdit });
     dispatch({ type: "ui/toast", text: "Saved persona" });
@@ -93,8 +92,8 @@ export function PersonaDialog({ onClose, payload }: DialogProps) {
 
   return (
     <Modal id="personaDialog" title={DIALOG_TITLES.personaDialog} onClose={onClose}>
-      <div style={{ display: "grid", gap: spacing.md }}>
-        <DialogInput id="persona-name" label="Name" value={name} onChange={setName} />
+      <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+        <DialogInput id="persona-name" label="Persona Name" value={name} onChange={setName} placeholder="e.g. Studio Essayist" />
         <DialogInput id="persona-tagline" label="Tagline" value={tagline} onChange={setTagline} />
         <DialogInput id="persona-voice" label="Voice & Tone" value={voice} onChange={setVoice} />
         <DialogInput id="persona-audience" label="Target Audience" value={audience} onChange={setAudience} />
@@ -110,45 +109,38 @@ export function PersonaDialog({ onClose, payload }: DialogProps) {
           label="Drift Guard Topics (comma separated)"
           value={drift}
           onChange={setDrift}
+          placeholder="crypto, drop-shipping"
         />
-        <div data-testid="persona-locked-rules" style={{ color: "var(--ink-muted)", fontSize: 12 }}>
-          {(existing?.lockedRules ?? []).join(", ")}
-        </div>
-      </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
-        <button
-          type="button"
-          data-testid="persona-save"
-          onClick={save}
-          style={{
-            border: "none",
-            borderRadius: 6,
-            padding: `${spacing.sm} ${spacing.lg}`,
-            background: "var(--accent)",
-            color: "#050505",
-            cursor: "pointer",
-          }}
-        >
-          Save persona
-        </button>
-        {/* 忠于原型 L9177：人设删除一步到位，无二次确认；仅 >1 时显示。 */}
-        {isEdit && data.personas.length > 1 ? (
+        {existing?.lockedRules?.length ? (
+          <div data-testid="persona-locked-rules" style={{ color: "var(--ink-muted)", fontSize: 12 }}>
+            {existing.lockedRules.join(", ")}
+          </div>
+        ) : (
+          <div data-testid="persona-locked-rules" hidden />
+        )}
+        <div className="od-row" style={{ justifyContent: "space-between", paddingTop: 2 }}>
+          {/* 忠于原型 L9177：人设删除一步到位，无二次确认；仅 >1 时显示。 */}
+          {isEdit && data.personas.length > 1 ? (
+            <button
+              type="button"
+              className="pill-btn pill-danger pill-sm"
+              data-testid="persona-delete"
+              onClick={remove}
+            >
+              Delete Persona
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
-            data-testid="persona-delete"
-            onClick={remove}
-            style={{
-              border: "1px solid var(--danger)",
-              borderRadius: 6,
-              padding: `${spacing.sm} ${spacing.lg}`,
-              background: "transparent",
-              color: "var(--danger)",
-              cursor: "pointer",
-            }}
+            className="pill-btn pill-dark pill-sm"
+            data-testid="persona-save"
+            onClick={save}
           >
-            Delete
+            Save Persona
           </button>
-        ) : null}
+        </div>
       </div>
     </Modal>
   );

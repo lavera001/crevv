@@ -5,11 +5,12 @@
  * library 回填 / published 二次确认闸门）、Delete（忠于原型直接删除）。
  * 不负责：真实发布出网（CV-54）；不负责外壳与关闭路径。
  */
-import { useState } from "react";
-import { spacing } from "../../tokens";
-import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
+import { useState, type CSSProperties } from "react";
+import { MOCK_DESTINATIONS, addDaysLocalIso } from "../../bridge-contract.draft";
 import type { CalendarEvent } from "../../bridge-contract.draft";
 import type { PageId } from "../../nav";
+import { navigateTo } from "../navigate";
+import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
@@ -48,6 +49,15 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     : "";
   const existing = data.calendar.events.find((e) => e.id === editingId);
 
+  const payloadDate =
+    typeof payload?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
+      ? payload.date
+      : undefined;
+  const presetAssetId =
+    typeof payload?.presetAssetId === "string" ? payload.presetAssetId
+    : typeof payload?.assetId === "string" ? payload.assetId
+    : "";
+  const presetAsset = !existing && presetAssetId ? data.library.find((a) => a.id === presetAssetId) : undefined;
   const payloadTitle = typeof payload?.title === "string" ? payload.title : undefined;
   const payloadBody = typeof payload?.body === "string" ? payload.body : undefined;
   const payloadHashtags = Array.isArray(payload?.hashtags)
@@ -57,17 +67,25 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     ? payload.platforms.filter((p): p is string => typeof p === "string")
     : undefined;
 
-  const [date, setDate] = useState(existing?.date ?? data.calendar.todayIso);
+  const [date, setDate] = useState(existing?.date ?? payloadDate ?? data.calendar.todayIso);
   const [time, setTime] = useState(existing?.time ?? "18:00");
   const [personaId, setPersonaId] = useState(existing?.personaId ?? data.activePersonaId);
   const [status, setStatus] = useState(existing?.status ?? "scheduled");
-  const [title, setTitle] = useState(existing?.title ?? payloadTitle ?? data.studio.title);
-  const [body, setBody] = useState(existing?.body ?? payloadBody ?? data.studio.body);
-  const [tags, setTags] = useState((existing?.hashtags ?? payloadHashtags ?? data.studio.hashtags).join(" "));
+  const [title, setTitle] = useState(existing?.title ?? payloadTitle ?? presetAsset?.title ?? data.studio.title);
+  const [body, setBody] = useState(existing?.body ?? payloadBody ?? presetAsset?.body ?? data.studio.body);
+  const [tags, setTags] = useState(
+    (
+      existing?.hashtags ??
+      payloadHashtags ??
+      (presetAsset?.tags?.length ? presetAsset.tags.map((t) => (t.startsWith("#") ? t : `#${t}`)) : undefined) ??
+      data.studio.hashtags
+    ).join(" "),
+  );
   const [channels, setChannels] = useState<string[]>(
     existing?.platforms ?? (payloadPlatforms ? [...payloadPlatforms] : [...data.studio.selectedPlatforms]),
   );
   const [armed, setArmed] = useState(false);
+  const [publishArmed, setPublishArmed] = useState(false);
 
   const persona = data.personas.find((p) => p.id === personaId);
   const connected = MOCK_DESTINATIONS.filter((p) => persona?.accounts?.[p.id]?.connected);
@@ -102,7 +120,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       hashtags,
       bundleSummary: "Bundle",
       projectId: data.activeProjectId,
-      assetIds: existing?.assetIds ?? [],
+      assetIds: existing?.assetIds ?? (presetAsset ? [presetAsset.id] : []),
     };
     dispatch({
       type: "calendar/upsertEvent",
@@ -145,37 +163,97 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     onClose();
   };
 
+  const duplicate = () => {
+    if (!existing) return;
+    const copy: CalendarEvent = {
+      ...existing,
+      id: `ev-${Date.now()}`,
+      date: addDaysLocalIso(existing.date, 1),
+      status: "scheduled",
+      title: `${existing.title} (Copy)`,
+      platforms: [...existing.platforms],
+      hashtags: [...existing.hashtags],
+      assetIds: [...existing.assetIds],
+    };
+    dispatch({ type: "calendar/upsertEvent", event: copy, createLibraryAsset: false });
+    onClose();
+  };
+
+  const openInStudio = () => {
+    if (!existing) return;
+    const types = new Set(
+      (existing.assetIds ?? []).map((id) => data.library.find((a) => a.id === id)?.type).filter(Boolean) as string[],
+    );
+    const summary = String(existing.bundleSummary || "").toLowerCase();
+    dispatch({ type: "studio/setTitle", title: existing.title });
+    dispatch({ type: "studio/setBody", body: existing.body });
+    dispatch({ type: "studio/setHashtags", hashtags: [...(existing.hashtags ?? [])] });
+    dispatch({ type: "studio/setPlatforms", platforms: [...(existing.platforms ?? [])] });
+    (["write", "picture", "video", "audio", "music"] as const).forEach((layer) => {
+      const bySummary = layer === "video" ? summary.includes("video")
+        : layer === "picture" ? summary.includes("pic") || !summary.includes("text only")
+        : false;
+      dispatch({ type: "studio/setLayer", layer, value: types.has(layer) || bySummary });
+    });
+    dispatch({ type: "studio/setRightTab", tab: "distribute" });
+    dispatch({ type: "studio/setLastChecks", checks: null });
+    dispatch({ type: "nav/set", nav: "studio" as PageId });
+    navigateTo("studio");
+    dispatch({ type: "ui/toast", text: `Loaded "${existing.title}" into Studio › Distribute` });
+    onClose();
+  };
+
+  const publishNow = () => {
+    if (!existing) return;
+    if (!publishArmed) {
+      setPublishArmed(true);
+      return;
+    }
+    dispatch({ type: "calendar/publishEvent", eventId: existing.id });
+    dispatch({ type: "ui/toast", text: `Published "${existing.title}" after your confirm` });
+    onClose();
+  };
+
   return (
     <Modal id="calendarDialog" title={DIALOG_TITLES.calendarDialog} onClose={onClose}>
-      <div style={{ display: "grid", gap: spacing.md }}>
-        <div data-testid="calendar-studio-sync" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-          Syncs directly with Studio, Personas &amp; Stage 05 Analytics
+      <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+          <span data-testid="calendar-studio-sync" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+            Syncs directly with Studio, Personas &amp; Stage 05 Analytics
+          </span>
+          <button type="button" className="pill-btn pill-light pill-sm" data-testid="calendar-import-studio" onClick={importStudio}>
+            <UiIcon name="edit" size={12} /> Import Active Studio
+          </button>
         </div>
-        <button type="button" data-testid="calendar-import-studio" onClick={importStudio}>
-          Import Active Studio
-        </button>
-        <DialogInput id="calendar-date" label="Date" type="date" value={date} onChange={setDate} />
-        <DialogInput id="calendar-time" label="Time" type="time" value={time} onChange={setTime} />
-        <DialogSelect
-          id="calendar-persona"
-          label="Persona"
-          value={personaId}
-          options={data.personas.map((p) => ({ value: p.id, label: p.name }))}
-          onChange={setPersonaId}
-        />
-        <DialogSelect
-          id="calendar-status"
-          label="Status"
-          value={status}
-          options={STATUS_OPTIONS}
-          onChange={(value) => {
-            setStatus(value);
-            setArmed(false);
-          }}
-        />
-        <div style={{ display: "grid", gap: spacing.xs }}>
-          <span style={{ color: "var(--ink-muted)", fontSize: 12 }}>Target Channels ({persona?.name ?? "—"})</span>
-          <div data-testid="calendar-channels" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+
+        <div className="accounts-grid">
+          <DialogInput id="calendar-date" label="Date" type="date" value={date} onChange={setDate} />
+          <DialogInput id="calendar-time" label="Time" type="time" value={time} onChange={setTime} />
+        </div>
+
+        <div className="accounts-grid">
+          <DialogSelect
+            id="calendar-persona"
+            label="Persona"
+            value={personaId}
+            options={data.personas.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={setPersonaId}
+          />
+          <DialogSelect
+            id="calendar-status"
+            label="Status"
+            value={status}
+            options={STATUS_OPTIONS}
+            onChange={(value) => {
+              setStatus(value);
+              setArmed(false);
+            }}
+          />
+        </div>
+
+        <div style={{ display: "grid", gap: 6 }}>
+          <span className="field-label" style={{ marginBottom: 0 }}>Target Channels ({persona?.name ?? "—"})</span>
+          <div data-testid="calendar-channels" className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
             {connected.length ? (
               connected.map((platform) => {
                 const active = channels.includes(platform.id);
@@ -183,20 +261,14 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
                   <button
                     key={platform.id}
                     type="button"
+                    className={`pill-btn pill-sm ${active ? "pill-dark" : "pill-light"}`}
                     data-testid={`calendar-channel-${platform.id}`}
                     data-cal-modal-plat={platform.id}
                     data-active={active ? "1" : "0"}
+                    title={PLATFORM_NAME[platform.id] ?? platform.id}
                     onClick={() => toggleChannel(platform.id)}
-                    style={{
-                      border: `1px solid ${active ? "var(--accent)" : "var(--rule-mid)"}`,
-                      borderRadius: 999,
-                      padding: "4px 10px",
-                      background: active ? "var(--accent-soft)" : "transparent",
-                      color: "var(--ink-ui)",
-                      cursor: "pointer",
-                    }}
                   >
-                    {platform.id}
+                    <PlatformMark id={platform.id} size={11} /> {PLATFORM_NAME[platform.id] ?? platform.id}
                   </button>
                 );
               })
@@ -207,47 +279,55 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
             )}
           </div>
         </div>
+
         <DialogInput id="calendar-title" label="Post Title" value={title} onChange={setTitle} />
-        <DialogInput id="calendar-body" label="Caption / Notes" value={body} onChange={setBody} multiline />
+        <DialogInput id="calendar-body" label="Caption / Notes" value={body} onChange={setBody} multiline rows={3} />
         <DialogInput id="calendar-tags" label="Hashtags" value={tags} onChange={setTags} />
+
         <div data-testid="calendar-confirm-note" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
           最终发布仍需你人工确认。
         </div>
-      </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
-        <button
-          type="button"
-          data-testid="calendar-schedule"
-          data-armed={armed ? "true" : "false"}
-          onClick={save}
-          style={{
-            border: "none",
-            borderRadius: 6,
-            padding: `${spacing.sm} ${spacing.lg}`,
-            background: armed ? "var(--danger)" : "var(--accent)",
-            color: "#050505",
-            cursor: "pointer",
-          }}
-        >
-          {status === "published" && armed ? "Confirm: go live?" : "Save Schedule"}
-        </button>
-        {existing ? (
-          <button
-            type="button"
-            data-testid="calendar-delete"
-            onClick={remove}
-            style={{
-              border: "1px solid var(--danger)",
-              borderRadius: 6,
-              padding: `${spacing.sm} ${spacing.lg}`,
-              background: "transparent",
-              color: "var(--danger)",
-              cursor: "pointer",
-            }}
-          >
-            Delete
-          </button>
-        ) : null}
+
+        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
+          <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+            {existing ? (
+              <>
+                <button type="button" className="pill-btn pill-danger pill-sm" data-testid="calendar-delete" onClick={remove}>
+                  Delete
+                </button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="calendar-duplicate" onClick={duplicate}>
+                  Duplicate (+1d)
+                </button>
+                <button type="button" className="pill-btn pill-sky pill-sm" data-testid="calendar-open-studio" onClick={openInStudio}>
+                  Open in Studio
+                </button>
+              </>
+            ) : null}
+          </div>
+          <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+            {existing && existing.status !== "published" ? (
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="calendar-publish-now"
+                data-armed={publishArmed ? "true" : "false"}
+                onClick={publishNow}
+              >
+                {publishArmed ? "Confirm publish?" : "Publish Now"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              data-testid="calendar-schedule"
+              data-armed={armed ? "true" : "false"}
+              onClick={save}
+              style={armed ? { background: "var(--danger)", color: "#050505" } : undefined}
+            >
+              {status === "published" && armed ? "Confirm: go live?" : "Save Schedule"}
+            </button>
+          </div>
+        </div>
       </div>
       {/* 供 cmdk/picker 等调用方跳转用；本卡不改页面组件本体。 */}
       <button type="button" data-testid="calendar-nav-studio" hidden onClick={() => dispatch({ type: "nav/set", nav: "studio" as PageId })} />

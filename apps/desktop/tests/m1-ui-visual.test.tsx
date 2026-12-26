@@ -17,6 +17,7 @@ import { NAV_BOTTOM } from "../src/nav";
 // CV-48: the sidebar reads the workbench store, so direct <App/>/<Sidebar/>
 // renders must sit inside the provider (AppWithAuth does this in production).
 import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { addDaysLocalIso, getLocalTodayParts } from "../src/bridge-contract.draft";
 
 afterEach(() => {
   cleanup();
@@ -317,7 +318,11 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     const grid = document.querySelector('[data-testid="libCardsGrid"]');
     expect(grid?.querySelectorAll('[data-testid^="lib-card-"]').length).toBe(8);
     expect(document.querySelector('[data-testid="lib-card-0"]')?.textContent).toContain("Scheduled · Today, 09:30");
-    expect(document.querySelector('[data-testid="lib-card-4"]')?.textContent).toContain("Published · Dec 14");
+    const today = getLocalTodayParts().todayIso;
+    const twoDaysAgo = addDaysLocalIso(today, -2);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const twoDaysAgoLabel = `${months[Number(twoDaysAgo.slice(5, 7)) - 1]} ${Number(twoDaysAgo.slice(8, 10))}`;
+    expect(document.querySelector('[data-testid="lib-card-4"]')?.textContent).toContain(`Published · ${twoDaysAgoLabel}`);
     expect(document.querySelector('[data-testid="lib-card-3"]')?.textContent).toContain("Not scheduled");
     // 卡面：视频时长徽章 / 写作字数 / 语音预设 / 乐谱 stem
     expect(document.querySelector('[data-testid="lib-card-2"]')?.textContent).toContain("0:28");
@@ -333,7 +338,10 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     // 计划条：两条 campaign、slot 汇总与渠道确认
     const plans = document.querySelector('[data-testid="cal-plan-strip"]')?.textContent ?? "";
     expect(plans).toContain("Autumn 35mm Essay Run");
-    expect(plans).toContain("90 items · 2026-12-17 → 2026-12-31 · 3/3 channels");
+    const today = getLocalTodayParts().todayIso;
+    const planStart = addDaysLocalIso(today, 1);
+    const planEnd = addDaysLocalIso(planStart, 14);
+    expect(plans).toContain(`90 items · ${planStart} → ${planEnd} · 3/3 channels`);
     expect(plans).toContain("no slots written");
     expect(plans).toContain("Harbor Noir Ch.5 Teaser Week");
     // KPI：2 scheduled / 1 published / 1 draft
@@ -344,11 +352,15 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     expect(kpiBtns[1].textContent).toContain("Published Live");
     expect(kpiBtns[1].textContent).toContain("Analytics Synced");
     expect(kpiBtns[2].textContent).toContain("Draft Slots");
-    // 月份头与网格：December 2026、2 个 muted 前导格 + 31 天
-    expect(document.querySelector('[data-testid="cal-month-label"]')?.textContent).toBe("December 2026");
+    // 月份头与网格：当前本地月份、前导 muted 格 + 当月天数
+    const { year, month } = getLocalTodayParts();
+    const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const firstDay = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    expect(document.querySelector('[data-testid="cal-month-label"]')?.textContent).toBe(`${monthNames[month]} ${year}`);
     const grid = document.querySelector('[data-testid="cal-month-grid"]');
-    expect(grid?.querySelectorAll(".cal-cell").length).toBe(33);
-    expect(grid?.querySelectorAll(".cal-cell.muted").length).toBe(2);
+    expect(grid?.querySelectorAll(".cal-cell").length).toBe(firstDay + daysInMonth);
+    expect(grid?.querySelectorAll(".cal-cell.muted").length).toBe(firstDay);
     expect(grid?.querySelector(".cal-today-badge")?.textContent).toBe("Today");
     // 事件 chips：ev-1 排期态（时间 + 2 平台标 + Publish），ev-3 已发布显示 Live
     const ev1 = getByTestId("cal-event-1");

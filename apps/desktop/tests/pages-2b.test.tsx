@@ -11,6 +11,7 @@ import { CalendarView } from "../src/components/views/calendar";
 import { CampaignsView } from "../src/components/views/campaigns";
 import { PersonaView } from "../src/components/views/persona";
 import type { ViewState } from "../src/components/views/shared";
+import { addDaysLocalIso, getLocalTodayParts } from "../src/bridge-contract.draft";
 
 afterEach(() => {
   cleanup();
@@ -101,7 +102,9 @@ describe("batch 2b — campaigns", () => {
     expect(getByTestId("camp-grid").textContent).toContain("90 items");
     expect(getByTestId("camp-grid").textContent).toContain("Show all 15 days");
     expect(getByTestId("camp-grid").textContent).toContain("3/3 confirmed");
-    expect(getByTestId("plan-day-row-0").textContent).toContain("12·17");
+    const tomorrow = addDaysLocalIso(getLocalTodayParts().todayIso, 1);
+    const tomorrowLabel = `${Number(tomorrow.slice(5, 7))}·${Number(tomorrow.slice(8, 10))}`;
+    expect(getByTestId("plan-day-row-0").textContent).toContain(tomorrowLabel);
   });
 
   it("is reachable by clicking nav-campaigns", async () => {

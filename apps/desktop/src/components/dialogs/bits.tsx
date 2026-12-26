@@ -139,17 +139,20 @@ export function ArmedButton({
   testId,
   label,
   armedLabel = "Confirm?",
+  className,
   onArmed,
 }: {
   testId: string;
   label: string;
   armedLabel?: string;
+  className?: string;
   onArmed: () => void;
 }) {
   const [armed, setArmed] = useState(false);
   return (
     <button
       type="button"
+      className={className}
       data-testid={testId}
       data-armed={armed ? "true" : "false"}
       onClick={() => {
@@ -159,15 +162,21 @@ export function ArmedButton({
         }
         onArmed();
       }}
-      style={{
-        border: `1px solid ${armed ? colors.danger : colors.ruleMid}`,
-        borderRadius: radius.control,
-        padding: `${spacing.sm} ${spacing.lg}`,
-        background: armed ? colors.danger : "transparent",
-        color: armed ? colors.surfaceFloat : colors.inkUi,
-        cursor: "pointer",
-        fontSize: typeTokens.control,
-      }}
+      style={
+        className
+          ? armed
+            ? { background: colors.danger, color: "#0a0a0a" }
+            : undefined
+          : {
+              border: `1px solid ${armed ? colors.danger : colors.ruleMid}`,
+              borderRadius: radius.control,
+              padding: `${spacing.sm} ${spacing.lg}`,
+              background: armed ? colors.danger : "transparent",
+              color: armed ? "#0a0a0a" : colors.inkUi,
+              cursor: "pointer",
+              fontSize: typeTokens.control,
+            }
+      }
     >
       {armed ? armedLabel : label}
     </button>

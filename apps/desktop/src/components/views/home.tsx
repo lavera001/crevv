@@ -895,48 +895,52 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     {ang.label} → Quick Post
                   </button>
                 )) ?? null}
-                {/* H28-2：AI 非 QP 消息与 QP 卡均渲染 reply-to-project（D-4 选项 A，待裁定）。 */}
-                <button
-                  type="button"
-                  className="pill-btn pill-light pill-sm"
-                  data-testid={`reply-to-project-${msg.id}`}
-                  onClick={() => {
-                    if (!dispatch) return;
-                    replySeqRef.current += 1;
-                    const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId);
-                    act({ type: "reply/toProject", messageId: msg.id, ...built });
-                    go("project");
-                    act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });
-                  }}
-                >
-                  {qp ? "Open as Project" : "Start New Project"}
-                </button>
-                {/* H28-3：QP 卡 Expand in Studio 与非 QP 的 Draft in Studio 共用入口。 */}
-                <button
-                  type="button"
-                  className="pill-btn pill-light pill-sm"
-                  data-testid={`reply-to-studio-${msg.id}`}
-                  onClick={() => {
-                    act({ type: "reply/toStudio", messageId: msg.id });
-                    go("studio");
-                  }}
-                >
-                  {qp ? "Expand in Studio" : "Draft in Studio"}
-                </button>
-                {/* H28-4：Send to Canvas —— 建 write 节点并跳 canvas（caller 生成 nodeId）。 */}
-                <button
-                  type="button"
-                  className="pill-btn pill-light pill-sm"
-                  data-testid={`reply-to-canvas-${msg.id}`}
-                  onClick={() => {
-                    if (!dispatch) return;
-                    replySeqRef.current += 1;
-                    act({ type: "reply/toCanvas", messageId: msg.id, nodeId: `canvas-write-${replySeqRef.current}` });
-                    go("canvas");
-                  }}
-                >
-                  Send to Canvas
-                </button>
+                {qp || msg.draft || (msg.angles && msg.angles.length) ? (
+                  <div className="od-cluster" style={{ "--od-gap": "8px", paddingTop: "4px" } as React.CSSProperties}>
+                    {/* H28-2：仅在包含 quickPost / draft / angles 的回复下渲染操作按钮；纯提示消息保持与参考一致。 */}
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`reply-to-project-${msg.id}`}
+                      onClick={() => {
+                        if (!dispatch) return;
+                        replySeqRef.current += 1;
+                        const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId);
+                        act({ type: "reply/toProject", messageId: msg.id, ...built });
+                        go("project");
+                        act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });
+                      }}
+                    >
+                      {qp ? "Open as Project" : "Start New Project"}
+                    </button>
+                    {/* H28-3：QP 卡 Expand in Studio 与非 QP 的 Draft in Studio 共用入口。 */}
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`reply-to-studio-${msg.id}`}
+                      onClick={() => {
+                        act({ type: "reply/toStudio", messageId: msg.id });
+                        go("studio");
+                      }}
+                    >
+                      {qp ? "Expand in Studio" : "Draft in Studio"}
+                    </button>
+                    {/* H28-4：Send to Canvas —— 建 write 节点并跳 canvas（caller 生成 nodeId）。 */}
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`reply-to-canvas-${msg.id}`}
+                      onClick={() => {
+                        if (!dispatch) return;
+                        replySeqRef.current += 1;
+                        act({ type: "reply/toCanvas", messageId: msg.id, nodeId: `canvas-write-${replySeqRef.current}` });
+                        go("canvas");
+                      }}
+                    >
+                      Send to Canvas
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
           );

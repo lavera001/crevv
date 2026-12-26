@@ -4,13 +4,12 @@
  * 原型唯一入栈删除）、Schedule / Drop on Canvas / Open in Studio 委派。
  * 不负责：真实媒体播放与出网；不负责外壳与关闭路径。
  */
-import { useState } from "react";
-import { spacing } from "../../tokens";
-import { colors, radius } from "../../tokens";
+import { useState, type CSSProperties } from "react";
+import { UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
-import { ArmedButton, DialogInput, DialogRow, DialogSelect, type DialogProps } from "./bits";
+import { ArmedButton, DialogInput, DialogSelect, type DialogProps } from "./bits";
 
 const TYPE_OPTIONS = [
   { value: "write", label: "Draft" },
@@ -133,53 +132,126 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
 
   return (
     <Modal id="assetDetailDialog" title={DIALOG_TITLES.assetDetailDialog} wide onClose={onClose}>
-      <div
-        data-testid="asset-detail-preview"
-        style={{ aspectRatio: "16 / 10", background: asset.imageSrc || colors.mediaEmpty, borderRadius: radius.inner }}
-      />
-      <div data-testid="asset-detail-meta" style={{ display: "grid", gap: spacing.sm, marginTop: spacing.md }}>
-        <DialogRow id="asset-detail-author" label="Author" value={asset.author} />
-        <DialogRow id="asset-detail-size" label="Size" value={`${asset.w} × ${asset.h}`} />
-      </div>
-      <div style={{ display: "grid", gap: spacing.md, marginTop: spacing.md }}>
-        <DialogSelect id="asset-detail-type" label="Type" value={type} options={TYPE_OPTIONS} onChange={setType} />
-        <DialogSelect
-          id="asset-detail-project"
-          label="Project"
-          value={projectId}
-          options={data.projects.map((p) => ({ value: p.id, label: p.name }))}
-          onChange={setProjectId}
-        />
-        <DialogInput id="asset-detail-title" label="Title" value={title} onChange={setTitle} />
-        <DialogInput id="asset-detail-body" label="Copy / Prompt / Notes" value={body} onChange={setBody} multiline />
-        <DialogInput id="asset-detail-tags" label="Tags (comma separated)" value={tags} onChange={setTags} />
-        <div style={{ display: "grid", gap: spacing.xs }}>
-          <label htmlFor="asset-replace-image" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-            Replace Image (local demo only)
-          </label>
-          <input
-            id="asset-replace-image"
-            data-testid="asset-replace-image"
-            type="file"
-            accept="image/*"
-            onChange={(event) => {
-              // CV-75 D19（D-12 选项 A）：有 onChange 即改素材（原型 :9812-9817）。
-              replaceImage(event.target.files?.[0]);
-            }}
-            style={{ fontSize: 12 }}
-          />
-          <div data-testid="asset-replace-status" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-            {replaceName ? `Replaced: ${replaceName}` : "No replacement selected"}
+      <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+        <div
+          data-testid="asset-detail-meta"
+          className="od-row"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}
+        >
+          <div className="od-cluster">
+            <select
+              id="asset-detail-type"
+              data-testid="asset-detail-type"
+              className="select"
+              aria-label="Asset modality"
+              value={type}
+              onChange={(event) => setType(event.target.value)}
+              style={{ width: "auto", padding: "4px 9px", fontSize: 12 }}
+            >
+              {TYPE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            {asset.duration ? (
+              <span className="badge-pill badge-neutral" style={{ fontFamily: "var(--font-mono)" }}>
+                {asset.duration}
+              </span>
+            ) : null}
+            {asset.bpm ? (
+              <span className="badge-pill badge-neutral" style={{ fontFamily: "var(--font-mono)" }}>
+                {asset.bpm} BPM
+              </span>
+            ) : null}
+          </div>
+          <span data-testid="asset-detail-author" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+            By {asset.author} · {asset.updated}
+          </span>
+        </div>
+
+        <div className="od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
+          {asset.imageSrc ? (
+            <img
+              data-testid="asset-detail-preview"
+              src={asset.imageSrc}
+              width={asset.w || 900}
+              height={asset.h || 600}
+              alt={asset.title}
+              className="od-media"
+              style={{ maxHeight: 240, objectFit: "contain", borderRadius: 12, background: "var(--ground-subtle)" }}
+            />
+          ) : (
+            <div
+              data-testid="asset-detail-preview"
+              className="card-subtle"
+              style={{ fontSize: 12.5, color: "var(--ink-muted)", whiteSpace: "pre-line", maxHeight: 160, overflowY: "auto" }}
+            >
+              {asset.body || "No preview media"}
+            </div>
+          )}
+          <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+            <span data-testid="asset-replace-status" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+              {replaceName ? `Replaced: ${replaceName}` : "No replacement selected"}
+            </span>
+            <label
+              htmlFor="asset-replace-image"
+              className="pill-btn pill-light pill-sm"
+              style={{ cursor: "pointer" }}
+            >
+              <UiIcon name="upload" size={12} /> Replace Image
+            </label>
+            <input
+              id="asset-replace-image"
+              data-testid="asset-replace-image"
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(event) => {
+                // CV-75 D19（D-12 选项 A）：有 onChange 即改素材（原型 :9812-9817）。
+                replaceImage(event.target.files?.[0]);
+              }}
+            />
           </div>
         </div>
-      </div>
-      <div data-testid="asset-detail-actions" style={{ display: "flex", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.lg }}>
-        <button type="button" data-testid="asset-detail-save" onClick={save}>Save Changes</button>
-        <button type="button" data-testid="asset-detail-duplicate" onClick={duplicate}>Duplicate</button>
-        <ArmedButton testId="asset-detail-delete" label="Delete Asset" onArmed={remove} />
-        <button type="button" data-testid="asset-detail-schedule" onClick={schedule}>Schedule</button>
-        <button type="button" data-testid="asset-detail-drop-canvas" onClick={dropOnCanvas}>Drop on Canvas</button>
-        <button type="button" data-testid="asset-detail-open-studio" onClick={openInStudio}>Open in Studio</button>
+
+        <DialogInput id="asset-detail-title" label="Title" value={title} onChange={setTitle} />
+        <DialogSelect
+          id="asset-detail-project"
+          label="Linked Project"
+          value={projectId}
+          options={[{ value: "", label: "No project" }, ...data.projects.map((p) => ({ value: p.id, label: p.name }))]}
+          onChange={setProjectId}
+        />
+        <DialogInput id="asset-detail-body" label="Content / Notes" value={body} onChange={setBody} multiline rows={4} />
+        <DialogInput id="asset-detail-tags" label="Tags (comma separated)" value={tags} onChange={setTags} />
+
+        <div
+          data-testid="asset-detail-actions"
+          className="od-row"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8, paddingTop: 4 }}
+        >
+          <div className="od-cluster">
+            <ArmedButton testId="asset-detail-delete" label="Delete Asset" className="pill-btn pill-danger pill-sm" onArmed={remove} />
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="asset-detail-duplicate" onClick={duplicate}>
+              Duplicate
+            </button>
+          </div>
+          <div className="od-cluster">
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="asset-detail-schedule" onClick={schedule}>
+              Schedule
+            </button>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="asset-detail-drop-canvas" onClick={dropOnCanvas}>
+              Drop on Canvas
+            </button>
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="asset-detail-open-studio" onClick={openInStudio}>
+              Open in Studio
+            </button>
+            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="asset-detail-save" onClick={save}>
+              Save Changes
+            </button>
+          </div>
+        </div>
       </div>
     </Modal>
   );

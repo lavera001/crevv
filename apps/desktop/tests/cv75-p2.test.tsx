@@ -856,6 +856,14 @@ class FakeImage {
 // C02 — Month / Week / Agenda（AC-75-C02-1..5）
 // ═══════════════════════════════════════════════════════════════════════════
 describe("CV-75 C02 Month / Week / Agenda", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 10, 0, 0));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("AC-75-C02-1 默认 month：33 格 / 2 muted / December 2026 / viewMode month active", () => {
     const m = mount({ view: <CalendarView /> });
     expect(m.data().calendar.viewMode).toBe("month");
@@ -951,6 +959,14 @@ describe("CV-75 C02 Month / Week / Agenda", () => {
 // C06 — Auto-Slot（AC-75-C06-1..4）
 // ═══════════════════════════════════════════════════════════════════════════
 describe("CV-75 C06 Auto-Slot", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 10, 0, 0));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("AC-75-C06-1 drafts 路径：draft → scheduled / 跳过已占用日 / time 归一 / dirty / toast 逐字", async () => {
     const m = mount({
       view: <CalendarView />,
@@ -1057,6 +1073,14 @@ describe("CV-75 C06 Auto-Slot", () => {
 // C09 — 事件 Publish / +1d / Studio ›（AC-75-C09-1..4）
 // ═══════════════════════════════════════════════════════════════════════════
 describe("CV-75 C09 event Publish / +1d / Studio", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 10, 0, 0));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const EV1_TITLE = "One-Lens 35mm Morning Carousel";
 
   it("AC-75-C09-1 Publish 一步写回 + chip 变 Live + dirty + toast 逐字", async () => {
