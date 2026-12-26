@@ -81,6 +81,8 @@ export const shellCss = `
   --surface-chrome: ${colors.surfaceChrome};
   --surface-card: ${colors.surfaceCard};
   --surface-float: ${colors.surfaceFloat};
+  --surface-modal: #1a1a1c;
+  --surface-sidebar: #101012;
   --hair: ${colors.hair};
   --hair-strong: ${colors.hairStrong};
   --glass-edge: ${shadow.glassEdge};
@@ -187,9 +189,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   top: 0;
   height: 100vh;
   isolation: isolate;
-  background: var(--surface-chrome);
-  -webkit-backdrop-filter: blur(26px) saturate(120%);
-  backdrop-filter: blur(26px) saturate(120%);
+  background: var(--surface-sidebar);
   border-right: 1px solid var(--hair);
   box-shadow: var(--glass-edge);
   padding: 14px 12px 12px;
@@ -392,8 +392,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
    .sidebar.sidebar-collapsed，与 shell.css 既有折叠态改写约定一致）。 */
 .account-flyout {
   position: fixed; left: 12px; bottom: 72px; width: 316px; max-width: calc(100vw - 24px);
-  z-index: 95; background: var(--surface-float); border: 1px solid var(--hair-strong);
-  -webkit-backdrop-filter: blur(30px) saturate(135%); backdrop-filter: blur(30px) saturate(135%);
+  z-index: 95; background: var(--surface-modal); border: 1px solid var(--hair-strong);
   border-radius: 18px; padding: 14px; box-shadow: var(--shadow-elevated), var(--glass-edge);
   display: flex; flex-direction: column; gap: 11px;
 }
@@ -418,7 +417,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border-radius: var(--radius-pill); background: var(--ink-strong); color: var(--ink-on-accent);
   font-size: 13px; font-weight: 600; box-shadow: var(--shadow-elevated);
 }
-.toast { background: rgba(30, 30, 30, 0.66); color: #f4f4f4; border: 1px solid var(--hair-strong); -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%); }
+.toast { background: var(--surface-modal); color: #f4f4f4; border: 1px solid var(--hair-strong); }
 
 /* Dialogs: match reference layout (centered, opaque dark surface, blurred backdrop, internal body scroll). */
 dialog.modal {
@@ -475,9 +474,9 @@ body.density-compact .card { padding: 13px; }
 /* Topbar & view wrap */
 .topbar {
   position: sticky; top: 0; z-index: 30;
-  background: rgba(20, 20, 20, 0.26);
-  -webkit-backdrop-filter: blur(34px) saturate(135%);
-  backdrop-filter: blur(34px) saturate(135%);
+  background: rgba(16, 16, 18, 0.92);
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  backdrop-filter: blur(20px) saturate(125%);
   border-bottom: 1px solid var(--hair);
   padding: 13px 26px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
 }
@@ -509,11 +508,24 @@ body.density-compact .card { padding: 13px; }
 }
 .input, .textarea, .select { transition: border-color 140ms ease, box-shadow 140ms ease; }
 .input:focus, .textarea:focus, .select:focus {
-  border-color: var(--sky-accent); outline: none;
-  box-shadow: 0 0 0 3px rgba(195, 254, 19, 0.13);
+  border-color: rgba(195, 254, 19, 0.55); outline: none;
+  box-shadow: 0 0 0 3px rgba(195, 254, 19, 0.14);
 }
 .input:focus-visible, .textarea:focus-visible, .select:focus-visible { outline: none; }
 .textarea { resize: vertical; line-height: 1.55; }
+select.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px !important;
+  background-color: var(--field-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23a3a39e' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 12px 12px;
+  cursor: pointer;
+}
+select.select:hover { border-color: var(--rule-mid); }
+select.select option { background: var(--surface-modal); color: var(--ink-primary); }
 
 .pill-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -526,10 +538,28 @@ body.density-compact .card { padding: 13px; }
 .pill-dark:hover { background: var(--btn-dark-hover); }
 .pill-light { background: var(--btn-light); color: var(--ink-strong); }
 .pill-light:hover { background: var(--btn-light-hover); }
+/* Dialog and dark overlay surfaces use #1a1a1c, which swallows default #1e1e1e .pill-light buttons. */
+dialog.modal .pill-light,
+.account-flyout .pill-light,
+.canvas-skill-popover .pill-light,
+.node-float-toolbar .pill-light,
+.node-attached-composer .pill-light {
+  background: #26262a;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+dialog.modal .pill-light:hover,
+.account-flyout .pill-light:hover,
+.canvas-skill-popover .pill-light:hover,
+.node-float-toolbar .pill-light:hover,
+.node-attached-composer .pill-light:hover {
+  background: #323238;
+  border-color: rgba(255, 255, 255, 0.28);
+}
 .pill-outline { border: 1px solid var(--rule-mid); background: var(--ground-white); color: var(--ink-ui); }
 .pill-outline:hover { background: var(--ground-rail); }
 .pill-sky { background: var(--sky-soft); border: 1px solid var(--sky-selected); color: var(--sky-ink); }
-.pill-danger { background: var(--red-bg); color: var(--red-ink); }
+.pill-danger { background: var(--red-bg); border: 1px solid rgba(242, 139, 130, 0.28); color: var(--red-ink); }
+.pill-danger:hover { background: rgba(242, 139, 130, 0.24); }
 .pill-btn:disabled { opacity: 0.48; cursor: not-allowed; }
 
 .badge-pill {
@@ -603,6 +633,26 @@ body.density-compact .card { padding: 13px; }
 
 /* Lime is the accent, so anything that sits on lime needs dark ink. */
 .pill-dark, .pill-dark:hover { color: #0a0a0a; }
+.pill-dark .plat-mark, .pill-dark:hover .plat-mark,
+.mode-pill.active .plat-mark, .nav-item.active .plat-mark,
+.prov-chip.active .plat-mark { background: rgba(10, 10, 10, 0.14); color: #0a0a0a; }
+.pill-dark .plat-mark-fallback, .pill-dark:hover .plat-mark-fallback,
+.mode-pill.active .plat-mark-fallback, .nav-item.active .plat-mark-fallback,
+.prov-chip.active .plat-mark-fallback { color: #0a0a0a; }
+.cmdk-result-btn {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  text-align: left; background: var(--ground-subtle); border: 1px solid var(--rule-soft);
+  border-radius: 10px; padding: 8px 10px; color: var(--ink-ui); cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.cmdk-result-btn:hover, .cmdk-result-btn:focus-visible { background: var(--ground-rail); border-color: var(--rule-mid); }
+.picker-asset-btn {
+  display: grid; gap: 4px; text-align: left; background: transparent;
+  border: 1px solid var(--rule-soft); border-radius: var(--radius-inner);
+  padding: 6px; color: var(--ink-ui); cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.picker-asset-btn:hover, .picker-asset-btn:focus-visible { background: var(--ground-rail); border-color: var(--sky-selected); }
 .nav-item.active, .nav-item.active:hover,
 .sidebar.sidebar-collapsed .nav-item.active { background: var(--nav-active); color: #0a0a0a; }
 .nav-item.active .nav-pill-count { background: transparent; color: rgba(10, 10, 10, 0.60); }
@@ -620,7 +670,7 @@ body.density-compact .card { padding: 13px; }
 
 /* Focus + selection rings: blue belonged to the light theme. */
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, [tabindex="0"]:focus-visible { outline-color: var(--sky-accent); }
-.input:focus, .textarea:focus, .select:focus { box-shadow: 0 0 0 3px rgba(195, 254, 19, 0.16); }
+.input:focus, .textarea:focus, .select:focus { border-color: rgba(195, 254, 19, 0.55); box-shadow: 0 0 0 3px rgba(195, 254, 19, 0.14); }
 
 /* Secondary text inside the lime-tinted active row needs its own lift. */
 .recent-item.active .recent-proj-time,
@@ -645,6 +695,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .mobile-bar { display: flex; }
   .sidebar {
     position: fixed; left: 0; top: 0; width: var(--sidebar-w);
+    background: var(--surface-sidebar);
     transform: translateX(-105%); transition: transform 180ms ease;
     box-shadow: var(--shadow-elevated);
   }

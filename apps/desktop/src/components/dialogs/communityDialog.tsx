@@ -78,22 +78,22 @@ export function CommunityDialog({ onClose, payload }: DialogProps) {
       <div data-testid="community-detail-remixes" style={{ marginTop: spacing.sm, fontSize: 12, color: "var(--ink-muted)" }}>
         {template.remixes} remixes
       </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.lg }}>
         <button
           type="button"
-          data-testid="community-remix"
-          onClick={remix}
-          style={{ border: "none", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "var(--accent)", color: "#050505", cursor: "pointer" }}
+          className="pill-btn pill-outline pill-sm"
+          data-testid="community-fork"
+          onClick={fork}
         >
-          Remix in Studio
+          Fork to Workflows
         </button>
         <button
           type="button"
-          data-testid="community-fork"
-          onClick={fork}
-          style={{ border: "1px solid var(--accent)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--ink-ui)", cursor: "pointer" }}
+          className="pill-btn pill-dark pill-sm"
+          data-testid="community-remix"
+          onClick={remix}
         >
-          Fork to Workflows
+          Remix in Studio
         </button>
       </div>
     </Modal>

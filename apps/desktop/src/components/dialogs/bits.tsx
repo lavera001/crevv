@@ -47,41 +47,30 @@ export function DialogInput({
   multiline?: boolean;
   rows?: number;
 }) {
-  const fieldStyle = {
-    width: "100%",
-    boxSizing: "border-box" as const,
-    background: colors.fieldBg,
-    border: `1px solid ${colors.ruleMid}`,
-    borderRadius: radius.control,
-    padding: spacing.md,
-    color: colors.inkUi,
-    fontFamily: "inherit",
-    fontSize: typeTokens.control,
-  };
   return (
     <div style={{ display: "grid", gap: spacing.xs }}>
-      <label htmlFor={id} style={{ color: colors.inkMuted, fontSize: typeTokens.label }}>
+      <label htmlFor={id} className="field-label" style={{ marginBottom: 0 }}>
         {label}
       </label>
       {multiline ? (
         <textarea
           id={id}
           data-testid={id}
+          className="textarea"
           value={value}
           rows={rows}
           placeholder={placeholder}
           onChange={(event) => onChange(event.target.value)}
-          style={fieldStyle}
         />
       ) : (
         <input
           id={id}
           data-testid={id}
+          className="input"
           type={type}
           value={value}
           placeholder={placeholder}
           onChange={(event) => onChange(event.target.value)}
-          style={fieldStyle}
         />
       )}
     </div>
@@ -104,25 +93,15 @@ export function DialogSelect({
 }) {
   return (
     <div style={{ display: "grid", gap: spacing.xs }}>
-      <label htmlFor={id} style={{ color: colors.inkMuted, fontSize: typeTokens.label }}>
+      <label htmlFor={id} className="field-label" style={{ marginBottom: 0 }}>
         {label}
       </label>
       <select
         id={id}
         data-testid={id}
+        className="select"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        style={{
-          width: "100%",
-          boxSizing: "border-box",
-          background: colors.fieldBg,
-          border: `1px solid ${colors.ruleMid}`,
-          borderRadius: radius.control,
-          padding: spacing.md,
-          color: colors.inkUi,
-          fontFamily: "inherit",
-          fontSize: typeTokens.control,
-        }}
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -152,7 +131,7 @@ export function ArmedButton({
   return (
     <button
       type="button"
-      className={className}
+      className={className ?? "pill-btn pill-danger pill-sm"}
       data-testid={testId}
       data-armed={armed ? "true" : "false"}
       onClick={() => {
@@ -162,21 +141,7 @@ export function ArmedButton({
         }
         onArmed();
       }}
-      style={
-        className
-          ? armed
-            ? { background: colors.danger, color: "#0a0a0a" }
-            : undefined
-          : {
-              border: `1px solid ${armed ? colors.danger : colors.ruleMid}`,
-              borderRadius: radius.control,
-              padding: `${spacing.sm} ${spacing.lg}`,
-              background: armed ? colors.danger : "transparent",
-              color: armed ? "#0a0a0a" : colors.inkUi,
-              cursor: "pointer",
-              fontSize: typeTokens.control,
-            }
-      }
+      style={armed ? { background: colors.danger, color: "#0a0a0a", borderColor: colors.danger } : undefined}
     >
       {armed ? armedLabel : label}
     </button>

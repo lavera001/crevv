@@ -111,22 +111,16 @@ export function AssetDialog({ onClose }: DialogProps) {
         <div data-testid="asset-type" hidden>{type}</div>
         <div data-testid="asset-tags" hidden>{tags}</div>
       </div>
-      <button
-        type="button"
-        data-testid="asset-create"
-        onClick={create}
-        style={{
-          marginTop: spacing.lg,
-          border: "none",
-          borderRadius: 6,
-          padding: `${spacing.sm} ${spacing.lg}`,
-          background: "var(--accent)",
-          color: "#050505",
-          cursor: "pointer",
-        }}
-      >
-        Save to Library
-      </button>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: spacing.lg }}>
+        <button
+          type="button"
+          className="pill-btn pill-dark pill-sm"
+          data-testid="asset-create"
+          onClick={create}
+        >
+          Save to Library
+        </button>
+      </div>
     </Modal>
   );
 }

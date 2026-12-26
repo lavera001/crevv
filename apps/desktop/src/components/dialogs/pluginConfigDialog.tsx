@@ -85,7 +85,7 @@ export function PluginConfigDialog({ onClose, payload }: DialogProps) {
         {plugin.requiresAccess && !keyId ? (
           <div data-testid="plugin-config-permission" style={{ display: "grid", gap: spacing.sm }}>
             <DialogNote>Add a key with {plugin.requiresAccess} access</DialogNote>
-            <button type="button" data-testid="plugin-config-goto-keys" onClick={goToKeys}>
+            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="plugin-config-goto-keys" onClick={goToKeys} style={{ justifySelf: "start" }}>
               Open Settings / Models
             </button>
           </div>
@@ -95,24 +95,28 @@ export function PluginConfigDialog({ onClose, payload }: DialogProps) {
         </div>
         <DialogNote id="plugin-config-note">Crevv 不代下载 CLI，也不代为创建账号。</DialogNote>
       </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
-        <button type="button" data-testid="plugin-ping" onClick={ping}>Ping</button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.lg }}>
         <button
           type="button"
-          data-testid="plugin-save"
-          onClick={save}
-          style={{ border: "none", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "var(--accent)", color: "#050505", cursor: "pointer" }}
-        >
-          Save Config
-        </button>
-        <button
-          type="button"
+          className="pill-btn pill-danger pill-sm"
           data-testid="plugin-uninstall"
           onClick={uninstall}
-          style={{ border: "1px solid var(--danger)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--danger)", cursor: "pointer" }}
         >
           Uninstall
         </button>
+        <div style={{ display: "flex", gap: spacing.sm }}>
+          <button type="button" className="pill-btn pill-light pill-sm" data-testid="plugin-ping" onClick={ping}>
+            Ping
+          </button>
+          <button
+            type="button"
+            className="pill-btn pill-dark pill-sm"
+            data-testid="plugin-save"
+            onClick={save}
+          >
+            Save Config
+          </button>
+        </div>
       </div>
     </Modal>
   );

@@ -33,7 +33,7 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
   border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
 }
 .composer-card {
-  position: relative; background: var(--ground-white); border: 1px solid var(--rule-mid);
+  position: sticky; bottom: 16px; z-index: 20; background: var(--surface-modal); border: 1px solid var(--hair-strong);
   border-radius: 18px; padding: 14px 16px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
@@ -57,8 +57,7 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
 .pop-anchor { position: relative; display: inline-flex; align-items: center; }
 .composer-popover {
   position: absolute; bottom: calc(100% + 8px); left: 0; width: min(410px, calc(100vw - 44px));
-  max-height: 360px; overflow-y: auto; background: var(--surface-float); border: 1px solid var(--hair-strong);
-  -webkit-backdrop-filter: blur(30px) saturate(135%); backdrop-filter: blur(30px) saturate(135%);
+  max-height: 360px; overflow-y: auto; background: var(--surface-modal); border: 1px solid var(--hair-strong);
   border-radius: 18px; padding: 12px; box-shadow: var(--shadow-elevated), var(--glass-edge); z-index: 60;
 }
 .composer-popover.align-right { left: auto; right: 0; }

@@ -82,11 +82,13 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
   return (
     <Modal id="cmdkDialog" title={DIALOG_TITLES.cmdkDialog} wide onClose={onClose}>
       <input
+        className="input"
         data-testid="cmdk-query"
         aria-label="Search commands"
+        placeholder="Search pages, projects, assets, personas..."
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        style={{ width: "100%", boxSizing: "border-box", padding: spacing.md }}
+        style={{ marginBottom: spacing.md }}
       />
       {matches.length ? (
         <div data-testid="cmdk-results" style={{ display: "grid", gap: spacing.sm }}>
@@ -94,20 +96,10 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
             <button
               key={`${item.action}-${index}`}
               type="button"
+              className="cmdk-result-btn"
               data-testid={`cmdk-action-${item.action.replace(/[^a-zA-Z0-9-:]/g, "-")}`}
               data-cmdk-action={item.action}
               onClick={() => run(item.action)}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                textAlign: "left",
-                background: "transparent",
-                border: "1px solid var(--rule-soft)",
-                borderRadius: 6,
-                padding: spacing.md,
-                color: "var(--ink-ui)",
-                cursor: "pointer",
-              }}
             >
               <span>
                 <strong style={{ fontSize: 13.5 }}>{item.title}</strong>

@@ -60,19 +60,10 @@ export function PickerDialog({ onClose, empty, payload }: DialogProps) {
             <button
               key={asset.id}
               type="button"
+              className="picker-asset-btn"
               data-testid={`picker-asset-${i}`}
               data-pick-lib-item={asset.id}
               onClick={() => pick(asset.id)}
-              style={{
-                display: "grid",
-                gap: spacing.xs,
-                textAlign: "left",
-                background: "transparent",
-                border: "1px solid transparent",
-                borderRadius: radius.inner,
-                color: "var(--ink-ui)",
-                cursor: "pointer",
-              }}
             >
               <div
                 style={{ aspectRatio: "16 / 10", background: asset.imageSrc || colors.mediaEmpty, borderRadius: radius.inner }}

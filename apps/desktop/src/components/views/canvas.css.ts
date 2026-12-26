@@ -54,8 +54,8 @@ export const canvasCss = `
 .canvas-tool-sep { height: 1px; background: var(--rule-light); margin: 2px 4px; }
 .canvas-skill-popover {
   position: absolute; top: 0; left: calc(100% + 10px); width: 320px; cursor: default; max-height: 430px; overflow-y: auto; z-index: 30;
-  background: var(--ground-white); border: 1px solid var(--rule-mid); border-radius: 18px; padding: 12px;
-  box-shadow: var(--shadow-elevated); display: flex; flex-direction: column; gap: 10px;
+  background: var(--surface-modal); border: 1px solid var(--hair-strong); border-radius: 18px; padding: 12px;
+  box-shadow: var(--shadow-elevated), var(--glass-edge); display: flex; flex-direction: column; gap: 10px;
 }
 .canvas-empty-overlay { position: absolute; inset: 0; z-index: 15; display: grid; place-items: center; padding: 24px; pointer-events: none; }
 .canvas-empty-card {
@@ -110,13 +110,13 @@ export const canvasCss = `
 .canvas-node.locked-recipe { border-color: var(--state-green); }
 .node-float-toolbar {
   position: absolute; z-index: 16; display: inline-flex; align-items: center; gap: 4px;
-  padding: 5px 8px; border-radius: 999px; background: var(--ground-white); border: 1px solid var(--rule-mid);
-  box-shadow: var(--shadow-elevated); white-space: nowrap;
+  padding: 5px 8px; border-radius: 999px; background: var(--surface-modal); border: 1px solid var(--hair-strong);
+  box-shadow: var(--shadow-elevated), var(--glass-edge); white-space: nowrap;
 }
 .node-attached-composer {
-  position: absolute; z-index: 16; width: 392px; background: var(--ground-white);
-  border: 1.5px solid var(--rule-mid); border-radius: 18px; padding: 10px 12px;
-  box-shadow: var(--shadow-elevated); display: flex; flex-direction: column; gap: 8px; user-select: text;
+  position: absolute; z-index: 16; width: 392px; background: var(--surface-modal);
+  border: 1.5px solid var(--hair-strong); border-radius: 18px; padding: 10px 12px;
+  box-shadow: var(--shadow-elevated), var(--glass-edge); display: flex; flex-direction: column; gap: 8px; user-select: text;
 }
 .node-preset-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .node-preset-pill {
@@ -161,18 +161,16 @@ export const canvasCss = `
   background-image: linear-gradient(140deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 34%, rgba(255, 255, 255, 0) 60%);
 }
 .canvas-hud-pill, .canvas-minimap {
-  background: rgba(18, 18, 18, 0.44);
-  -webkit-backdrop-filter: blur(22px) saturate(125%); backdrop-filter: blur(22px) saturate(125%);
+  background: #18181a;
   border-color: var(--hair-strong) !important;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), var(--glass-edge) !important;
 }
 .canvas-tool-rail {
-  background: rgba(22, 22, 22, 0.74);
-  -webkit-backdrop-filter: blur(22px) saturate(125%); backdrop-filter: blur(22px) saturate(125%);
+  background: #18181a;
   border-color: var(--hair-strong) !important;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), var(--glass-edge) !important;
 }
-.canvas-empty-card { background: rgba(16, 16, 16, 0.55); }
+.canvas-empty-card { background: var(--surface-modal); }
 .canvas-frame { background: rgba(255, 255, 255, 0.02); }
 .canvas-frame.frame-sky { background: rgba(195, 254, 19, 0.05); border-color: var(--sky-selected); }
 .canvas-frame.frame-mint { background: rgba(148, 201, 74, 0.07); border-color: rgba(148, 201, 74, 0.42); }

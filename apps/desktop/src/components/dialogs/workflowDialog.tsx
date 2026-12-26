@@ -61,22 +61,16 @@ export function WorkflowDialog({ onClose }: DialogProps) {
       <div data-testid="workflow-new-platforms" style={{ marginTop: spacing.md, fontSize: 12, color: "var(--ink-muted)" }}>
         Default targets: instagram · x
       </div>
-      <button
-        type="button"
-        data-testid="workflow-create"
-        onClick={create}
-        style={{
-          marginTop: spacing.lg,
-          border: "none",
-          borderRadius: 6,
-          padding: `${spacing.sm} ${spacing.lg}`,
-          background: "var(--accent)",
-          color: "#050505",
-          cursor: "pointer",
-        }}
-      >
-        Create Closed-Loop Workflow
-      </button>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: spacing.lg }}>
+        <button
+          type="button"
+          className="pill-btn pill-dark pill-sm"
+          data-testid="workflow-create"
+          onClick={create}
+        >
+          Create Closed-Loop Workflow
+        </button>
+      </div>
       <button type="button" data-testid="workflow-nav" hidden onClick={() => dispatch({ type: "nav/set", nav: "workflows" })} />
       {/* 数据来源：当前 store 有 {data.workflows.length} 条 workflow。 */}
       <span hidden data-testid="workflow-count">{data.workflows.length}</span>

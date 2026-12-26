@@ -6,6 +6,7 @@
  * 不负责：真实发布出网（CV-54）；不负责外壳与关闭路径。
  */
 import { useState, type CSSProperties } from "react";
+import { colors } from "../../tokens";
 import { MOCK_DESTINATIONS, addDaysLocalIso } from "../../bridge-contract.draft";
 import type { CalendarEvent } from "../../bridge-contract.draft";
 import type { PageId } from "../../nav";
@@ -322,7 +323,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
               data-testid="calendar-schedule"
               data-armed={armed ? "true" : "false"}
               onClick={save}
-              style={armed ? { background: "var(--danger)", color: "#050505" } : undefined}
+              style={armed ? { background: colors.danger, color: "#050505" } : undefined}
             >
               {status === "published" && armed ? "Confirm: go live?" : "Save Schedule"}
             </button>
