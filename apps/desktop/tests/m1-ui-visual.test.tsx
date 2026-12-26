@@ -18,6 +18,8 @@ import { NAV_BOTTOM } from "../src/nav";
 // renders must sit inside the provider (AppWithAuth does this in production).
 import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 import { addDaysLocalIso, getLocalTodayParts } from "../src/bridge-contract.draft";
+import { currentInvoke, setInvoke } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
 
 afterEach(() => {
   cleanup();
@@ -189,14 +191,28 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("home composer popovers open from their triggers", async () => {
-    const { getByTestId } = render(<HomeView />);
-    const queryByTestId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
-    expect(queryByTestId("homePickLibraryBtn")).toBeNull();
-    await click(getByTestId("homePlusMenuBtn"));
-    expect(getByTestId("homePickLibraryBtn")).toBeTruthy();
-    expect(document.querySelectorAll(".composer-popover").length).toBe(1);
-    await click(getByTestId("homeEnginePickerBtn"));
-    expect(document.querySelector(".composer-popover.align-right")?.textContent).toContain("Crevv CLI");
+    const prev = currentInvoke();
+    resetEnginesCacheForTests();
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [{ kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true }] } };
+      }
+      return { ok: true, result: {} };
+    });
+    try {
+      const { getByTestId } = render(<HomeView />);
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      const queryByTestId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+      expect(queryByTestId("homePickLibraryBtn")).toBeNull();
+      await click(getByTestId("homePlusMenuBtn"));
+      expect(getByTestId("homePickLibraryBtn")).toBeTruthy();
+      expect(document.querySelectorAll(".composer-popover").length).toBe(1);
+      await click(getByTestId("homeEnginePickerBtn"));
+      expect(document.querySelector(".composer-popover.align-right")?.textContent).toContain("Crevv CLI");
+    } finally {
+      setInvoke(prev);
+      resetEnginesCacheForTests();
+    }
   });
 
   it("project renders the head card, bundle grid and copilot", () => {

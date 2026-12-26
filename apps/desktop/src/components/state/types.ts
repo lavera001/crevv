@@ -49,7 +49,16 @@ export interface StudioMediaState extends StudioState {
   // CV-73 H28-3（Muse-N4：无条件断言）：草稿送 Studio 时携带的图片 mediaId。
   // 冻结契约 StudioState 不新增字段，只在容器扩展上追加可选位。
   mediaId?: string;
+  // Core draft binding (sole source of truth lives in core drafts/drafts.json).
+  draftId?: string;
+  // Optional user-edited title override stored on workbench binding.
+  customTitle?: string;
 }
+
+/** CanvasNode extended with optional core draftId binding. */
+export type CanvasNodeWithDraft = import("../../bridge-contract.draft").CanvasNode & {
+  draftId?: string;
+};
 
 /**
  * CV-50：ChatMessage 的 Quick Post 结果卡扩展。冻结的 ChatMessage 只有 id/role/text，
@@ -73,6 +82,8 @@ export interface ChatMessageExtra {
     mediaId?: string;
     platforms?: string[];
   };
+  // Bound core draft id for Home/Project messages.
+  draftId?: string;
 }
 
 export type ChatMessageWithExtra = ChatMessage & ChatMessageExtra;

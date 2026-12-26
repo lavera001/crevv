@@ -38,6 +38,12 @@ fn main() {
         }
     }
 
+    let home_base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".crevv"))
+        .unwrap_or_else(|| PathBuf::from(".crevv"));
+    let layout = crevv_core::open_layout(&crevv_core::DataRoots::under(home_base));
+    let _ = crevv_core::recover_orphaned_drafts(layout.root());
+
     let core = match crevv_core::ResidentCore::spawn(socket) {
         Ok(core) => core,
         Err(err) => {

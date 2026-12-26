@@ -12,6 +12,7 @@
 // - 不碰真实账号/真实 key/真实网络；transport 可注入，默认全 mock 友好。
 
 import {
+  BridgeCallError,
   draftCancel,
   draftGenerate,
   draftProgress,
@@ -126,6 +127,8 @@ export type DraftSessionOptions = {
   onStall?: (snapshot: DraftSnapshot) => void;
   onTerminal?: (snapshot: DraftSnapshot) => void;
   onError?: (hint: string, snapshot: DraftSnapshot) => void;
+  onSecretLocked?: (engineId: string) => void;
+  timeoutMs?: number;
 };
 
 export type DraftSessionController = {
@@ -167,7 +170,26 @@ function sanitizeHint(value: unknown): string {
   return looksLikeSafeChinese && !/sk-|AIza|Bearer|https?:/i.test(value) ? value : GENERIC_HINT;
 }
 
+export function isSecretLockedError(err: unknown): string | null {
+  if (err instanceof BridgeCallError) {
+    const data = err.data as { kind?: unknown; engine_id?: unknown } | undefined;
+    if (data?.kind === "secret_locked") {
+      return typeof data.engine_id === "string" ? data.engine_id : "";
+    }
+    if (err.rawMessage?.includes("已锁定") || err.rawMessage?.includes("secret_locked")) {
+      return typeof data?.engine_id === "string" ? data.engine_id : "";
+    }
+  }
+  return null;
+}
+
 function safeHintFrom(err: unknown): string {
+  if (err instanceof BridgeCallError) {
+    const data = err.data as { kind?: unknown } | undefined;
+    if (data?.kind === "secret_missing" || data?.kind === "secret_locked") {
+      return sanitizeHint(err.rawMessage ?? err.message);
+    }
+  }
   return err instanceof Error ? sanitizeHint(err.message) : GENERIC_HINT;
 }
 
@@ -188,6 +210,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
   const transport = options.transport ?? defaultDraftTransport;
   const pollIntervalMs = options.pollIntervalMs ?? 120;
   const stallMs = options.stallMs ?? 3000;
+  const timeoutMs = options.timeoutMs ?? 125_000;
   const now = options.now ?? (() => Date.now());
   const nextRequestId = options.nextRequestId ?? defaultNextRequestId;
 
@@ -303,6 +326,15 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         await settle(wire.terminal, myGeneration);
         return;
       }
+      if (timeoutMs > 0 && now() - startedAt >= timeoutMs) {
+        clearTimer();
+        terminalWire = "failed";
+        errorHintText = "生成超时，已保留已有内容，请重试";
+        emitPhase("failed");
+        options.onError?.(errorHintText, snap());
+        options.onTerminal?.(snap());
+        return;
+      }
       if (now() - lastFrameAt >= stallMs) {
         stalled = true;
         if (!stallNotified) {
@@ -312,6 +344,14 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       }
       schedule(myGeneration);
     } catch (err) {
+      const lockedEngineId = isSecretLockedError(err);
+      if (lockedEngineId !== null && options.onSecretLocked) {
+        if (disposed || myGeneration !== generation) return;
+        clearTimer();
+        emitPhase("idle");
+        options.onSecretLocked(lockedEngineId || options.engineId);
+        return;
+      }
       fail(err, myGeneration);
     }
   }
@@ -354,6 +394,14 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       emitPhase("waiting");
       void poll(myGeneration);
     } catch (err) {
+      const lockedEngineId = isSecretLockedError(err);
+      if (lockedEngineId !== null && options.onSecretLocked) {
+        if (disposed || myGeneration !== generation) return;
+        clearTimer();
+        emitPhase("idle");
+        options.onSecretLocked(lockedEngineId || options.engineId);
+        return;
+      }
       fail(err, myGeneration);
     }
   }

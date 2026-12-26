@@ -26,10 +26,23 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
+import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import {
+  defaultTitleFromText,
+  isDraftConflictError,
+  overwriteSyncedDraft,
+  readSyncedDraft,
+  saveSyncedDraft,
+  setDraftGenerating,
+  useDraftDeletion,
+  useSyncedDraft,
+} from "../../lib/draftSync";
+import type { CanvasNodeWithDraft } from "../state/types";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
 import { PageStates } from "../ui/PageStates";
+import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { RailGrip, UiIcon, type UiIconName } from "../icons";
@@ -305,7 +318,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [preset, setPreset] = useState(canvas.nodeComposerPreset);
   // 阶段 B：本地节点表作为渲染源；插件产物节点直接插入这里，不回退 mock 快照。
-  const [nodes, setNodes] = useState<CanvasNode[]>(() => [...(board.nodes ?? [])]);
+  const [nodes, setNodes] = useState<CanvasNodeWithDraft[]>(() => [...(board.nodes ?? [])]);
   const [pluginId, setPluginId] = useState("card-quote");
   const [pluginKey, setPluginKey] = useState("");
   const [variants, setVariants] = useState(1);
@@ -324,6 +337,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [composerPrompt, setComposerPrompt] = useState("");
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
   const [genStream, setGenStream] = useState("");
+  const [noEngineNotice, setNoEngineNotice] = useState(false);
+  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [nodeDraftConflict, setNodeDraftConflict] = useState(false);
+  const [nodeBodyDraft, setNodeBodyDraft] = useState("");
+  const [nodeUpdatedAt, setNodeUpdatedAt] = useState<string | undefined>(undefined);
+  const nodeDirtyRef = useRef(false);
+  const pendingNodeGenRef = useRef<{ action: "generate" | "refine"; targetId: string; existingDraftId?: string; oneLiner: string } | null>(null);
+  const { engines } = useAvailableEngines();
+  const eng = selectActiveEngine(engines, wb.homeEngineId);
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -407,47 +429,139 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const wires = board.wires ?? [];
   const frames = board.frames ?? [];
   const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
+  const selDraftId = selNode?.draftId;
+  const syncedSelDraft = useSyncedDraft(selDraftId);
   const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
+
+  const patchNode = useCallback((nodeId: string, patch: Partial<CanvasNodeWithDraft>) => {
+    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)));
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/updateNode", boardId: boardIdRef.current, nodeId, patch });
+    } else {
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: (b.nodes ?? []).map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+      }));
+    }
+  }, []);
+
+  const handleDraftDeleted = useCallback((deletedId: string) => {
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "draft/clearDeleted", draftId: deletedId });
+    }
+    setNodes((prev) => prev.map((n) => {
+      if (n.draftId !== deletedId) return n;
+      const { draftId: _drop, ...rest } = n;
+      return rest;
+    }));
+    if (deletedId === selDraftId) {
+      setNodeUpdatedAt(undefined);
+      setNodeDraftConflict(false);
+      nodeDirtyRef.current = false;
+    }
+  }, [selDraftId]);
+  useDraftDeletion(handleDraftDeleted);
+
+  useEffect(() => {
+    if (eng) setNoEngineNotice(false);
+  }, [eng]);
+
+  useEffect(() => {
+    nodeDirtyRef.current = false;
+    setNodeDraftConflict(false);
+    setNodeBodyDraft(selNode?.body ?? "");
+    setNodeUpdatedAt(syncedSelDraft.record?.updated_at);
+  }, [selNode?.id]);
+
+  useEffect(() => {
+    if (!selNode || !selDraftId || !syncedSelDraft.record || syncedSelDraft.generating) return;
+    if (syncedSelDraft.record.draft_id !== selDraftId || typeof syncedSelDraft.record.text !== "string") return;
+    if (syncedSelDraft.record.status === "running" || syncedSelDraft.record.status === "queued") return;
+    if (nodeDirtyRef.current) return;
+    setNodeBodyDraft(syncedSelDraft.record.text);
+    setNodeUpdatedAt(syncedSelDraft.record.updated_at);
+    if (selNode.body !== syncedSelDraft.record.text) {
+      patchNode(selNode.id, { body: syncedSelDraft.record.text });
+    }
+  }, [selNode?.id, selDraftId, syncedSelDraft.record?.draft_id, syncedSelDraft.record?.status, syncedSelDraft.record?.updated_at, syncedSelDraft.record?.text, syncedSelDraft.generating, patchNode]);
 
   // CV-54 X03（AC-CV54-3）：Generate / Refine 以选中节点为上下文调 core 草稿；
   // Fork 只克隆节点分支，不调生成。限定在 X03 工具条，不改其它插件区块。
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
+  const nodeReadOnly = genInFlight || syncedSelDraft.generating;
 
-  function runNodeGeneration(action: "generate" | "refine"): void {
-    if (!selNode || genInFlight) return;
+  function startNodeGeneration(
+    action: "generate" | "refine",
+    targetId: string,
+    engine: "cli" | "api",
+    engineId: string,
+    oneLiner: string,
+    existingDraftId?: string,
+  ): void {
+    pendingNodeGenRef.current = { action, targetId, existingDraftId, oneLiner };
     genStreamRef.current = "";
     setGenStream("");
-    const engineRows = (wb as unknown as { homeEngines?: Array<{ id: string; kind: string }> }).homeEngines ?? [];
-    const entry = engineRows.find((e) => e.id === wb.homeEngineId);
-    const engine = entry?.kind?.toLowerCase() === "llm" ? "api" : "cli";
-    const engineId = wb.homeEngineId ?? "cli-crevv";
-    const prompt = composerPrompt.trim() || selNode.title;
-    const oneLiner = action === "refine"
-      ? `Refine ${selNode.kind} node "${selNode.title}" (${preset}): ${prompt}`
-      : `Generate ${selNode.kind} node from "${selNode.title}": ${prompt}`;
-    const targetId = selNode.id;
-
     const session = createDraftSession({
       engine,
       engineId,
       oneLiner,
       pollIntervalMs: 120,
-      onPhase: (p) => setGenPhase(p),
+      onPhase: (p, snap) => {
+        setGenPhase(p);
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
+      },
       onFrame: (frame) => {
         if (typeof frame.text === "string" && frame.text.length) {
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current);
         }
       },
+      onSecretLocked: (lockedId) => {
+        setUnlockEngineId(lockedId || engineId);
+      },
       onTerminal: (snap) => {
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
-          // 终态一次写回节点（渲染源 nodes 是本地 state；高频帧从不写这里）。
-          setNodes((prev) => prev.map((n) => n.id === targetId
-            ? { ...n, body: snap.text || n.body, title: action === "generate" ? (snap.text.split("\n").find(Boolean) ?? n.title).slice(0, 60) : n.title }
-            : n));
+          const nextText = snap.text || "";
+          const targetNode = nodesRef.current.find((n) => n.id === targetId);
+          const nextTitle = action === "generate"
+            ? defaultTitleFromText(nextText, targetNode?.title ?? "Draft")
+            : targetNode?.title;
           setGenStream("");
           genStreamRef.current = "";
-          dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
+          if (existingDraftId) {
+            void overwriteSyncedDraft(existingDraftId, nextText)
+              .then((saved) => {
+                nodeDirtyRef.current = false;
+                setNodeBodyDraft(saved.text);
+                setNodeUpdatedAt(saved.updated_at);
+                patchNode(targetId, {
+                  draftId: existingDraftId,
+                  body: saved.text,
+                  ...(nextTitle ? { title: nextTitle } : {}),
+                });
+                dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
+              })
+              .catch((err) => {
+                dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "写回节点草稿失败" });
+              });
+          } else {
+            nodeDirtyRef.current = false;
+            setNodeBodyDraft(nextText);
+            patchNode(targetId, {
+              ...(snap.draftId ? { draftId: snap.draftId } : {}),
+              body: nextText || targetNode?.body || "",
+              ...(nextTitle ? { title: nextTitle } : {}),
+            });
+            if (snap.draftId) {
+              void readSyncedDraft(snap.draftId)
+                .then((rec) => setNodeUpdatedAt(rec.updated_at))
+                .catch(() => {});
+            }
+            dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
+          }
         } else if (snap.phase === "cancelled") {
           dispatch?.({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字前缀` });
         } else if (snap.phase === "failed") {
@@ -457,6 +571,43 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     });
     genSessionRef.current = session;
     void session.start();
+  }
+
+  function runNodeGeneration(action: "generate" | "refine"): void {
+    if (!selNode || genInFlight) return;
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      return;
+    }
+    setNoEngineNotice(false);
+    const prompt = composerPrompt.trim() || selNode.title;
+    const baseText = selNode.draftId && syncedSelDraft.record ? syncedSelDraft.record.text : selNode.body;
+    const oneLiner = action === "refine"
+      ? `Refine ${selNode.kind} node "${selNode.title}" (${preset}): ${prompt}${baseText ? `\n\nCurrent draft:\n${baseText}` : ""}`
+      : `Generate ${selNode.kind} node from "${selNode.title}": ${prompt}`;
+    startNodeGeneration(action, selNode.id, eng.kind, eng.engine_id, oneLiner, selNode.draftId);
+  }
+
+  async function saveNodeDraft(): Promise<void> {
+    if (!selNode || !selDraftId || nodeReadOnly) return;
+    setNodeDraftConflict(false);
+    try {
+      const saved = await saveSyncedDraft({
+        draft_id: selDraftId,
+        text: nodeBodyDraft,
+        ...(nodeUpdatedAt ? { updated_at: nodeUpdatedAt } : {}),
+      });
+      nodeDirtyRef.current = false;
+      setNodeUpdatedAt(saved.updated_at);
+      patchNode(selNode.id, { body: saved.text });
+      dispatch?.({ type: "ui/toast", text: "节点草稿已保存" });
+    } catch (err) {
+      if (isDraftConflictError(err)) {
+        setNodeDraftConflict(true);
+      } else {
+        dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "节点草稿保存失败" });
+      }
+    }
   }
 
   /// CV-75 V05：选中集单一真相 —— 本地渲染态 + 共享 store 一起写（INV-75-04）。
@@ -1179,6 +1330,85 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   ))}
                 </div>
                 <textarea className="textarea composer-prompt" rows={2} data-testid="canvasComposerPrompt" value={composerPrompt} onChange={(e) => setComposerPrompt(e.target.value)} placeholder={`Describe changes for this ${selNode.kind} node (type @ or click preset above)...`}></textarea>
+                {selNode.kind === "write" && selDraftId ? (
+                  <div className="od-stack" style={{ gap: "4px" }}>
+                    <textarea
+                      className="textarea"
+                      rows={3}
+                      data-testid="canvasNodeDraftBody"
+                      readOnly={nodeReadOnly}
+                      value={nodeBodyDraft}
+                      onChange={(e) => {
+                        nodeDirtyRef.current = true;
+                        setNodeBodyDraft(e.target.value);
+                      }}
+                    />
+                    {nodeDraftConflict ? (
+                      <div className="od-cluster" data-testid="canvasDraftConflict" style={{ fontSize: "11px", gap: "6px" }}>
+                        <span>草稿已被其他修改更新</span>
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid="canvasConflictLoadLatest"
+                          onClick={() => {
+                            void readSyncedDraft(selDraftId).then((rec) => {
+                              nodeDirtyRef.current = false;
+                              setNodeBodyDraft(rec.text);
+                              setNodeUpdatedAt(rec.updated_at);
+                              setNodeDraftConflict(false);
+                              patchNode(selNode.id, { body: rec.text });
+                            }).catch(() => {});
+                          }}
+                        >
+                          加载最新
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn pill-dark pill-sm"
+                          data-testid="canvasConflictOverwrite"
+                          onClick={() => {
+                            void overwriteSyncedDraft(selDraftId, nodeBodyDraft).then((saved) => {
+                              nodeDirtyRef.current = false;
+                              setNodeUpdatedAt(saved.updated_at);
+                              setNodeDraftConflict(false);
+                              patchNode(selNode.id, { body: saved.text });
+                            }).catch(() => {});
+                          }}
+                        >
+                          覆盖保存
+                        </button>
+                      </div>
+                    ) : null}
+                    <div className="od-row" style={{ justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid="canvasNodeSaveDraftBtn"
+                        disabled={nodeReadOnly}
+                        onClick={() => { void saveNodeDraft(); }}
+                      >
+                        Save Draft
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {noEngineNotice ? (
+                  <div className="od-cluster" data-testid="canvasNoEngineNotice" style={{ fontSize: "11px", gap: "6px" }}>
+                    <span>未配置写作引擎</span>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid="canvasGoSettingsBtn"
+                      onClick={() => {
+                        dispatch?.({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                        dispatch?.({ type: "nav/set", nav: "settings" });
+                        navigateTo("settings");
+                      }}
+                    >
+                      前往 Settings
+                    </button>
+                  </div>
+                ) : null}
                 <div className="od-row" data-testid="canvasGenStatus" style={{ fontSize: "11px", color: "var(--ink-muted)", minHeight: "14px" }}>
                   {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
                   {genInFlight ? <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
@@ -1187,8 +1417,17 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   <div className="od-cluster composer-actions-left">
                     <button type="button" className="pill-btn pill-light pill-sm composer-small"><UiIcon name="upload" size={11} /> Upload</button>
                     <button type="button" className="pill-btn pill-light pill-sm composer-small">+ Lib</button>
-                    <DarkSelect className="select composer-select" aria-label="Node engine" defaultValue={wb.homeEngineId}>
-                      {(wb.homeEngines ?? []).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+                    <DarkSelect
+                      className="select composer-select"
+                      aria-label="Node engine"
+                      value={eng?.engine_id ?? ""}
+                      onChange={(e) => {
+                        if (e.target.value) dispatch?.({ type: "home/setEngine", engineId: e.target.value });
+                      }}
+                    >
+                      {engines.length ? engines.map((e) => (
+                        <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {e.name}</option>
+                      )) : <option value="">未配置引擎</option>}
                     </DarkSelect>
                     <DarkSelect className="select composer-select" aria-label="Node ratio" defaultValue={selNode.aspectRatio ?? meta.ratios[0]}>
                       {meta.ratios.map((r) => <option key={r} value={r}>{r}</option>)}
@@ -1350,6 +1589,18 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           )}
         </aside>
       ) : null}
+      <SecretUnlockModal
+        engineId={unlockEngineId}
+        onCancel={() => setUnlockEngineId(null)}
+        onUnlocked={() => {
+          const targetId = unlockEngineId;
+          setUnlockEngineId(null);
+          const pending = pendingNodeGenRef.current;
+          if (targetId && pending) {
+            startNodeGeneration(pending.action, pending.targetId, "api", targetId, pending.oneLiner, pending.existingDraftId);
+          }
+        }}
+      />
     </div>
   );
 

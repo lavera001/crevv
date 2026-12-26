@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
+import { resetDraftSyncForTests } from "../src/lib/draftSync";
 import { StudioView } from "../src/components/views/studio";
 import {
   WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch,
@@ -16,6 +18,8 @@ import { createInitialWorkbenchData } from "../src/components/state/initial";
 
 afterEach(() => {
   cleanup();
+  resetEnginesCacheForTests();
+  resetDraftSyncForTests();
   setInvoke(async () => { throw new Error("bridge 未接入"); });
 });
 
@@ -65,6 +69,12 @@ function mockBridge(opts: { terminal?: string; gateTerminal?: Promise<void>; fai
   let progressCalls = 0;
   setInvoke(async (command, args) => {
     captured.push({ command, args });
+    if (command === "bridge_engine_list") {
+      return { ok: true, result: { engines: [{ kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true }] } } satisfies BridgeResult;
+    }
+    if (command === "bridge_draft_list") {
+      return { ok: true, result: { drafts: [] } } satisfies BridgeResult;
+    }
     if (command === "bridge_draft_generate") {
       if (opts.failGenerate) return { ok: false, code: -32001, message: "raw" } satisfies BridgeResult;
       return { ok: true, result: { request_id: 7, draft_id: "d-7", attempt_id: 1 } } satisfies BridgeResult;

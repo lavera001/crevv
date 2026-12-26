@@ -8,6 +8,8 @@ import { act, useEffect, useState } from "react";
 import canvasSource from "../src/components/views/canvas.tsx?raw";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
+import { resetDraftSyncForTests } from "../src/lib/draftSync";
 import { CanvasView } from "../src/components/views/canvas";
 import {
   WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch,
@@ -16,6 +18,8 @@ import { createInitialWorkbenchData } from "../src/components/state/initial";
 
 afterEach(() => {
   cleanup();
+  resetEnginesCacheForTests();
+  resetDraftSyncForTests();
   setInvoke(async () => { throw new Error("bridge 未接入"); });
 });
 
@@ -52,6 +56,9 @@ function mockBridge() {
   let progressCalls = 0;
   setInvoke(async (command, args) => {
     captured.push({ command, args });
+    if (command === "bridge_engine_list") {
+      return { ok: true, result: { engines: [{ kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true }] } } satisfies BridgeResult;
+    }
     if (command === "bridge_draft_generate") {
       return { ok: true, result: { request_id: 31, draft_id: "d-31", attempt_id: 4 } } satisfies BridgeResult;
     }

@@ -17,6 +17,8 @@ import {
 } from "../src/components/state/WorkbenchProvider";
 import { createInitialWorkbenchData } from "../src/components/state/initial";
 import { STORAGE_KEY } from "../src/components/AuthGate";
+import { setInvoke } from "../src/bridge";
+import { resetEnginesCacheForTests } from "../src/lib/engines";
 
 /// CV-50 fix1-r2：H19/W11 需要非默认种子（quickPost 消息 / awaitingApproval）。
 /// 复用 cv49 的 Seed 模式：mount 后经 persist/hydrate 写入整树数据。
@@ -335,7 +337,23 @@ describe("CV-50 B1 Home：可证伪接线", () => {
   });
 
   it("H13 engine option 写回 homeEngineId", async () => {
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return {
+          ok: true,
+          result: {
+            engines: [
+              { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
+              { kind: "api", engine_id: "byok-openai", name: "OpenAI API", key_configured: true, model: "gpt-4o" },
+            ],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    });
+    resetEnginesCacheForTests();
     const ui = mount();
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
     const before = ui.state();
     await click(ui.getByTestId("homeEnginePickerBtn"));
     const options = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="homeEngineOption-"]'));

@@ -99,7 +99,10 @@ export type WorkbenchAction =
   | { type: "canvas/addWire"; boardId: string; wireId: string; from: string; to: string }
   | { type: "canvas/moveFrame"; boardId: string; frameId: string; dx: number; dy: number }
   | { type: "canvas/resizeFrame"; boardId: string; frameId: string; w: number; h: number }
-  | { type: "canvas/createNode"; boardId: string; node: import("../../bridge-contract.draft").CanvasNode }
+  | { type: "canvas/createNode"; boardId: string; node: import("./types").CanvasNodeWithDraft }
+  | { type: "canvas/updateNode"; boardId: string; nodeId: string; patch: Partial<import("./types").CanvasNodeWithDraft> }
+  | { type: "chat/attachDraftId"; messageId: string; draftId: string }
+  | { type: "draft/clearDeleted"; draftId: string }
   | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
   | { type: "workflow/create"; workflow: Workflow }
   /// CV-76 M04（D-3 A）：remix 建真实副本；newId 由调用方生成（reducer 纯函数不造 id）。
@@ -128,7 +131,7 @@ export type WorkbenchAction =
   // D-3 按选项 A 执行，待 Victoria 裁定：接受可选 size/excerpt 扩展（不改冻结契约）。
   | { type: "chat/addLocalFile"; file: import("./types").HomeLocalFileWithExtra }
   | { type: "chat/removeLocalFile"; id: string }
-  | { type: "chat/send"; message: ChatMessage; intent: "quick" | "project"; project?: import("./types").ProjectWithPersona; threadId?: string; projectThread?: import("./types").ChatThreadWithExtra; board?: import("../../bridge-contract.draft").CanvasBoard }
+  | { type: "chat/send"; message: import("./types").ChatMessageWithExtra; intent: "quick" | "project"; project?: import("./types").ProjectWithPersona; threadId?: string; projectThread?: import("./types").ChatThreadWithExtra; board?: import("../../bridge-contract.draft").CanvasBoard }
   | { type: "quickpost/update"; messageId: string; patch: Partial<Pick<ChatMessage, "text">> & { quickPost?: QuickPostDraft } }
   | { type: "reply/toQuickPost"; id: string; messageId: string; quickPost: QuickPostDraft }
   // D-4 按选项 A 执行，待 Victoria 裁定：建关联 project+board+thread 并切激活；
@@ -148,6 +151,8 @@ export type WorkbenchAction =
   // Studio（复用 studio/setMode、studio/setRightTab、studio/setContent）
   | { type: "studio/setTitle"; title: string }
   | { type: "studio/setBody"; body: string }
+  | { type: "studio/bindDraft"; draftId?: string; title?: string; body?: string; customTitle?: string; projectId?: string }
+  | { type: "studio/clearDraftBinding"; draftId?: string }
   | { type: "studio/setPlanName"; name: string }
   | { type: "studio/setAutoApprove"; value: boolean }
   | { type: "studio/setHashtags"; hashtags: string[] }

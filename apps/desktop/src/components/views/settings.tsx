@@ -34,6 +34,7 @@ import {
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
+import { notifyEnginesChanged } from "../../lib/engines";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
 import { LOCAL_NOTE_BADGE } from "../state/socialStatus";
@@ -144,6 +145,7 @@ export async function saveApiProvider(
       await engineSecretSet({ engine_id: engineId, key: secret, passphrase });
     }
     await engineList();
+    notifyEnginesChanged();
     notify({ type: "settings/setProvider", providerId: sel, patch: { name: label } });
     notify({ type: "ui/toast", text: secret ? `Saved ${label} · key stored locally` : `Saved ${label}` });
     clearPassphrase();
@@ -368,6 +370,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         engine_id: cli.engine_id ?? `cli-${cli.cli_id}`,
         command,
       });
+      notifyEnginesChanged();
       await runCliScan();
       act({ type: "ui/toast", text: `Saved ${cli.name} to Crevv` });
     } catch (err) {
@@ -382,6 +385,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     setCliActionBusy(cli.cli_id);
     try {
       await engineConfigDelete({ engine_id: engineId });
+      notifyEnginesChanged();
       await runCliScan();
       act({ type: "ui/toast", text: `Removed ${cli.name} from Crevv` });
     } catch (err) {
@@ -834,6 +838,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       void (async () => {
                         try {
                           await engineConfigDelete({ engine_id: eng.engine_id });
+                          notifyEnginesChanged();
                           await refreshEngines();
                           act({ type: "ui/toast", text: `Removed ${eng.engine_id}` });
                         } catch {

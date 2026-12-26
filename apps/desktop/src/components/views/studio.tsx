@@ -15,12 +15,26 @@
  */
 
 import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type StudioState } from "../../bridge-contract.draft";
-import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   createDraftSession,
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
+import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import {
+  createSyncedDraft,
+  defaultTitleFromText,
+  deleteSyncedDraft,
+  isDraftConflictError,
+  overwriteSyncedDraft,
+  readSyncedDraft,
+  saveSyncedDraft,
+  setDraftGenerating,
+  useDraftDeletion,
+  useDraftList,
+  useSyncedDraft,
+} from "../../lib/draftSync";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -32,11 +46,14 @@ import {
   useBlueskyState,
 } from "../state/socialStatus";
 import type { StudioMode, WorkbenchAction } from "../state/actions";
+import type { StudioMediaState } from "../state/types";
 import { PageStates } from "../ui/PageStates";
 import { Modal } from "../ui/Modal";
+import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PLATFORM_SHORT, PlatformMark, UiIcon } from "../icons";
+import { navigateTo } from "../navigate";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "工作台草稿加载失败：请重试或重启核心";
@@ -167,6 +184,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [draftPhase, setDraftPhase] = useState<DraftPhase>("idle");
   const [streamText, setStreamText] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
+  const [noEngineNotice, setNoEngineNotice] = useState(false);
+  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | undefined>(undefined);
+  const localDirtyRef = useRef(false);
+  const pendingGenRef = useRef<{ prompt: string; targetDraftId?: string } | null>(null);
+  const { engines } = useAvailableEngines();
+  const { drafts, refresh: refreshDrafts } = useDraftList();
   const [picRatio, setPicRatio] = useState<"natural" | "1:1" | "4:5" | "16:9">("natural");
   const [picGrade, setPicGrade] = useState("none");
   const [picSafeGuide, setPicSafeGuide] = useState(false);
@@ -180,8 +206,41 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [musMood, setMusMood] = useState("Lo-Fi Warmth");
   const [musKey, setMusKey] = useState("Fmaj7");
   const [musDuck, setMusDuck] = useState(true);
-  const s: StudioState = wb.studio;
+  const s: StudioMediaState = wb.studio;
+  const eng = selectActiveEngine(engines, wb.homeEngineId);
+  const boundDraftId = s.draftId;
+  const syncedDraft = useSyncedDraft(boundDraftId);
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
+  const handleDraftDeleted = useCallback((deletedId: string) => {
+    if (dispatch) dispatch({ type: "draft/clearDeleted", draftId: deletedId });
+    if (deletedId === boundDraftId) {
+      setExpectedUpdatedAt(undefined);
+      setSaveConflict(false);
+      localDirtyRef.current = false;
+    }
+  }, [dispatch, boundDraftId]);
+  useDraftDeletion(handleDraftDeleted);
+  useEffect(() => {
+    if (eng) setNoEngineNotice(false);
+  }, [eng]);
+  useEffect(() => {
+    if (!boundDraftId || !syncedDraft.record) return;
+    if (syncedDraft.record.draft_id !== boundDraftId) return;
+    if (typeof syncedDraft.record.text !== "string") return;
+    if (syncedDraft.generating || syncedDraft.record.status === "running" || syncedDraft.record.status === "queued") return;
+    if (localDirtyRef.current) return;
+    setExpectedUpdatedAt(syncedDraft.record.updated_at);
+    const nextBody = syncedDraft.record.text;
+    const nextTitle = s.customTitle || defaultTitleFromText(nextBody, s.title || "Untitled draft");
+    if (nextBody !== s.body || (!s.customTitle && nextTitle !== s.title)) {
+      act({
+        type: "studio/bindDraft",
+        draftId: boundDraftId,
+        body: nextBody,
+        title: nextTitle,
+      });
+    }
+  }, [boundDraftId, syncedDraft.record?.draft_id, syncedDraft.record?.status, syncedDraft.record?.updated_at, syncedDraft.record?.text, syncedDraft.generating]);
   const personaAccounts = per.accounts ?? {};
   const layers: Record<string, boolean> = s.bundleLayers;
   const activeLayerCount = Object.values(layers).filter(Boolean).length;
@@ -250,6 +309,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   /// CV-54 X02（AC-CV54-2）：仅 write 模式接 core 草稿生成。
   /// 乐观态/流式帧只写本地 state + ref；终态一次性 dispatch 写回标题/正文（不进 reducer 高频帧）。
   const inFlight = draftPhase === "queued" || draftPhase === "waiting" || draftPhase === "streaming";
+  const editorReadOnly = inFlight || syncedDraft.generating;
 
   /// CV-74 任务15 / O-6=A：Auto-Adapt 为三目的地写确定性适配文案（非 bundleLayers、非仅 toast，M23）。
   function autoAdaptCopy(): void {
@@ -285,27 +345,160 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     else if (kind === "tighten") next = base.replace(/\s+/g, " ").trim();
     else if (kind === "sensory") next = `${base} · sensory: light, texture, sound`.trim();
     else next = `${base} · What will you try next?`.trim();
+    localDirtyRef.current = true;
     act({ type: "studio/setBody", body: next });
   }
 
-  function generateDraft(): void {
-    if (s.mode !== "write" || inFlight) return;
+  async function saveDraftToCore(): Promise<void> {
+    if (savingDraft || editorReadOnly) return;
+    setSavingDraft(true);
+    setSaveConflict(false);
+    try {
+      if (boundDraftId) {
+        const saved = await saveSyncedDraft({
+          draft_id: boundDraftId,
+          text: s.body,
+          ...(expectedUpdatedAt ? { updated_at: expectedUpdatedAt } : {}),
+        });
+        setExpectedUpdatedAt(saved.updated_at);
+        localDirtyRef.current = false;
+        act({
+          type: "studio/bindDraft",
+          draftId: saved.draft_id,
+          body: saved.text,
+          title: s.customTitle || defaultTitleFromText(saved.text, s.title || "Untitled draft"),
+        });
+        act({ type: "ui/toast", text: "草稿已保存" });
+      } else {
+        const created = await createSyncedDraft({
+          text: s.body,
+          persona: per?.name,
+          one_liner: s.customTitle || s.title || "",
+        });
+        setExpectedUpdatedAt(created.updated_at);
+        localDirtyRef.current = false;
+        act({
+          type: "studio/bindDraft",
+          draftId: created.draft_id,
+          body: created.text,
+          title: s.customTitle || defaultTitleFromText(created.text, s.title || "Untitled draft"),
+        });
+        void refreshDrafts();
+        act({ type: "ui/toast", text: "已创建并保存草稿" });
+      }
+    } catch (err) {
+      if (isDraftConflictError(err)) {
+        setSaveConflict(true);
+        act({ type: "ui/toast", text: "检测到草稿保存冲突，请选择加载最新或覆盖保存" });
+      } else {
+        act({ type: "ui/toast", text: err instanceof Error ? err.message : "保存草稿失败" });
+      }
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  async function loadLatestDraft(): Promise<void> {
+    if (!boundDraftId) return;
+    try {
+      const latest = await readSyncedDraft(boundDraftId);
+      setExpectedUpdatedAt(latest.updated_at);
+      localDirtyRef.current = false;
+      setSaveConflict(false);
+      act({
+        type: "studio/bindDraft",
+        draftId: latest.draft_id,
+        body: latest.text,
+        title: s.customTitle || defaultTitleFromText(latest.text, s.title || "Untitled draft"),
+      });
+      act({ type: "ui/toast", text: "已加载最新版本" });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "读取最新草稿失败" });
+    }
+  }
+
+  async function overwriteWithMyEdits(): Promise<void> {
+    if (!boundDraftId) return;
+    setSavingDraft(true);
+    try {
+      const saved = await overwriteSyncedDraft(boundDraftId, s.body);
+      setExpectedUpdatedAt(saved.updated_at);
+      localDirtyRef.current = false;
+      setSaveConflict(false);
+      act({
+        type: "studio/bindDraft",
+        draftId: saved.draft_id,
+        body: saved.text,
+        title: s.customTitle || defaultTitleFromText(saved.text, s.title || "Untitled draft"),
+      });
+      act({ type: "ui/toast", text: "已覆盖保存" });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "覆盖保存失败" });
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  async function switchToDraft(nextDraftId: string): Promise<void> {
+    if (!nextDraftId) {
+      localDirtyRef.current = false;
+      setExpectedUpdatedAt(undefined);
+      setSaveConflict(false);
+      act({ type: "studio/clearDraftBinding" });
+      return;
+    }
+    try {
+      const rec = await readSyncedDraft(nextDraftId);
+      localDirtyRef.current = false;
+      setExpectedUpdatedAt(rec.updated_at);
+      setSaveConflict(false);
+      act({
+        type: "studio/bindDraft",
+        draftId: rec.draft_id,
+        body: rec.text,
+        title: defaultTitleFromText(rec.text, rec.one_liner || "Untitled draft"),
+        customTitle: undefined,
+      });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "切换草稿失败" });
+    }
+  }
+
+  async function deleteCurrentDraft(): Promise<void> {
+    if (!boundDraftId) return;
+    const id = boundDraftId;
+    try {
+      await deleteSyncedDraft(id);
+      localDirtyRef.current = false;
+      setExpectedUpdatedAt(undefined);
+      setSaveConflict(false);
+      act({ type: "draft/clearDeleted", draftId: id });
+      void refreshDrafts();
+      act({ type: "ui/toast", text: "已删除草稿（日历和素材库快照不受影响）" });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "删除草稿失败" });
+    }
+  }
+
+  function startStudioGeneration(prompt: string, engine: "cli" | "api", engineId: string, existingDraftId?: string): void {
+    pendingGenRef.current = { prompt, targetDraftId: existingDraftId };
     setDraftError(null);
     streamRef.current = "";
     setStreamText("");
-    const prompt = (genPrompts.write ?? "").trim() || `A ${scenarioLabel.label.toLowerCase()} about morning light`;
-    const engineRows = (wb as unknown as { homeEngines?: Array<{ id: string; kind: string }> }).homeEngines ?? [];
-    const engineEntry = engineRows.find((e) => e.id === wb.homeEngineId);
-    const engine = engineEntry?.kind?.toLowerCase() === "llm" ? "api" : "cli";
-    const engineId = wb.homeEngineId ?? "cli-crevv";
-
+    const oneLiner = existingDraftId && s.body.trim()
+      ? `Current draft:\n${s.body}\n\nInstruction: ${prompt}`
+      : prompt;
     const session = createDraftSession({
       engine,
       engineId,
-      oneLiner: prompt,
+      oneLiner,
       ...(per?.name ? { persona: per.name } : {}),
       pollIntervalMs: 120,
-      onPhase: (phase) => setDraftPhase(phase),
+      onPhase: (phase, snap) => {
+        setDraftPhase(phase);
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, phase === "queued" || phase === "waiting" || phase === "streaming");
+      },
       onFrame: (frame) => {
         // 本地 ref 累积；local state 只用于可见流式回显，不 dispatch reducer。
         if (typeof frame.text === "string" && frame.text.length) {
@@ -313,18 +506,53 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
           setStreamText(streamRef.current);
         }
       },
+      onSecretLocked: (lockedId) => {
+        setUnlockEngineId(lockedId || engineId);
+      },
       onError: (hint) => {
         setDraftError(hint);
         act({ type: "ui/toast", text: hint });
       },
       onTerminal: (snap) => {
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
           act({ type: "history/checkpoint", label: "Generate draft" });
-          const lines = snap.text.split("\n").filter(Boolean);
-          act({ type: "studio/setTitle", title: (lines[0] ?? prompt).slice(0, 60) });
-          act({ type: "studio/setBody", body: snap.text || prompt });
+          const nextBody = snap.text || prompt;
+          const nextTitle = s.customTitle || defaultTitleFromText(nextBody, prompt);
           streamRef.current = "";
           setStreamText("");
+          localDirtyRef.current = false;
+          if (existingDraftId) {
+            void overwriteSyncedDraft(existingDraftId, nextBody)
+              .then((saved) => {
+                setExpectedUpdatedAt(saved.updated_at);
+                act({
+                  type: "studio/bindDraft",
+                  draftId: existingDraftId,
+                  title: nextTitle,
+                  body: saved.text,
+                });
+              })
+              .catch((err) => {
+                setDraftError(err instanceof Error ? err.message : "写回草稿失败");
+              });
+          } else {
+            act({ type: "studio/setTitle", title: nextTitle });
+            act({ type: "studio/setBody", body: nextBody });
+            if (snap.draftId) {
+              act({
+                type: "studio/bindDraft",
+                draftId: snap.draftId,
+                title: nextTitle,
+                body: nextBody,
+              });
+              void readSyncedDraft(snap.draftId)
+                .then((rec) => setExpectedUpdatedAt(rec.updated_at))
+                .catch(() => {});
+              void refreshDrafts();
+            }
+          }
         } else if (snap.phase === "cancelled") {
           act({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字草稿` });
         } else if (snap.phase === "failed") {
@@ -334,6 +562,17 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     });
     sessionRef.current = session;
     void session.start();
+  }
+
+  function generateDraft(): void {
+    if (s.mode !== "write" || inFlight) return;
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      return;
+    }
+    setNoEngineNotice(false);
+    const prompt = (genPrompts.write ?? "").trim() || `A ${scenarioLabel.label.toLowerCase()} about morning light`;
+    startStudioGeneration(prompt, eng.kind, eng.engine_id, boundDraftId);
   }
 
   function cancelDraft(): void {
@@ -545,11 +784,29 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               </span>
             </div>
             <div className="gen-drawer-card">
-              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                 <strong style={{ fontSize: "12.5px" }}>
-                  <UiIcon name="sparkles" size={13} /> Generate {scenarioLabel.label} from Scratch
+                  <UiIcon name="sparkles" size={13} /> {boundDraftId ? "AI Refine / Rewrite Draft" : `Generate ${scenarioLabel.label} from Scratch`}
                 </strong>
-                <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Persona: {per.name}</span>
+                <div className="od-cluster" style={{ gap: "6px" }}>
+                  <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Persona: {per.name}</span>
+                  <DarkSelect
+                    className="select"
+                    aria-label="Draft engine"
+                    data-testid="studioEngineSelect"
+                    style={{ width: "auto", padding: "3px 8px", fontSize: "11.5px" }}
+                    value={eng?.engine_id ?? ""}
+                    onChange={(e) => {
+                      if (e.target.value) act({ type: "home/setEngine", engineId: e.target.value });
+                    }}
+                  >
+                    {engines.length ? engines.map((row) => (
+                      <option key={row.engine_id} value={row.engine_id}>
+                        {engineKindLabel(row)} · {row.name}
+                      </option>
+                    )) : <option value="">未配置引擎</option>}
+                  </DarkSelect>
+                </div>
               </div>
               <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
                 <input
@@ -562,25 +819,116 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
                     if (e.key === "Enter") { e.preventDefault(); generateDraft(); }
                   }}
-                  placeholder="Topic, premise, or scene (e.g. 'Rainy Kyoto walk with one 35mm prime')..."
+                  placeholder={boundDraftId ? "Describe how to refine the current draft..." : "Topic, premise, or scene (e.g. 'Rainy Kyoto walk with one 35mm prime')..."}
                   style={{ flex: 1, minWidth: 210 }}
                 />
                 <button type="button" className="pill-btn pill-dark pill-sm" id="studioWriteGenBtn" data-testid="studioGenerateDraftBtn" onClick={inFlight ? cancelDraft : generateDraft}>
-                  <UiIcon name="bolt" size={12} /> {inFlight ? "Stop" : "Generate Draft"}
+                  <UiIcon name="bolt" size={12} /> {inFlight ? "Stop" : boundDraftId ? "Refine Draft" : "Generate Draft"}
                 </button>
                 {(draftPhase === "cancelled" || draftPhase === "failed") ? (
                   <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioRetryBtn" onClick={retryDraft}>Retry</button>
                 ) : null}
               </div>
+              {noEngineNotice ? (
+                <div className="od-cluster" data-testid="studioNoEngineNotice" style={{ fontSize: "12px", color: "var(--ink-muted)", gap: "8px" }}>
+                  <span>尚未配置写作引擎，请先前往 Settings 添加本地 CLI 或 BYOK API 引擎。</span>
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="studioGoSettingsBtn"
+                    onClick={() => {
+                      act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                      act({ type: "nav/set", nav: "settings" });
+                      navigateTo("settings");
+                    }}
+                  >
+                    前往 Settings
+                  </button>
+                </div>
+              ) : null}
               <div className="od-row" data-testid="studioDraftStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", minHeight: "16px", gap: "8px" }}>
                 {streamText ? <span data-testid="studioDraftStream">{streamText.slice(-120)}</span> : null}
                 {draftError ? <span data-testid="studioDraftError">{draftError}</span> : null}
                 {inFlight ? <span data-testid="studioDraftPhase">{draftPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
               </div>
             </div>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+              <div className="od-cluster" style={{ gap: "6px" }}>
+                <DarkSelect
+                  className="select"
+                  aria-label="Switch saved draft"
+                  data-testid="studioDraftSwitcher"
+                  style={{ width: "auto", padding: "4px 8px", fontSize: "12px" }}
+                  value={boundDraftId ?? ""}
+                  onChange={(e) => { void switchToDraft(e.target.value); }}
+                >
+                  <option value="">新草稿（未绑定）</option>
+                  {drafts.map((d) => (
+                    <option key={d.draft_id} value={d.draft_id}>
+                      {defaultTitleFromText(d.text, d.one_liner || d.draft_id).slice(0, 32)}
+                    </option>
+                  ))}
+                </DarkSelect>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="studioSaveDraftBtn"
+                  disabled={savingDraft || editorReadOnly}
+                  onClick={() => { void saveDraftToCore(); }}
+                >
+                  {savingDraft ? "Saving…" : "Save"}
+                </button>
+                {boundDraftId ? (
+                  <button
+                    type="button"
+                    className="pill-btn pill-outline pill-sm"
+                    data-testid="studioDeleteDraftBtn"
+                    disabled={editorReadOnly}
+                    onClick={() => { void deleteCurrentDraft(); }}
+                  >
+                    Delete Draft
+                  </button>
+                ) : null}
+              </div>
+              {boundDraftId && editorReadOnly ? (
+                <span className="badge-pill badge-sky" data-testid="studioDraftReadOnlyBadge">生成中 · 只读</span>
+              ) : null}
+            </div>
+            {syncedDraft.record?.interrupted ? (
+              <div className="card-subtle od-row" data-testid="studioDraftInterrupted" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <span style={{ fontSize: "12px" }}>上次生成在应用重启时被中断，已保留已有内容。</span>
+                <div className="od-cluster" style={{ gap: "6px" }}>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioInterruptedRetryBtn" onClick={generateDraft}>Retry</button>
+                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioInterruptedDeleteBtn" onClick={() => { void deleteCurrentDraft(); }}>Delete</button>
+                </div>
+              </div>
+            ) : null}
+            {saveConflict ? (
+              <div className="card-subtle od-row" data-testid="studioSaveConflict" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <span style={{ fontSize: "12px" }}>检测到其他页面的较新修改，请选择处理方式：</span>
+                <div className="od-cluster" style={{ gap: "6px" }}>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioConflictLoadLatest" onClick={() => { void loadLatestDraft(); }}>加载最新</button>
+                  <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioConflictOverwrite" onClick={() => { void overwriteWithMyEdits(); }}>保留我的编辑并覆盖</button>
+                </div>
+              </div>
+            ) : null}
             <div>
               <label className="field-label" htmlFor="studioTitleInput">Title / Hook</label>
-              <input className="input" id="studioTitleInput" data-testid="studioTitleInput" type="text" value={s.title} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setTitle", title: e.target.value })} />
+              <input
+                className="input"
+                id="studioTitleInput"
+                data-testid="studioTitleInput"
+                type="text"
+                readOnly={editorReadOnly}
+                value={s.title}
+                onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                  const title = e.target.value;
+                  act({ type: "studio/setTitle", title });
+                  if (boundDraftId) {
+                    act({ type: "studio/bindDraft", draftId: boundDraftId, customTitle: title });
+                  }
+                }}
+              />
             </div>
             <div>
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", marginBottom: "6px" }}>
@@ -609,7 +957,19 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </button>
                 </div>
               </div>
-              <textarea className="textarea" id="studioBodyInput" data-testid="studioBodyInput" rows={8} placeholder="Write directly or generate a draft above..." value={s.body} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setBody", body: e.target.value })} />
+              <textarea
+                className="textarea"
+                id="studioBodyInput"
+                data-testid="studioBodyInput"
+                rows={8}
+                readOnly={editorReadOnly}
+                placeholder="Write directly or generate a draft above..."
+                value={s.body}
+                onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
+                  localDirtyRef.current = true;
+                  act({ type: "studio/setBody", body: e.target.value });
+                }}
+              />
               {s.writeCraftOpen ? (
                 <div className="od-cluster craft-row" data-testid="studioCraftRow" style={{ "--od-gap": "6px" } as React.CSSProperties}>
                   <span className="field-label" style={{ margin: 0 }}>Quick craft:</span>
@@ -1294,6 +1654,18 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </Modal>
       ) : null}
+      <SecretUnlockModal
+        engineId={unlockEngineId}
+        onCancel={() => setUnlockEngineId(null)}
+        onUnlocked={() => {
+          const targetId = unlockEngineId;
+          setUnlockEngineId(null);
+          const pending = pendingGenRef.current;
+          if (targetId && pending) {
+            startStudioGeneration(pending.prompt, "api", targetId, pending.targetDraftId);
+          }
+        }}
+      />
     </div>
   );
 

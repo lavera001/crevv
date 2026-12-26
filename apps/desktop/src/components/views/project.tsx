@@ -13,18 +13,33 @@
  */
 
 import { MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
-import { useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
-import type { ChatMessageWithExtra, ProjectWithPersona } from "../state/types";
+import type { ChatMessageWithExtra, ProjectWithPersona, StudioMediaState } from "../state/types";
 import { PageStates } from "../ui/PageStates";
+import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { ArmedButton } from "../dialogs/bits";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
+import {
+  createDraftSession,
+  type DraftPhase,
+  type DraftSessionController,
+} from "../../lib/draftSession";
+import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import {
+  defaultTitleFromText,
+  overwriteSyncedDraft,
+  readSyncedDraft,
+  setDraftGenerating,
+  useDraftDeletion,
+  useSyncedDraft,
+} from "../../lib/draftSync";
 import { suggestHashtagsForContext } from "./studio";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
@@ -80,10 +95,30 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     personaProjects[0] ??
     null;
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
-  const engines = (MOCK_WORKBENCH as unknown as { homeEngines: Array<{ id: string; kind: string; name: string }> }).homeEngines ?? [];
-  const eng = engines.find((e) => e.id === wb.homeEngineId) ?? engines[0];
+  const { engines } = useAvailableEngines();
+  const eng = selectActiveEngine(engines, wb.homeEngineId);
   // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回项目独立线程。
   const [copilotDraft, setCopilotDraft] = useState("");
+  const [copilotPhase, setCopilotPhase] = useState<DraftPhase>("idle");
+  const [copilotStream, setCopilotStream] = useState("");
+  const [copilotError, setCopilotError] = useState<string | null>(null);
+  const [noEngineNotice, setNoEngineNotice] = useState(false);
+  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const copilotSessionRef = useRef<DraftSessionController | null>(null);
+  const copilotStreamRef = useRef("");
+  const pendingPromptRef = useRef("");
+  const projectStudio = (prj
+    ? (wb.studioByProject?.[prj.id] ?? (prj.id === wb.activeProjectId ? wb.studio : undefined))
+    : undefined) as StudioMediaState | undefined;
+  const boundDraftId = projectStudio?.draftId;
+  const syncedDraft = useSyncedDraft(boundDraftId);
+  const handleDraftDeleted = useCallback((deletedId: string) => {
+    if (dispatch) dispatch({ type: "draft/clearDeleted", draftId: deletedId });
+  }, [dispatch]);
+  useDraftDeletion(handleDraftDeleted);
+  useEffect(() => {
+    if (eng) setNoEngineNotice(false);
+  }, [eng]);
   if (!prj) {
     return (
       <PageFrame id="project" title="Projects" subtitle="Brief, deliverables, linked assets, Calendar slots & synced Copilot">
@@ -105,6 +140,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? null;
   const board = wb.canvas.boards.find((b) => b.id === prj.boardId) ?? wb.canvas.boards[0];
   const s: StudioState = wb.studio;
+  const liveBody = boundDraftId && syncedDraft.record ? syncedDraft.record.text : s.body;
+  const liveTitle = projectStudio?.customTitle
+    || (boundDraftId && syncedDraft.record ? defaultTitleFromText(syncedDraft.record.text, s.title || prj.name) : s.title);
   const memRules = wb.settings.memoryEntries ?? [];
   const activePic = s.pictureGallery[0];
   const lockedNodesCount = board?.nodes?.filter((n) => n.locked || n.kind === "memory").length ?? 0;
@@ -114,11 +152,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
       : { cls: "badge-amber", label: "Needs a check pass" }
     : { cls: "badge-neutral", label: "Not Scanned" };
   const calEvents = wb.calendar?.events ?? [];
-  const isScheduledOrPub = calEvents.some((ev) => ev.title.toLowerCase().includes((s.title || prj.name).slice(0, 16).toLowerCase()));
+  const isScheduledOrPub = calEvents.some((ev) => ev.title.toLowerCase().includes((liveTitle || prj.name).slice(0, 16).toLowerCase()));
   const shots = s.videoShots ?? [];
   const milestones = [
     { label: "Brief", done: prj.brief.trim().length > 10, nav: "project", mode: "" },
-    { label: typeLabel("write"), done: countWords(s.body) >= 20, nav: "studio", mode: "write" },
+    { label: typeLabel("write"), done: countWords(liveBody) >= 20, nav: "studio", mode: "write" },
     { label: "Visuals", done: s.pictureGallery.length > 0, nav: "studio", mode: "picture" },
     { label: "Motion/Audio", done: shots.length > 0 && shots.every((sh) => sh.stable) && Boolean(s.audioTranscript || s.musicPrompt), nav: "studio", mode: "video" },
     // CV-74 任务4 / O-2=A：Checks 里程碑带 mode:"write"，点击同时写 studio.mode + nav（M05）。
@@ -128,10 +166,97 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const doneMilestones = milestones.filter((m) => m.done).length;
   const projectAssets = wb.library.filter((x: { projectId?: string }) => x.projectId === prj.id);
   const projectEvents = calEvents.filter((e) => e.projectId === prj.id);
+  const copilotInFlight = copilotPhase === "queued" || copilotPhase === "waiting" || copilotPhase === "streaming";
+  function startCopilotGeneration(instruction: string, engine: "cli" | "api", engineId: string) {
+    if (!prj) return;
+    pendingPromptRef.current = instruction;
+    copilotStreamRef.current = "";
+    setCopilotStream("");
+    setCopilotError(null);
+    const existingDraftId = boundDraftId;
+    const oneLiner = existingDraftId && liveBody.trim()
+      ? `Current draft:\n${liveBody}\n\nInstruction: ${instruction}`
+      : instruction;
+    const session = createDraftSession({
+      engine,
+      engineId,
+      oneLiner,
+      persona: per?.name,
+      pollIntervalMs: 120,
+      onPhase: (p, snap) => {
+        setCopilotPhase(p);
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
+      },
+      onFrame: (frame) => {
+        if (typeof frame.text === "string" && frame.text.length) {
+          copilotStreamRef.current += frame.text;
+          setCopilotStream(copilotStreamRef.current);
+        }
+      },
+      onSecretLocked: (lockedId) => {
+        setUnlockEngineId(lockedId || engineId);
+      },
+      onTerminal: (snap) => {
+        const lockId = existingDraftId || snap.draftId;
+        if (lockId) setDraftGenerating(lockId, false);
+        if (snap.phase === "succeeded") {
+          const nextText = snap.text || copilotStreamRef.current;
+          copilotStreamRef.current = "";
+          setCopilotStream("");
+          const replyMsgId = `m-ai-${Date.now()}`;
+          if (existingDraftId) {
+            void overwriteSyncedDraft(existingDraftId, nextText)
+              .then((saved) => {
+                act({
+                  type: "studio/bindDraft",
+                  projectId: prj.id,
+                  draftId: existingDraftId,
+                  title: projectStudio?.customTitle || defaultTitleFromText(saved.text),
+                  body: saved.text,
+                });
+                act({
+                  type: "chat/send",
+                  message: { id: replyMsgId, role: "ai", text: saved.text, draftId: existingDraftId },
+                  intent: "quick",
+                  threadId: prj.threadId,
+                });
+              })
+              .catch((err) => {
+                setCopilotError(err instanceof Error ? err.message : "写回草稿失败");
+              });
+          } else if (snap.draftId) {
+            const targetId = snap.draftId;
+            act({
+              type: "studio/bindDraft",
+              projectId: prj.id,
+              draftId: targetId,
+              title: defaultTitleFromText(nextText),
+              body: nextText,
+            });
+            act({
+              type: "chat/send",
+              message: { id: replyMsgId, role: "ai", text: nextText, draftId: targetId },
+              intent: "quick",
+              threadId: prj.threadId,
+            });
+            void readSyncedDraft(targetId).catch(() => {});
+          }
+        } else if (snap.phase === "cancelled") {
+          setCopilotError(`已停止，保留 ${snap.keptChars} 字前缀`);
+        } else if (snap.phase === "failed") {
+          setCopilotError(snap.error ?? "生成失败：请重试或检查引擎配置");
+        }
+      },
+    });
+    copilotSessionRef.current = session;
+    void session.start();
+  }
+
   function sendCopilot(text: string) {
     const value = text.trim();
-    if (!value || !prj) return;
-    const msg = { id: `m-${Date.now()}`, role: "user" as const, text: value };
+    if (!value || !prj || copilotInFlight) return;
+    const msg = { id: `m-${Date.now()}`, role: "user" as const, text: value, ...(boundDraftId ? { draftId: boundDraftId } : {}) };
     act({
       type: "chat/send",
       message: msg,
@@ -148,9 +273,15 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           },
     });
     if (value.toLowerCase().includes("tag")) {
-      act({ type: "studio/setHashtags", hashtags: suggestHashtagsForContext(s.body, s.mode) });
+      act({ type: "studio/setHashtags", hashtags: suggestHashtagsForContext(liveBody, s.mode) });
     }
     setCopilotDraft("");
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      return;
+    }
+    setNoEngineNotice(false);
+    startCopilotGeneration(value, eng.kind, eng.engine_id);
   }
 
   const populated = (
@@ -235,9 +366,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
 
         <div className="project-bundle-grid" data-testid="project-bundle-grid">
           <div className="card od-stack">
-            <div className="od-row project-card-head"><strong><UiIcon name="edit" size={14} /> Draft Layer</strong><span className="badge-pill badge-neutral">{countWords(s.body)} words</span></div>
-            <div className="prj-card-title">{s.title}</div>
-            <p className="od-clamp-3 prj-card-sub">{s.body}</p>
+            <div className="od-row project-card-head"><strong><UiIcon name="edit" size={14} /> Draft Layer</strong><span className="badge-pill badge-neutral">{countWords(liveBody)} words</span></div>
+            <div className="prj-card-title">{liveTitle}</div>
+            <p className="od-clamp-3 prj-card-sub">{liveBody}</p>
             <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjModeEntry-write" onClick={() => { act({ type: "studio/setMode", mode: "write" }); go("studio"); }}>Craft &amp; Check in Studio ›</button>
           </div>
           <div className="card od-stack">
@@ -303,16 +434,39 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <strong className="copilot-head-title">Project Copilot Chat</strong>
             <div className="copilot-head-sub">Synced with {eng?.name ?? "No engine"} · updates Studio &amp; Canvas</div>
           </div>
-          <span className="badge-pill badge-sky">{eng?.kind}</span>
+          <span className="badge-pill badge-sky">{eng ? engineKindLabel(eng) : "None"}</span>
         </div>
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
           {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => (
             <div key={m.id} className={`copilot-msg ${m.role}`}>
-              <div className="copilot-msg-author">{m.role === "user" ? (MOCK_WORKBENCH.auth?.user?.name ?? "You") : eng?.name}</div>
+              <div className="copilot-msg-author">{m.role === "user" ? (MOCK_WORKBENCH.auth?.user?.name ?? "You") : (eng?.name ?? "Assistant")}</div>
               <div className="copilot-msg-text">{m.text}</div>
             </div>
           ))}
         </div>
+        {noEngineNotice ? (
+          <div className="od-cluster" data-testid="prjNoEngineNotice" style={{ fontSize: "12px", color: "var(--ink-muted)", gap: "8px" }}>
+            <span>尚未配置写作引擎，请先前往 Settings 添加引擎。</span>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              data-testid="prjGoSettingsBtn"
+              onClick={() => {
+                act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                go("settings");
+              }}
+            >
+              前往 Settings
+            </button>
+          </div>
+        ) : null}
+        {(copilotInFlight || copilotStream || copilotError) ? (
+          <div className="od-cluster" data-testid="prjCopilotStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", gap: "8px" }}>
+            {copilotInFlight ? <span data-testid="prjCopilotPhase">{copilotPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+            {copilotStream ? <span data-testid="prjCopilotStream">{copilotStream.slice(-120)}</span> : null}
+            {copilotError ? <span data-testid="prjCopilotError">{copilotError}</span> : null}
+          </div>
+        ) : null}
         <div className="od-cluster">
           {["Sharpen Hook", "Suggest #Tags", "Gen Visual", "3 Video Shots"].map((label) => (
             <button type="button" key={label} data-testid={`prjCopilotChip-${label}`} className="pill-btn pill-light pill-sm copilot-chip" onClick={() => sendCopilot(label)}>{label}</button>
@@ -331,9 +485,22 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               if (e.key === "Enter") { e.preventDefault(); sendCopilot(copilotDraft); }
             }}
           />
-          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="prjCopilotSendBtn" onClick={() => sendCopilot(copilotDraft)}>Send</button>
+          <button type="button" className="pill-btn pill-dark pill-sm" data-testid="prjCopilotSendBtn" onClick={() => (copilotInFlight ? void copilotSessionRef.current?.cancel() : sendCopilot(copilotDraft))}>
+            {copilotInFlight ? "Stop" : "Send"}
+          </button>
         </div>
       </div>
+      <SecretUnlockModal
+        engineId={unlockEngineId}
+        onCancel={() => setUnlockEngineId(null)}
+        onUnlocked={() => {
+          const targetId = unlockEngineId;
+          setUnlockEngineId(null);
+          if (targetId && pendingPromptRef.current) {
+            startCopilotGeneration(pendingPromptRef.current, "api", targetId);
+          }
+        }}
+      />
     </div>
   );
 

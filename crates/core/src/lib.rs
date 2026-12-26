@@ -181,6 +181,12 @@ impl Drop for ResidentCore {
     }
 }
 
+/// Recover orphaned `running`/`queued` drafts in the store under `root`.
+pub fn recover_orphaned_drafts(root: &Path) -> Result<usize, StoreError> {
+    let store = crevv_store::DraftStore::open(root)?;
+    store.recover_orphaned(&adapter_config::rfc3339_now())
+}
+
 /// Serve until a client sends `shutdown`.
 pub fn serve_resident(socket: &Path) -> Result<(), CoreError> {
     ResidentCore::spawn(socket.to_path_buf())?.run_until_shutdown()

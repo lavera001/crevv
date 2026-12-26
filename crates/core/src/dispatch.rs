@@ -91,6 +91,9 @@ struct DraftRuntime {
     /// worker settle hooks (the store's atomic write protects bytes, this
     /// lock protects read-modify-write of the draft table itself).
     store_lock: Arc<Mutex<()>>,
+    /// Whether orphaned `running`/`queued` rows have been recovered for this
+    /// core instance.
+    recovered: bool,
 }
 
 impl Default for DraftRuntime {
@@ -99,6 +102,7 @@ impl Default for DraftRuntime {
             registry: Arc::new(DraftRegistry::new()),
             attempts: HashMap::new(),
             store_lock: Arc::new(Mutex::new(())),
+            recovered: false,
         }
     }
 }
@@ -329,6 +333,23 @@ struct DraftSaveParams {
 struct DraftDeleteParams {
     #[serde(alias = "draftId")]
     draft_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DraftCreateParams {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    persona: Option<String>,
+    #[serde(default, alias = "oneLiner")]
+    one_liner: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EngineSecretUnlockParams {
+    #[serde(alias = "engineId")]
+    engine_id: String,
+    passphrase: String,
 }
 
 /// Engine job captured for one draft worker.
@@ -672,12 +693,14 @@ impl Core {
             "draft.list" => self.draft_list(request),
             "draft.read" => self.draft_read(request),
             "draft.save" => self.draft_save(request),
+            "draft.create" => self.draft_create(request),
             "draft.delete" => self.draft_delete(request),
             "engine.list" => self.engine_list(request),
             "engine.cli.scan" => self.engine_cli_scan(request),
             "engine.config.save" => self.engine_config_save(request),
             "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
+            "engine.secret.unlock" => self.engine_secret_unlock(request),
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
             "social.disconnect" => self.social_disconnect(request),
@@ -1649,9 +1672,28 @@ impl Core {
         }
     }
 
+    /// Recover orphaned `running`/`queued` rows once per core instance,
+    /// leaving any in-process active drafts untouched.
+    fn ensure_drafts_recovered(&mut self) {
+        if self.drafts.recovered {
+            return;
+        }
+        self.drafts.recovered = true;
+        let root = self.config_root();
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        if let Ok(store) = DraftStore::open(&root) {
+            let _ = store.recover_orphaned(&adapter_config::rfc3339_now());
+        }
+    }
+
     /// `draft.generate`: validate → register attempt → insert draft row →
     /// return ack immediately; generation runs on a bounded worker thread.
     fn draft_generate(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
         let params: DraftGenerateParams = match parse_params(request, "draft.generate") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
@@ -1701,14 +1743,33 @@ impl Core {
                 let key = match self.unlocked_keys.get(&entry.engine_id) {
                     Some(key) => key.clone(),
                     None => {
+                        let key_root = self.key_root();
+                        if crate::engine::secret::has_key(&key_root, &entry.engine_id) {
+                            return (
+                                error_with_data(
+                                    request.id,
+                                    -32000,
+                                    "引擎密钥已锁定，请输入本地口令解锁",
+                                    serde_json::json!({
+                                        "kind": "secret_locked",
+                                        "engine_id": entry.engine_id,
+                                    }),
+                                ),
+                                AfterResponse::Continue,
+                            );
+                        }
                         return (
-                            error(
+                            error_with_data(
                                 request.id,
                                 -32000,
-                                "引擎密钥未设置，请先调用 engine.secret.set",
+                                "引擎密钥未设置，请前往 Settings 配置密钥",
+                                serde_json::json!({
+                                    "kind": "secret_missing",
+                                    "engine_id": entry.engine_id,
+                                }),
                             ),
                             AfterResponse::Continue,
-                        )
+                        );
                     }
                 };
                 let secret = String::from_utf8_lossy(&key).to_string();
@@ -1774,6 +1835,8 @@ impl Core {
                     text: String::new(),
                     created_at: now_rfc.clone(),
                     updated_at: now_rfc.clone(),
+                    error: None,
+                    interrupted: None,
                 })?;
                 Ok(draft_id)
             })();
@@ -2069,6 +2132,7 @@ impl Core {
 
     /// `draft.list`: local store pagination (oldest first).
     fn draft_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
         let params: DraftListParams = match parse_params(request, "draft.list") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
@@ -2103,6 +2167,7 @@ impl Core {
 
     /// `draft.read`: full text + metadata of one draft.
     fn draft_read(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
         let params: DraftReadParams = match parse_params(request, "draft.read") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
@@ -2133,6 +2198,7 @@ impl Core {
 
     /// `draft.save`: overwrite draft text with optional `updated_at` CAS.
     fn draft_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
         let params: DraftSaveParams = match parse_params(request, "draft.save") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
@@ -2170,8 +2236,58 @@ impl Core {
         }
     }
 
+    /// `draft.create`: create a manual (non-generated) succeeded draft row.
+    fn draft_create(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
+        let params: DraftCreateParams = match parse_params(request, "draft.create") {
+            Ok(params) => params,
+            Err(response) => return (*response, AfterResponse::Continue),
+        };
+        let root = self.config_root();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let now_rfc = adapter_config::rfc3339_now();
+        let _guard = self
+            .drafts
+            .store_lock
+            .lock()
+            .expect("draft store lock poisoned");
+        let created = (|| -> Result<DraftRecord, StoreError> {
+            let store = DraftStore::open(&root)?;
+            let draft_id = store.next_draft_id(now_ms)?;
+            let record = DraftRecord {
+                draft_id,
+                one_liner: params.one_liner.unwrap_or_default(),
+                engine: "manual".into(),
+                engine_id: "manual".into(),
+                persona: params.persona.filter(|p| !p.trim().is_empty()),
+                status: DraftStatus::Succeeded,
+                text: params.text.unwrap_or_default(),
+                created_at: now_rfc.clone(),
+                updated_at: now_rfc,
+                error: None,
+                interrupted: None,
+            };
+            store.insert(record.clone())?;
+            Ok(record)
+        })();
+        match created {
+            Ok(record) => (
+                ok(request.id, serde_json::to_value(record).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                store_error_response(request.id, err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
     /// `draft.delete`: physical delete.
     fn draft_delete(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        self.ensure_drafts_recovered();
         let params: DraftDeleteParams = match parse_params(request, "draft.delete") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
@@ -2618,6 +2734,84 @@ impl Core {
         }
     }
 
+    /// `engine.secret.unlock`: decrypt an on-disk api key into in-memory
+    /// `unlocked_keys`. Never returns or echoes the key or passphrase.
+    fn engine_secret_unlock(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let params: EngineSecretUnlockParams = match serde_json::from_value(request.params.clone())
+        {
+            Ok(params) => params,
+            Err(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "engine.secret.unlock 参数格式错误（需要 engine_id、passphrase）",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let engine_id = params.engine_id.trim();
+        if engine_id.is_empty() || params.passphrase.is_empty() {
+            return (
+                error(request.id, -32602, "engine_id 和 passphrase 不能为空"),
+                AfterResponse::Continue,
+            );
+        }
+        let key_root = self.key_root();
+        match crate::engine::secret::load_key(&key_root, engine_id, &params.passphrase) {
+            Ok(key) => {
+                self.unlocked_keys.insert(engine_id.to_string(), key);
+                (
+                    ok(request.id, serde_json::json!({ "unlocked": true })),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(crate::engine::secret::SecretError::BadEngineId) => (
+                error(
+                    request.id,
+                    -32602,
+                    crate::engine::secret::SecretError::BadEngineId.to_string(),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(crate::engine::secret::SecretError::ReadFailed) => {
+                if !crate::engine::secret::has_key(&key_root, engine_id) {
+                    (
+                        error_with_data(
+                            request.id,
+                            -32001,
+                            "未找到该引擎的密钥文件，请先前往 Settings 配置 API Key",
+                            serde_json::json!({ "kind": "secret_missing" }),
+                        ),
+                        AfterResponse::Continue,
+                    )
+                } else {
+                    (
+                        error(request.id, -32000, "密钥文件读取失败"),
+                        AfterResponse::Continue,
+                    )
+                }
+            }
+            Err(crate::engine::secret::SecretError::CorruptedOrWrongPassphrase) => (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "本地口令不正确或密钥文件已损坏，请重试",
+                    serde_json::json!({ "kind": "wrong_passphrase" }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(_) => (
+                error(request.id, -32000, "密钥解锁失败，请重试"),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
     // ---- CV-70 · plugin.video_gen* (ADR-5 / ADR-6) -----------------------
 
     /// Accept one video generation call. Every pre-check failure is a domain
@@ -3009,6 +3203,12 @@ fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
     match err {
         StoreError::DraftNotFound(_) => error(id, -32001, "草稿未找到"),
         StoreError::DraftInvalidParam(_) => error(id, -32602, message),
+        StoreError::DraftUpdatedAtMismatch => error_with_data(
+            id,
+            -32000,
+            message,
+            serde_json::json!({ "kind": "conflict", "code": "updated_at_mismatch" }),
+        ),
         _ => error(id, -32000, message),
     }
 }
@@ -8789,5 +8989,200 @@ for raw in sys.stdin:
             serde_json::json!({}),
         ));
         assert_eq!(resp.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn draft_create_round_trip_and_conflict_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(tmp.path().to_path_buf());
+
+        // Create manual draft.
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "draft.create",
+            serde_json::json!({ "text": "manual draft body", "persona": "Maya", "one_liner": "manual note" }),
+        ));
+        let created = resp.result.expect("draft.create result");
+        let draft_id = created["draft_id"].as_str().unwrap().to_string();
+        let updated_at = created["updated_at"].as_str().unwrap().to_string();
+        assert_eq!(created["status"], "succeeded");
+        assert_eq!(created["engine"], "manual");
+        assert_eq!(created["engine_id"], "manual");
+        assert_eq!(created["text"], "manual draft body");
+        assert_eq!(created["persona"], "Maya");
+        assert_eq!(created["one_liner"], "manual note");
+
+        // Read back.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "draft.read",
+            serde_json::json!({ "draft_id": draft_id }),
+        ));
+        assert_eq!(resp.result.unwrap()["text"], "manual draft body");
+
+        // Save with matching updated_at succeeds.
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "draft.save",
+            serde_json::json!({ "draft_id": draft_id, "text": "updated manual", "updated_at": updated_at }),
+        ));
+        assert_eq!(resp.result.unwrap()["text"], "updated manual");
+
+        // Save with stale updated_at fails with deterministic conflict marker.
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "draft.save",
+            serde_json::json!({ "draft_id": draft_id, "text": "stale write", "updated_at": "1999-01-01T00:00:00Z" }),
+        ));
+        let err = resp.error.expect("conflict error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(err.data.as_ref().unwrap()["kind"], "conflict");
+        assert_eq!(err.data.as_ref().unwrap()["code"], "updated_at_mismatch");
+
+        // List & delete.
+        let (resp, _) = core.dispatch(&cv70_request(5, "draft.list", serde_json::json!({})));
+        assert_eq!(resp.result.unwrap()["drafts"].as_array().unwrap().len(), 1);
+        let (resp, _) = core.dispatch(&cv70_request(
+            6,
+            "draft.delete",
+            serde_json::json!({ "draft_id": draft_id }),
+        ));
+        assert_eq!(resp.result.unwrap()["deleted"], true);
+    }
+
+    #[test]
+    fn engine_secret_unlock_across_restart_and_error_surfaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let passphrase_canary = "passphrase-canary-9876";
+        let key_canary = "sk-canary-unlock-123456";
+
+        // First core configures engine + encrypts secret.
+        {
+            let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+            core.config_dir = Some(tmp.path().to_path_buf());
+            let (resp, _) = core.dispatch(&cv70_request(
+                1,
+                "engine.config.save",
+                serde_json::json!({
+                    "kind": "api",
+                    "engine_id": "byok-test",
+                    "base_url": "https://api.example.com/v1",
+                    "model": "gpt-4o"
+                }),
+            ));
+            assert!(resp.error.is_none());
+            let (resp, _) = core.dispatch(&cv70_request(
+                2,
+                "engine.secret.set",
+                serde_json::json!({
+                    "engine_id": "byok-test",
+                    "key": key_canary,
+                    "passphrase": passphrase_canary
+                }),
+            ));
+            assert_eq!(resp.result.unwrap(), serde_json::json!({ "stored": true }));
+        }
+
+        // Fresh core simulates restart: secret file exists on disk, unlocked_keys is empty.
+        let mut restarted = Core::from_env_values(None, None, None, None, None, None, None);
+        restarted.config_dir = Some(tmp.path().to_path_buf());
+
+        // Missing secret returns clear error.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            3,
+            "engine.secret.unlock",
+            serde_json::json!({ "engine_id": "no-such-engine", "passphrase": "abc" }),
+        ));
+        let err = resp.error.expect("missing secret error");
+        assert_eq!(err.code, -32001);
+        assert_eq!(err.data.unwrap()["kind"], "secret_missing");
+
+        // draft.generate while locked reports secret_locked.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            4,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api",
+                "engine_id": "byok-test",
+                "one_liner": "hello",
+                "request_id": 9001
+            }),
+        ));
+        let err = resp.error.expect("locked error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(err.data.unwrap()["kind"], "secret_locked");
+
+        // Wrong passphrase returns fixed error without leaking key or passphrase.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            5,
+            "engine.secret.unlock",
+            serde_json::json!({ "engine_id": "byok-test", "passphrase": "wrong-passphrase-xyz" }),
+        ));
+        let err = resp.error.expect("wrong passphrase error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(err.data.unwrap()["kind"], "wrong_passphrase");
+        assert!(!err.message.contains(key_canary));
+        assert!(!err.message.contains(passphrase_canary));
+        assert!(!err.message.contains("wrong-passphrase-xyz"));
+
+        // Correct passphrase unlocks into memory and never echoes secrets.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            6,
+            "engine.secret.unlock",
+            serde_json::json!({ "engine_id": "byok-test", "passphrase": passphrase_canary }),
+        ));
+        let result = resp.result.expect("unlock result");
+        assert_eq!(result, serde_json::json!({ "unlocked": true }));
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert!(!serialized.contains(key_canary));
+        assert!(!serialized.contains(passphrase_canary));
+        assert_eq!(
+            restarted.unlocked_keys.get("byok-test").map(Vec::as_slice),
+            Some(key_canary.as_bytes())
+        );
+
+        // Empty params rejected.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            7,
+            "engine.secret.unlock",
+            serde_json::json!({ "engine_id": "", "passphrase": "" }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn core_recovers_orphaned_running_draft_on_first_draft_rpc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DraftStore::open(tmp.path()).unwrap();
+        store
+            .insert(DraftRecord {
+                draft_id: "d-orphan".into(),
+                one_liner: "test".into(),
+                engine: "api".into(),
+                engine_id: "byok-test".into(),
+                persona: None,
+                status: DraftStatus::Running,
+                text: "kept partial prefix".into(),
+                created_at: "2026-12-26T00:00:00Z".into(),
+                updated_at: "2026-12-26T00:00:00Z".into(),
+                error: None,
+                interrupted: None,
+            })
+            .unwrap();
+
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(tmp.path().to_path_buf());
+
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "draft.read",
+            serde_json::json!({ "draft_id": "d-orphan" }),
+        ));
+        let row = resp.result.expect("recovered draft");
+        assert_eq!(row["status"], "failed");
+        assert_eq!(row["interrupted"], true);
+        assert_eq!(row["text"], "kept partial prefix");
+        assert!(row["error"].as_str().is_some());
     }
 }
