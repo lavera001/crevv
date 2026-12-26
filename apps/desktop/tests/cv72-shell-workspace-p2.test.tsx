@@ -305,14 +305,14 @@ describe("CV-72 T0 — S02/S04/S05/S06/S07/S09", () => {
     expect(g2.getByTestId("nav-projects").getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("AC-S06-1 最近项目行：点 prj-2 进 Project 页、行高亮、三字段同步", async () => {
+  it("AC-S06-1 最近项目行：切人设后点 prj-2 进 Project 页、行高亮、三字段同步", async () => {
     const g = mountShell(false);
-    const row = g.getByTestId("recent-project-prj-2");
+    actDispatch({ type: "persona/setActive", personaId: "per-noir" });
+    const row = document.querySelector('[data-select-project="prj-2"]') as HTMLElement;
     expect(row.getAttribute("data-select-project")).toBe("prj-2");
     await click(row);
     expect(g.getByTestId("page-project")).toBeTruthy();
-    expect(g.getByTestId("recent-project-prj-2").className).toContain("active");
-    expect(g.getByTestId("nav-project").className).not.toContain("active");
+    expect((document.querySelector('[data-select-project="prj-2"]') as HTMLElement).className).toContain("active");
     expect(dataRef!.activeProjectId).toBe("prj-2");
     expect(dataRef!.activeWorkspaceId).toBe("ws-personal");
     expect(dataRef!.canvas.activeBoardId).toBe("brd-2");
@@ -321,9 +321,10 @@ describe("CV-72 T0 — S02/S04/S05/S06/S07/S09", () => {
 
   it("AC-S06-2 最近项目持久化：250ms 写盘后重挂恢复 Project 页与 prj-2 高亮", async () => {
     installDisk({ main: validArchive() });
-    const g = mountShell();
+    mountShell();
     await settle();
-    await click(g.getByTestId("recent-project-prj-2"));
+    actDispatch({ type: "persona/setActive", personaId: "per-noir" });
+    await click(document.querySelector('[data-select-project="prj-2"]') as HTMLElement);
     await advance(LOCAL_SAVE_DEBOUNCE_MS + 20);
     expect(writtenData().activeProjectId).toBe("prj-2");
     expectArgsShape();
@@ -331,7 +332,7 @@ describe("CV-72 T0 — S02/S04/S05/S06/S07/S09", () => {
     const g2 = mountShell();
     await settle();
     expect(g2.getByTestId("page-project")).toBeTruthy();
-    expect(g2.getByTestId("recent-project-prj-2").className).toContain("active");
+    expect((document.querySelector('[data-select-project="prj-2"]') as HTMLElement).className).toContain("active");
   });
 
   it("AC-S07-1 New Project 加号：打开弹窗、浮层关、60ms 后焦点落 #newProjectNameInput", async () => {
@@ -493,7 +494,7 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     await click(g.getByTestId("workspace-open-prj-2"));
     expect(() => g.getByTestId("dialog-workspaceDialog")).toThrow();
     expect(g.getByTestId("page-project")).toBeTruthy();
-    expect(g.getByTestId("recent-project-prj-2").className).toContain("active");
+    expect((document.querySelector('[data-select-project="prj-2"]') as HTMLElement).className).toContain("active");
     expect(dataRef!.activeNav).toBe("project");
     expect(dataRef!.activeProjectId).toBe("prj-2");
     expect(dataRef!.canvas.activeBoardId).toBe("brd-2");
@@ -514,32 +515,33 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     const g2 = mountShell();
     await settle();
     expect(g2.getByTestId("page-project")).toBeTruthy();
-    expect(g2.getByTestId("recent-project-prj-2").className).toContain("active");
+    expect((document.querySelector('[data-select-project="prj-2"]') as HTMLElement).className).toContain("active");
   });
 
   it("AC-F16-1 项目改名：侧栏行与 title 即时同步；传空串保留旧名", async () => {
     const g = mountShell(false);
     await click(g.getByTestId("sidebarSpaceBtn"));
-    await setInput(g.getByTestId("workspace-rename-prj-2") as HTMLInputElement, "Harbor Noir Ch.5");
-    expect(g.getByTestId("recent-project-prj-2").textContent).toContain("Harbor Noir Ch.5");
-    expect(g.getByTestId("recent-project-prj-2").getAttribute("title")).toBe("Harbor Noir Ch.5");
-    actDispatch({ type: "project/rename", projectId: "prj-2", name: "" });
-    expect(dataRef!.projects.find((p) => p.id === "prj-2")?.name).toBe("Harbor Noir Ch.5");
+    await setInput(g.getByTestId("workspace-rename-prj-1") as HTMLInputElement, "Morning Pour Vol.2");
+    const row = document.querySelector('[data-select-project="prj-1"]') as HTMLElement;
+    expect(row.textContent).toContain("Morning Pour Vol.2");
+    expect(row.getAttribute("title")).toBe("Morning Pour Vol.2");
+    actDispatch({ type: "project/rename", projectId: "prj-1", name: "" });
+    expect(dataRef!.projects.find((p) => p.id === "prj-1")?.name).toBe("Morning Pour Vol.2");
   });
 
-  it("AC-F16-2 改名持久化：250ms 写盘后重挂侧栏行仍为 Ch.5", async () => {
+  it("AC-F16-2 改名持久化：250ms 写盘后重挂侧栏行仍为 Vol.2", async () => {
     installDisk({ main: validArchive() });
     const g = mountShell();
     await settle();
     await click(g.getByTestId("sidebarSpaceBtn"));
-    await setInput(g.getByTestId("workspace-rename-prj-2") as HTMLInputElement, "Harbor Noir Ch.5");
+    await setInput(g.getByTestId("workspace-rename-prj-1") as HTMLInputElement, "Morning Pour Vol.2");
     await advance(LOCAL_SAVE_DEBOUNCE_MS + 20);
-    expect(writtenData().projects.find((p) => p.id === "prj-2")?.name).toBe("Harbor Noir Ch.5");
+    expect(writtenData().projects.find((p) => p.id === "prj-1")?.name).toBe("Morning Pour Vol.2");
     expectArgsShape();
     cleanup();
-    const g2 = mountShell();
+    mountShell();
     await settle();
-    expect(g2.getByTestId("recent-project-prj-2").textContent).toContain("Harbor Noir Ch.5");
+    expect((document.querySelector('[data-select-project="prj-1"]') as HTMLElement).textContent).toContain("Morning Pour Vol.2");
   });
 
   it("AC-F17-1 删非活跃项目：弹窗与侧栏移除，唯一项目不可删", async () => {
@@ -553,10 +555,12 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     expect(() => g.getByTestId("workspace-delete-prj-1")).toThrow();
   });
 
-  it("AC-F17-1b 唯一项目不可删：返回原 store 引用", () => {
+  it("AC-F17-1b 删除最后项目：安全清空并置空 activeProjectId", () => {
     const one = makeStore();
     one.data.projects = one.data.projects.filter((p) => p.id === "prj-1");
-    expect(workbenchReducer(one, { type: "project/delete", projectId: "prj-1" })).toBe(one);
+    const next = workbenchReducer(one, { type: "project/delete", projectId: "prj-1" });
+    expect(next.data.projects).toHaveLength(0);
+    expect(next.data.activeProjectId).toBe("");
   });
 
   it("AC-F17-2 删活跃项目：切 prj-2、无僵尸键、activeThreadId/boardId 同步 prj-2", () => {

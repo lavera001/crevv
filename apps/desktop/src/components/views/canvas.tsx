@@ -30,6 +30,7 @@ import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { RailGrip, UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
@@ -1024,9 +1025,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       >
         <div className="canvas-hud-top" data-testid="canvas-hud">
           <div className="canvas-hud-pill">
-            <select className="select hud-board-select" aria-label="Canvas board" value={board.id} onChange={(e) => { setBoardId(e.target.value); setSelectedIds([]); }}>
+            <DarkSelect className="select hud-board-select" aria-label="Canvas board" value={board.id} onChange={(e) => { setBoardId(e.target.value); setSelectedIds([]); }}>
               {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
+            </DarkSelect>
             <button type="button" className="pill-btn pill-light pill-sm">Rename</button>
             <button type="button" className="pill-btn pill-light pill-sm">+ Board</button>
             {visibleBoards.length > 1 ? <button type="button" className="pill-btn pill-danger pill-sm">Delete</button> : null}
@@ -1186,12 +1187,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   <div className="od-cluster composer-actions-left">
                     <button type="button" className="pill-btn pill-light pill-sm composer-small"><UiIcon name="upload" size={11} /> Upload</button>
                     <button type="button" className="pill-btn pill-light pill-sm composer-small">+ Lib</button>
-                    <select className="select composer-select" aria-label="Node engine" defaultValue={wb.homeEngineId}>
+                    <DarkSelect className="select composer-select" aria-label="Node engine" defaultValue={wb.homeEngineId}>
                       {(wb.homeEngines ?? []).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-                    </select>
-                    <select className="select composer-select" aria-label="Node ratio" defaultValue={selNode.aspectRatio ?? meta.ratios[0]}>
+                    </DarkSelect>
+                    <DarkSelect className="select composer-select" aria-label="Node ratio" defaultValue={selNode.aspectRatio ?? meta.ratios[0]}>
                       {meta.ratios.map((r) => <option key={r} value={r}>{r}</option>)}
-                    </select>
+                    </DarkSelect>
                   </div>
                   <div className="od-cluster composer-actions-right">
                     <button type="button" className="pill-btn pill-outline pill-sm composer-small" data-testid="canvasNodeGenerate" data-node-quick-act="generate" onClick={() => runNodeGeneration("generate")}>Generate</button>
@@ -1261,9 +1262,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 <>
                   <div className="card-subtle" data-testid="canvas-plugin-runner">
                     <div className="field-label">Run plugin on selected node</div>
-                    <select className="select" aria-label="Canvas plugin" data-testid="canvas-plugin-select" value={pluginId} onChange={(e) => { setPluginId(e.target.value); setPluginOutcome(null); }}>
+                    <DarkSelect className="select" aria-label="Canvas plugin" data-testid="canvas-plugin-select" value={pluginId} onChange={(e) => { setPluginId(e.target.value); setPluginOutcome(null); }}>
                       {PLUGIN_DEFINITIONS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
+                    </DarkSelect>
                     {pluginId === "ai-image-gen" ? (
                       <>
                         <input className="input" type="password" aria-label="Image key" data-testid="canvas-plugin-key" placeholder="Your image key (BYOK)" value={pluginKey} onChange={(e) => setPluginKey(e.target.value)} />
@@ -1272,19 +1273,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     ) : null}
                     {pluginId === "ai-video-gen" ? (
                       <>
-                        <select className="select" aria-label="Video model" data-testid="canvas-video-model" value={videoModelRef} onChange={(e) => setVideoModelRef(e.target.value)}>
+                        <DarkSelect className="select" aria-label="Video model" data-testid="canvas-video-model" value={videoModelRef} onChange={(e) => setVideoModelRef(e.target.value)}>
                           <option value="">Select an api engine...</option>
                           {videoEngines.map((engine) => (
                             <option key={engine.engine_id} value={engine.engine_id}>
                               {engine.engine_id}{engine.model ? ` · ${engine.model}` : " · no model"}
                             </option>
                           ))}
-                        </select>
-                        <select className="select" aria-label="Video aspect" data-testid="canvas-video-aspect" value={videoAspect} onChange={(e) => setVideoAspect(e.target.value as VideoGenAspect)}>
+                        </DarkSelect>
+                        <DarkSelect className="select" aria-label="Video aspect" data-testid="canvas-video-aspect" value={videoAspect} onChange={(e) => setVideoAspect(e.target.value as VideoGenAspect)}>
                           <option value="16:9">16:9</option>
                           <option value="9:16">9:16</option>
                           <option value="1:1">1:1</option>
-                        </select>
+                        </DarkSelect>
                         <input className="input" type="number" min={1} max={30} aria-label="Video duration" data-testid="canvas-video-duration" value={videoDurationS} onChange={(e) => setVideoDurationS(Number(e.target.value) || 1)} />
                         <input className="input" type="number" min={0.01} max={5} step={0.01} aria-label="Video cost cap" data-testid="canvas-video-cost-cap" value={videoCostCapUsd} onChange={(e) => setVideoCostCapUsd(Number(e.target.value) || 5)} />
                         <label className="field-label">

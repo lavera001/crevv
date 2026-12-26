@@ -18,7 +18,6 @@ import type {
   ChatThread,
   LibraryAsset,
   Persona,
-  Project,
   Workflow,
   WorkflowStep,
 } from "../../bridge-contract.draft";
@@ -129,7 +128,7 @@ export type WorkbenchAction =
   // D-3 按选项 A 执行，待 Victoria 裁定：接受可选 size/excerpt 扩展（不改冻结契约）。
   | { type: "chat/addLocalFile"; file: import("./types").HomeLocalFileWithExtra }
   | { type: "chat/removeLocalFile"; id: string }
-  | { type: "chat/send"; message: ChatMessage; intent: "quick" | "project"; project?: Project }
+  | { type: "chat/send"; message: ChatMessage; intent: "quick" | "project"; project?: import("./types").ProjectWithPersona; threadId?: string; projectThread?: import("./types").ChatThreadWithExtra; board?: import("../../bridge-contract.draft").CanvasBoard }
   | { type: "quickpost/update"; messageId: string; patch: Partial<Pick<ChatMessage, "text">> & { quickPost?: QuickPostDraft } }
   | { type: "reply/toQuickPost"; id: string; messageId: string; quickPost: QuickPostDraft }
   // D-4 按选项 A 执行，待 Victoria 裁定：建关联 project+board+thread 并切激活；
@@ -137,7 +136,7 @@ export type WorkbenchAction =
   | {
       type: "reply/toProject";
       messageId: string;
-      project: Project;
+      project: import("./types").ProjectWithPersona;
       board: import("../../bridge-contract.draft").CanvasBoard;
       thread: import("./types").ChatThreadWithExtra;
     }
@@ -234,6 +233,7 @@ export type WorkbenchAction =
   | { type: "closedLoop/addAnalytics"; item: import("../../bridge-contract.draft").ClosedLoopState["analytics"][number] }
   | { type: "closedLoop/pullSignals"; signals: Array<import("../../bridge-contract.draft").ClosedLoopSignal> }
   | { type: "workflow/toggleMoreMenu" }
+  | { type: "workflow/setMoreMenu"; open: boolean }
   | { type: "workflow/restoreGate"; workflowId: string }
   // Community（复用 community/remix、community/toggleSaved、ui/openDialog）
   | { type: "community/toggleSaved"; communityId: string }

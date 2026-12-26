@@ -25,6 +25,7 @@ import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state
 import type { WorkbenchAction } from "../state/actions";
 import { navigateTo } from "../navigate";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
@@ -299,19 +300,19 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               </label>
               <label>
                 Days
-                <select className="select" id="planDays" data-testid="campDays" value={String(plan.days)} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) act({ type: "campaign/setParams", planId: plan.id, patch: { days: v } }); }}>
+                <DarkSelect className="select" id="planDays" data-testid="campDays" value={String(plan.days)} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) act({ type: "campaign/setParams", planId: plan.id, patch: { days: v } }); }}>
                   {[3, 7, 15, 30, 60, 90].map((d) => (
                     <option key={d} value={d}>{d}</option>
                   ))}
-                </select>
+                </DarkSelect>
               </label>
               <label>
                 Per day
-                <select className="select" id="planPerDay" data-testid="campPerDay" value={String(plan.perDay)} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) act({ type: "campaign/setParams", planId: plan.id, patch: { perDay: v } }); }}>
+                <DarkSelect className="select" id="planPerDay" data-testid="campPerDay" value={String(plan.perDay)} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) act({ type: "campaign/setParams", planId: plan.id, patch: { perDay: v } }); }}>
                   {[1, 2, 3, 4, 6].map((d) => (
                     <option key={d} value={d}>{d}</option>
                   ))}
-                </select>
+                </DarkSelect>
               </label>
             </div>
             <div className="plan-cadence-line">
@@ -422,8 +423,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn" data-testid="campDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no schedule written; real execution belongs to CV-54)" })}>Dry run</button>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn" data-testid="campPrepareBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Prepare schedule (demo only — no drafts written; real execution belongs to CV-54)" })}><UiIcon name="calendar" size={12} /> Prepare schedule</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn" data-testid="campDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no schedule written)" })}>Dry run</button>
+            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn" data-testid="campPrepareBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Prepare schedule (demo only — no drafts written)" })}><UiIcon name="calendar" size={12} /> Prepare schedule</button>
             <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn" data-testid="campSaveWorkflowBtn" onClick={() => {
               const wf: import("../../bridge-contract.draft").Workflow = {
                 id: `wf-plan-${plan.id}`, name: plan.name, schedule: `${plan.perDay}/day × ${plan.days}d`,
@@ -433,7 +434,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               act({ type: "workflow/create", workflow: wf });
               go("workflows");
             }}><UiIcon name="workflow" size={12} /> Save as Workflow</button>
-            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Confirm & Publish (demo only — nothing goes live; real execution belongs to CV-54)" })}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Confirm & Publish (demo only — nothing goes live)" })}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
           </div>
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
             Confirm &amp; Publish goes live{plan.autoApprove ? " · Auto-approve on" : ""}. {counts.total ? `${counts.total} draft slot(s) in Calendar.` : ""}

@@ -118,6 +118,11 @@ export interface SettingsStateExtra extends SettingsState {
   marketingRegions?: { defaultRegion: string; manualRegions: string[] };
 }
 
+/** Project 扩展：绑定所属 personaId（不改冻结契约 bridge-contract.draft.ts）。 */
+export interface ProjectWithPersona extends Project {
+  personaId?: string;
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -126,7 +131,7 @@ export interface WorkbenchData {
   recentExpanded: boolean;
   // 工作区 / 项目 / 人设
   workspaces: Workspace[];
-  projects: Project[];
+  projects: ProjectWithPersona[];
   personas: Persona[];
   activeWorkspaceId: string;
   activeProjectId: string;

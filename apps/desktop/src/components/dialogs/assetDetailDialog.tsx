@@ -8,6 +8,7 @@ import { useState, type CSSProperties } from "react";
 import { UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
+import { DarkSelect } from "../ui/DarkSelect";
 import { DIALOG_TITLES } from "./ids";
 import { ArmedButton, DialogInput, DialogSelect, type DialogProps } from "./bits";
 
@@ -139,21 +140,16 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
           style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}
         >
           <div className="od-cluster">
-            <select
+            <DarkSelect
               id="asset-detail-type"
               data-testid="asset-detail-type"
               className="select"
               aria-label="Asset modality"
               value={type}
+              options={TYPE_OPTIONS}
               onChange={(event) => setType(event.target.value)}
               style={{ width: "auto", padding: "4px 9px", fontSize: 12 }}
-            >
-              {TYPE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            />
             {asset.duration ? (
               <span className="badge-pill badge-neutral" style={{ fontFamily: "var(--font-mono)" }}>
                 {asset.duration}

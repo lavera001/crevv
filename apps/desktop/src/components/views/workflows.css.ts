@@ -22,7 +22,25 @@ export const workflowsCss = `
 .receipt-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 9px 12px; border: 1px solid var(--rule-light); border-left: 3px solid var(--sky-accent); border-radius: 10px; background: var(--ground-white); }
 
 /* Workflows: actions split into a primary line and a ... menu */
-.wf-more-anchor { position: relative; display: inline-flex; }
+.wf-head-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.wf-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.wf-head-actions .badge-pill,
+.wf-head-actions .pill-btn,
+.wf-head-actions .wf-auto-approve-label,
+.wf-head-actions #wfMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-height: 30px;
+  line-height: 1;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.wf-auto-approve-label { gap: 6px; cursor: pointer; }
+.wf-auto-approve-label input[type="checkbox"] { margin: 0 !important; }
+.wf-more-anchor { position: relative; display: inline-flex; align-items: center; }
 .composer-popover.drop-down { bottom: auto; top: calc(100% + 8px); }
 .wf-more-menu { width: 236px; min-width: 236px; padding: 8px; }
 .wf-more-menu .popover-option { justify-content: flex-start; gap: 9px; font-size: 12.5px; }

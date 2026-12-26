@@ -42,14 +42,6 @@ async function setInputValue(input: HTMLInputElement, value: string) {
   });
 }
 
-async function setSelectValue(select: HTMLSelectElement, value: string) {
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-    setter?.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-
 async function pressEscape() {
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -111,13 +103,10 @@ describe("CV-48 account flyout preferences (F05–F08)", () => {
     expect(getByTestId("flyoutToggleAutoSave").textContent).toBe("Off");
   });
 
-  it("F07 Persona select switches the active persona", async () => {
+  it("F07 Persona selector is removed from AccountFlyout", async () => {
     const { getByTestId } = await renderShell();
     await openFlyout(getByTestId);
-    const select = getByTestId("flyoutPersonaSelect") as HTMLSelectElement;
-    expect(select.value).toBe("per-maya");
-    await setSelectValue(select, "per-noir");
-    expect((getByTestId("flyoutPersonaSelect") as HTMLSelectElement).value).toBe("per-noir");
+    expect(() => getByTestId("flyoutPersonaSelect")).toThrow();
   });
 
   it("F08 Switch user Maya->Alex persists auth, closes the flyout and toasts", async () => {
@@ -211,17 +200,16 @@ describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
     await click(getByTestId("workspace-open-prj-2"));
     expect(() => getByTestId("dialog-workspaceDialog")).toThrow();
     expect(getByTestId("page-project")).toBeTruthy();
-    // nav-project 恒为列表第一项（契约钩子）；active 类落在被打开的项目行上。
-    expect(getByTestId("recent-project-prj-2").textContent).toContain("Harbor Noir Ch.4");
-    expect(getByTestId("recent-project-prj-2").className).toContain("active");
-    expect(getByTestId("nav-project").className).not.toContain("active");
+    const row = document.querySelector('[data-select-project="prj-2"]') as HTMLElement;
+    expect(row.textContent).toContain("Harbor Noir Ch.4");
+    expect(row.className).toContain("active");
   });
 
   it("F16 renaming a project writes back and syncs the sidebar row", async () => {
     const { getByTestId } = await renderShell();
     await click(getByTestId("sidebarSpaceBtn"));
-    await setInputValue(getByTestId("workspace-rename-prj-2") as HTMLInputElement, "Harbor Noir Ch.5");
-    expect(getByTestId("recent-project-prj-2").textContent).toContain("Harbor Noir Ch.5");
+    await setInputValue(getByTestId("workspace-rename-prj-1") as HTMLInputElement, "Morning Pour Vol.2");
+    expect(getByTestId("nav-project").textContent).toContain("Morning Pour Vol.2");
   });
 
   it("F17 Delete removes the project from dialog and sidebar (more than one project)", async () => {

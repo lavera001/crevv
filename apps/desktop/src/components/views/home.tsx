@@ -15,7 +15,7 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard, type HomeEngine, type Project } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard, type HomeEngine } from "../../bridge-contract.draft";
 import { persistAuth, readAuthState } from "../AuthGate";
 import { notifyAuthChanged } from "../authBus";
 import {
@@ -23,7 +23,7 @@ import {
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
-import type { ChatThreadWithExtra } from "../state/types";
+import type { ChatThreadWithExtra, ProjectWithPersona } from "../state/types";
 import { PageStates } from "../ui/PageStates";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -89,8 +89,8 @@ function normalizePreviewUrl(url: string | undefined): string {
 const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024;
 
 /// H28-2（D-4 选项 A，待裁定）：从消息建关联 project + board + thread，id 调用方生成。
-function buildProjectFromMessage(msg: { text: string; draft?: { title?: string } }, seq: number, workspaceId: string): {
-  project: Project;
+function buildProjectFromMessage(msg: { text: string; draft?: { title?: string } }, seq: number, workspaceId: string, personaId: string): {
+  project: ProjectWithPersona;
   board: CanvasBoard;
   thread: ChatThreadWithExtra;
 } {
@@ -102,6 +102,7 @@ function buildProjectFromMessage(msg: { text: string; draft?: { title?: string }
     project: {
       id,
       workspaceId,
+      personaId,
       name: title,
       icon: "workflow",
       updated: "Just now",
@@ -177,7 +178,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   const wsThreads = (wb.chatThreads ?? []).filter((t) => !t.workspaceId || t.workspaceId === wb.activeWorkspaceId);
   const visibleThreads = wsThreads.length ? wsThreads : wb.chatThreads ?? [];
-  const activeThreadId = wb.activeThreadId || visibleThreads[0]?.id || "";
+  const activeThreadId = store ? (wb.activeThreadId ?? "") : (visibleThreads[0]?.id ?? "");
   // MOCK 容器不含 homeComposerIntent；无 Provider 时回退原型默认 quick，外观零漂移。
   const intent = wb.homeComposerIntent ?? "quick";
   const [renameOpen, setRenameOpen] = useState(false);
@@ -228,7 +229,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [homePlanArmed, qpArmedId]);
 
-  const thread: ChatThreadWithExtra | undefined = visibleThreads.find((t) => t.id === activeThreadId) ?? visibleThreads[0];
+  // An empty activeThreadId means Home's dialog is freshly cleared (e.g. after launching a new project).
+  const thread: ChatThreadWithExtra | undefined = activeThreadId
+    ? (wb.chatThreads ?? []).find((t) => t.id === activeThreadId) ?? visibleThreads.find((t) => t.id === activeThreadId)
+    : undefined;
 
   // H04-4 / H05-3（INV-73-02）：切线程/删线程时关闭改名行，避免把旧线程草稿写到新线程。
   useEffect(() => {
@@ -241,29 +245,87 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   /// homeSendBtn 分区），不改发布按钮与 quick-post 卡分区。用户消息仍走 chat/send（零回归），
   /// 随后已配置引擎时走 draftGenerate → 乐观占位 → 流式本地回显 → 终态一次写回。
   function sendMessage() {
-    if (!dispatch || !thread) return;
+    if (!dispatch) return;
     const text = (wb.homeComposerDraft ?? "").trim();
     if (!text) return;
-    const msg = { id: `m-${Date.now()}`, role: "user" as const, text };
-    act({
-      type: "chat/send",
-      message: msg,
-      intent,
-      project:
-        intent === "project"
-          ? ({
-              id: `prj-${Date.now()}`,
-              name: text.slice(0, 40),
-              threadId: thread.id,
-              workspaceId: wb.activeWorkspaceId,
-              brief: text,
-              icon: "folder",
-              updated: "Just now",
-              boardId: "",
-              habit: "write",
-            } satisfies Project)
-          : undefined,
-    });
+    const ts = Date.now();
+    const msg = { id: `m-${ts}`, role: "user" as const, text };
+    if (intent === "project") {
+      const prjId = `prj-${ts}`;
+      const newThreadId = `th-${ts}`;
+      const newBoardId = `brd-${ts}`;
+      const name = text.slice(0, 40);
+      const newProject: ProjectWithPersona = {
+        id: prjId,
+        name,
+        threadId: newThreadId,
+        workspaceId: wb.activeWorkspaceId,
+        personaId: wb.activePersonaId,
+        brief: text,
+        icon: "folder",
+        updated: "Just now",
+        boardId: newBoardId,
+        habit: "write",
+      };
+      const newThread: ChatThreadWithExtra = {
+        id: newThreadId,
+        workspaceId: wb.activeWorkspaceId,
+        title: name,
+        updated: "Just now",
+        messages: [msg],
+      };
+      const newBoard: CanvasBoard = {
+        id: newBoardId,
+        workspaceId: wb.activeWorkspaceId,
+        name: `${name} Board`,
+        panX: 36,
+        panY: 36,
+        zoom: 1,
+        tool: "select",
+        snapToGrid: true,
+        nodes: [],
+        wires: [],
+        frames: [],
+        selectedNodeIds: [],
+      };
+      act({
+        type: "chat/send",
+        message: msg,
+        intent: "project",
+        project: newProject,
+        projectThread: newThread,
+        board: newBoard,
+      });
+      // Reset any local draft streaming feedback so Home stays clean.
+      setGenStream("");
+      setGenFinal(null);
+      setGenError(null);
+      setGenPhase("idle");
+      act({ type: "ui/toast", text: `Created project "${name}"` });
+      return;
+    }
+    if (!thread) {
+      const freshThreadId = `th-${ts}`;
+      act({
+        type: "chat/send",
+        message: msg,
+        intent: "quick",
+        projectThread: {
+          id: freshThreadId,
+          workspaceId: wb.activeWorkspaceId,
+          title: text.slice(0, 40),
+          updated: "Just now",
+          messages: [msg],
+        },
+      });
+    } else {
+      act({
+        type: "chat/send",
+        message: msg,
+        intent: "quick",
+        threadId: thread.id,
+      });
+    }
     // CV-54 T1：已配置引擎才接 core 草稿（D-4 全 mock，无真实 key/账号）。
     if (!eng || !eng.id) return;
     genInputRef.current = text;
@@ -905,7 +967,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       onClick={() => {
                         if (!dispatch) return;
                         replySeqRef.current += 1;
-                        const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId);
+                        const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId, wb.activePersonaId);
                         act({ type: "reply/toProject", messageId: msg.id, ...built });
                         go("project");
                         act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });

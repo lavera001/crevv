@@ -38,7 +38,10 @@ export function createInitialWorkbenchData(): WorkbenchData {
     recentExpanded: true,
     // 工作区 / 项目 / 人设
     workspaces: wb.workspaces,
-    projects: wb.projects,
+    projects: wb.projects.map((p) => ({
+      ...p,
+      personaId: p.id === "prj-2" ? "per-noir" : "per-maya",
+    })),
     personas: wb.personas,
     activeWorkspaceId: wb.activeWorkspaceId,
     activeProjectId: wb.activeProjectId,
