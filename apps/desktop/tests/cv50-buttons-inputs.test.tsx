@@ -389,14 +389,32 @@ describe("CV-50 B1 Home：可证伪接线", () => {
   });
 
   it("H17 Quick Post 回复动作把新消息写入线程（caller 生成 id）", async () => {
-    const ui = mount();
-    const before = ui.state();
-    const btn = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="reply-angle-"]'))[0];
-    // 若 MOCK 默认线程无 angles，则通过 quickpost 卡片测；至少有一类回复入口可点。
-    const target = btn ?? document.querySelector<HTMLElement>('[data-testid^="reply-to-studio-"]');
+    const ui = render(
+      <WorkbenchProvider>
+        <StoreProbe testid="probe" />
+        <SeedPatch
+          patch={(d) => {
+            d.chatThreads[0].messages = [
+              ...d.chatThreads[0].messages,
+              {
+                id: "m-draft-1",
+                role: "ai",
+                text: "Draft ready",
+                draft: { title: "35mm tips", body: "Shoot with one prime", hashtags: ["#35mm"], platforms: ["instagram", "x"] },
+              },
+            ];
+          }}
+        >
+          <HomeView />
+        </SeedPatch>
+      </WorkbenchProvider>,
+    );
+    const probe = () => JSON.parse(ui.getByTestId("probe").textContent || "{}");
+    const before = probe();
+    const target = document.querySelector<HTMLElement>('[data-testid="reply-to-studio-m-draft-1"]');
     expect(target).toBeTruthy();
     await click(target!);
-    const after = ui.state();
+    const after = probe();
     expect(after.dirty).toBe(true);
     expect((after.firstThreadMessages as unknown[]).length).toBeGreaterThanOrEqual((before.firstThreadMessages as unknown[]).length);
   });
@@ -697,10 +715,10 @@ describe("CV-50 B3 Library：可证伪接线", () => {
     expect(ui.state().library.search).toBe(tag);
   });
 
-  it("L13 Inspect 打开 assetDialog 并带 assetId payload", async () => {
+  it("L13 Inspect 打开 assetDetailDialog 并带 assetId payload", async () => {
     const ui = mountView("library");
     await click(ui.getByTestId("libInspect-lib-1"));
-    expect(ui.state().uiDialog).toBe("assetDialog");
+    expect(ui.state().uiDialog).toBe("assetDetailDialog");
     expect(JSON.stringify(ui.state().dialogPayload)).toContain("lib-1");
   });
 

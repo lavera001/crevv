@@ -1487,11 +1487,29 @@ export const MOCK_STUDIO: StudioState = {
   lastChecks: null,
 };
 
+/** Local system date parts (uses device timezone, never UTC ISO slicing). */
+export function getLocalTodayParts(now: Date = new Date()): { year: number; month: number; todayIso: string } {
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const day = now.getDate();
+  const todayIso = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { year, month, todayIso };
+}
+
+/** Add days to a YYYY-MM-DD local ISO date string without timezone drift. */
+export function addDaysLocalIso(iso: string, days: number): string {
+  const [y, m, d] = String(iso || "").split("-").map(Number);
+  const dt = new Date(y || new Date().getFullYear(), (m || 1) - 1, (d || 1) + Number(days || 0));
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+const INITIAL_LOCAL_TODAY = getLocalTodayParts();
+
 export const MOCK_CALENDAR: CalendarState = {
-  year: 2026,
-  month: 11,
-  todayIso: "2026-12-16",
-  focusedDate: "2026-12-16",
+  year: INITIAL_LOCAL_TODAY.year,
+  month: INITIAL_LOCAL_TODAY.month,
+  todayIso: INITIAL_LOCAL_TODAY.todayIso,
+  focusedDate: INITIAL_LOCAL_TODAY.todayIso,
   viewMode: "month",
   agendaScope: "all",
   // m1-ui-visual-b2 只增：原型日历筛选器默认值。
@@ -1502,7 +1520,7 @@ export const MOCK_CALENDAR: CalendarState = {
   events: [
     {
       id: "ev-1",
-      date: "2026-12-16",
+      date: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, 0),
       time: "09:30",
       title: "One-Lens 35mm Morning Carousel",
       // m1-ui-visual-b2：body/hashtags/assetIds 对齐原型 ev-1。
@@ -1517,7 +1535,7 @@ export const MOCK_CALENDAR: CalendarState = {
     },
     {
       id: "ev-2",
-      date: "2026-12-18",
+      date: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, 2),
       time: "18:00",
       title: "Color Grading Desk 28s Reel",
       body: "3-cut morning grading workflow synced to 88 BPM lo-fi stem.",
@@ -1531,7 +1549,7 @@ export const MOCK_CALENDAR: CalendarState = {
     },
     {
       id: "ev-3",
-      date: "2026-12-14",
+      date: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, -2),
       time: "19:00",
       title: "Harbor Noir Ch.3 Recap Thread",
       body: "Recap of the pier signal before Chapter 4 drops.",
@@ -1545,7 +1563,7 @@ export const MOCK_CALENDAR: CalendarState = {
     },
     {
       id: "ev-4",
-      date: "2026-12-20",
+      date: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, 4),
       time: "12:00",
       title: "88 BPM Underscore Mix Notes",
       body: "Draft slot for voiceover + music ducking breakdown.",
@@ -1619,7 +1637,7 @@ export const MOCK_CAMPAIGN: Campaign = {
   id: "plan-1",
   name: "Autumn 35mm Essay Run",
   kind: "batch",
-  startDate: "2026-12-17",
+  startDate: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, 1),
   days: 15,
   perDay: 6,
   platforms: ["instagram", "rednote", "x"],
@@ -1641,7 +1659,7 @@ export const MOCK_CAMPAIGN_2: Campaign = {
   id: "plan-2",
   name: "Harbor Noir Ch.5 Teaser Week",
   kind: "batch",
-  startDate: "2026-12-19",
+  startDate: addDaysLocalIso(INITIAL_LOCAL_TODAY.todayIso, 3),
   days: 7,
   perDay: 2,
   platforms: ["youtube", "tiktok", "douyin"],

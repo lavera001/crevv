@@ -79,14 +79,24 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
         <div>
           <div className="field-label">Switch Space</div>
           <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
-            {data.workspaces.map((ws) => (
+            {data.workspaces.map((ws) => {
+              const isActive = ws.id === data.activeWorkspaceId;
+              return (
               <button
                 key={ws.id}
                 type="button"
-                className="card-subtle od-row"
+                className={`card-subtle od-row${isActive ? " active" : ""}`}
                 data-testid={`workspace-switch-${ws.id}`}
                 data-switch-workspace={ws.id}
-                style={{ justifyContent: "space-between", width: "100%", textAlign: "left" } as CSSProperties}
+                aria-pressed={isActive}
+                style={{
+                  justifyContent: "space-between",
+                  width: "100%",
+                  textAlign: "left",
+                  ...(isActive
+                    ? { borderColor: "var(--sky-selected)", background: "var(--sky-soft)" }
+                    : null),
+                } as CSSProperties}
                 onClick={() => handleSwitchWorkspace(ws.id)}
               >
                 <div className="od-row">
@@ -98,9 +108,10 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
                     </div>
                   </div>
                 </div>
-                {ws.id === data.activeWorkspaceId ? <span className="badge-pill badge-active">Active</span> : null}
+                {isActive ? <span className="badge-pill badge-active">Active</span> : null}
               </button>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -127,6 +138,11 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
             Projects in {activeWorkspace.name} ({wsProjects.length})
           </div>
           <div className="od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
+            {wsProjects.length === 0 ? (
+              <div className="card-subtle" data-testid="workspace-projects-empty" style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
+                No projects in this space yet — create one below.
+              </div>
+            ) : null}
             {wsProjects.map((p) => (
               <div
                 key={p.id}

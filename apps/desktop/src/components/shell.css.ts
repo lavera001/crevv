@@ -420,6 +420,53 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .toast { background: rgba(30, 30, 30, 0.66); color: #f4f4f4; border: 1px solid var(--hair-strong); -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%); }
 
+/* Dialogs: match reference layout (centered, opaque dark surface, blurred backdrop, internal body scroll). */
+dialog.modal {
+  margin: auto;
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100vh - 36px);
+  border: 1px solid var(--hair-strong);
+  border-radius: 18px;
+  background: #1a1a1c;
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-elevated), var(--glass-edge);
+  padding: 0;
+  overflow: hidden;
+}
+dialog.modal[open] { display: flex; flex-direction: column; }
+dialog.modal.modal-wide { width: min(780px, calc(100vw - 24px)); }
+dialog.modal::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.modal-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--rule-light);
+}
+.modal-title { font-size: 16.5px; font-weight: 700; color: var(--ink-strong); margin: 0; }
+.close-x {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ground-rail);
+  color: var(--ink-strong);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.close-x:hover { background: var(--btn-light-hover); }
+.modal-body { flex: 1 1 auto; min-height: 0; padding: 18px 20px; overflow-y: auto; }
+
 /* cv48 只增：账户浮层 Layout Density = Compact 的全局生效（原型 L161/L447/L455）。 */
 body.density-compact { font-size: 14px; }
 body.density-compact .view-wrap { padding: 14px 18px 28px; }

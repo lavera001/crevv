@@ -14,7 +14,7 @@
  */
 
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
-import { colors, fonts, layout, radius, shadow, spacing, type } from "../../tokens";
+import { colors, fonts, type } from "../../tokens";
 
 export interface ModalProps {
   /// 原型 dialog id（如 cmdkDialog），同时用于稳定测试钩子。
@@ -25,7 +25,7 @@ export interface ModalProps {
   children?: ReactNode;
 }
 
-const backdropRule = `dialog.modal::backdrop { background: ${colors.modalBackdrop}; }`;
+const backdropRule = `dialog.modal::backdrop { background: ${colors.modalBackdrop}; -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }`;
 
 export function Modal({ id, title, wide, onClose, children }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -77,30 +77,13 @@ export function Modal({ id, title, wide, onClose, children }: ModalProps) {
         onClose();
       }}
       style={{
-        width: wide ? layout.modalWideWidth : layout.modalWidth,
-        maxWidth: "100%",
-        padding: 0,
-        border: `1px solid ${colors.ruleLight}`,
-        borderRadius: radius.card,
-        background: colors.surfaceFloat,
-        color: colors.inkUi,
         fontFamily: fonts.ui,
         fontSize: type.control,
-        boxShadow: shadow.elevated,
       }}
     >
       <style>{backdropRule}</style>
-      <div
-        className="modal-head"
-        data-testid="modal-head"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: spacing["5xl"],
-        }}
-      >
-        <h2 className="modal-title" data-testid="modal-title" style={{ fontSize: type.modalTitle, margin: 0 }}>
+      <div className="modal-head" data-testid="modal-head">
+        <h2 className="modal-title" data-testid="modal-title">
           {title}
         </h2>
         <button
@@ -110,19 +93,11 @@ export function Modal({ id, title, wide, onClose, children }: ModalProps) {
           data-testid="modal-close"
           aria-label="关闭"
           onClick={onClose}
-          style={{
-            border: "none",
-            background: "transparent",
-            color: colors.inkMuted,
-            cursor: "pointer",
-            fontFamily: fonts.ui,
-            fontSize: type.body,
-          }}
         >
           ×
         </button>
       </div>
-      <div className="modal-body" data-testid="modal-body" style={{ padding: spacing["5xl"] }}>
+      <div className="modal-body" data-testid="modal-body">
         {children}
       </div>
     </dialog>

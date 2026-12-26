@@ -20,6 +20,7 @@
  * 铁律：写盘失败绝不回滚或改写内存 store；恢复写盘不受 autoSave 开关控制。
  */
 
+import { getLocalTodayParts } from "../../bridge-contract.draft";
 import { callBridge } from "../../bridge";
 import { createInitialWorkbenchData } from "./initial";
 import { hydrateWorkbench, serializeWorkbench, type PersistedWorkbench } from "./persist";
@@ -426,13 +427,32 @@ export async function readDiskSlots(): Promise<DiskSlots> {
  * 保留损坏件（Rust 侧不删）、一次性提示、立即写回干净值（幂等，修复写盘
  * 不受 autoSave 开关控制）。任何环节都不抛异常。
  */
+/** Refresh persisted calendar todayIso (and stale displayed month/focus when day rolled over). */
+function syncCalendarToToday(data: WorkbenchData): WorkbenchData {
+  const local = getLocalTodayParts();
+  const cal = data.calendar;
+  if (!cal || typeof cal !== "object") return data;
+  if (cal.todayIso === local.todayIso) return data;
+  return {
+    ...data,
+    calendar: {
+      ...cal,
+      todayIso: local.todayIso,
+      year: local.year,
+      month: local.month,
+      focusedDate: local.todayIso,
+    },
+  };
+}
+
 export async function loadWorkbench(): Promise<LoadResult> {
   const slots = await readDiskSlots();
 
   const fromMain = hydrateFromEnvelope(slots.main);
   if (fromMain) {
+    const syncedMain = syncCalendarToToday(fromMain.data);
     const result: LoadResult = {
-      data: fromMain.data,
+      data: syncedMain,
       recovered: fromMain.repaired.length > 0 || fromMain.migrated,
       source: "archive",
       migrated: fromMain.migrated,
@@ -441,7 +461,7 @@ export async function loadWorkbench(): Promise<LoadResult> {
     };
     if (result.recovered) {
       emitNotice(CORRUPTION_NOTICE);
-      await saveWorkbench(storeOf(fromMain.data), { repair: true });
+      await saveWorkbench(storeOf(syncedMain), { repair: true });
       result.notice = CORRUPTION_NOTICE;
     }
     return result;
@@ -449,10 +469,11 @@ export async function loadWorkbench(): Promise<LoadResult> {
 
   const fromBackup = hydrateFromEnvelope(slots.backup);
   if (fromBackup) {
+    const syncedBackup = syncCalendarToToday(fromBackup.data);
     emitNotice(CORRUPTION_NOTICE);
-    await saveWorkbench(storeOf(fromBackup.data), { repair: true });
+    await saveWorkbench(storeOf(syncedBackup), { repair: true });
     return {
-      data: fromBackup.data,
+      data: syncedBackup,
       recovered: true,
       source: "backup",
       migrated: fromBackup.migrated,

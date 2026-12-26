@@ -5,10 +5,10 @@
  * 三种路径均经 social/setAccount 同步 studio 平台过滤。
  * 不负责：真实 OAuth / 探测 / 出网；不负责外壳与关闭路径。
  */
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { socialConnect } from "../../bridge";
-import { spacing } from "../../tokens";
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
+import { PLATFORM_NAME, PlatformMark } from "../icons";
 import type { SocialAccountPatch } from "../state/actions";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
@@ -23,14 +23,17 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   const dispatch = useWorkbenchDispatch();
   const platformId =
     (typeof payload?.platformId === "string" ? payload.platformId : undefined) ?? "instagram";
-  const persona = data.personas.find((p) => p.id === data.activePersonaId) ?? data.personas[0];
+  const requestedPersonaId =
+    typeof payload?.personaId === "string" ? payload.personaId : data.activePersonaId;
+  const persona = data.personas.find((p) => p.id === requestedPersonaId) ?? data.personas[0];
   // SocialAccountPatch 比冻结契约的 Persona.accounts 值多 endpoint/channel/byo；
   // reducer 实际存的是富结构，这里用结构视图读出，不改冻结文件。
   const existing = (persona?.accounts?.[platformId] ?? {}) as SocialAccountPatch;
   const isByo = BYO_PLATFORMS.has(platformId);
-  const platformName = MOCK_DESTINATIONS.find((p) => p.id === platformId)?.id ?? platformId;
+  const platformName = PLATFORM_NAME[platformId] ?? MOCK_DESTINATIONS.find((p) => p.id === platformId)?.id ?? platformId;
+  const defaultHandle = `@${(persona?.name ?? "creator").toLowerCase().replace(/\s+/g, "")}`;
 
-  const [handle, setHandle] = useState(existing?.handle ?? "");
+  const [handle, setHandle] = useState(existing?.handle || defaultHandle);
   const [endpoint, setEndpoint] = useState(existing?.endpoint ?? "");
   const [token, setToken] = useState(existing?.channel ?? "");
   // CV-68 minimal Bluesky entry. Final failure wording needs 戚交互's UI spec;
@@ -106,8 +109,18 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
 
   return (
     <Modal id="socialAuthDialog" title={DIALOG_TITLES.socialAuthDialog} onClose={onClose}>
-      <div style={{ display: "grid", gap: spacing.md }}>
-        <div data-testid="social-platform" style={{ fontSize: 14 }}>{platformName}</div>
+      <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+        <div className="od-row" data-testid="social-platform" style={{ gap: 10 }}>
+          <PlatformMark id={platformId} size={18} />
+          <div>
+            <strong>{platformName} for {persona?.name ?? "Creator"}</strong>
+            {isByo ? (
+              <div className="section-sub" style={{ fontSize: 11.5 }}>
+                Publishes through a credential you already own. Stored on this device, never sent to Crevv.
+              </div>
+            ) : null}
+          </div>
+        </div>
         {isByo ? (
           <>
             <DialogInput id="social-endpoint" label="BYO webhook endpoint" value={endpoint} onChange={setEndpoint} />
@@ -116,12 +129,12 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
           </>
         ) : (
           <>
-            <DialogInput id="social-handle" label="Handle" value={handle} onChange={setHandle} />
+            <DialogInput id="social-handle" label="Handle / Channel Name" value={handle} onChange={setHandle} />
             <DialogNote id="social-auth-note">登录必须由你显式点击触发，Crevv 不自动登录。</DialogNote>
           </>
         )}
         {isBluesky ? (
-          <div style={{ display: "grid", gap: spacing.sm }}>
+          <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
             <DialogInput
               id="social-app-password"
               label="App password"
@@ -131,37 +144,39 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
             />
             <button
               type="button"
+              className="pill-btn pill-outline pill-sm"
               data-testid="social-connect-bluesky"
               data-status={blueskyState}
               data-failure-key="ui.social.connect_failed"
               onClick={connectBluesky}
-              style={{ border: "1px solid var(--accent)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--accent)", cursor: "pointer" }}
             >
               Connect Bluesky
             </button>
           </div>
         ) : null}
         <div data-testid="social-webhook" hidden>{isByo ? endpoint : "not set"}</div>
-      </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
-        <button
-          type="button"
-          data-testid="social-connect"
-          onClick={isByo ? saveByo : saveNormal}
-          style={{ border: "none", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "var(--accent)", color: "#050505", cursor: "pointer" }}
-        >
-          {isByo ? "Save own credential" : "Save Handle / Connect"}
-        </button>
-        {existing?.connected ? (
+        <div className="od-row" style={{ justifyContent: "space-between", paddingTop: 2 }}>
+          {existing?.connected ? (
+            <button
+              type="button"
+              className="pill-btn pill-danger pill-sm"
+              data-testid="social-disconnect"
+              onClick={disconnect}
+            >
+              Disconnect
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
-            data-testid="social-disconnect"
-            onClick={disconnect}
-            style={{ border: "1px solid var(--danger)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--danger)", cursor: "pointer" }}
+            className="pill-btn pill-dark pill-sm"
+            data-testid="social-connect"
+            onClick={isByo ? saveByo : saveNormal}
           >
-            Disconnect
+            {isByo ? (existing?.connected ? "Save credential" : "Connect") : (existing?.connected ? "Save Handle" : "Connect Account")}
           </button>
-        ) : null}
+        </div>
       </div>
     </Modal>
   );

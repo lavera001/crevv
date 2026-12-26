@@ -268,7 +268,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   cats.slice(1).forEach((c) => {
     counts[c] = library.filter((x) => x.type === c).length;
   });
-  const cal = MOCK_CALENDAR;
+  const cal = wb.calendar;
 
   /// CV-50：筛选/搜索写回共享 store 后，卡片区必须随之变化（默认全 all/false 时零漂移）。
   const q = (wb.librarySearch ?? "").trim().toLowerCase();
@@ -539,7 +539,11 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                     <span className="badge-pill badge-neutral" style={{ flexShrink: 0 }}>{typeLabel(item.type)}</span>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-                        <strong style={{ fontSize: "14.5px" }} className="od-truncate">{item.title}</strong>
+                        <strong
+                          style={{ fontSize: "14.5px", cursor: "pointer" }}
+                          className="od-truncate"
+                          onClick={() => act({ type: "ui/openDialog", id: "assetDetailDialog", payload: { assetId: item.id } })}
+                        >{item.title}</strong>
                         {prj ? (
                           <button type="button" className="badge-pill badge-sky" style={{ fontSize: "10px", cursor: "pointer" }} data-testid={`libProjectBadge-${item.id}`} onClick={() => act({ type: "library/setProjectFilter", projectId: item.projectId! })}>
                             <UiIcon name={projectIcon(prj)} size={10} /> {prj.name.slice(0, 18)}
@@ -555,7 +559,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                     <button type="button" className={`pill-btn ${item.pinned ? "pill-sky" : "pill-light"} pill-sm`} aria-label="Pin favorite" data-testid={`libPin-${item.id}`} onClick={() => act({ type: "library/togglePin", assetId: item.id })}>
                       <UiIcon name="pin" size={11} />
                     </button>
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDialog", payload: { assetId: item.id } })}>Inspect</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDetailDialog", payload: { assetId: item.id } })}>Inspect</button>
                     <button type="button" className={`pill-btn ${sched.kind === "scheduled" ? "pill-sky" : "pill-light"} pill-sm`} title={sched.kind === "none" ? "Schedule this asset" : `${sched.label} — open in Calendar`} data-testid={`libSchedule-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { assetId: item.id } })}>
                       <UiIcon name="calendar" size={12} /> {sched.kind === "none" ? "" : "Open slot"}
                     </button>
@@ -597,7 +601,10 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
                 </div>
                 <CardStage item={item} playing={playingId === item.id} step={playingId === item.id ? auditionStep : 0} onPlayToggle={togglePlaying} />
                 <div>
-                  <h3 style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer", lineHeight: 1.3 }}>{item.title}</h3>
+                  <h3
+                    style={{ fontSize: "15px", fontWeight: 700, cursor: "pointer", lineHeight: 1.3 }}
+                    onClick={() => act({ type: "ui/openDialog", id: "assetDetailDialog", payload: { assetId: item.id } })}
+                  >{item.title}</h3>
                   <div style={{ fontSize: "11px", color: "var(--ink-subtle)", marginTop: "2px" }}>
                     {item.author} · {item.updated}
                   </div>
@@ -612,7 +619,7 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               </div>
               <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
                 <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDialog", payload: { assetId: item.id } })}>Inspect</button>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libInspect-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "assetDetailDialog", payload: { assetId: item.id } })}>Inspect</button>
                   {sched.kind === "none" ? (
                     <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "5px 8px" }} title="Schedule this asset" data-testid={`libSchedule-${item.id}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { assetId: item.id } })}>
                       <UiIcon name="calendar" size={12} />
