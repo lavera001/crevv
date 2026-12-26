@@ -17,6 +17,9 @@ import { WorkflowDialog } from "../src/components/dialogs/workflowDialog";
 import { CmdkDialog } from "../src/components/dialogs/cmdkDialog";
 import { PickerDialog } from "../src/components/dialogs/pickerDialog";
 import { CalendarDialog } from "../src/components/dialogs/calendarDialog";
+import { WorkspaceDialog } from "../src/components/dialogs/workspaceDialog";
+import { NotifyDialog } from "../src/components/dialogs/notifyDialog";
+import { AssetDetailDialog } from "../src/components/dialogs/assetDetailDialog";
 import { StudioView } from "../src/components/views/studio";
 import { ProjectView } from "../src/components/views/project";
 import { HomeView } from "../src/components/views/home";
@@ -173,11 +176,69 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
     expect(view.getByTestId("plugin-config-key").className).toBe("select");
     expect(view.getByTestId("plugin-config-mode").className).toBe("select");
     expect(view.getByTestId("plugin-ping").className).toBe("pill-btn pill-light pill-sm");
+    expect(view.getByTestId("plugin-ping").closest("dialog.modal")).toBeTruthy();
     expect(view.getByTestId("plugin-save").className).toBe("pill-btn pill-dark pill-sm");
     expect(view.getByTestId("plugin-uninstall").className).toBe("pill-btn pill-danger pill-sm");
     expect((view.getByTestId("plugin-save") as HTMLButtonElement).style.background).toBe("");
     const gotoKeys = document.querySelector('[data-testid="plugin-config-goto-keys"]');
     if (gotoKeys) expect(gotoKeys.className).toBe("pill-btn pill-outline pill-sm");
+  });
+
+  it("styles .pill-light buttons inside dialogs and dark overlays with visible border, contrasting fill, and hover state", () => {
+    expect(shellCss).toMatch(/^\.pill-light \{ background: var\(--btn-light\); color: var\(--ink-strong\); \}/m);
+    const scopedRule = shellCss.match(
+      /dialog\.modal \.pill-light,\s*\.account-flyout \.pill-light,\s*\.canvas-skill-popover \.pill-light,\s*\.node-float-toolbar \.pill-light,\s*\.node-attached-composer \.pill-light\s*\{([^}]*)\}/,
+    );
+    expect(scopedRule).toBeTruthy();
+    const body = scopedRule![1];
+    expect(body).toMatch(/background:\s*#26262a;/);
+    expect(body).not.toMatch(/background:\s*#1a1a1c;/i);
+    expect(body).toMatch(/border:\s*1px solid rgba\(255,\s*255,\s*255,\s*0\.16\);/);
+
+    const hoverRule = shellCss.match(
+      /dialog\.modal \.pill-light:hover,\s*\.account-flyout \.pill-light:hover,\s*\.canvas-skill-popover \.pill-light:hover,\s*\.node-float-toolbar \.pill-light:hover,\s*\.node-attached-composer \.pill-light:hover\s*\{([^}]*)\}/,
+    );
+    expect(hoverRule).toBeTruthy();
+    const hoverBody = hoverRule![1];
+    expect(hoverBody).toMatch(/background:\s*#323238;/);
+    expect(hoverBody).toMatch(/border-color:\s*rgba\(255,\s*255,\s*255,\s*0\.28\);/);
+
+    const ws = render(
+      <WorkbenchProvider>
+        <WorkspaceDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(ws.getByTestId("createWorkspaceBtn").closest("dialog.modal")).toBeTruthy();
+    expect(ws.getByTestId("createWorkspaceBtn").className).toContain("pill-light");
+    cleanup();
+
+    const notify = render(
+      <WorkbenchProvider>
+        <NotifyDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(notify.getByTestId("markAllNotifyReadBtn").closest("dialog.modal")).toBeTruthy();
+    expect(notify.getByTestId("markAllNotifyReadBtn").className).toContain("pill-light");
+    cleanup();
+
+    const cal = render(
+      <WorkbenchProvider>
+        <CalendarDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(cal.getByTestId("calendar-import-studio").closest("dialog.modal")).toBeTruthy();
+    expect(cal.getByTestId("calendar-import-studio").className).toContain("pill-light");
+    cleanup();
+
+    const detail = render(
+      <WorkbenchProvider>
+        <AssetDetailDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(detail.getByTestId("asset-detail-duplicate").closest("dialog.modal")).toBeTruthy();
+    expect(detail.getByTestId("asset-detail-duplicate").className).toContain("pill-light");
+    expect(detail.getByTestId("asset-detail-schedule").closest("dialog.modal")).toBeTruthy();
+    expect(detail.getByTestId("asset-detail-schedule").className).toContain("pill-light");
   });
 
   it("normalizes Workflow details, Asset, Promote, Workflow, Cmdk, and Picker dialogs", () => {

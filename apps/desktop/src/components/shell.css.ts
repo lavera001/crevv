@@ -538,6 +538,23 @@ select.select option { background: var(--surface-modal); color: var(--ink-primar
 .pill-dark:hover { background: var(--btn-dark-hover); }
 .pill-light { background: var(--btn-light); color: var(--ink-strong); }
 .pill-light:hover { background: var(--btn-light-hover); }
+/* Dialog and dark overlay surfaces use #1a1a1c, which swallows default #1e1e1e .pill-light buttons. */
+dialog.modal .pill-light,
+.account-flyout .pill-light,
+.canvas-skill-popover .pill-light,
+.node-float-toolbar .pill-light,
+.node-attached-composer .pill-light {
+  background: #26262a;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+dialog.modal .pill-light:hover,
+.account-flyout .pill-light:hover,
+.canvas-skill-popover .pill-light:hover,
+.node-float-toolbar .pill-light:hover,
+.node-attached-composer .pill-light:hover {
+  background: #323238;
+  border-color: rgba(255, 255, 255, 0.28);
+}
 .pill-outline { border: 1px solid var(--rule-mid); background: var(--ground-white); color: var(--ink-ui); }
 .pill-outline:hover { background: var(--ground-rail); }
 .pill-sky { background: var(--sky-soft); border: 1px solid var(--sky-selected); color: var(--sky-ink); }
