@@ -385,14 +385,13 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
     expect(back.studio.genPrompts!.picture).toBe("picture-persist");
   });
 
-  it("AC-74-T07-1 write 模式生成经 CV-54 写回 title/body，非 write 四模式保持本卡不接（O-3=A）", async () => {
-    // 非 write 四模式：本卡不接、零 title/body 变更
+  it("AC-74-T07-1 write 模式生成经 CV-54 写回 title/body，非 write 四模式渲染正式媒体舞台且零内部卡号", async () => {
     for (const mode of ["picture", "video", "audio", "music"]) {
       mountView("studio"); await settle();
       const beforeTitle = data().studio.title;
       const beforeBody = data().studio.body;
       await click(byId(`studio-mode-${mode}`));
-      expect(byId("studioModeNotWired").textContent).toContain("本卡不接");
+      expect(document.querySelector('[data-testid="studioModeNotWired"]')).toBeNull();
       expect(data().studio.title).toBe(beforeTitle);
       expect(data().studio.body).toBe(beforeBody);
       cleanup(); vi.clearAllTimers();

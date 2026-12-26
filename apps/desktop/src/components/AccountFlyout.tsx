@@ -55,7 +55,6 @@ export function AccountFlyout() {
 
   const auth: AuthSnapshot = readAuthState();
   const user = auth.user;
-  const persona = data.personas.find((p) => p.id === data.activePersonaId) ?? data.personas[0];
   const gen = data.settings.general;
   const toAlex = user.name.includes("Maya");
 
@@ -152,24 +151,6 @@ export function AccountFlyout() {
           >
             {gen.autoSave ? "On" : "Off"}
           </button>
-        </div>
-        <div className="od-row" style={{ justifyContent: "space-between", fontSize: "12.5px" } as CSSProperties}>
-          <span>Persona</span>
-          <select
-            className="select"
-            id="flyoutPersonaSelect"
-            data-testid="flyoutPersonaSelect"
-            aria-label="Active Persona"
-            style={{ width: "auto", padding: "3px 8px", fontSize: "11.5px" }}
-            value={persona?.id ?? ""}
-            onChange={(event) => dispatch({ type: "persona/setActive", personaId: event.target.value })}
-          >
-            {data.personas.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
         </div>
       </div>
 

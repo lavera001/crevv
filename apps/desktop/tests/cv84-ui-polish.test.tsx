@@ -134,7 +134,7 @@ describe("CV-84 4. High-contrast platform icons on lime selected pills", () => {
       </WorkbenchProvider>,
     );
     await click(studio.getByTestId("studioTab-checks"));
-    expect(studio.getByTestId("studioComplianceProfile").className).toBe("select");
+    expect(studio.getByTestId("studioComplianceProfile").className).toContain("select");
     await click(studio.getByTestId("studioTab-distribute"));
     const studioSelected = document.querySelectorAll<HTMLButtonElement>('[data-testid^="studioPlatform-"].pill-dark');
     expect(studioSelected.length).toBeGreaterThan(0);
@@ -164,7 +164,7 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
     expect(shellCss).toMatch(/select\.select\s*\{[^}]*-webkit-appearance:\s*none;/);
     expect(shellCss).toMatch(/select\.select\s*\{[^}]*background-image:\s*url\("data:image\/svg\+xml,/);
     expect(shellCss).toMatch(/select\.select\s*\{[^}]*padding-right:\s*28px !important;/);
-    expect(shellCss).toMatch(/select\.select option\s*\{\s*background:\s*var\(--surface-modal\);/);
+    expect(shellCss).toMatch(/select\.select option\s*\{\s*background:\s*(var\(--surface-modal\)|#1a1a1c);/);
   });
 
   it("normalizes Configure Plugin selects and footer buttons", () => {
@@ -173,8 +173,8 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
         <PluginConfigDialog onClose={() => {}} />
       </WorkbenchProvider>,
     );
-    expect(view.getByTestId("plugin-config-key").className).toBe("select");
-    expect(view.getByTestId("plugin-config-mode").className).toBe("select");
+    expect(view.getByTestId("plugin-config-key").className).toContain("select");
+    expect(view.getByTestId("plugin-config-mode").className).toContain("select");
     expect(view.getByTestId("plugin-ping").className).toBe("pill-btn pill-light pill-sm");
     expect(view.getByTestId("plugin-ping").closest("dialog.modal")).toBeTruthy();
     expect(view.getByTestId("plugin-save").className).toBe("pill-btn pill-dark pill-sm");
@@ -257,8 +257,8 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
         <AssetDialog onClose={() => {}} />
       </WorkbenchProvider>,
     );
-    expect(asset.getByTestId("asset-type-select").className).toBe("select");
-    expect(asset.getByTestId("asset-project").className).toBe("select");
+    expect(asset.getByTestId("asset-type-select").className).toContain("select");
+    expect(asset.getByTestId("asset-project").className).toContain("select");
     expect(asset.getByTestId("asset-title-input").className).toBe("input");
     expect(asset.getByTestId("asset-body").className).toBe("textarea");
     expect(asset.getByTestId("asset-create").className).toBe("pill-btn pill-dark pill-sm");

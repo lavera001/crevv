@@ -28,6 +28,7 @@ import {
 import type { StudioMode, WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { Modal } from "../ui/Modal";
+import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PLATFORM_SHORT, PlatformMark, UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -159,6 +160,19 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [draftPhase, setDraftPhase] = useState<DraftPhase>("idle");
   const [streamText, setStreamText] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
+  const [picRatio, setPicRatio] = useState<"natural" | "1:1" | "4:5" | "16:9">("natural");
+  const [picGrade, setPicGrade] = useState("none");
+  const [picSafeGuide, setPicSafeGuide] = useState(false);
+  const [picCompareOriginal, setPicCompareOriginal] = useState(false);
+  const [picBrightness, setPicBrightness] = useState(100);
+  const [picContrast, setPicContrast] = useState(100);
+  const [picOverlayOn, setPicOverlayOn] = useState(false);
+  const [picOverlayText, setPicOverlayText] = useState("");
+  const [audVoice, setAudVoice] = useState("Warm Studio Host");
+  const [audSpeed, setAudSpeed] = useState("1.0x");
+  const [musMood, setMusMood] = useState("Lo-Fi Warmth");
+  const [musKey, setMusKey] = useState("Fmaj7");
+  const [musDuck, setMusDuck] = useState(true);
   const s: StudioState = wb.studio;
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
   const personaAccounts = per.accounts ?? {};
@@ -209,7 +223,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   /// 原型 distributeStatusFor()：标题命中日历事件才升级状态。
   const distributeStatusFor = (pid: string): { state: string; label: string } => {
     const title = String(s.title || "").trim();
-    const hit = MOCK_CALENDAR.events.find((ev) => String(ev.title || "").trim() === title && (ev.platforms || []).includes(pid));
+    const events = wb.calendar?.events ?? MOCK_CALENDAR.events;
+    const hit = events.find((ev) => String(ev.title || "").trim() === title && (ev.platforms || []).includes(pid));
     if (!hit) return { state: "preview", label: "Preview only" };
     if (hit.status === "published") return { state: "published", label: "Published" };
     if (hit.status === "scheduled") return { state: "scheduled", label: "Scheduled" };
@@ -493,15 +508,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         </div>
       </div>
 
-      {s.mode !== "write" ? (
-        <div className="field-hint" data-testid="studioModeNotWired" style={{ marginBottom: "10px" }}>
-          本卡不接：{typeLabel(s.mode)} 生成由 CV-70 等卡负责（CV-54 仅接 write 文本草稿）
-        </div>
-      ) : null}
-
       <div className="studio-grid" data-testid="studio-grid">
         <div className="od-stack" style={{ "--od-gap": "14px" } as React.CSSProperties}>
-          {/* 原型 write 模式舞台（默认态；picture/video/audio/music 见回报的非默认残留） */}
+          {s.mode === "write" ? (
           <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties}>
             <div className="write-scenario-bar">
               <div className="seg-tabs" role="tablist" aria-label="Draft format">
@@ -610,81 +619,333 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               ) : null}
             </div>
           </div>
+          ) : null}
 
-          {/* CV-50 T10–T14：非 write 模式舞台。原型按 s.mode 切换 stageHtml，
-              默认 write 态零 DOM 变化；切到对应模式才渲染，行为写回共享 store。 */}
-          {s.mode === "picture" ? (
-            <div className="card od-stack" data-testid="studioPictureStage">
-              <strong>Multi-photo carousel ({gallery.length}/6)</strong>
-              <div className="od-cluster">
-                <input className="input" data-testid="studioPicGenPrompt" value={genPrompts.picture ?? ""} placeholder="Describe new visual or improvement..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "picture", text: e.target.value })} />
-                <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioPicReplaceGenBtn" onClick={() => act({ type: "studio/setTitle", title: (genPrompts.picture ?? "").slice(0, 60) || s.title })}>Replace Active</button>
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：图片生成由 CV-70 等卡负责" })}>+ Generate New</button>
-              </div>
-              <div className="pic-gallery-strip">
-                {gallery.map((pic, idx) => (
-                  <button
-                    type="button"
-                    key={pic.id}
-                    className={`pic-thumb-slot${idx === activePicIdx ? " active" : ""}`}
-                    data-testid={`studioPicSlot-${idx}`}
-                    onClick={() => setActivePicIdx(idx)}
-                  >
-                    <span className="od-truncate">{idx === 0 ? "Cover" : `${idx + 1}.`} {pic.title}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {s.mode === "video" ? (
-            <div className="card od-stack" data-testid="studioVideoStage">
-              <strong>Video Storyboard</strong>
-              <div className="od-cluster">
-                <input className="input" data-testid="studioVidGenPrompt" value={genPrompts.video ?? ""} placeholder="Describe cuts &amp; character outfit continuity..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "video", text: e.target.value })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：分镜生成由 CV-70 等卡负责" })}>Generate Storyboard</button>
-              </div>
-              {(s.videoShots ?? []).map((sh, idx) => (
-                <div key={sh.id} className="video-shot-row od-row" data-testid={`studioShot-${idx}`}>
-                  <input className="input" data-testid={`studioShotLabel-${idx}`} value={sh.label} onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                    const shots = (s.videoShots ?? []).map((x, i) => i === idx ? { ...x, label: e.target.value } : x);
-                    act({ type: "studio/setVideoShots", shots });
-                  }} />
-                  <button type="button" className="pill-btn pill-sm" data-testid={`studioShotToggle-${idx}`} onClick={() => {
-                    const shots = (s.videoShots ?? []).map((x, i) => i === idx ? { ...x, stable: !x.stable } : x);
-                    act({ type: "studio/setVideoShots", shots });
-                  }}>{sh.stable ? "Stable" : "Re-roll"}</button>
+          {s.mode === "picture" ? (() => {
+            const safeIdx = Math.min(activePicIdx, Math.max(0, gallery.length - 1));
+            const activePic = gallery[safeIdx];
+            const ratioMap: Record<string, string> = { natural: "auto", "1:1": "1 / 1", "4:5": "4 / 5", "16:9": "16 / 9" };
+            const grades = [
+              { id: "none", label: "Original", cls: "" },
+              { id: "warm", label: "Warm Film", cls: "pic-grade-warm" },
+              { id: "mono", label: "Noir B&W", cls: "pic-grade-mono" },
+              { id: "crisp", label: "Crisp Editorial", cls: "pic-grade-crisp" },
+              { id: "dusk", label: "Blue Hour", cls: "pic-grade-dusk" },
+            ];
+            const filterCss = picCompareOriginal
+              ? "none"
+              : `brightness(${picBrightness}%) contrast(${picContrast}%)${picGrade === "warm" ? " sepia(0.18) saturate(1.18)" : picGrade === "mono" ? " grayscale(1)" : picGrade === "crisp" ? " saturate(1.12)" : picGrade === "dusk" ? " hue-rotate(-8deg) saturate(1.15)" : ""}`;
+            return (
+              <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="studioPictureStage">
+                <div className="gen-drawer-card">
+                  <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "12.5px" }}>
+                      <UiIcon name="sparkles" size={13} /> Multi-photo carousel ({gallery.length}/6)
+                    </strong>
+                    <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "ui/toast", text: "Choose local images via Library to add slides." })}>
+                        <UiIcon name="upload" size={12} /> Upload photos
+                      </button>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "ui/openDialog", id: "pickerDialog", payload: { target: "studio-pic" } })}>
+                        + From Library
+                      </button>
+                    </div>
+                  </div>
+                  <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+                    <input className="input" data-testid="studioPicGenPrompt" value={genPrompts.picture ?? ""} placeholder="Describe new visual or improvement..." style={{ flex: 1, minWidth: 190 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "picture", text: e.target.value })} />
+                    <DarkSelect className="select" aria-label="Visual style" style={{ width: "auto", padding: "7px 10px", fontSize: "12.5px" }} value={picGrade} onChange={(e) => setPicGrade(e.target.value)}>
+                      {grades.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                    </DarkSelect>
+                    <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioPicReplaceGenBtn" onClick={() => act({ type: "studio/setTitle", title: (genPrompts.picture ?? "").slice(0, 60) || s.title })}>Replace Active</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure an image provider in Settings → Models to generate new visuals." })}>+ Generate New</button>
+                  </div>
                 </div>
-              ))}
-            </div>
-          ) : null}
-          {s.mode === "audio" ? (
-            <div className="card od-stack" data-testid="studioAudioStage">
-              <strong>Audio narration</strong>
-              <div className="od-cluster">
-                <input className="input" data-testid="studioAudGenPrompt" value={genPrompts.audio ?? ""} placeholder="Topic or spoken narration cue..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "audio", text: e.target.value })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：音频生成由 CV-70 等卡负责" })}>Generate</button>
+                <div className="pic-gallery-strip">
+                  {gallery.map((pic, idx) => (
+                    <button
+                      type="button"
+                      key={pic.id}
+                      className={`pic-thumb-slot${idx === safeIdx ? " active" : ""}`}
+                      data-testid={`studioPicSlot-${idx}`}
+                      onClick={() => setActivePicIdx(idx)}
+                      style={{ textAlign: "left" }}
+                    >
+                      {pic.imageSrc ? (
+                        <img src={pic.imageSrc} alt={pic.alt || pic.title} className="od-media od-media-cover" style={{ "--od-ratio": "4 / 3", borderRadius: "8px" } as React.CSSProperties} />
+                      ) : null}
+                      <span className="od-truncate" style={{ fontSize: "11px", fontWeight: 700 }}>{idx === 0 ? "Cover · " : `${idx + 1}. `}{pic.title}</span>
+                      <span style={{ fontSize: "10px", color: "var(--ink-muted)" }}>{pic.ratio || "natural"}</span>
+                    </button>
+                  ))}
+                </div>
+                {activePic ? (
+                  <>
+                    <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                      <div>
+                        <strong>{activePic.title}</strong>
+                        <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{activePic.note || "Active frame"}</div>
+                      </div>
+                      <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+                        {(["natural", "1:1", "4:5", "16:9"] as const).map((r) => (
+                          <button type="button" key={r} className={`pill-btn pill-sm ${picRatio === r ? "pill-dark" : "pill-light"}`} onClick={() => setPicRatio(r)}>{r}</button>
+                        ))}
+                        <button type="button" className={`pill-btn pill-sm ${picSafeGuide ? "pill-sky" : "pill-outline"}`} onClick={() => setPicSafeGuide((v) => !v)}>Safe Guide</button>
+                      </div>
+                    </div>
+                    <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+                      <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+                        {grades.map((g) => (
+                          <button type="button" key={g.id} className={`pill-btn pill-sm ${picGrade === g.id ? "pill-sky" : "pill-outline"}`} onClick={() => setPicGrade(g.id)}>{g.label}</button>
+                        ))}
+                      </div>
+                      <button type="button" className={`pill-btn pill-sm ${picCompareOriginal ? "pill-dark" : "pill-light"}`} onClick={() => setPicCompareOriginal((v) => !v)}>
+                        {picCompareOriginal ? "Showing Original" : "Compare Original"}
+                      </button>
+                    </div>
+                    <div className="stage-frame" style={{ maxWidth: 440, margin: "0 auto", width: "100%" }}>
+                      {activePic.imageSrc ? (
+                        <img
+                          src={activePic.imageSrc}
+                          alt={activePic.alt || activePic.title}
+                          className={`od-media ${picRatio === "natural" ? "" : "od-media-cover"}`}
+                          style={{ "--od-ratio": ratioMap[picRatio] ?? "auto", filter: filterCss } as React.CSSProperties}
+                        />
+                      ) : (
+                        <div style={{ padding: "48px 20px", textAlign: "center", color: "var(--ink-muted)", fontSize: "12.5px" }}>{activePic.title}</div>
+                      )}
+                      {picOverlayOn && !picCompareOriginal ? (
+                        <div style={{ position: "absolute", inset: "12%", display: "flex", alignItems: "flex-end", pointerEvents: "none" }}>
+                          <div style={{ background: "rgba(17,19,24,0.78)", color: "#fff", padding: "9px 13px", borderRadius: 10, fontSize: 14, fontWeight: 700 }}>
+                            {picOverlayText || s.title.slice(0, 46)}
+                          </div>
+                        </div>
+                      ) : null}
+                      {picSafeGuide ? (
+                        <div className="safe-guide-overlay"><span className="safe-guide-tag">Central Safe Zone</span></div>
+                      ) : null}
+                    </div>
+                    <div className="cards-2col">
+                      <div>
+                        <label className="field-label" htmlFor="studioPicBrightRange">Brightness ({picBrightness}%)</label>
+                        <input id="studioPicBrightRange" type="range" min={75} max={125} value={picBrightness} onChange={(e) => setPicBrightness(Number(e.target.value))} style={{ width: "100%" }} />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor="studioPicContrastRange">Contrast ({picContrast}%)</label>
+                        <input id="studioPicContrastRange" type="range" min={80} max={130} value={picContrast} onChange={(e) => setPicContrast(Number(e.target.value))} style={{ width: "100%" }} />
+                      </div>
+                    </div>
+                    <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+                      <div className="od-row" style={{ justifyContent: "space-between" }}>
+                        <strong style={{ fontSize: "12.5px" }}>Safe-Area Cover Headline</strong>
+                        <button type="button" className={`pill-btn pill-sm ${picOverlayOn ? "pill-dark" : "pill-outline"}`} onClick={() => setPicOverlayOn((v) => !v)}>
+                          {picOverlayOn ? "Overlay On" : "Add Cover Text"}
+                        </button>
+                      </div>
+                      <input className="input" type="text" value={picOverlayText} onChange={(e) => setPicOverlayText(e.target.value)} placeholder="Headline inside 70% safe zone..." style={{ padding: "6px 10px", fontSize: "12.5px" }} />
+                    </div>
+                  </>
+                ) : null}
               </div>
-              <textarea className="textarea" data-testid="studioAudioTranscript" value={s.audioTranscript ?? ""} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setAudioTranscript", text: e.target.value })} />
-            </div>
-          ) : null}
-          {s.mode === "music" ? (
-            <div className="card od-stack" data-testid="studioMusicStage">
-              <strong>Compose Music Score</strong>
-              <div className="od-cluster">
-                <input className="input" data-testid="studioMusGenPrompt" value={genPrompts.music ?? ""} placeholder="Describe instruments, tempo &amp; scene sync..." onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "music", text: e.target.value })} />
-                <input type="range" min={60} max={140} data-testid="studioMusBpmRange" value={s.musicBpm ?? 96} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setMusicParams", patch: { musicBpm: Number(e.target.value) } })} />
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "本卡不接：音乐生成由 CV-70 等卡负责" })}>Compose</button>
+            );
+          })() : null}
+          {s.mode === "video" ? (() => {
+            const shots = s.videoShots ?? [];
+            const firstThumb = gallery[0]?.imageSrc ?? "";
+            return (
+              <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="studioVideoStage">
+                <div className="gen-drawer-card">
+                  <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "12.5px" }}>
+                      <UiIcon name="sparkles" size={13} /> Storyboard Generator
+                    </strong>
+                    <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "studio/setGenPrompt", mode: "video", text: (s.body || s.title).slice(0, 140) })}>Pull from Draft</button>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "ui/openDialog", id: "pickerDialog", payload: { target: "studio-vid" } })}>Swap Clip</button>
+                    </div>
+                  </div>
+                  <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+                    <input className="input" data-testid="studioVidGenPrompt" value={genPrompts.video ?? ""} placeholder="Describe cuts &amp; character outfit continuity..." style={{ flex: 1, minWidth: 200 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "video", text: e.target.value })} />
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure a video provider in Settings → Models to generate storyboards." })}>
+                      <UiIcon name="bolt" size={12} /> Generate Storyboard
+                    </button>
+                  </div>
+                </div>
+                <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <strong>Video Storyboard ({shots.length} shots)</strong>
+                  <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                    <button type="button" className="pill-btn pill-light pill-sm" onClick={() => {
+                      const nextIdx = shots.length;
+                      act({
+                        type: "studio/setVideoShots",
+                        shots: [...shots, { id: `vs-${Date.now()}`, time: `0:${String(Math.min(59, nextIdx * 8)).padStart(2, "0")}`, label: `${String(nextIdx + 1).padStart(2, "0")} · New Cut`, prompt: "Consistent lighting and wardrobe framing", stable: false }],
+                      });
+                    }}>+ Shot</button>
+                  </div>
+                </div>
+                <div className="stage-frame">
+                  {firstThumb ? (
+                    <img src={firstThumb} alt={shots[0]?.label || "Storyboard preview"} className="od-media" style={{ maxHeight: 280, objectFit: "contain", margin: "0 auto" }} />
+                  ) : (
+                    <div style={{ padding: "56px 20px", textAlign: "center", color: "var(--ink-muted)", fontSize: "12.5px" }}>Storyboard preview</div>
+                  )}
+                  <div style={{ position: "absolute", bottom: 10, left: 12, right: 12, background: "rgba(17,19,24,0.78)", color: "#fff", padding: "7px 11px", borderRadius: 10, fontSize: "12.5px" }}>
+                    {shots[0] ? `${shots[0].time} · ${shots[0].label}` : "0:00 · Opening hook"}
+                  </div>
+                </div>
+                <div className="od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                  {shots.map((sh, idx) => (
+                    <div key={sh.id} className={`card-subtle video-shot-row od-row${idx === 0 ? " active-shot" : ""}`} data-testid={`studioShot-${idx}`} style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", padding: "8px 10px" }}>
+                      <div className="od-cluster" style={{ "--od-gap": "6px", flex: "1 1 260px" } as React.CSSProperties}>
+                        <span className="kbd-chip">{sh.time}</span>
+                        <input className="input" data-testid={`studioShotLabel-${idx}`} value={sh.label} style={{ width: 140, padding: "3px 7px", fontSize: 12, fontWeight: 700 }} aria-label="Shot label" onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                          const next = shots.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x));
+                          act({ type: "studio/setVideoShots", shots: next });
+                        }} />
+                        <input className="input" value={sh.prompt} style={{ flex: 1, minWidth: 130, padding: "3px 7px", fontSize: 11.5, color: "var(--ink-muted)" }} aria-label="Shot prompt" onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                          const next = shots.map((x, i) => (i === idx ? { ...x, prompt: e.target.value } : x));
+                          act({ type: "studio/setVideoShots", shots: next });
+                        }} />
+                      </div>
+                      <button type="button" className={`pill-btn pill-sm ${sh.stable ? "pill-sky" : "pill-danger"}`} style={{ padding: "3px 9px", fontSize: 11 }} data-testid={`studioShotToggle-${idx}`} onClick={() => {
+                        const next = shots.map((x, i) => (i === idx ? { ...x, stable: !x.stable } : x));
+                        act({ type: "studio/setVideoShots", shots: next });
+                      }}>{sh.stable ? "Stable" : "Re-roll"}</button>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ) : null}
+            );
+          })() : null}
+          {s.mode === "audio" ? (() => {
+            const wave = [30, 50, 75, 45, 85, 65, 50, 88, 72, 54, 80, 44];
+            return (
+              <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="studioAudioStage">
+                <div className="gen-drawer-card">
+                  <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "12.5px" }}>
+                      <UiIcon name="sparkles" size={13} /> Voiceover Generator
+                    </strong>
+                    <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "studio/setAudioTranscript", text: s.body || s.title })}>Read Draft</button>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "ui/openDialog", id: "pickerDialog", payload: { target: "studio-aud" } })}>+ From Library</button>
+                    </div>
+                  </div>
+                  <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+                    <input className="input" data-testid="studioAudGenPrompt" value={genPrompts.audio ?? ""} placeholder="Topic or spoken narration cue..." style={{ flex: 1, minWidth: 170 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "audio", text: e.target.value })} />
+                    <DarkSelect className="select" aria-label="Voice preset" style={{ width: "auto", padding: "7px 10px", fontSize: "12.5px" }} value={audVoice} onChange={(e) => setAudVoice(e.target.value)}>
+                      {["Warm Studio Host", "Calm Documentary", "Crisp Tech Brief", "Late-Night Storyteller"].map((v) => <option key={v} value={v}>{v}</option>)}
+                    </DarkSelect>
+                    <DarkSelect className="select" aria-label="Playback pace" style={{ width: "auto", padding: "7px 10px", fontSize: "12.5px" }} value={audSpeed} onChange={(e) => setAudSpeed(e.target.value)}>
+                      {["0.9x", "1.0x", "1.15x"].map((sp) => <option key={sp} value={sp}>{sp}</option>)}
+                    </DarkSelect>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure an audio provider in Settings → Models to generate voiceovers." })}>
+                      <UiIcon name="bolt" size={12} /> Generate
+                    </button>
+                  </div>
+                </div>
+                <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <div>
+                    <strong>Audio narration</strong>{" "}
+                    <span className="badge-pill badge-sky">{audVoice} · {audSpeed}</span>
+                  </div>
+                  <span className="badge-pill badge-active">-16 LUFS Master</span>
+                </div>
+                <div className="waveform-bars">
+                  {wave.map((v, wi) => (
+                    <div key={wi} className={`waveform-bar${wi < 4 ? " played" : ""}`} style={{ height: `${v}%` }} />
+                  ))}
+                </div>
+                <textarea className="textarea" data-testid="studioAudioTranscript" rows={3} aria-label="Voiceover transcript" value={s.audioTranscript ?? ""} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setAudioTranscript", text: e.target.value })} />
+              </div>
+            );
+          })() : null}
+          {s.mode === "music" ? (() => {
+            const wave = [36, 48, 64, 72, 58, 84, 90, 76, 62, 88, 94, 80];
+            const bpm = s.musicBpm ?? 88;
+            return (
+              <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties} data-testid="studioMusicStage">
+                <div className="gen-drawer-card">
+                  <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "12.5px" }}>
+                      <UiIcon name="sparkles" size={13} /> Compose Music Score
+                    </strong>
+                    <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                      <button type="button" className="pill-btn pill-light pill-sm" onClick={() => act({ type: "ui/openDialog", id: "pickerDialog", payload: { target: "studio-mus" } })}>+ From Library</button>
+                      <DarkSelect className="select" aria-label="Music mood" style={{ width: "auto", padding: "5px 8px", fontSize: "12px" }} value={musMood} onChange={(e) => setMusMood(e.target.value)}>
+                        {["Lo-Fi Warmth", "Felt Piano Ambient", "Analog Synth Pulse", "Acoustic Morning"].map((m) => <option key={m} value={m}>{m}</option>)}
+                      </DarkSelect>
+                      <DarkSelect className="select" aria-label="Musical key" style={{ width: "auto", padding: "5px 8px", fontSize: "12px" }} value={musKey} onChange={(e) => setMusKey(e.target.value)}>
+                        {["Fmaj7", "Cmin", "Am7", "Dmaj9"].map((k) => <option key={k} value={k}>{k}</option>)}
+                      </DarkSelect>
+                    </div>
+                  </div>
+                  <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+                    <input className="input" data-testid="studioMusGenPrompt" value={genPrompts.music ?? ""} placeholder="Describe instruments, tempo &amp; scene sync..." style={{ flex: 1, minWidth: 170 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "music", text: e.target.value })} />
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px" }}>
+                      BPM <input type="range" min={60} max={140} data-testid="studioMusBpmRange" value={bpm} style={{ width: 80 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setMusicParams", patch: { musicBpm: Number(e.target.value) } })} />
+                      <strong style={{ fontFamily: "var(--font-mono)" }}>{bpm}</strong>
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer" }}>
+                      <input type="checkbox" checked={musDuck} onChange={(e) => setMusDuck(e.target.checked)} /> Duck -12 dB
+                    </label>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure a music provider in Settings → Models to compose scores." })}>
+                      <UiIcon name="bolt" size={12} /> Compose
+                    </button>
+                  </div>
+                </div>
+                <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <div>
+                    <strong>Score preview</strong>{" "}
+                    <span className="badge-pill badge-sky">{bpm} BPM · {musMood} · {musKey}</span>
+                  </div>
+                  <span className="badge-pill badge-neutral">{musDuck ? "-12 dB Sidechain Active" : "Full Stem"}</span>
+                </div>
+                <div className="waveform-bars">
+                  {wave.map((v, wi) => (
+                    <div key={wi} className={`waveform-bar${wi < 5 ? " played" : ""}`} style={{ height: `${v}%` }} />
+                  ))}
+                </div>
+                <div className="dual-track-box">
+                  <div className="od-row" style={{ justifyContent: "space-between", fontSize: "11px", fontWeight: 700 }}>
+                    <span>Dual-Track Mix · Voiceover vs BGM Ducking</span>
+                    <span style={{ color: "var(--sky-ink)" }}>{musDuck ? "-12 dB Sidechain Active" : "Full Stem"}</span>
+                  </div>
+                  <div className="duck-envelope">
+                    {wave.map((v, wi) => {
+                      const ducked = wi >= 2 && wi <= 8;
+                      return (
+                        <span key={wi} className={ducked ? "ducked" : ""} style={{ height: `${ducked && musDuck ? Math.max(22, Math.round(v * 0.4)) : Math.max(30, v)}%` }} />
+                      );
+                    })}
+                  </div>
+                </div>
+                <textarea className="textarea" rows={2} aria-label="Music prompt" value={s.musicPrompt ?? ""} onChange={(e: ChangeEvent<HTMLTextAreaElement>) => act({ type: "studio/setMusicParams", patch: { musicPrompt: e.target.value } })} />
+              </div>
+            );
+          })() : null}
         </div>
 
         <div className="card od-stack" style={{ "--od-gap": "12px" } as React.CSSProperties}>
-          <div className="seg-tabs" style={{ width: "100%" }} data-testid="studio-seg-tabs">
-            <button type="button" className={`seg-tab${s.rightTab !== "previews" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-distribute" onClick={() => act({ type: "studio/setRightTab", tab: "distribute" })}>Distribute</button>
-            <button type="button" className={`seg-tab${s.rightTab === "previews" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-previews" onClick={() => act({ type: "studio/setRightTab", tab: "previews" })}>Previews</button>
-            <button type="button" className={`seg-tab${s.rightTab === "checks" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-checks" onClick={() => act({ type: "studio/setRightTab", tab: "checks" })}>Checks</button>
-            <button type="button" className={`seg-tab${s.rightTab === "copilot" ? " active" : ""}`} style={{ flex: 1 }} data-testid="studioTab-copilot" onClick={() => act({ type: "studio/setRightTab", tab: "copilot" })}>Copilot</button>
+          <div className="seg-tabs studio-right-tabs" role="tablist" aria-label="Studio panel" style={{ width: "100%" }} data-testid="studio-seg-tabs">
+            {(["distribute", "previews", "checks", "copilot"] as const).map((tab) => {
+              const activeRightTab = s.rightTab || "distribute";
+              const isActive = activeRightTab === tab;
+              const label = tab === "distribute" ? "Distribute" : tab === "previews" ? "Previews" : tab === "checks" ? "Checks" : "Copilot";
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`seg-tab${isActive ? " active is-active" : ""}`}
+                  style={{ flex: 1 }}
+                  data-testid={`studioTab-${tab}`}
+                  onClick={() => act({ type: "studio/setRightTab", tab })}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
           {s.rightTab === "previews" ? (
             <div className="card od-stack" data-testid="studioPreviewsPanel">
@@ -715,7 +976,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   lastChecks 是 Record<string, boolean>，合规档以字符串值写入 profile 键（spread 读回同源）。 */}
               <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
                 <label className="field-label" style={{ margin: 0 }} htmlFor="studioComplianceProfile">Compliance profile</label>
-                <select
+                <DarkSelect
                   id="studioComplianceProfile"
                   data-testid="studioComplianceProfile"
                   className="select"
@@ -728,7 +989,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   <option value="general">General</option>
                   <option value="brand-safe">Brand safe</option>
                   <option value="strict">Strict</option>
-                </select>
+                </DarkSelect>
                 <button
                   type="button"
                   className="pill-btn pill-light pill-sm"

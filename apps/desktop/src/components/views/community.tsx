@@ -16,6 +16,7 @@
 
 import { MOCK_COMMUNITY, MOCK_WORKBENCH, type CommunityTemplate } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { UiIcon } from "../icons";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
@@ -181,10 +182,10 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div className="od-cluster">
             <input className="input" id="comSearchInput" type="search" value={search} onChange={(e) => act({ type: "community/setSearch", text: e.target.value })} placeholder="Search workflows & CLI setups..." style={{ width: "170px", padding: "7px 11px" }} data-testid="comSearchInput" />
-            <select className="select" id="comSortSelect" aria-label="Sort community" style={{ width: "auto", padding: "7px 10px" }} value={sort} onChange={(e) => act({ type: "community/setSort", sort: e.target.value as "remixes" | "newest" })} data-testid="comSortSelect">
+            <DarkSelect className="select" id="comSortSelect" aria-label="Sort community" style={{ width: "auto", padding: "7px 10px" }} value={sort} onChange={(e) => act({ type: "community/setSort", sort: e.target.value as "remixes" | "newest" })} data-testid="comSortSelect">
               <option value="remixes">Most Remixed</option>
               <option value="newest">Newest</option>
-            </select>
+            </DarkSelect>
             <button type="button" className={`pill-btn ${savedOnly ? "pill-sky" : "pill-light"} pill-sm`} id="comSavedFilterBtn" data-testid="comSavedFilterBtn" onClick={() => act({ type: "community/setSavedOnly", value: !savedOnly })}>
               <UiIcon name="bookmark" size={12} /> Saved
             </button>

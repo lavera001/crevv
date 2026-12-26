@@ -60,8 +60,11 @@ describe("project/switch (S06) — studio 交换", () => {
     const s1 = workbenchReducer(s0, { type: "project/switch", projectId: "prj-2" });
     expect(s1.data.activeProjectId).toBe("prj-2");
     expect(s1.data.studioByProject["prj-1"]).toBe(studio1);
-    // prj-2 无存档时沿用当前 studio（参考 defaultStudioTemplate fallback）。
-    expect(s1.data.studio).toBe(studio1);
+    // prj-2 无存档时沿用当前 studio，并随目标项目 Persona (per-noir) 同步已连接平台。
+    expect(s1.data.studio.title).toBe(studio1.title);
+    expect(s1.data.studio.body).toBe(studio1.body);
+    expect(s1.data.studio.selectedPlatforms).toEqual(["instagram", "x"]);
+    expect(s1.data.activePersonaId).toBe("per-noir");
   });
 
   it("带 nav 时同时更新 activeNav", () => {

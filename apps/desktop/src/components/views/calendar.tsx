@@ -28,6 +28,7 @@ import {
 } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
@@ -479,24 +480,24 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div className="od-cluster">
             <input className="input" type="search" value={cal.searchQuery ?? ""} placeholder="Search posts..." style={{ width: "140px", padding: "6px 10px" }} data-testid="calSearch" onChange={(e) => act({ type: "calendar/setFilter", key: "searchQuery", value: e.target.value })} />
-            <select className="select" aria-label="Filter by Persona" style={{ width: "auto", padding: "6px 10px" }} value={cal.personaFilter ?? "all"} data-testid="calPersonaFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "personaFilter", value: e.target.value })}>
+            <DarkSelect className="select" aria-label="Filter by Persona" style={{ width: "auto", padding: "6px 10px" }} value={cal.personaFilter ?? "all"} data-testid="calPersonaFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "personaFilter", value: e.target.value })}>
               <option value="all">All Personas</option>
               {wb.personas.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
-            </select>
-            <select className="select" aria-label="Filter by Channel" style={{ width: "auto", padding: "6px 10px" }} value={cal.platformFilter ?? "all"} data-testid="calPlatformFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "platformFilter", value: e.target.value })}>
+            </DarkSelect>
+            <DarkSelect className="select" aria-label="Filter by Channel" style={{ width: "auto", padding: "6px 10px" }} value={cal.platformFilter ?? "all"} data-testid="calPlatformFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "platformFilter", value: e.target.value })}>
               <option value="all">All Channels</option>
               {MOCK_DESTINATIONS.map((d) => (
                 <option key={d.id} value={d.id}>{PLATFORM_NAME[d.id] ?? d.id}</option>
               ))}
-            </select>
-            <select className="select" aria-label="Filter by Status" style={{ width: "auto", padding: "6px 10px" }} value={cal.statusFilter ?? "all"} data-testid="calStatusFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "statusFilter", value: e.target.value })}>
+            </DarkSelect>
+            <DarkSelect className="select" aria-label="Filter by Status" style={{ width: "auto", padding: "6px 10px" }} value={cal.statusFilter ?? "all"} data-testid="calStatusFilter" onChange={(e) => act({ type: "calendar/setFilter", key: "statusFilter", value: e.target.value })}>
               <option value="all">All Statuses</option>
               <option value="scheduled">Scheduled</option>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
-            </select>
+            </DarkSelect>
             <button type="button" className="pill-btn pill-sky pill-sm" data-testid="calAutoSlot" onClick={runAutoSlot}>
               <UiIcon name="sparkles" size={12} /> Auto-Slot
             </button>

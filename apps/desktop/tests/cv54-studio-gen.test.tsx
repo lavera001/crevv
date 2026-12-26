@@ -176,13 +176,11 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
     expect((view.getByTestId("studioWriteGenPrompt") as HTMLInputElement).value).toBe("");
   });
 
-  it("非 write 四模式显式声明本卡不接，不误触 generate", async () => {
+  it("非 write 四模式渲染正式媒体舞台且不露内部卡号、不误触 generate", async () => {
     const captured = mockBridge();
     const view = mount("picture");
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
-    const hint = view.getByTestId("studioModeNotWired").textContent ?? "";
-    expect(hint).toContain("本卡不接");
-    expect(hint).toContain("CV-70");
+    expect(document.querySelector('[data-testid="studioModeNotWired"]')).toBeNull();
     expect(view.getByTestId("studioPicGenBtn")).toBeTruthy();
     expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(0);
 

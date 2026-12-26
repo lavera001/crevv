@@ -142,52 +142,124 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`project/switch: unknown projectId "${action.projectId}"`);
         return store;
       }
-      if (target.id === d.activeProjectId && !action.nav) return store;
+      const targetWs = d.workspaces.find((ws) => ws.id === target.workspaceId);
+      const targetPersonaId = target.personaId ?? targetWs?.personaId ?? d.activePersonaId;
+      if (
+        target.id === d.activeProjectId &&
+        target.workspaceId === d.activeWorkspaceId &&
+        targetPersonaId === d.activePersonaId &&
+        !action.nav
+      ) {
+        return store;
+      }
       // 参考开关项目：当前 studio 存回 studioByProject[旧]，再取出新项目 studio。
       const nextData = { ...d };
+      const personaChanged = targetPersonaId !== d.activePersonaId;
       if (target.id !== d.activeProjectId) {
-        nextData.studioByProject = { ...d.studioByProject, [d.activeProjectId]: d.studio };
+        nextData.studioByProject = d.activeProjectId
+          ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
+          : d.studioByProject;
         // O-5=A：studio 回落保留 ?? d.studio（兼容 workbench-state.test.ts:64）。
         nextData.studio = d.studioByProject[target.id] ?? d.studio;
         nextData.activeProjectId = target.id;
-        // INV-4：项目引用完整——工作区 / 画板 / 线程随当前项目同步。
-        nextData.activeWorkspaceId = target.workspaceId;
+      }
+      // INV-4：项目引用完整——工作区 / 人设 / 画板 / 线程随当前项目同步。
+      nextData.activeWorkspaceId = target.workspaceId;
+      nextData.activePersonaId = targetPersonaId;
+      if (target.id !== d.activeProjectId) {
         if (target.boardId) nextData.canvas = { ...d.canvas, activeBoardId: target.boardId };
         if (target.threadId) nextData.activeThreadId = target.threadId;
       }
       if (action.nav) nextData.activeNav = action.nav;
+      const synced = personaChanged ? syncStudioPlatforms(nextData) : nextData;
       const history = target.id !== d.activeProjectId ? pushHistory(store, "Switch project") : store;
-      return { ...store, ...history, data: nextData };
+      return { ...store, ...history, data: synced };
     }
     case "workspace/switch": {
-      const target = store.data.workspaces.find((ws) => ws.id === action.workspaceId);
+      const d = store.data;
+      const target = d.workspaces.find((ws) => ws.id === action.workspaceId);
       if (!target) {
         warnInvalid(`workspace/switch: unknown workspaceId "${action.workspaceId}"`);
         return store;
       }
-      if (target.id === store.data.activeWorkspaceId) return store;
-      const d = store.data;
-      let nextData = { ...d, activeWorkspaceId: target.id };
-      // F13/INV-4：切 Space 同时切到目标 Space 的首项目，并同步 boardId/threadId。
-      const first = d.projects.find((p) => p.workspaceId === target.id);
+      const mappedPersonaId =
+        target.personaId ??
+        d.personas.find((p) => p.workspaceId === target.id)?.id ??
+        d.projects.find((p) => p.workspaceId === target.id && p.personaId)?.personaId ??
+        d.activePersonaId;
+      const currentPrj = d.projects.find((p) => p.id === d.activeProjectId);
+      const currentAligned =
+        currentPrj &&
+        currentPrj.workspaceId === target.id &&
+        (!currentPrj.personaId || currentPrj.personaId === mappedPersonaId);
+      if (
+        target.id === d.activeWorkspaceId &&
+        mappedPersonaId === d.activePersonaId &&
+        currentAligned
+      ) {
+        return store;
+      }
+      const personaChanged = mappedPersonaId !== d.activePersonaId;
+      let nextData = { ...d, activeWorkspaceId: target.id, activePersonaId: mappedPersonaId };
+      // 方向 B：切 Space 同步切 Persona 及该项目空间下的首项目。
+      const first =
+        d.projects.find((p) => p.workspaceId === target.id && (!p.personaId || p.personaId === mappedPersonaId)) ??
+        d.projects.find((p) => p.workspaceId === target.id);
       if (first && first.id !== d.activeProjectId) {
-        nextData.studioByProject = { ...d.studioByProject, [d.activeProjectId]: d.studio };
+        nextData.studioByProject = d.activeProjectId
+          ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
+          : d.studioByProject;
         nextData.studio = d.studioByProject[first.id] ?? d.studio;
         nextData.activeProjectId = first.id;
         if (first.boardId) nextData.canvas = { ...d.canvas, activeBoardId: first.boardId };
         if (first.threadId) nextData.activeThreadId = first.threadId;
+      } else if (!first) {
+        nextData.activeProjectId = "";
       }
-      return { ...store, data: nextData };
+      return { ...store, data: personaChanged ? syncStudioPlatforms(nextData) : nextData, dirty: true };
     }
     case "persona/setActive": {
-      const target = store.data.personas.find((p) => p.id === action.personaId);
+      const d = store.data;
+      const target = d.personas.find((p) => p.id === action.personaId);
       if (!target) {
         warnInvalid(`persona/setActive: unknown personaId "${action.personaId}"`);
         return store;
       }
-      if (target.id === store.data.activePersonaId) return store;
+      const targetWorkspaceId =
+        target.workspaceId ??
+        d.workspaces.find((ws) => ws.personaId === target.id)?.id ??
+        d.projects.find((p) => p.personaId === target.id)?.workspaceId ??
+        d.activeWorkspaceId;
+      const currentPrj = d.projects.find((p) => p.id === d.activeProjectId);
+      const belongs =
+        currentPrj &&
+        currentPrj.workspaceId === targetWorkspaceId &&
+        (!currentPrj.personaId || currentPrj.personaId === target.id);
+      if (target.id === d.activePersonaId && targetWorkspaceId === d.activeWorkspaceId && belongs) {
+        return store;
+      }
+      // 方向 A：切 Persona 同步切 active Space (workspace) 与对应 Projects。
+      let nextData = { ...d, activePersonaId: target.id, activeWorkspaceId: targetWorkspaceId };
+      if (!belongs) {
+        const nextPrj =
+          d.projects.find((p) => p.workspaceId === targetWorkspaceId && (!p.personaId || p.personaId === target.id)) ??
+          d.projects.find((p) => p.personaId === target.id) ??
+          d.projects.find((p) => p.workspaceId === targetWorkspaceId);
+        if (nextPrj) {
+          nextData.studioByProject = d.activeProjectId
+            ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
+            : d.studioByProject;
+          nextData.studio = d.studioByProject[nextPrj.id] ?? d.studio;
+          nextData.activeProjectId = nextPrj.id;
+          nextData.activeWorkspaceId = nextPrj.workspaceId;
+          if (nextPrj.boardId) nextData.canvas = { ...d.canvas, activeBoardId: nextPrj.boardId };
+          if (nextPrj.threadId) nextData.activeThreadId = nextPrj.threadId;
+        } else {
+          nextData.activeProjectId = "";
+        }
+      }
       // D-5 按选项 A 执行，待 Victoria 裁定：实质变更补 dirty:true（对齐 CV-71 Z03）。
-      return { ...store, data: syncStudioPlatforms({ ...store.data, activePersonaId: target.id }), dirty: true };
+      return { ...store, data: syncStudioPlatforms(nextData), dirty: true };
     }
 
     // ------------------------------------------------------------------
@@ -201,6 +273,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const wsId = `ws-${Date.now()}`;
       const workspace = {
         id: wsId,
+        personaId: store.data.activePersonaId,
         name,
         initial: name[0].toUpperCase(),
         kind: "Team",
@@ -229,6 +302,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const project = {
         id: prjId,
         workspaceId,
+        personaId: store.data.activePersonaId,
         name,
         icon: "edit",
         updated: "Just now",
@@ -287,28 +361,98 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`project/delete: unknown projectId "${action.projectId}"`);
         return store;
       }
-      const wsProjects = d.projects.filter((p) => p.workspaceId === target.workspaceId);
-      if (wsProjects.length <= 1) return store;
       const projects = d.projects.filter((p) => p.id !== action.projectId);
       const studioByProject = { ...d.studioByProject };
       delete studioByProject[action.projectId];
-      let nextData = { ...d, projects, studioByProject };
+      // Cascade clean all references across the entire workbench.
+      const threadStillUsed = target.threadId && projects.some((p) => p.threadId === target.threadId);
+      const chatThreads = target.threadId && !threadStillUsed
+        ? d.chatThreads.filter((t) => t.id !== target.threadId)
+        : d.chatThreads;
+      const boardStillUsed = target.boardId && projects.some((p) => p.boardId === target.boardId);
+      const boards = target.boardId && !boardStillUsed
+        ? d.canvas.boards.filter((b) => b.id !== target.boardId)
+        : d.canvas.boards;
+      const removedEventIds = new Set(
+        d.calendar.events.filter((ev) => ev.projectId === action.projectId).map((ev) => ev.id),
+      );
+      const events = d.calendar.events.filter((ev) => ev.projectId !== action.projectId);
+      const removedAssetIds = new Set(
+        d.library.filter((a) => a.projectId === action.projectId).map((a) => a.id),
+      );
+      const library = d.library.filter((a) => a.projectId !== action.projectId);
+      const librarySelectedIds = d.librarySelectedIds.filter((id) => !removedAssetIds.has(id));
+      const libraryProjectFilter = d.libraryProjectFilter === action.projectId ? "all" : d.libraryProjectFilter;
+      const workflows = d.workflows.map((wf) => {
+        if (!wf.lastRunReceipt) return wf;
+        if (removedEventIds.has(wf.lastRunReceipt.eventId) || removedAssetIds.has(wf.lastRunReceipt.assetId)) {
+          return { ...wf, lastRunReceipt: undefined };
+        }
+        return wf;
+      });
+      const plans = d.plans.map((p) => {
+        const hadRemoved = removedEventIds.size > 0 && d.calendar.events.some((ev) => ev.planId === p.id && removedEventIds.has(ev.id));
+        if (hadRemoved && !events.some((ev) => ev.planId === p.id)) {
+          return { ...p, preparedAt: "", lastAction: "Not prepared yet" };
+        }
+        return p;
+      });
+      let activeBoardId = d.canvas.activeBoardId;
+      if (target.boardId && activeBoardId === target.boardId && !boardStillUsed) {
+        activeBoardId = boards[0]?.id ?? "";
+      }
+      let activeThreadId = d.activeThreadId;
+      if (target.threadId && activeThreadId === target.threadId && !threadStillUsed) {
+        activeThreadId = chatThreads[0]?.id ?? "";
+      }
+      let nextData = {
+        ...d,
+        projects,
+        studioByProject,
+        chatThreads,
+        canvas: { ...d.canvas, boards, activeBoardId },
+        calendar: { ...d.calendar, events },
+        library,
+        librarySelectedIds,
+        libraryProjectFilter,
+        workflows,
+        plans,
+        activeThreadId,
+      };
       if (d.activeProjectId === action.projectId) {
-        const fallback = projects.find((p) => p.workspaceId === target.workspaceId);
+        const fallback =
+          projects.find((p) => p.workspaceId === target.workspaceId && (!p.personaId || p.personaId === d.activePersonaId)) ??
+          projects.find((p) => p.workspaceId === target.workspaceId) ??
+          projects.find((p) => !p.personaId || p.personaId === d.activePersonaId) ??
+          projects[0];
         if (fallback) {
-          // F17：绝不在 studioByProject 留下已删项目 key（去掉 :254 僵尸键）。
+          const fallbackWs = d.workspaces.find((ws) => ws.id === fallback.workspaceId);
+          const fallbackPersonaId = fallback.personaId ?? fallbackWs?.personaId ?? d.activePersonaId;
           nextData = {
             ...nextData,
             studio: nextData.studioByProject[fallback.id] ?? d.studio,
             activeProjectId: fallback.id,
             activeNav: "project",
             activeWorkspaceId: fallback.workspaceId,
+            activePersonaId: fallbackPersonaId,
           };
-          if (fallback.boardId) nextData.canvas = { ...d.canvas, activeBoardId: fallback.boardId };
-          if (fallback.threadId) nextData.activeThreadId = fallback.threadId;
+          if (fallback.boardId && boards.some((b) => b.id === fallback.boardId)) {
+            nextData.canvas = { ...nextData.canvas, activeBoardId: fallback.boardId };
+          }
+          if (fallback.threadId && chatThreads.some((t) => t.id === fallback.threadId)) {
+            nextData.activeThreadId = fallback.threadId;
+          }
+          if (fallbackPersonaId !== d.activePersonaId) {
+            nextData = syncStudioPlatforms(nextData);
+          }
+        } else {
+          nextData = {
+            ...nextData,
+            activeProjectId: "",
+          };
         }
       }
-      return { ...store, data: nextData };
+      return { ...store, data: nextData, dirty: true };
     }
     case "workspace/invite": {
       const email = action.email.trim();
@@ -552,7 +696,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           warnInvalid(`persona/upsert: duplicate id "${p.id}"`);
           return store;
         }
-        const data = { ...store.data, personas: [...store.data.personas, p], activePersonaId: p.id };
+        const newPersona = {
+          ...p,
+          workspaceId: (p as { workspaceId?: string }).workspaceId ?? store.data.activeWorkspaceId,
+        };
+        const data = { ...store.data, personas: [...store.data.personas, newPersona], activePersonaId: newPersona.id };
         // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
         return { ...store, data: syncStudioPlatforms(data), dirty: true };
       }
@@ -620,13 +768,23 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events }, library } };
     }
     case "calendar/deleteEvent": {
-      if (!store.data.calendar.events.some((x) => x.id === action.eventId)) {
+      const removed = store.data.calendar.events.find((x) => x.id === action.eventId);
+      if (!removed) {
         warnInvalid(`calendar/deleteEvent: unknown id "${action.eventId}"`);
         return store;
       }
       const events = store.data.calendar.events.filter((x) => x.id !== action.eventId);
+      const workflows = store.data.workflows.map((wf) =>
+        wf.lastRunReceipt?.eventId === action.eventId ? { ...wf, lastRunReceipt: undefined } : wf,
+      );
+      const plans = store.data.plans.map((p) => {
+        if (removed.planId && p.id === removed.planId && !events.some((ev) => ev.planId === p.id)) {
+          return { ...p, preparedAt: "", lastAction: "Not prepared yet" };
+        }
+        return p;
+      });
       // CV-75 INV-75-03：删除是实质变更，补 dirty:true（既有 filter 语义不变）。
-      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events } }, dirty: true };
+      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events }, workflows, plans }, dirty: true };
     }
     case "asset/create": {
       const a = action.asset;
@@ -1162,23 +1320,75 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, homeLocalFiles: next }, dirty: true };
     }
     case "chat/send": {
-      const thread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
+      const d = store.data;
+      if (action.intent === "project" && action.project) {
+        const project = {
+          ...action.project,
+          personaId: action.project.personaId ?? d.activePersonaId,
+        };
+        const threadId = action.projectThread?.id ?? project.threadId;
+        const ownedThread = action.projectThread ?? {
+          id: threadId,
+          workspaceId: project.workspaceId,
+          title: project.name,
+          updated: "Just now",
+          messages: [action.message],
+        };
+        const chatThreads = d.chatThreads.some((t) => t.id === ownedThread.id)
+          ? d.chatThreads.map((t) => (t.id === ownedThread.id ? ownedThread : t))
+          : [ownedThread, ...d.chatThreads];
+        const boards = action.board
+          ? (d.canvas.boards.some((b) => b.id === action.board!.id) ? d.canvas.boards : [action.board, ...d.canvas.boards])
+          : d.canvas.boards;
+        const nextBoardId = action.board?.id ?? (project.boardId || d.canvas.activeBoardId);
+        return {
+          ...store,
+          data: {
+            ...d,
+            chatThreads,
+            projects: [{ ...project, threadId }, ...d.projects.filter((p) => p.id !== project.id)],
+            canvas: { ...d.canvas, boards, activeBoardId: nextBoardId },
+            activeProjectId: project.id,
+            // Home composer clears after creating a new project so old project chats never stay on Home.
+            activeThreadId: "",
+            homeComposerDraft: "",
+            chatAttachedIds: [],
+            homeLocalFiles: [],
+          },
+          dirty: true,
+        };
+      }
+      const targetThreadId = action.threadId || d.activeThreadId;
+      const thread = d.chatThreads.find((t) => t.id === targetThreadId);
       if (!thread) {
+        if (action.projectThread) {
+          return {
+            ...store,
+            data: {
+              ...d,
+              chatThreads: [action.projectThread, ...d.chatThreads],
+              activeThreadId: action.projectThread.id,
+              homeComposerDraft: "",
+              chatAttachedIds: [],
+              homeLocalFiles: [],
+            },
+            dirty: true,
+          };
+        }
         warnInvalid("chat/send: no active thread");
         return store;
       }
       return {
         ...store,
         data: {
-          ...store.data,
-          chatThreads: store.data.chatThreads.map((t) =>
+          ...d,
+          chatThreads: d.chatThreads.map((t) =>
             t.id === thread.id ? { ...t, messages: [...t.messages, action.message] } : t,
           ),
           homeComposerDraft: "",
           // D-5 按选项 A 执行，待 Victoria 裁定：对齐原型 :3898-3899，发送后清空附件。
           chatAttachedIds: [],
           homeLocalFiles: [],
-          projects: action.project ? [...store.data.projects, action.project] : store.data.projects,
         },
         dirty: true,
       };
@@ -1223,7 +1433,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       }
       const projects = store.data.projects.some((p) => p.id === project.id)
         ? store.data.projects
-        : [...store.data.projects, project];
+        : [...store.data.projects, { ...project, personaId: project.personaId ?? store.data.activePersonaId }];
       const boards = store.data.canvas.boards.some((b) => b.id === board.id)
         ? store.data.canvas.boards
         : [...store.data.canvas.boards, board];
@@ -1664,6 +1874,9 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     }
     case "workflow/toggleMoreMenu":
       return { ...store, ui: { ...store.ui, workflowMoreOpen: !store.ui.workflowMoreOpen } };
+    case "workflow/setMoreMenu":
+      if (store.ui.workflowMoreOpen === action.open) return store;
+      return { ...store, ui: { ...store.ui, workflowMoreOpen: action.open } };
     case "workflow/restoreGate": {
       const workflows = store.data.workflows.map((w) => {
         if (w.id !== action.workflowId) return w;

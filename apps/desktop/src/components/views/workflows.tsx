@@ -20,7 +20,7 @@
  * MOCK_DESTINATIONS），provider 派生逐字照原型（L2777-2832）。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   MOCK_DESTINATIONS,
   MOCK_WORKBENCH,
@@ -29,6 +29,7 @@ import {
   type WorkflowStep,
 } from "../../bridge-contract.draft";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchUiOptional } from "../state/WorkbenchProvider";
 import type { WorkbenchAction } from "../state/actions";
 import { navigateTo } from "../navigate";
@@ -162,9 +163,31 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const [signalDraft, setSignalDraft] = useState("");
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("#wfMorePopover") || target?.closest("#wfMoreBtn")) return;
+      act({ type: "workflow/setMoreMenu", open: false });
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") act({ type: "workflow/setMoreMenu", open: false });
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
+
+  const closeMoreMenu = () => act({ type: "workflow/setMoreMenu", open: false });
+
   /// W14 / 原型 L6375-6380：approve 生成运行回执，使 receipt-strip 与两个落点按钮可达。
   /// id 由本调用方生成（reducer 纯函数不造 id）；CV-50 不做真实运行，title 取名称冒号前段。
   const approveWithReceipt = (workflowId: string) => {
+    if (!wf) return;
     const stamp = Date.now();
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -200,6 +223,19 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     });
   };
   const providerOpts = getProviderOptions();
+  if (!wf) {
+    return (
+      <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
+        <div className="card od-stack" data-testid="workflows-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+          <strong style={{ fontSize: "16px" }}>No workflows yet</strong>
+          <p className="section-sub" style={{ margin: 0 }}>Create a closed-loop workflow to connect signals, drafting, approval, and distribution.</p>
+          <button type="button" className="pill-btn pill-dark pill-sm" id="openNewWfDialogBtn" data-testid="wfNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workflowDialog", payload: {} })}>
+            <UiIcon name="plus" size={13} /> New Closed-Loop Workflow
+          </button>
+        </div>
+      </PageFrame>
+    );
+  }
   const gateStep = workflowGateStep(wf);
   const filteredSteps = cl.activeStageTab === "all" ? wf.steps : wf.steps.filter((st) => st.kind === cl.activeStageTab || (cl.activeStageTab === "craft" && st.kind === "check") || (cl.activeStageTab === "publish" && st.kind === "approval"));
   const curStepObj = wf.steps[runStep] ?? wf.steps[0];
@@ -279,47 +315,41 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       </div>
 
       <div className="card od-stack" style={{ "--od-gap": "14px" } as React.CSSProperties}>
-        <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }} data-testid="workflow-head">
-          <div style={{ flex: "1", minWidth: "240px" }}>
-            <div className="od-cluster" style={{ "--od-gap": "6px", marginBottom: "4px" } as React.CSSProperties}>
-              <input className="input" id="wfEditNameInput" data-testid="wfNameInput" type="text" value={wf.name} aria-label="Workflow name" onChange={(e) => act({ type: "workflow/update", workflowId: wf.id, patch: { name: e.target.value } })} style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", flex: "1", minWidth: "220px" }} />
-              <input className="input" id="wfEditSchedInput" data-testid="wfScheduleInput" type="text" value={wf.schedule} aria-label="Workflow schedule" onChange={(e) => act({ type: "workflow/update", workflowId: wf.id, patch: { schedule: e.target.value } })} style={{ width: "165px", padding: "4px 9px", fontSize: "12px" }} />
+        <div className="od-stack" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+          <div className="od-row wf-head-row" data-testid="workflow-head">
+            <div className="od-cluster wf-head-inputs" style={{ "--od-gap": "6px", flex: "1", minWidth: "240px" } as React.CSSProperties}>
+              <input className="input" id="wfEditNameInput" data-testid="wfNameInput" type="text" value={wf.name} aria-label="Workflow name" onChange={(e) => act({ type: "workflow/update", workflowId: wf.id, patch: { name: e.target.value } })} style={{ fontSize: "15.5px", fontWeight: 700, padding: "0 9px", flex: "1", minWidth: "220px" }} />
+              <input className="input" id="wfEditSchedInput" data-testid="wfScheduleInput" type="text" value={wf.schedule} aria-label="Workflow schedule" onChange={(e) => act({ type: "workflow/update", workflowId: wf.id, patch: { schedule: e.target.value } })} style={{ width: "165px", padding: "0 9px", fontSize: "12px" }} />
             </div>
-            <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Last run · {wf.lastRun}</div>
+            <div className="od-cluster wf-head-actions">
+              <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>
+                <UiIcon name={wf.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(wf.autoApprove)}
+              </span>
+              <label className="pill-btn pill-light pill-sm wf-auto-approve-label" title="Per-workflow approval mode">
+                <span>Auto-approve</span>
+                <input type="checkbox" data-testid="wfAutoApprove" checked={wf.autoApprove} onChange={(e) => { act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked }); act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on" : "Auto-approve off" }); }} />
+              </label>
+              <button type="button" className="pill-btn pill-light pill-sm" id="wfTogglePausedBtn" data-testid="wfPauseBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Pause schedule (demo mode — scheduling preview only)" })}>{wf.paused ? "Resume schedule" : "Pause schedule"}</button>
+              <span className="wf-more-anchor">
+                <button type="button" className="pill-btn pill-light pill-sm" id="wfMoreBtn" data-testid="wfMoreBtn" aria-haspopup="true" aria-expanded={moreOpen} aria-label="More workflow actions" title="More actions" onClick={() => act({ type: "workflow/toggleMoreMenu" })}>
+                  <UiIcon name="more" size={14} />
+                </button>
+                <div className="composer-popover drop-down align-right wf-more-menu" id="wfMorePopover" role="menu" hidden={!moreOpen}>
+                  {wf.sourceBoardId ? (
+                    <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={() => { closeMoreMenu(); go("canvas"); }}><UiIcon name="canvas" size={13} /> Source Canvas</button>
+                  ) : null}
+                  <button type="button" className="popover-option" role="menuitem" id="wfDryRunBtn" data-testid="wfDryRunBtn" data-demo="true" onClick={() => { closeMoreMenu(); act({ type: "ui/toast", text: "Dry run (demo only — no workflow state written)" }); }}><UiIcon name="eye" size={13} /> Dry Run</button>
+                  <button type="button" className="popover-option" role="menuitem" id="wfOpenInStudioBtn" data-testid="wfOpenStudioBtn" onClick={() => { closeMoreMenu(); go("studio"); }}><UiIcon name="sparkles" size={13} /> Open in Studio</button>
+                  <div className="wf-more-sep"></div>
+                  <button type="button" className="popover-option" role="menuitem" id="wfDeleteBtn" data-testid="wfDeleteBtn" style={{ color: "#f87171" }} onClick={() => {
+                    closeMoreMenu();
+                    act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
+                  }}><UiIcon name="trash" size={13} /> Delete workflow</button>
+                </div>
+              </span>
+            </div>
           </div>
-          <div className="od-cluster">
-            <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>
-              <UiIcon name={wf.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(wf.autoApprove)}
-            </span>
-            <label className="pill-btn pill-light pill-sm" style={{ cursor: "pointer" }} title="Per-workflow approval mode">
-              Auto-approve
-              <input type="checkbox" data-testid="wfAutoApprove" style={{ marginLeft: "6px" }} checked={wf.autoApprove} onChange={(e) => { act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked }); act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on" : "Auto-approve off" }); }} />
-            </label>
-            {/* CV-76 W07 / D-1 A（Victoria 2026-12-21 02:16 裁定）：暂停为演示态，
-                不写 workflow/togglePause/paused；保留按钮文案稳定、无死按钮。 */}
-            <button type="button" className="pill-btn pill-light pill-sm" id="wfTogglePausedBtn" data-testid="wfPauseBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Pause schedule (demo — real execution belongs to CV-54)" })}>{wf.paused ? "Resume schedule" : "Pause schedule"}</button>
-            <span className="wf-more-anchor">
-              <button type="button" className="pill-btn pill-light pill-sm" id="wfMoreBtn" data-testid="wfMoreBtn" aria-haspopup="true" aria-expanded={moreOpen} aria-label="More workflow actions" title="More actions" onClick={() => act({ type: "workflow/toggleMoreMenu" })}>
-                <UiIcon name="more" size={14} />
-              </button>
-              <div className="composer-popover drop-down align-right wf-more-menu" id="wfMorePopover" role="menu" hidden={!moreOpen}>
-                {wf.sourceBoardId ? (
-                  <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={() => go("canvas")}><UiIcon name="canvas" size={13} /> Source Canvas</button>
-                ) : null}
-                <button type="button" className="popover-option" role="menuitem" id="wfDryRunBtn" data-testid="wfDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no workflow state written; real execution belongs to CV-54)" })}><UiIcon name="eye" size={13} /> Dry Run</button>
-                <button type="button" className="popover-option" role="menuitem" id="wfOpenInStudioBtn" data-testid="wfOpenStudioBtn" onClick={() => go("studio")}><UiIcon name="sparkles" size={13} /> Open in Studio</button>
-                {workflows.length > 1 ? (
-                  <>
-                    <div className="wf-more-sep"></div>
-                    <button type="button" className="popover-option" role="menuitem" id="wfDeleteBtn" data-testid="wfDeleteBtn" style={{ color: "#f87171" }} onClick={() => {
-                      // CV-76 W12：先开删除确认对话框；activeId 在确认删除（workflow/delete）后才回落。
-                      act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
-                    }}><UiIcon name="trash" size={13} /> Delete workflow</button>
-                  </>
-                ) : null}
-              </div>
-            </span>
-          </div>
+          <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Last run · {wf.lastRun}</div>
         </div>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
           <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
@@ -449,14 +479,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
                   <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
                     Runs on
-                    <select className="select" data-testid={`wfStepProvider-${st.id}`} aria-label="Runs with, for ${st.title}" style={{ width: "auto", maxWidth: "200px", padding: "3px 8px", fontSize: "11px" }} value={st.provider ?? ""} onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}>
+                    <DarkSelect className="select" data-testid={`wfStepProvider-${st.id}`} aria-label={`Runs with, for ${st.title}`} style={{ width: "auto", maxWidth: "200px", padding: "3px 8px", fontSize: "11px" }} value={st.provider ?? ""} onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}>
                       {providerOpts.map((o) => (
                         <option key={o.id} value={o.id}>{runWithLabel(o)}</option>
                       ))}
                       {st.provider && !providerOpts.some((o) => o.id === st.provider) ? (
                         <option value={st.provider}>{providerLabelFor(st.provider)}</option>
                       ) : null}
-                    </select>
+                    </DarkSelect>
                   </label>
                   <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepUp-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "up" })}>↑</button>
                   <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepDown-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "down" })}>↓</button>
@@ -468,7 +498,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           })}
         </div>
         <div className="card-subtle od-row" style={{ flexWrap: "wrap", gap: "8px" } as React.CSSProperties}>
-          <select className="select" id="wfAddStepKind" data-testid="wfAddStepKind" value={newStepKind} onChange={(e) => setNewStepKind(e.target.value)} style={{ width: "auto", padding: "6px 10px", fontSize: "12.5px" }}>
+          <DarkSelect className="select" id="wfAddStepKind" data-testid="wfAddStepKind" value={newStepKind} onChange={(e) => setNewStepKind(e.target.value)} style={{ width: "auto", padding: "6px 10px", fontSize: "12.5px" }}>
             <option value="collect">01 Collect</option>
             <option value="analyze">02 Analyze</option>
             <option value="craft">03 Draft (optional)</option>
@@ -476,7 +506,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             <option value="approval">04a User approval</option>
             <option value="publish">04 Distribute</option>
             <option value="evolve">05 Evolve</option>
-          </select>
+          </DarkSelect>
           <input className="input" id="wfAddStepTitle" data-testid="wfAddStepTitle" type="text" placeholder="New step title..." style={{ flex: "1", minWidth: "170px", padding: "6px 10px" }} value={newStepTitle} onChange={(e) => setNewStepTitle(e.target.value)} />
           <button type="button" className="pill-btn pill-dark pill-sm" id="wfAddStepBtn" data-testid="wfAddStepBtn" onClick={() => {
             const title = newStepTitle.trim();

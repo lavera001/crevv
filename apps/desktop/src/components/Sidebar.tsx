@@ -96,8 +96,9 @@ export function Sidebar({ active, onNavigate }: Props) {
   const workspace = data.workspaces.find((ws) => ws.id === data.activeWorkspaceId) ?? data.workspaces[0];
   const unread = data.notifications.filter((n) => n.unread).length;
   const scheduled = data.calendar.events.filter((ev) => ev.status === "scheduled").length;
-  const wsProjects = data.projects.filter((p) => p.workspaceId === data.activeWorkspaceId);
-  const visibleProjects = wsProjects.length ? wsProjects : data.projects;
+  const visibleProjects = data.projects.filter(
+    (p) => p.workspaceId === data.activeWorkspaceId && (!p.personaId || p.personaId === data.activePersonaId),
+  );
 
   return (
     <>
@@ -211,30 +212,50 @@ export function Sidebar({ active, onNavigate }: Props) {
             </button>
           </div>
           <div className="recent-list" hidden={!recentExpanded}>
+            {visibleProjects.length === 0 ? (
+              <div className="recent-empty-note" data-testid="sidebar-projects-empty">
+                No projects for this persona yet.
+              </div>
+            ) : null}
             {visibleProjects.map((project, index) => {
               const isActive = project.id === data.activeProjectId;
               return (
-                <button
-                  key={project.id}
-                  type="button"
-                  className={`recent-item${isActive ? " active" : ""}`}
-                  data-testid={index === 0 ? "nav-project" : `recent-project-${project.id}`}
-                  data-select-project={project.id}
-                  title={project.name}
-                  onClick={() => {
-                    dispatch({ type: "project/switch", projectId: project.id, nav: "project" });
-                    // 同步冻结的 App 路由（project/switch 只改 store，不驱动 App 视图）。
-                    navigate("project");
-                  }}
-                >
-                  <span className="recent-item-left">
-                    <span className="recent-proj-icon" aria-hidden="true">
-                      <UiIcon name={project.icon === "film" ? "film" : project.icon === "music" ? "music" : "image"} size={13} />
+                <div key={project.id} className={`recent-item-row${isActive ? " active" : ""}`}>
+                  <button
+                    type="button"
+                    className={`recent-item${isActive ? " active" : ""}`}
+                    data-testid={index === 0 ? "nav-project" : `recent-project-${project.id}`}
+                    data-select-project={project.id}
+                    title={project.name}
+                    onClick={() => {
+                      dispatch({ type: "project/switch", projectId: project.id, nav: "project" });
+                      // 同步冻结的 App 路由（project/switch 只改 store，不驱动 App 视图）。
+                      navigate("project");
+                    }}
+                  >
+                    <span className="recent-item-left">
+                      <span className="recent-proj-icon" aria-hidden="true">
+                        <UiIcon name={project.icon === "film" ? "film" : project.icon === "music" ? "music" : "image"} size={13} />
+                      </span>
+                      <span className="recent-item-name od-truncate">{project.name}</span>
                     </span>
-                    <span className="recent-item-name od-truncate">{project.name}</span>
-                  </span>
-                  <span className="recent-proj-time">{project.updated}</span>
-                </button>
+                    <span className="recent-proj-time">{project.updated}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="recent-delete-btn"
+                    data-testid={`sidebar-delete-project-${project.id}`}
+                    aria-label={`Delete project ${project.name}`}
+                    title={`Delete ${project.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dispatch({ type: "project/delete", projectId: project.id });
+                      dispatch({ type: "ui/toast", text: `Deleted project "${project.name}"` });
+                    }}
+                  >
+                    <UiIcon name="trash" size={12} />
+                  </button>
+                </div>
               );
             })}
           </div>

@@ -33,6 +33,7 @@ import {
   type RegionCode,
 } from "../../marketingCalendarSelection";
 import { PageStates } from "../ui/PageStates";
+import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
@@ -296,9 +297,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <div className="od-row" style={{ gap: "8px", alignItems: "flex-end", marginTop: "10px", flexWrap: "wrap" }}>
                   <div style={{ flex: 1, minWidth: "200px" }}>
                     <label className="field-label" htmlFor={`cliModel-${cli.id}`}>MODEL · Built-in list</label>
-                    <select className="select" id={`cliModel-${cli.id}`} value={cli.model || "CLI default"} data-testid={`setCliModel-${cli.id}`} onChange={(e) => act({ type: "settings/setCliModel", cliId: cli.id, model: e.target.value })}>
+                    <DarkSelect className="select" id={`cliModel-${cli.id}`} value={cli.model || "CLI default"} data-testid={`setCliModel-${cli.id}`} onChange={(e) => act({ type: "settings/setCliModel", cliId: cli.id, model: e.target.value })}>
                       {modelOptions.map((m) => <option value={m} key={m}>{m}</option>)}
-                    </select>
+                    </DarkSelect>
                   </div>
                   <span style={{ fontSize: "11px", color: "var(--ink-subtle)", paddingBottom: "8px" }}>{cli.cmd ? `binary: ${cli.cmd}` : "runs in-process"}</span>
                 </div>
@@ -385,9 +386,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="card-subtle od-stack" style={{ "--od-gap": "6px", marginTop: "14px" } as CSSProperties}>
           <strong style={{ fontSize: "13px" }}>▾ Memory model</strong>
           <label className="field-label" htmlFor="memoryModelSelect">Memory model</label>
-          <select className="select" id="memoryModelSelect" defaultValue={s.memoryModel}>
+          <DarkSelect className="select" id="memoryModelSelect" defaultValue={s.memoryModel}>
             {["Same as chat (antigravity)", "Same as chat (crevv)", "claude-sonnet-4-5", "deepseek-v4.1-flash", "gpt-5.2"].map((m) => <option value={m} key={m}>{m}</option>)}
-          </select>
+          </DarkSelect>
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Optional. Uses the selected Local CLI when supported; choose a model only to override the default.</span>
         </div>
 
@@ -437,9 +438,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
           <div>
             <label className="field-label" htmlFor="providerPresetSelect">Provider preset</label>
-            <select className="select" id="providerPresetSelect" value={(d as Record<string, string>).preset || sel} data-testid="setProviderPreset" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { preset: e.target.value } })}>
+            <DarkSelect className="select" id="providerPresetSelect" value={(d as Record<string, string>).preset || sel} data-testid="setProviderPreset" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { preset: e.target.value } })}>
               {BYOK_PROVIDERS.map((x) => <option value={x.id} key={x.id}>{x.preset}</option>)}
-            </select>
+            </DarkSelect>
           </div>
 
           <div>
@@ -473,18 +474,18 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
           <div>
             <label className="field-label" htmlFor="providerModelSelect">Model <span className="req">*</span></label>
-            <select className="select" id="providerModelSelect" value={(d as Record<string, string>).model ?? d.model} data-testid="setProviderModel" onChange={(e) => patchDraft(sel, "model", e.target.value)}>
+            <DarkSelect className="select" id="providerModelSelect" value={(d as Record<string, string>).model ?? d.model} data-testid="setProviderModel" onChange={(e) => patchDraft(sel, "model", e.target.value)}>
               {models.map((m) => <option value={m} key={m}>{m}</option>)}
-            </select>
+            </DarkSelect>
           </div>
 
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px", padding: "11px 12px" } as CSSProperties}>
             <strong style={{ fontSize: "12.5px" }}>▾ Memory model</strong>
             <label className="field-label" htmlFor="providerMemoryModelSelect">Memory model</label>
-            <select className="select" id="providerMemoryModelSelect" value={(d as Record<string, string>).memoryModel || d.memoryModel} data-testid="setProviderMemoryModel" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { memoryModel: e.target.value } })}>
+            <DarkSelect className="select" id="providerMemoryModelSelect" value={(d as Record<string, string>).memoryModel || d.memoryModel} data-testid="setProviderMemoryModel" onChange={(e) => act({ type: "settings/updateProviderDraft", providerId: sel, patch: { memoryModel: e.target.value } })}>
               <option value="same">Same as chat ({sel})</option>
               {models.map((m) => <option value={m} key={m}>{m}</option>)}
-            </select>
+            </DarkSelect>
             <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Memory uses a separate model from chat. Defaults to your chat model.</span>
           </div>
 
@@ -688,12 +689,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <h2 style={{ fontSize: "17.5px", fontWeight: 700, marginBottom: "14px" }}>General Preferences</h2>
           <div className="od-stack" style={{ "--od-gap": "14px" } as CSSProperties}>
             <div className="accounts-grid">
-              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><select className="select" id="setGeneralLang" value={s.general?.language} data-testid="setGeneralLang" onChange={(e) => act({ type: "settings/setGeneral", key: "language", value: e.target.value })}>{["English (UI)", "繁體中文 (Traditional Chinese)", "简体中文 (Simplified Chinese)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDefaultMode">Default Studio Mode</label><select className="select" id="setDefaultMode" value={s.general?.defaultMode} data-testid="setDefaultMode" onChange={(e) => act({ type: "settings/setGeneral", key: "defaultMode", value: e.target.value })}>{STUDIO_TYPE_KEYS.map((k) => <option value={k} key={k}>{typeLabel(k)}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setTimezone">Timezone</label><select className="select" id="setTimezone" value={s.general?.timezone} data-testid="setTimezone" onChange={(e) => act({ type: "settings/setGeneral", key: "timezone", value: e.target.value })}>{["Asia/Taipei (UTC+8)", "America/Los_Angeles (UTC-8)", "UTC"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><select className="select" id="setDateFormat" value={s.general?.dateFormat} data-testid="setDateFormat" onChange={(e) => act({ type: "settings/setGeneral", key: "dateFormat", value: e.target.value })}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</select></div>
-              <div><label className="field-label" htmlFor="setDensitySelect">Layout Density</label><select className="select" id="setDensitySelect" value={s.general?.density === "compact" ? "compact" : "standard"} data-testid="setDensitySelect" onChange={(e) => act({ type: "settings/setDensity", density: e.target.value })}><option value="standard">Standard (Spacious)</option><option value="compact">Compact</option></select></div>
-              <div><label className="field-label" htmlFor="setFontScaleSelect">Text Size</label><select className="select" id="setFontScaleSelect" value={s.general?.fontScale === "large" ? "large" : "standard"} data-testid="setFontScaleSelect" onChange={(e) => act({ type: "settings/setGeneral", key: "fontScale", value: e.target.value })}><option value="standard">Standard (15px)</option><option value="large">Large (16px)</option></select></div>
+              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><DarkSelect className="select" id="setGeneralLang" value={s.general?.language} data-testid="setGeneralLang" onChange={(e) => act({ type: "settings/setGeneral", key: "language", value: e.target.value })}>{["English (UI)", "繁體中文 (Traditional Chinese)", "简体中文 (Simplified Chinese)"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
+              <div><label className="field-label" htmlFor="setDefaultMode">Default Studio Mode</label><DarkSelect className="select" id="setDefaultMode" value={s.general?.defaultMode} data-testid="setDefaultMode" onChange={(e) => act({ type: "settings/setGeneral", key: "defaultMode", value: e.target.value })}>{STUDIO_TYPE_KEYS.map((k) => <option value={k} key={k}>{typeLabel(k)}</option>)}</DarkSelect></div>
+              <div><label className="field-label" htmlFor="setTimezone">Timezone</label><DarkSelect className="select" id="setTimezone" value={s.general?.timezone} data-testid="setTimezone" onChange={(e) => act({ type: "settings/setGeneral", key: "timezone", value: e.target.value })}>{["Asia/Taipei (UTC+8)", "America/Los_Angeles (UTC-8)", "UTC"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
+              <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><DarkSelect className="select" id="setDateFormat" value={s.general?.dateFormat} data-testid="setDateFormat" onChange={(e) => act({ type: "settings/setGeneral", key: "dateFormat", value: e.target.value })}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
+              <div><label className="field-label" htmlFor="setDensitySelect">Layout Density</label><DarkSelect className="select" id="setDensitySelect" value={s.general?.density === "compact" ? "compact" : "standard"} data-testid="setDensitySelect" onChange={(e) => act({ type: "settings/setDensity", density: e.target.value })}><option value="standard">Standard (Spacious)</option><option value="compact">Compact</option></DarkSelect></div>
+              <div><label className="field-label" htmlFor="setFontScaleSelect">Text Size</label><DarkSelect className="select" id="setFontScaleSelect" value={s.general?.fontScale === "large" ? "large" : "standard"} data-testid="setFontScaleSelect" onChange={(e) => act({ type: "settings/setGeneral", key: "fontScale", value: e.target.value })}><option value="standard">Standard (15px)</option><option value="large">Large (16px)</option></DarkSelect></div>
             </div>
             <div className="card-subtle od-stack" style={{ "--od-gap": "7px" } as CSSProperties} data-testid="settings-mkt-regions">
               <strong style={{ fontSize: "13.5px" }}>Marketing Calendar Regions</strong>

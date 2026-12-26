@@ -54,7 +54,8 @@ describe("batch 2c — workflows", () => {
     expect(getByTestId("workflow-chips").textContent).toContain("New Closed-Loop Workflow");
     expect(getByTestId("workflow-cards-2col").textContent).toContain("94/100");
     expect(getByTestId("workflow-cards-2col").textContent).toContain("Applied to Memory");
-    expect(getByTestId("workflow-head").textContent).toContain("Last run · Today 08:42");
+    expect(getByTestId("workflow-head").textContent).not.toContain("Last run");
+    expect(getByTestId("page-workflows").textContent).toContain("Last run · Today 08:42");
     // locked rules badge / Step n/m 在头卡 Targets 行（原型同布局），整页断言。
     expect(getByTestId("page-workflows").textContent).toContain("3 locked rules");
     expect(getByTestId("page-workflows").textContent).toContain("Step 1/7");
