@@ -718,7 +718,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 <select
                   id="studioComplianceProfile"
                   data-testid="studioComplianceProfile"
-                  className="input"
+                  className="select"
                   value={String((s.lastChecks as Record<string, unknown> | null)?.complianceProfile ?? "general")}
                   onChange={(e: ChangeEvent<HTMLSelectElement>) => act({
                     type: "studio/setLastChecks",

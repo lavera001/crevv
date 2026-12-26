@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, click, render } from "./render-utils";
+import { App } from "../src/App";
+import { shellCss } from "../src/components/shell.css";
+import { canvasCss } from "../src/components/views/canvas.css";
+import { projectCss } from "../src/components/views/project.css";
+import { homeCss } from "../src/components/views/home.css";
+import { campaignsCss } from "../src/components/views/campaigns.css";
+import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { DialogHost } from "../src/components/dialogs/DialogHost";
+import { resetLocalSaveForTests } from "../src/components/state/localSave";
+import { PluginConfigDialog } from "../src/components/dialogs/pluginConfigDialog";
+import { CommunityDialog } from "../src/components/dialogs/communityDialog";
+import { AssetDialog } from "../src/components/dialogs/assetDialog";
+import { PromoteWorkflowDialog } from "../src/components/dialogs/promoteWorkflowDialog";
+import { WorkflowDialog } from "../src/components/dialogs/workflowDialog";
+import { CmdkDialog } from "../src/components/dialogs/cmdkDialog";
+import { PickerDialog } from "../src/components/dialogs/pickerDialog";
+import { CalendarDialog } from "../src/components/dialogs/calendarDialog";
+import { StudioView } from "../src/components/views/studio";
+import { ProjectView } from "../src/components/views/project";
+import { HomeView } from "../src/components/views/home";
+import { setInvoke } from "../src/bridge";
+
+beforeEach(() => {
+  localStorage.clear();
+  resetLocalSaveForTests();
+  setInvoke(async () => ({ ok: true, result: { main: null, backup: null } }));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
+
+describe("CV-84 1. Sidebar full-height pinning and seamless surface", () => {
+  it("App constrains shell to 100vh with overflow hidden and scrolls only main", () => {
+    const view = render(
+      <WorkbenchProvider>
+        <DialogHost>
+          <App />
+        </DialogHost>
+      </WorkbenchProvider>,
+    );
+    const app = view.getByTestId("app") as HTMLElement;
+    const main = app.querySelector("main") as HTMLElement;
+    expect(app.style.height).toBe("100vh");
+    expect(app.style.overflow).toBe("hidden");
+    expect(main.style.overflowY).toBe("auto");
+    expect(main.style.minHeight).toBe("0px");
+    expect(main.style.height).toBe("100%");
+    expect(main.style.display).toBe("block");
+  });
+
+  it("shellCss pins sidebar to 100vh with opaque dark surface token", () => {
+    expect(shellCss).toMatch(/--surface-sidebar:\s*#101012;/);
+    expect(shellCss).toMatch(/\.sidebar\s*\{[^}]*height:\s*100vh;/);
+    expect(shellCss).toMatch(/\.sidebar\s*\{[^}]*background:\s*var\(--surface-sidebar\);/);
+  });
+});
+
+describe("CV-84 2. Opaque floating panels and popovers", () => {
+  it("uses opaque --surface-modal / dark surfaces for AccountFlyout, toasts, and Home popovers", () => {
+    expect(shellCss).toMatch(/--surface-modal:\s*#1a1a1c;/);
+    expect(shellCss).toMatch(/\.account-flyout\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(shellCss).toMatch(/\.toast\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(homeCss).toMatch(/\.composer-popover\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(homeCss).toMatch(/\.composer-card\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+  });
+
+  it("uses opaque surfaces for Canvas Craft panel, skill popover, float toolbar, empty card, HUD pills, rail, and minimap", () => {
+    expect(canvasCss).toMatch(/\.node-attached-composer\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(canvasCss).toMatch(/\.canvas-skill-popover\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(canvasCss).toMatch(/\.node-float-toolbar\s*\{[^}]*background:\s*var\(--surface-modal\);/);
+    expect(canvasCss).toMatch(/\.canvas-empty-card\s*\{\s*background:\s*var\(--surface-modal\);/);
+    expect(canvasCss).toMatch(/\.canvas-hud-pill,\s*\.canvas-minimap\s*\{[^}]*background:\s*#18181a;/);
+    expect(canvasCss).toMatch(/\.canvas-tool-rail\s*\{[^}]*background:\s*#18181a;/);
+  });
+});
+
+describe("CV-84 3. Sticky chat panels and composers", () => {
+  it("keeps Project Copilot Chat sticky with internal scrolling and fixed header/input row", () => {
+    expect(projectCss).toMatch(/\.project-copilot-panel\s*\{[^}]*position:\s*sticky;/);
+    expect(projectCss).toMatch(/\.project-copilot-panel\s*\{[^}]*height:\s*calc\(100vh - 108px\);/);
+    expect(projectCss).toMatch(/\.project-copilot-panel\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;/);
+    expect(projectCss).toMatch(/\.project-copilot-panel > :not\(\.project-copilot-stream\)\s*\{\s*flex-shrink:\s*0;\s*\}/);
+    expect(projectCss).toMatch(/\.project-copilot-stream\s*\{[^}]*flex:\s*1 1 auto;\s*min-height:\s*0;\s*overflow-y:\s*auto;/);
+    expect(projectCss).toMatch(/\.copilot-input-row\s*\{[^}]*flex-shrink:\s*0;/);
+
+    const view = render(
+      <WorkbenchProvider>
+        <DialogHost>
+          <ProjectView />
+        </DialogHost>
+      </WorkbenchProvider>,
+    );
+    const panel = view.getByTestId("project-copilot-panel");
+    expect(panel.querySelector(".project-copilot-stream")).toBeTruthy();
+    expect(panel.querySelector(".copilot-input-row")?.contains(view.getByTestId("prjCopilotInput"))).toBe(true);
+    expect(panel.querySelector(".copilot-input-row")?.contains(view.getByTestId("prjCopilotSendBtn"))).toBe(true);
+  });
+
+  it("keeps Home composer sticky at bottom and Campaign list below sticky topbar", () => {
+    expect(homeCss).toMatch(/\.composer-card\s*\{[^}]*position:\s*sticky;\s*bottom:\s*16px;/);
+    expect(campaignsCss).toMatch(/\.campaign-list\s*\{\s*position:\s*sticky;\s*top:\s*84px;\s*\}/);
+
+    const view = render(
+      <WorkbenchProvider>
+        <DialogHost>
+          <HomeView />
+        </DialogHost>
+      </WorkbenchProvider>,
+    );
+    expect(view.getByTestId("composer-card").className).toContain("composer-card");
+  });
+});
+
+describe("CV-84 4. High-contrast platform icons on lime selected pills", () => {
+  it("forces dark ink (#0a0a0a) on .plat-mark and fallback inside lime selected buttons", () => {
+    expect(shellCss).toMatch(/\.pill-dark \.plat-mark[^{]*\{[^}]*color:\s*#0a0a0a;/);
+    expect(shellCss).toMatch(/\.pill-dark \.plat-mark-fallback[^{]*\{[^}]*color:\s*#0a0a0a;/);
+    expect(shellCss).toMatch(/\.mode-pill\.active \.plat-mark[^{]*\{[^}]*color:\s*#0a0a0a;/);
+  });
+
+  it("renders SVG platform marks with fill=currentColor inside Studio and Calendar Dialog pills", async () => {
+    const studio = render(
+      <WorkbenchProvider>
+        <DialogHost>
+          <StudioView />
+        </DialogHost>
+      </WorkbenchProvider>,
+    );
+    await click(studio.getByTestId("studioTab-checks"));
+    expect(studio.getByTestId("studioComplianceProfile").className).toBe("select");
+    await click(studio.getByTestId("studioTab-distribute"));
+    const studioSelected = document.querySelectorAll<HTMLButtonElement>('[data-testid^="studioPlatform-"].pill-dark');
+    expect(studioSelected.length).toBeGreaterThan(0);
+    studioSelected.forEach((btn) => {
+      const svg = btn.querySelector(".plat-mark svg");
+      if (svg) expect(svg.getAttribute("fill")).toBe("currentColor");
+    });
+    cleanup();
+
+    const cal = render(
+      <WorkbenchProvider>
+        <CalendarDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    const calSelected = cal.getByTestId("calendar-channels").querySelectorAll<HTMLButtonElement>("button.pill-dark");
+    expect(calSelected.length).toBeGreaterThan(0);
+    calSelected.forEach((btn) => {
+      const svg = btn.querySelector(".plat-mark svg");
+      if (svg) expect(svg.getAttribute("fill")).toBe("currentColor");
+    });
+  });
+});
+
+describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
+  it("styles select.select with appearance: none, single custom chevron, and soft focus state", () => {
+    expect(shellCss).toMatch(/select\.select\s*\{[^}]*appearance:\s*none;/);
+    expect(shellCss).toMatch(/select\.select\s*\{[^}]*-webkit-appearance:\s*none;/);
+    expect(shellCss).toMatch(/select\.select\s*\{[^}]*background-image:\s*url\("data:image\/svg\+xml,/);
+    expect(shellCss).toMatch(/select\.select\s*\{[^}]*padding-right:\s*28px !important;/);
+    expect(shellCss).toMatch(/select\.select option\s*\{\s*background:\s*var\(--surface-modal\);/);
+  });
+
+  it("normalizes Configure Plugin selects and footer buttons", () => {
+    const view = render(
+      <WorkbenchProvider>
+        <PluginConfigDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(view.getByTestId("plugin-config-key").className).toBe("select");
+    expect(view.getByTestId("plugin-config-mode").className).toBe("select");
+    expect(view.getByTestId("plugin-ping").className).toBe("pill-btn pill-light pill-sm");
+    expect(view.getByTestId("plugin-save").className).toBe("pill-btn pill-dark pill-sm");
+    expect(view.getByTestId("plugin-uninstall").className).toBe("pill-btn pill-danger pill-sm");
+    expect((view.getByTestId("plugin-save") as HTMLButtonElement).style.background).toBe("");
+    const gotoKeys = document.querySelector('[data-testid="plugin-config-goto-keys"]');
+    if (gotoKeys) expect(gotoKeys.className).toBe("pill-btn pill-outline pill-sm");
+  });
+
+  it("normalizes Workflow details, Asset, Promote, Workflow, Cmdk, and Picker dialogs", () => {
+    const community = render(
+      <WorkbenchProvider>
+        <CommunityDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(community.getByTestId("community-remix").className).toBe("pill-btn pill-dark pill-sm");
+    expect(community.getByTestId("community-fork").className).toBe("pill-btn pill-outline pill-sm");
+    expect((community.getByTestId("community-remix") as HTMLButtonElement).style.background).toBe("");
+    cleanup();
+
+    const asset = render(
+      <WorkbenchProvider>
+        <AssetDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(asset.getByTestId("asset-type-select").className).toBe("select");
+    expect(asset.getByTestId("asset-project").className).toBe("select");
+    expect(asset.getByTestId("asset-title-input").className).toBe("input");
+    expect(asset.getByTestId("asset-body").className).toBe("textarea");
+    expect(asset.getByTestId("asset-create").className).toBe("pill-btn pill-dark pill-sm");
+    cleanup();
+
+    const promote = render(
+      <WorkbenchProvider>
+        <PromoteWorkflowDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(promote.getByTestId("promote-submit").className).toBe("pill-btn pill-dark pill-sm");
+    expect(promote.getByTestId("promote-cancel").className).toBe("pill-btn pill-outline pill-sm");
+    cleanup();
+
+    const wf = render(
+      <WorkbenchProvider>
+        <WorkflowDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(wf.getByTestId("workflow-create").className).toBe("pill-btn pill-dark pill-sm");
+    cleanup();
+
+    const cmdk = render(
+      <WorkbenchProvider>
+        <CmdkDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    expect(cmdk.getByTestId("cmdk-query").className).toBe("input");
+    expect(document.querySelector('[data-testid^="cmdk-action-"]')?.className).toBe("cmdk-result-btn");
+    cleanup();
+
+    render(
+      <WorkbenchProvider>
+        <PickerDialog onClose={() => {}} />
+      </WorkbenchProvider>,
+    );
+    const firstAsset = document.querySelector('[data-testid="picker-asset-0"]');
+    if (firstAsset) expect(firstAsset.className).toBe("picker-asset-btn");
+  });
+
+  it("removes all undefined var(--accent) / var(--danger) references from dialogs", () => {
+    const files = import.meta.glob("../src/components/dialogs/*.tsx", {
+      eager: true,
+      query: "?raw",
+      import: "default",
+    }) as Record<string, string>;
+    for (const [name, source] of Object.entries(files)) {
+      expect(source, name).not.toContain("var(--accent)");
+      expect(source, name).not.toContain("var(--danger)");
+    }
+  });
+});

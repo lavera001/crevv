@@ -98,33 +98,33 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
           Auto-gate: {preview.autoGate}
         </div>
       </div>
-      <div style={{ display: "flex", gap: spacing.sm, marginTop: spacing.lg }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.lg }}>
+        {/* H10-1：显式 Cancel 按钮，关闭且不新增 workflow。 */}
         <button
           type="button"
-          data-testid="promote-submit"
-          onClick={() => promote("board")}
-          style={{ border: "none", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "var(--accent)", color: "#050505", cursor: "pointer" }}
+          className="pill-btn pill-outline pill-sm"
+          data-testid="promote-cancel"
+          onClick={onClose}
         >
-          Freeze &amp; promote whole board
+          Cancel
         </button>
         {selectedIds.length ? (
           <button
             type="button"
+            className="pill-btn pill-sky pill-sm"
             data-testid="promote-selection"
             onClick={() => promote("selection")}
-            style={{ border: "1px solid var(--accent)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--ink-ui)", cursor: "pointer" }}
           >
             Promote Selection ({selectedIds.length})
           </button>
         ) : null}
-        {/* H10-1：显式 Cancel 按钮，关闭且不新增 workflow。 */}
         <button
           type="button"
-          data-testid="promote-cancel"
-          onClick={onClose}
-          style={{ border: "1px solid var(--rule-mid)", borderRadius: 6, padding: `${spacing.sm} ${spacing.lg}`, background: "transparent", color: "var(--ink-ui)", cursor: "pointer" }}
+          className="pill-btn pill-dark pill-sm"
+          data-testid="promote-submit"
+          onClick={() => promote("board")}
         >
-          Cancel
+          Freeze &amp; promote whole board
         </button>
       </div>
     </Modal>

@@ -12,6 +12,7 @@ export function App() {
       style={{
         display: "flex",
         height: "100vh",
+        overflow: "hidden",
         background: colors.bg,
         color: colors.textPrimary,
         fontFamily: fonts.ui,
@@ -19,7 +20,7 @@ export function App() {
       data-testid="app"
     >
       <Sidebar active={active} onNavigate={setActive} />
-      <main style={{ display: "flex", flex: 1, minWidth: 0 }}>
+      <main style={{ display: "block", flex: 1, minWidth: 0, minHeight: 0, height: "100%", overflowY: "auto" }}>
         {PAGE_RENDERERS[active]()}
       </main>
     </div>

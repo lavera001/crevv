@@ -10,7 +10,7 @@
 export const campaignsCss = `
 /* ---- Campaigns / batch plan builder ---- */
 .campaign-shell { display: grid; grid-template-columns: 286px minmax(0, 1fr); gap: 16px; align-items: start; }
-.campaign-list { position: sticky; top: 8px; }
+.campaign-list { position: sticky; top: 84px; }
 .camp-plan-card {
   display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; cursor: pointer;
   padding: 10px 11px; border-radius: var(--radius-inner);
