@@ -269,6 +269,18 @@ pub fn has_key(key_root: &KeyRoot, engine_id: &str) -> bool {
     key_root.file_path(engine_id).is_file()
 }
 
+/// Remove the encrypted secret file for `engine_id` if it exists.
+/// Returns `Ok(true)` when a file was deleted, `Ok(false)` when none existed.
+pub fn delete_key(key_root: &KeyRoot, engine_id: &str) -> Result<bool, SecretError> {
+    validate_engine_id(engine_id)?;
+    let path = key_root.file_path(engine_id);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(SecretError::ReadFailed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

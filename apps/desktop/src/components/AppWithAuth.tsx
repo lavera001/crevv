@@ -28,6 +28,7 @@ import { DialogHost } from "./dialogs/DialogHost";
 import { WorkbenchToast } from "./workbenchToast";
 import { WorkbenchSkin } from "./workbenchSkin";
 import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvider";
+import { SocialStatusProvider } from "./state/socialStatus";
 import { WorkbenchLocalSave } from "./state/localSaveHooks";
 
 export function AppWithAuth() {
@@ -60,9 +61,10 @@ export function AppWithAuth() {
   return (
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
       <WorkbenchProvider>
-        <WorkbenchHotkeys />
-        <WorkbenchLocalSave />
-        <WorkbenchSkin />
+        <SocialStatusProvider>
+          <WorkbenchHotkeys />
+          <WorkbenchLocalSave />
+          <WorkbenchSkin />
           {toast ? (
           <div
             role="status"
@@ -85,11 +87,12 @@ export function AppWithAuth() {
           >
             {toast}
           </div>
-        ) : null}
-        <DialogHost onSignOut={handleSignOut}>
-          <App />
-        </DialogHost>
-        <WorkbenchToast />
+          ) : null}
+          <DialogHost onSignOut={handleSignOut}>
+            <App />
+          </DialogHost>
+          <WorkbenchToast />
+        </SocialStatusProvider>
       </WorkbenchProvider>
     </div>
   );

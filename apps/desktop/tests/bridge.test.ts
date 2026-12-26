@@ -20,6 +20,8 @@ import {
   draftRead,
   draftSave,
   draftStatus,
+  engineCliScan,
+  engineConfigDelete,
   engineConfigSave,
   engineList,
   engineSecretSet,
@@ -357,5 +359,26 @@ describe("the 20-command surface", () => {
     expect(captured[2].args).toEqual({ params: { call_id: "call-1" } });
     // No key-shaped value may travel on the generation face (AC-V-4).
     expect(JSON.stringify(captured[0].args)).not.toMatch(/sk-|AIza/);
+  });
+
+  it("engine.cli.scan and engine.config.delete keep one top-level {params} key", async () => {
+    captureOk({ scanned_at: "2026-12-26T00:00:00Z", clis: [] });
+    await engineCliScan({ custom_paths: { claude: "/opt/homebrew/bin/claude" }, include_version: true });
+    await engineCliScan();
+    await engineConfigDelete({ engine_id: "byok-openai" });
+
+    expect(captured.map((c) => c.command)).toEqual([
+      "bridge_engine_cli_scan",
+      "bridge_engine_cli_scan",
+      "bridge_engine_config_delete",
+    ]);
+    for (const entry of captured) {
+      expect(Object.keys(entry.args ?? {})).toEqual(["params"]);
+    }
+    expect(captured[0].args).toEqual({
+      params: { custom_paths: { claude: "/opt/homebrew/bin/claude" }, include_version: true },
+    });
+    expect(captured[1].args).toEqual({ params: {} });
+    expect(captured[2].args).toEqual({ params: { engine_id: "byok-openai" } });
   });
 });

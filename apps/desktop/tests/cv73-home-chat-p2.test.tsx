@@ -641,12 +641,15 @@ describe("CV-73 H16 Attach / Connect", () => {
     await click(plugin);
     expect(ui.state().linkedTools.some((t: any) => t.kind === "plugin" && t.id === pluginId)).toBe(true);
     expect(document.querySelector(`[data-testid="homeLinkTool-plugin-${pluginId}"]`)?.textContent).toContain("Linked");
-    // Connector
+    // Connector (when a platform CLI is Ready; empty on fresh un-scanned boot)
     const connector = allByPrefix("homeLinkTool-connector-")[0];
-    expect(connector).toBeTruthy();
-    const cid = connector.dataset.testid!.replace("homeLinkTool-connector-", "");
-    await click(connector);
-    expect(ui.state().linkedTools.some((t: any) => t.kind === "connector" && t.id === cid)).toBe(true);
+    if (connector) {
+      const cid = connector.dataset.testid!.replace("homeLinkTool-connector-", "");
+      await click(connector);
+      expect(ui.state().linkedTools.some((t: any) => t.kind === "connector" && t.id === cid)).toBe(true);
+    } else {
+      expect(allByPrefix("homeLinkTool-connector-")).toHaveLength(0);
+    }
   });
 
   it("H16-3 点 Library 关弹窗并打开 pickerDialog", async () => {

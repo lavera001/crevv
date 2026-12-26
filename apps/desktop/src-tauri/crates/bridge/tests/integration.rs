@@ -1109,3 +1109,108 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
     );
     let _ = child.wait();
 }
+
+#[test]
+fn bridge_forwards_engine_cli_scan_and_config_delete_and_maps_errors() {
+    let _home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).expect("socket parent dir");
+
+    let listener = crevv_ipc::bind_local(&socket).expect("stub bind");
+    let handle = std::thread::spawn(move || {
+        let _ = crevv_ipc::serve(listener, |req| match req.method.as_str() {
+            "engine.cli.scan" => {
+                if req
+                    .params
+                    .get("custom_paths")
+                    .and_then(|v| v.get("claude"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| !p.starts_with('/'))
+                {
+                    return (
+                        crevv_ipc::JsonRpcResponse {
+                            jsonrpc: "2.0".into(),
+                            id: req.id,
+                            result: None,
+                            error: Some(crevv_ipc::JsonRpcErrorObject::new(
+                                -32602,
+                                "custom path must be absolute",
+                            )),
+                        },
+                        crevv_ipc::AfterResponse::Continue,
+                    );
+                }
+                (
+                    stub_ok(
+                        req.id,
+                        serde_json::json!({
+                            "scanned_at": "2026-12-26T00:00:00Z",
+                            "clis": [{
+                                "cli_id": "claude",
+                                "name": "Claude Code",
+                                "status": "installed",
+                                "version": "1.2.3"
+                            }]
+                        }),
+                    ),
+                    crevv_ipc::AfterResponse::Continue,
+                )
+            }
+            "engine.config.delete" => (
+                stub_ok(
+                    req.id,
+                    serde_json::json!({ "deleted": true, "secret_deleted": true }),
+                ),
+                crevv_ipc::AfterResponse::Continue,
+            ),
+            _ => (
+                crevv_ipc::JsonRpcResponse {
+                    jsonrpc: "2.0".into(),
+                    id: req.id,
+                    result: None,
+                    error: Some(crevv_ipc::JsonRpcErrorObject::new(-32601, "not found")),
+                },
+                crevv_ipc::AfterResponse::Continue,
+            ),
+        });
+    });
+
+    let scan = crevv_desktop_bridge::engine_cli_scan(serde_json::json!({}));
+    match scan {
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
+            assert!(ok);
+            assert_eq!(result.unwrap()["clis"][0]["cli_id"], "claude");
+        }
+        _ => panic!("expected Ok from engine_cli_scan"),
+    }
+
+    let bad = crevv_desktop_bridge::engine_cli_scan(
+        serde_json::json!({ "custom_paths": { "claude": "relative/path" } }),
+    );
+    match bad {
+        crevv_desktop_bridge::BridgeResponse::Err { ok, code, .. } => {
+            assert!(!ok);
+            assert_eq!(code, -32602);
+        }
+        _ => panic!("expected -32602 from relative custom path"),
+    }
+
+    let del = crevv_desktop_bridge::engine_config_delete(serde_json::json!({ "engine_id": "e1" }));
+    match del {
+        crevv_desktop_bridge::BridgeResponse::Ok { ok, result } => {
+            assert!(ok);
+            assert_eq!(
+                result,
+                Some(serde_json::json!({ "deleted": true, "secret_deleted": true }))
+            );
+        }
+        _ => panic!("expected Ok from engine_config_delete"),
+    }
+
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::os::unix::net::UnixStream::connect(&socket);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

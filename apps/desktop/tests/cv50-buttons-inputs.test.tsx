@@ -346,17 +346,10 @@ describe("CV-50 B1 Home：可证伪接线", () => {
     expect(ui.state().engineId).toBe(expected);
   });
 
-  it("H14 Confirm & Publish 两段确认创建 plan 到共享 store", async () => {
+  it("H14 Confirm & Publish 无已连接渠道时保持禁用（真实零伪造连接态）", async () => {
     const ui = mount();
-    const before = ui.state();
-    const btn = ui.getByTestId("homePublishBtn");
-    expect((btn as HTMLButtonElement).disabled).toBe(false);
-    await click(btn);
-    expect((ui.state().plans as unknown[]).length).toBe((before.plans as unknown[]).length);
-    await click(ui.getByTestId("homePlanConfirmBtn"));
-    const after = ui.state();
-    expect((after.plans as unknown[]).length).toBe((before.plans as unknown[]).length + 1);
-    expect(after.dirty).toBe(true);
+    const btn = ui.getByTestId("homePublishBtn") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
   });
 
   it("H15 @Reference 插入把 asset id 写入 chatAttachedIds", async () => {
@@ -1278,28 +1271,22 @@ describe("CV-50 B5 Settings：可证伪接线（E05–E14）", () => {
     expect(after).not.toBe(before);
   });
 
-  it("E06 CLI Rescan 写回 rescanMessage", async () => {
+  it("E06 CLI Rescan 触发 engine.cli.scan（无 fake rescanMessage）", async () => {
     const ui = mountView("settings");
     await click(ui.getByTestId("setCliRescan"));
-    expect(ui.state().settings.rescanMessage).toBe("Rescanned");
+    expect(ui.getByTestId("setCliScanMachine")).toBeTruthy();
   });
 
-  it("E06b CLI Use 写回 activeCliId + Model 选择写回 installedClis", async () => {
+  it("E06b Local CLI 初始不展示硬编码 mock Installed CLIs", async () => {
     const ui = mountView("settings");
-    await click(ui.getByTestId("setCliUse-cli-antigravity"));
-    expect(ui.state().settings.activeCliId).toBe("cli-antigravity");
-    await choose(ui.getByTestId("setCliModel-cli-antigravity"), "gpt-5.2");
-    const cli = (ui.state().settings.installedClis as Array<{ id: string; model: string }>).find((c) => c.id === "cli-antigravity")!;
-    expect(cli.model).toBe("gpt-5.2");
+    expect(ui.state().settings.installedClis).toEqual([]);
+    expect(ui.getByTestId("setNoInstalledClis")).toBeTruthy();
   });
 
-  it("E06c CLI 搜索写回 cliSearch 并过滤可用卡", async () => {
+  it("E06c CLI 搜索写回 cliSearch", async () => {
     const ui = mountView("settings");
-    const cards = () => ui.getByTestId("settings-content-card").querySelectorAll(".cli-avail-card").length;
-    const before = cards();
     await type(ui.getByTestId("setCliSearch"), "ZZZ-no-such-cli");
     expect(ui.state().settings.cliSearch).toBe("ZZZ-no-such-cli");
-    expect(cards()).toBeLessThan(before);
   });
 
   it("E06d CLI 命令 Run（含 Enter）写回 rescanMessage", async () => {
@@ -1309,37 +1296,32 @@ describe("CV-50 B5 Settings：可证伪接线（E05–E14）", () => {
     expect(ui.state().settings.rescanMessage).toContain("ran: crevv status");
   });
 
-  it("E07 平台 CLI Connect/Disconnect 写回 status", async () => {
+  it("E07 Platform CLI 初始非 Ready（真实未扫描态）", async () => {
     const ui = mountView("settings");
-    const before = (ui.state().settings.platformClis as Array<{ id: string; status: string }>).find((c) => c.id === "pcli-douyin")!.status;
-    await click(ui.getByTestId(before === "Ready" ? "setPlatDisconnect-pcli-douyin" : "setPlatConnect-pcli-douyin"));
-    const after = (ui.state().settings.platformClis as Array<{ id: string; status: string }>).find((c) => c.id === "pcli-douyin")!.status;
-    expect(after).not.toBe(before);
+    const douyin = (ui.state().settings.platformClis as Array<{ id: string; status: string }>).find((c) => c.id === "pcli-douyin")!;
+    expect(douyin.status).not.toBe("Ready");
   });
 
-  it("E08 API key Reveal 写回 revealed", async () => {
+  it("E08 API key 不提供 Reveal 明文按钮", async () => {
     const ui = mountView("settings");
     await click(ui.getByTestId("setProviderTabApi"));
-    const before = (ui.state().settings.apiKeys as Array<{ id: string; revealed: boolean }>).find((k) => k.id === "key-1")!.revealed;
-    await click(ui.getByTestId("setKeyReveal-key-1"));
-    const after = (ui.state().settings.apiKeys as Array<{ id: string; revealed: boolean }>).find((k) => k.id === "key-1")!.revealed;
-    expect(after).toBe(!before);
+    expect(document.querySelector('[data-testid="setProviderKeyShow"]')).toBeNull();
+    expect(document.querySelector('[data-testid^="setKeyReveal-"]')).toBeNull();
   });
 
-  it("E08b API key Remove 写回 apiKeys[]", async () => {
+  it("E08b API providers 初始无 mock apiKeys", async () => {
     const ui = mountView("settings");
     await click(ui.getByTestId("setProviderTabApi"));
-    const before = (ui.state().settings.apiKeys as Array<{ id: string }>).length;
-    await click(ui.getByTestId("setKeyRemove-key-1"));
-    expect((ui.state().settings.apiKeys as Array<{ id: string }>).length).toBe(before - 1);
+    expect(ui.state().settings.apiKeys).toEqual([]);
   });
 
-  it("E09 Base URL / API key 写回 provider 草稿（providerDrafts）", async () => {
+  it("E09 输入 API key 绝不写入 store providerDrafts", async () => {
     const ui = mountView("settings");
     await click(ui.getByTestId("setProviderTabApi"));
     await type(ui.getByTestId("setProviderApiKey"), "sk-cv50");
-    const drafts = ui.state().settings.providerDrafts as Record<string, Record<string, string>>;
-    expect(drafts.anthropic?.secret).toBe("sk-cv50");
+    const drafts = ui.state().settings.providerDrafts as Record<string, Record<string, string>> | undefined;
+    expect(drafts?.anthropic?.secret).toBeUndefined();
+    expect(JSON.stringify(ui.state().settings)).not.toContain("sk-cv50");
   });
 
   it("E10 preset / maxTokens / model 写回 provider 草稿", async () => {

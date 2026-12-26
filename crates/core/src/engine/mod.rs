@@ -15,6 +15,7 @@
 //! keyring storage (L1 card; the `keyRef` abstraction keeps that swap-out
 //! zero-change at the interface level).
 
+pub mod cli_catalog;
 pub mod secret;
 
 use std::path::{Path, PathBuf};
@@ -562,6 +563,47 @@ pub fn find_engine(root: &Path, engine_id: &str) -> Result<Option<EngineEntry>, 
         .find(|e| e.engine_id == engine_id))
 }
 
+/// Result shape of `engine.config.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeleteEngineResult {
+    pub deleted: bool,
+    pub secret_deleted: bool,
+}
+
+/// Remove an engine entry from `engines.json` and delete its secret key file
+/// (if present). Idempotent: a missing `engine_id` returns
+/// `{ deleted: false, secret_deleted: false }` without error.
+pub fn delete_engine_entry(
+    root: &Path,
+    key_root: &secret::KeyRoot,
+    engine_id: &str,
+) -> Result<DeleteEngineResult, EngineError> {
+    if engine_id.trim().is_empty() {
+        return Err(EngineError::InvalidParam("engine_id 不能为空".into()));
+    }
+    let mut config = load_engine_config(root)?;
+    let before = config.engines.len();
+    let removed_api = config
+        .engines
+        .iter()
+        .find(|e| e.engine_id == engine_id)
+        .is_some_and(|e| e.kind == EngineKind::Api);
+    config.engines.retain(|e| e.engine_id != engine_id);
+    let deleted = config.engines.len() != before;
+    if deleted {
+        save_engine_config(root, &config).map_err(EngineError::from)?;
+    }
+    let secret_deleted = if removed_api || secret::has_key(key_root, engine_id) {
+        secret::delete_key(key_root, engine_id)?
+    } else {
+        false
+    };
+    Ok(DeleteEngineResult {
+        deleted,
+        secret_deleted,
+    })
+}
+
 /// Param shape of `engine.secret.set` (SPEC §3.3 row 11 and §3.7 item 2).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EngineSecretSetParams {
@@ -1029,5 +1071,66 @@ mod tests {
         save_engine_config(tmp.path(), &loaded).unwrap();
         let text = std::fs::read_to_string(engine_config_path(tmp.path())).unwrap();
         assert!(!text.contains("price_per_call_usd"));
+    }
+
+    #[test]
+    fn delete_engine_entry_handles_cli_api_with_key_and_missing() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let cli = EngineConfigSaveParams {
+            kind: EngineKind::Cli,
+            engine_id: "cli-claude".into(),
+            command: Some("/usr/local/bin/claude".into()),
+            args: None,
+            base_url: None,
+            model: None,
+            price_per_call_usd: None,
+            key_ref: None,
+            allow_private: false,
+        };
+        save_engine_entry(tmp.path(), &cli).unwrap();
+        let del_cli = delete_engine_entry(tmp.path(), &keys, "cli-claude").unwrap();
+        assert_eq!(
+            del_cli,
+            DeleteEngineResult {
+                deleted: true,
+                secret_deleted: false
+            }
+        );
+        assert!(find_engine(tmp.path(), "cli-claude").unwrap().is_none());
+
+        // API engine with encrypted secret file: both config and key file removed.
+        save_engine_entry(tmp.path(), &api_params("byok-openai")).unwrap();
+        engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "byok-openai".into(),
+                key: CANARY.into(),
+                passphrase: PASSPHRASE.into(),
+            },
+        )
+        .unwrap();
+        assert!(secret::has_key(&keys, "byok-openai"));
+        let del_api = delete_engine_entry(tmp.path(), &keys, "byok-openai").unwrap();
+        assert_eq!(
+            del_api,
+            DeleteEngineResult {
+                deleted: true,
+                secret_deleted: true
+            }
+        );
+        assert!(find_engine(tmp.path(), "byok-openai").unwrap().is_none());
+        assert!(!secret::has_key(&keys, "byok-openai"));
+
+        // Missing engine id is idempotent (no error).
+        let del_missing = delete_engine_entry(tmp.path(), &keys, "ghost").unwrap();
+        assert_eq!(
+            del_missing,
+            DeleteEngineResult {
+                deleted: false,
+                secret_deleted: false
+            }
+        );
     }
 }

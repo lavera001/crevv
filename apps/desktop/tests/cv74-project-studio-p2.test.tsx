@@ -21,6 +21,7 @@ import {
   useWorkbenchStore,
   WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
+import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
 import { ProjectView } from "../src/components/views/project";
 import { StudioView } from "../src/components/views/studio";
@@ -56,6 +57,14 @@ function installDisk(initial: Partial<Disk> = {}): void {
       disk.main = params.payload;
       return { ok: true, result: { saved: true } };
     }
+    if (command === "bridge_social_status") {
+      return {
+        ok: true,
+        result: {
+          platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+        },
+      };
+    }
     throw new Error(`unexpected command: ${command}`);
   });
 }
@@ -71,13 +80,16 @@ type View = "project" | "studio";
 function mountView(view: View, seed?: (d: WorkbenchData) => void): void {
   // 深拷贝：createInitialWorkbenchData 与 MOCK 共享引用，直改 seed 会污染后续用例（cv50 fix1-r2 教训）。
   const data = structuredClone(createInitialWorkbenchData());
+  data.studio.selectedPlatforms = ["bluesky"];
   if (seed) seed(data);
   installDisk({ main: validArchiveText(data) });
   render(
     <WorkbenchProvider>
-      <WorkbenchLocalSave />
-      <Probe />
-      {view === "project" ? <ProjectView /> : <StudioView />}
+      <SocialStatusProvider>
+        <WorkbenchLocalSave />
+        <Probe />
+        {view === "project" ? <ProjectView /> : <StudioView />}
+      </SocialStatusProvider>
     </WorkbenchProvider>,
   );
 }
@@ -647,8 +659,8 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
       await click(byId(testid));
       expect(document.querySelector('[data-testid="dialog-studioPublishConfirm"]')).toBeNull();
       expect(data().calendar.events.length).toBe(evBefore + 1);
-      // 零真实网络：所有 bridge 调用只涉及 read/write workbench
-      for (const c of calls) expect([WORKBENCH_READ_COMMAND, WORKBENCH_WRITE_COMMAND]).toContain(c.command);
+      // 零真实网络：所有 bridge 调用只涉及 read/write workbench 或 social.status
+      for (const c of calls) expect([WORKBENCH_READ_COMMAND, WORKBENCH_WRITE_COMMAND, "bridge_social_status"]).toContain(c.command);
       cleanup(); vi.clearAllTimers();
     }
   });
@@ -678,11 +690,32 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
   });
 
   it("AC-74-T25-2 Prepare 无目的地拒绝 / 有目的地写日历草稿 + preparedAt（N9）", async () => {
-    // 无目的地：清空 persona accounts 使 connectedChannels 为空
-    mountView("studio", (d) => {
-      d.personas.forEach((p) => { p.accounts = {}; });
-      d.studio.selectedPlatforms = [];
-    }); await settle();
+    // 无目的地：mock social_status 为 disconnected
+    setInvoke(async (command, args) => {
+      if (command === "bridge_social_status") {
+        return { ok: true, result: { platforms: [{ platform: "bluesky", status: "disconnected", handle: null, did: null, checked_at: "2026-12-26T00:00:00Z" }] } };
+      }
+      if (command === WORKBENCH_READ_COMMAND) return { ok: true, result: { main: validArchiveText(structuredClone(createInitialWorkbenchData())), backup: null } };
+      if (command === WORKBENCH_WRITE_COMMAND) {
+        const params = (args as { params: { payload: string } }).params;
+        disk.main = params.payload;
+        return { ok: true, result: { saved: true } };
+      }
+      return { ok: true, result: {} };
+    });
+    const emptyData = structuredClone(createInitialWorkbenchData());
+    emptyData.personas.forEach((p) => { p.accounts = {}; });
+    emptyData.studio.selectedPlatforms = [];
+    render(
+      <WorkbenchProvider>
+        <SocialStatusProvider>
+          <WorkbenchLocalSave />
+          <Probe />
+          <StudioView />
+        </SocialStatusProvider>
+      </WorkbenchProvider>,
+    );
+    await settle();
     const evBefore = data().calendar.events.length;
     await click(byId("studioPrepareDraftsBtn"));
     expect(data().calendar.events.length).toBe(evBefore); // 零日历写入

@@ -19,15 +19,14 @@ const COMPLIANCE_OPTIONS = [
   { value: "global", label: "Global / general" },
 ];
 
-/** 与原型 savePersonaModal 的默认账号派生一致：只连 instagram / x。 */
-function defaultAccounts(name: string): Persona["accounts"] {
+/** Default accounts for a new persona: nothing is connected on creation. */
+function defaultAccounts(_name: string): Persona["accounts"] {
   const accounts: NonNullable<Persona["accounts"]> = {};
-  const handle = `@${name.toLowerCase().replace(/\s+/g, "")}`;
   for (const platform of MOCK_DESTINATIONS) {
     accounts[platform.id] = {
-      connected: platform.id === "instagram" || platform.id === "x",
-      handle,
-      followers: "1.0K",
+      connected: false,
+      handle: "",
+      followers: "",
       isDefault: false,
     };
   }

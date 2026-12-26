@@ -1448,7 +1448,13 @@ describe("CV-75 D25 Configure Plugin", () => {
   );
 
   it("AC-75-D25-1 key 绑定 options 含 Not configured + apiKeys 全项；改 key/mode → Save 写回 + dirty + 弹窗关闭", async () => {
-    const m = mount({ view: openPlugin() });
+    const seededKeys = [
+      { id: "key-1", provider: "anthropic", name: "Key 1", access: ["text"], mask: "••••1111", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-2", provider: "openai", name: "Key 2", access: ["text"], mask: "••••2222", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-3", provider: "google", name: "Key 3", access: ["text"], mask: "••••3333", secret: "", revealed: false, lastTest: "", localOnly: true },
+    ];
+    const base = createInitialWorkbenchData();
+    const m = mount({ view: openPlugin(), hydrate: { ...base, settings: { ...base.settings, apiKeys: seededKeys } } });
     await clickTid(m, "open-plugin-config");
     const keySel = m.get("plugin-config-key") as HTMLSelectElement;
     const labels = Array.from(keySel.options).map((o) => o.textContent ?? "");
@@ -1468,7 +1474,13 @@ describe("CV-75 D25 Configure Plugin", () => {
 
   it("AC-75-D25-2 Ping：结果 /^\\d+ms · OK$/ + lastPing 写回并往返保留；全程零网络", async () => {
     mockBridge();
-    const m = mount({ view: openPlugin() });
+    const seededKeys = [
+      { id: "key-1", provider: "anthropic", name: "Key 1", access: ["text"], mask: "••••1111", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-2", provider: "openai", name: "Key 2", access: ["text"], mask: "••••2222", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-3", provider: "google", name: "Key 3", access: ["text"], mask: "••••3333", secret: "", revealed: false, lastTest: "", localOnly: true },
+    ];
+    const base = createInitialWorkbenchData();
+    const m = mount({ view: openPlugin(), hydrate: { ...base, settings: { ...base.settings, apiKeys: seededKeys } } });
     await clickTid(m, "open-plugin-config");
     await clickTid(m, "plugin-ping");
     const text = m.get("plugin-config-ping-result").textContent ?? "";
@@ -1482,7 +1494,13 @@ describe("CV-75 D25 Configure Plugin", () => {
   });
 
   it("AC-75-D25-3 Uninstall：一步 installed=false && enabled=false + dirty + 弹窗关闭（原型无二次确认）", async () => {
-    const m = mount({ view: openPlugin() });
+    const seededKeys = [
+      { id: "key-1", provider: "anthropic", name: "Key 1", access: ["text"], mask: "••••1111", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-2", provider: "openai", name: "Key 2", access: ["text"], mask: "••••2222", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-3", provider: "google", name: "Key 3", access: ["text"], mask: "••••3333", secret: "", revealed: false, lastTest: "", localOnly: true },
+    ];
+    const base = createInitialWorkbenchData();
+    const m = mount({ view: openPlugin(), hydrate: { ...base, settings: { ...base.settings, apiKeys: seededKeys } } });
     await clickTid(m, "open-plugin-config");
     expect(m.data().plugins.find((p) => p.id === "plg-xhs")).toMatchObject({ installed: true, enabled: true });
     await clickTid(m, "plugin-uninstall");
@@ -1492,7 +1510,13 @@ describe("CV-75 D25 Configure Plugin", () => {
   });
 
   it("AC-75-D25-4 缺权限引导：key 置空 → permission（Add a key with）；goto-keys → settings/models/api-providers + 弹窗关闭", async () => {
-    const m = mount({ view: openPlugin() });
+    const seededKeys = [
+      { id: "key-1", provider: "anthropic", name: "Key 1", access: ["text"], mask: "••••1111", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-2", provider: "openai", name: "Key 2", access: ["text"], mask: "••••2222", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-3", provider: "google", name: "Key 3", access: ["text"], mask: "••••3333", secret: "", revealed: false, lastTest: "", localOnly: true },
+    ];
+    const base = createInitialWorkbenchData();
+    const m = mount({ view: openPlugin(), hydrate: { ...base, settings: { ...base.settings, apiKeys: seededKeys } } });
     await clickTid(m, "open-plugin-config");
     expect(m.q("plugin-config-permission")).toBeNull();
     await choose(m.get("plugin-config-key"), "");
@@ -1506,7 +1530,13 @@ describe("CV-75 D25 Configure Plugin", () => {
   });
 
   it("AC-75-D25-5 持久化：Save 后 keyId/modeRule 往返保留；Uninstall 后 installed/enabled=false 保留", async () => {
-    const m = mount({ view: openPlugin() });
+    const seededKeys = [
+      { id: "key-1", provider: "anthropic", name: "Key 1", access: ["text"], mask: "••••1111", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-2", provider: "openai", name: "Key 2", access: ["text"], mask: "••••2222", secret: "", revealed: false, lastTest: "", localOnly: true },
+      { id: "key-3", provider: "google", name: "Key 3", access: ["text"], mask: "••••3333", secret: "", revealed: false, lastTest: "", localOnly: true },
+    ];
+    const base = createInitialWorkbenchData();
+    const m = mount({ view: openPlugin(), hydrate: { ...base, settings: { ...base.settings, apiKeys: seededKeys } } });
     await clickTid(m, "open-plugin-config");
     await choose(m.get("plugin-config-key"), "key-3");
     await choose(m.get("plugin-config-mode"), "Strict Claim Checks");

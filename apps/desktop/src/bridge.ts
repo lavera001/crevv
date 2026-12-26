@@ -53,7 +53,9 @@ export type CrevvMethod =
   | "draft.save"
   | "draft.delete"
   | "engine.list"
+  | "engine.cli.scan"
   | "engine.config.save"
+  | "engine.config.delete"
   | "engine.secret.set"
   // M4 publish closure (CV-68). Names and shapes follow plan §6.3(b) and are
   // still subject to owner review / M2 protocol freeze — not a frozen contract.
@@ -241,6 +243,40 @@ export function engineList(): Promise<unknown> {
   return callBridge("bridge_engine_list", undefined, "engine.list");
 }
 
+export type CliScanRow = {
+  cli_id: string;
+  name: string;
+  commands: string[];
+  group: "agent" | "platform";
+  org: string;
+  install_hint: string;
+  destination?: string;
+  status: "installed" | "not_found" | "found_not_launchable" | "error";
+  path: string | null;
+  source: "custom" | "path" | "standard" | null;
+  saved: boolean;
+  engine_id: string | null;
+  reason: string | null;
+  version: string | null;
+};
+
+export type CliScanResult = {
+  scanned_at: string;
+  clis: CliScanRow[];
+};
+
+/// Read-only machine CLI scan across the canonical core catalog.
+export function engineCliScan(params?: {
+  custom_paths?: Record<string, string>;
+  include_version?: boolean;
+}): Promise<CliScanResult> {
+  return callBridge(
+    "bridge_engine_cli_scan",
+    { params: params ?? {} },
+    "engine.cli.scan",
+  ) as Promise<CliScanResult>;
+}
+
 /// Validate + persist one engine entry; resolves { saved: true, engine }.
 export function engineConfigSave(params: {
   kind: string;
@@ -253,6 +289,17 @@ export function engineConfigSave(params: {
   allow_private?: boolean;
 }): Promise<unknown> {
   return callBridge("bridge_engine_config_save", { params }, "engine.config.save");
+}
+
+/// Idempotent deletion of one engine entry and its local secret key file.
+export function engineConfigDelete(params: {
+  engine_id: string;
+}): Promise<{ deleted: boolean; secret_deleted: boolean }> {
+  return callBridge(
+    "bridge_engine_config_delete",
+    { params },
+    "engine.config.delete",
+  ) as Promise<{ deleted: boolean; secret_deleted: boolean }>;
 }
 
 /// Write-only api key path; resolves exactly { stored: true }.
@@ -272,18 +319,22 @@ export function engineSecretSet(params: {
 // forwarded once, in memory only: this module never stores, logs or echoes it.
 
 /// Explicit Connect only. The password is passed once and never cached here.
-export function socialConnect(params: { identifier: string; password: string }): Promise<unknown> {
+export function socialConnect(params: {
+  platform?: string;
+  identifier: string;
+  password: string;
+}): Promise<unknown> {
   return callBridge("bridge_social_connect", { params }, "social.connect");
 }
 
 /// Backend probe (getSession); never triggers createSession.
-export function socialStatus(): Promise<unknown> {
-  return callBridge("bridge_social_status", { params: {} }, "social.status");
+export function socialStatus(params?: { platform?: string }): Promise<unknown> {
+  return callBridge("bridge_social_status", { params: params ?? {} }, "social.status");
 }
 
 /// Delete the remote session (refreshJwt) and clear the keyring entry.
-export function socialDisconnect(): Promise<unknown> {
-  return callBridge("bridge_social_disconnect", { params: {} }, "social.disconnect");
+export function socialDisconnect(params?: { platform?: string }): Promise<unknown> {
+  return callBridge("bridge_social_disconnect", { params: params ?? {} }, "social.disconnect");
 }
 
 /// Local-only preflight: length + URL facet candidates; no network call.

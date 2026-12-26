@@ -264,16 +264,16 @@ describe("CV-52 core orchestration (AC / INV)", () => {
     }
   });
 
-  it("AC-CV52-17 默认密钥写盘后存档无 apiKeys、形态判据零命中、内存 BYOK 不空", async () => {
+  it("AC-CV52-17 默认密钥写盘后存档无 apiKeys、形态判据零命中、内存 BYOK 初始为空", async () => {
     const store = makeStore();
-    expect((store.data.settings as unknown as { apiKeys: unknown[] }).apiKeys.length).toBeGreaterThan(0);
+    expect((store.data.settings as unknown as { apiKeys: unknown[] }).apiKeys).toEqual([]);
     await saveWorkbench(store);
     const raw = JSON.parse(disk.main!);
     expect(raw.data.settings).not.toHaveProperty("apiKeys");
     expect(scanKeyShapes(raw)).toEqual([]);
     // 普通英文文本含 secret/credentials 但按形态判据不命中（避免裸子串假红）。
     expect(JSON.stringify(raw).includes("developer credentials")).toBe(true);
-    expect((store.data.settings as unknown as { apiKeys: unknown[] }).apiKeys.length).toBeGreaterThan(0);
+    expect((store.data.settings as unknown as { apiKeys: unknown[] }).apiKeys).toEqual([]);
   });
 
   it("AC-CV52-18 writeFile 抛错被捕获、store 与 UI 不受影响、不回滚", async () => {
@@ -468,7 +468,7 @@ describe("CV-52 core orchestration (AC / INV)", () => {
     const store = makeStore();
     await saveWorkbench(store);
     const loaded = await loadWorkbench();
-    expect((loaded.data.settings as unknown as { apiKeys: unknown[] }).apiKeys.length).toBeGreaterThan(0);
+    expect((loaded.data.settings as unknown as { apiKeys: unknown[] }).apiKeys).toEqual([]);
     expect(parseEnvelope(disk.main)!.data.settings).not.toHaveProperty("apiKeys");
   });
 

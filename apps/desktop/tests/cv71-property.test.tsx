@@ -24,6 +24,7 @@ import {
   useWorkbenchStore,
   WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
+import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
 import { cleanup, click, render } from "./render-utils";
 
@@ -74,6 +75,7 @@ function mount(opts: { patch?: (d: WorkbenchData) => void; withLocalSave?: boole
     useEffect(() => {
       if (opts.withLocalSave) return;
       const d = createInitialWorkbenchData();
+      d.studio.selectedPlatforms = ["bluesky"];
       opts.patch?.(d);
       dispatch({ type: "persist/hydrate", data: d });
       setReady(true);
@@ -88,9 +90,11 @@ function mount(opts: { patch?: (d: WorkbenchData) => void; withLocalSave?: boole
   }
   const utils = render(
     <WorkbenchProvider>
-      <Capture />
-      {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
-      <Inner />
+      <SocialStatusProvider>
+        <Capture />
+        {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
+        <Inner />
+      </SocialStatusProvider>
     </WorkbenchProvider>,
   );
   return {
@@ -110,6 +114,17 @@ async function flushMicrotasks(n = 6): Promise<void> {
 describe(`CV-71 Property tests (seed=0x${SEED.toString(16)})`, () => {
   beforeEach(() => {
     localStorage.clear();
+    setInvoke(async (command) => {
+      if (command === "bridge_social_status") {
+        return {
+          ok: true,
+          result: {
+            platforms: [{ platform: "bluesky", status: "connected", handle: "alice.bsky.social", did: "did:plc:alice", checked_at: "2026-12-26T00:00:00Z" }],
+          },
+        };
+      }
+      return { ok: true, result: { saved: true } };
+    });
     resetLocalSaveForTests();
   });
   afterEach(() => {
@@ -166,8 +181,8 @@ describe(`CV-71 Property tests (seed=0x${SEED.toString(16)})`, () => {
         steps.push("suggest");
         await click(ui.getByTestId("qp-suggest-tags-m-a"));
       } else if (op === 3) {
-        steps.push("toggle-x");
-        await click(ui.getByTestId("qp-toggle-plat-m-a-x"));
+        steps.push("toggle-bluesky");
+        await click(ui.getByTestId("qp-toggle-plat-m-a-bluesky"));
       } else {
         steps.push("swap-pic");
         await click(ui.getByTestId("qp-swap-pic-m-a"));
