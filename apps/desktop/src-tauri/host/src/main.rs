@@ -59,6 +59,9 @@ fn main() {
             commands::bridge_publish_post,
             commands::bridge_publish_test_post,
             commands::bridge_publish_history,
+            commands::bridge_backup_export,
+            commands::bridge_backup_import,
+            commands::bridge_backup_reset,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

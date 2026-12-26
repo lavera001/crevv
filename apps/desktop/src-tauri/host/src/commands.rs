@@ -6,7 +6,8 @@
 
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
-    adapter_mcp_tools, adapter_probe, adapter_status, bridge_socket_path, draft_cancel,
+    adapter_mcp_tools, adapter_probe, adapter_status, backup_export, backup_import, backup_reset,
+    bridge_socket_path, draft_cancel,
     draft_create, draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save,
     draft_status, engine_cli_scan, engine_config_delete, engine_config_save, engine_list,
     engine_secret_set, engine_secret_unlock, marketing_calendar_list, ping,
@@ -261,6 +262,21 @@ pub fn bridge_publish_test_post(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_publish_history(params: serde_json::Value) -> BridgeResponse {
     publish_history(params)
+}
+
+#[tauri::command]
+pub fn bridge_backup_export(params: serde_json::Value) -> BridgeResponse {
+    backup_export(params)
+}
+
+#[tauri::command]
+pub fn bridge_backup_import(params: serde_json::Value) -> BridgeResponse {
+    backup_import(params)
+}
+
+#[tauri::command]
+pub fn bridge_backup_reset(params: serde_json::Value) -> BridgeResponse {
+    backup_reset(params)
 }
 
 #[cfg(test)]

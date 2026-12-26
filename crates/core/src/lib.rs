@@ -10,6 +10,7 @@
 //! sessions that process already holds.
 
 mod adapter_config;
+mod backup;
 mod bench;
 pub mod deai;
 mod dispatch;

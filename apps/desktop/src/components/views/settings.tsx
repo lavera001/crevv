@@ -15,7 +15,7 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import {
   BYOK_PROVIDERS,
   MARKETING_CALENDAR_REGIONS,
@@ -27,29 +27,156 @@ import {
   type SettingsState,
 } from "../../bridge-contract.draft";
 import {
+  REGION_CODES,
   formatSelection,
   parseSelection,
   type RegionCode,
 } from "../../marketingCalendarSelection";
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
+import { Modal } from "../ui/Modal";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import { notifyEnginesChanged } from "../../lib/engines";
+import { clearDraftSyncCache } from "../../lib/draftSync";
+import { notifyPublishHistoryChanged } from "../../lib/publishHistory";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
 import { LOCAL_NOTE_BADGE } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
-import type { SettingsStateExtra } from "../state/types";
+import type { SettingsStateExtra, WorkbenchData, WorkbenchStore } from "../state/types";
+import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../state/initial";
+import {
+  MAX_ARCHIVE_BYTES,
+  buildEnvelope,
+  hydrateFromEnvelope,
+  readDiskSlots,
+  requestSkipNextHydrationWrite,
+  setPersistenceSuspended,
+  stringifyEnvelope,
+  utf8ByteLength,
+  validateWorkbenchData,
+  withMemoryApiKeys,
+} from "../state/localSave";
 import { hydrateWorkbench, serializeWorkbench } from "../state/persist";
 import { navigateTo } from "../navigate";
 import {
+  backupExport,
+  backupImport,
+  backupReset,
   engineCliScan,
   engineConfigDelete,
   engineConfigSave,
   engineList,
   engineSecretSet,
+  type BackupImportDryRunResult,
+  type BackupImportSummary,
   type CliScanRow,
 } from "../../bridge";
+
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+const EXPORT_HISTORY_IMPACT =
+  "Publish history will be written into the backup file, including account identifiers and post links, but never keys or social credentials. If this backup is later imported with publish history selected, those records will participate in duplicate-publish default blocking.";
+const IMPORT_HISTORY_IMPACT =
+  "Imported publish history will participate in duplicate-publish default blocking, so publishing identical content later may be blocked as a duplicate.";
+const RESET_HISTORY_IMPACT =
+  "After clearing publish history, duplicate-publish default blocking will no longer reference these records, so previously published content could be posted again.";
+
+function backupFileName(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `crevv-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+}
+
+function downloadJsonFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function isRegionCodeValue(value: unknown): value is RegionCode {
+  return typeof value === "string" && (REGION_CODES as readonly string[]).includes(value);
+}
+
+function syncMarketingStorageFromData(data: WorkbenchData): { defaultRegion: RegionCode; manualRegions: RegionCode[] } {
+  const raw = (data.settings as SettingsStateExtra).marketingRegions;
+  if (raw && typeof raw === "object" && isRegionCodeValue(raw.defaultRegion)) {
+    const manual = Array.isArray(raw.manualRegions) ? raw.manualRegions.filter(isRegionCodeValue) : [];
+    const encoded = formatSelection({ default_region: raw.defaultRegion, manual_regions: manual });
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MARKETING_CALENDAR_STORAGE_KEY, encoded);
+    }
+    return { defaultRegion: raw.defaultRegion, manualRegions: manual };
+  }
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(MARKETING_CALENDAR_STORAGE_KEY);
+  }
+  return { defaultRegion: "US", manualRegions: [] };
+}
+
+function validateBackupOnFrontend(payload: string): string | null {
+  if (utf8ByteLength(payload) > MAX_BACKUP_BYTES) {
+    return "Backup file exceeds the 20 MB limit.";
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return "Backup file is not valid JSON.";
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return "Invalid backup format: top-level value must be a JSON object.";
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.format !== "crevv-backup") {
+    return "Invalid backup format: missing or unsupported format field.";
+  }
+  if (typeof obj.backupVersion !== "number" || !Number.isInteger(obj.backupVersion) || obj.backupVersion < 1) {
+    return "Invalid backup format: backupVersion must be a positive integer.";
+  }
+  if (obj.backupVersion > 1) {
+    return `Incompatible backup version: ${obj.backupVersion} is newer than supported version 1.`;
+  }
+  if (!obj.workbench || typeof obj.workbench !== "object" || Array.isArray(obj.workbench)) {
+    return "Invalid backup format: missing workbench object.";
+  }
+  const wbObj = obj.workbench as { schemaVersion?: unknown };
+  if (typeof wbObj.schemaVersion !== "number") {
+    return "Invalid backup format: workbench.schemaVersion must be a number.";
+  }
+  if (wbObj.schemaVersion > 1) {
+    return `Incompatible workbench schema version: ${wbObj.schemaVersion} is newer than supported version 1.`;
+  }
+  const wbBytes = utf8ByteLength(JSON.stringify(obj.workbench));
+  if (wbBytes > MAX_ARCHIVE_BYTES) {
+    return "Backup workbench data exceeds the 5 MB limit.";
+  }
+  const hydrated = hydrateWorkbench(obj.workbench);
+  if (!hydrated) {
+    return "Backup workbench data is corrupted or missing required fields.";
+  }
+  const validated = validateWorkbenchData(hydrated.data);
+  if (!validated) {
+    return "Backup workbench data failed validation.";
+  }
+  return null;
+}
+
+function storeForResetEnvelope(data: WorkbenchData): WorkbenchStore {
+  return {
+    data,
+    ui: createInitialWorkbenchUi(),
+    past: [],
+    future: [],
+    dirty: false,
+    hydrated: true,
+  };
+}
 
 type EngineListRow = {
   kind: "cli" | "api";
@@ -253,6 +380,15 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   /// CV-50 E15：Add MCP 表单草稿（原型 newMcpNameInput / newMcpEndpointInput /
   /// newMcpDescInput 受控化；空名按原型静默不添加）。
   const [mcpDraft, setMcpDraft] = useState({ name: "", endpoint: "", desc: "" });
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<{ kind: "ok" | "error" | "warn"; text: string } | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportIncludeHistory, setExportIncludeHistory] = useState(false);
+  const [importModal, setImportModal] = useState<{ payload: string; summary: BackupImportSummary } | null>(null);
+  const [importIncludeHistory, setImportIncludeHistory] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetClearHistory, setResetClearHistory] = useState(false);
   const patchDraft = (pid: string, key: string, value: string) => act({ type: "settings/updateProviderDraft", providerId: pid, patch: { [key]: value } });
   const setSection = (next: string) => { setSectionLocal(next); act({ type: "settings/setSection", section: next }); };
   const setProviderTab = (next: string) => { setProviderTabLocal(next); act({ type: "settings/setSection", section: section, providerTab: next }); };
@@ -266,6 +402,188 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       setProviderPassphrase("");
     };
   }, []);
+
+  const closeExportModal = () => {
+    setExportModalOpen(false);
+    setExportIncludeHistory(false);
+  };
+
+  const closeImportModal = () => {
+    setImportModal(null);
+    setImportIncludeHistory(false);
+  };
+
+  const closeResetModal = () => {
+    setResetModalOpen(false);
+    setResetClearHistory(false);
+  };
+
+  const openExportModal = () => {
+    setExportIncludeHistory(false);
+    setExportModalOpen(true);
+  };
+
+  const openResetModal = () => {
+    setResetClearHistory(false);
+    setResetModalOpen(true);
+  };
+
+  const syncLocalStateFromWorkbench = (data: WorkbenchData, preserveMarketingFromStorage: boolean) => {
+    const nextSettings = data.settings as SettingsStateExtra;
+    setSectionLocal(nextSettings.section ?? "models");
+    setProviderTabLocal(nextSettings.providerTab ?? "local-cli");
+    setShowAvailableClis(nextSettings.showAvailableClis ?? true);
+    setRulesDraft(null);
+    if (!preserveMarketingFromStorage) {
+      const mkt = syncMarketingStorageFromData(data);
+      setMktDefault(mkt.defaultRegion);
+      setMktManual(mkt.manualRegions);
+      setMktSaved(false);
+    }
+  };
+
+  const handleConfirmExport = async () => {
+    const includePublishHistory = exportIncludeHistory;
+    closeExportModal();
+    setBackupBusy(true);
+    setBackupStatus(null);
+    try {
+      const res = await backupExport({ includePublishHistory });
+      const content = JSON.stringify(res.backup, null, 2);
+      downloadJsonFile(backupFileName(), content);
+      const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+      if (warnings.length > 0) {
+        const text = `Backup exported with notice: ${warnings.join(" ")}`;
+        setBackupStatus({ kind: "warn", text });
+        act({ type: "ui/toast", text });
+      } else {
+        const text = "Backup JSON download started.";
+        setBackupStatus({ kind: "ok", text });
+        act({ type: "ui/toast", text });
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "Export failed.";
+      setBackupStatus({ kind: "error", text });
+      act({ type: "ui/toast", text });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBackupBusy(true);
+    setBackupStatus(null);
+    try {
+      const payload = await file.text();
+      const localErr = validateBackupOnFrontend(payload);
+      if (localErr) {
+        setBackupStatus({ kind: "error", text: localErr });
+        act({ type: "ui/toast", text: localErr });
+        return;
+      }
+      const dry = (await backupImport({ payload, dryRun: true })) as BackupImportDryRunResult;
+      if (!dry?.valid || !dry.summary) {
+        const msg = "Backup validation failed.";
+        setBackupStatus({ kind: "error", text: msg });
+        act({ type: "ui/toast", text: msg });
+        return;
+      }
+      setImportIncludeHistory(false);
+      setImportModal({ payload, summary: dry.summary });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "Backup validation failed.";
+      setBackupStatus({ kind: "error", text });
+      act({ type: "ui/toast", text });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importModal) return;
+    const { payload, summary } = importModal;
+    const importPublishHistory = summary.hasPublishHistory ? importIncludeHistory : false;
+    closeImportModal();
+    setBackupBusy(true);
+    setBackupStatus(null);
+    setPersistenceSuspended(true);
+    try {
+      await backupImport({ payload, dryRun: false, importPublishHistory });
+      const slots = await readDiskSlots();
+      const hydrated = hydrateFromEnvelope(slots.main);
+      if (!hydrated) {
+        throw new Error("Imported workbench could not be reloaded from disk.");
+      }
+      syncLocalStateFromWorkbench(hydrated.data, false);
+      requestSkipNextHydrationWrite();
+      act({ type: "persist/hydrate", data: hydrated.data });
+      clearDraftSyncCache();
+      notifyEnginesChanged();
+      await refreshEngines();
+      if (importPublishHistory) {
+        notifyPublishHistoryChanged();
+      }
+      const text = "Backup imported successfully.";
+      setBackupStatus({ kind: "ok", text });
+      act({ type: "ui/toast", text });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "Import failed. Existing data was not changed.";
+      setBackupStatus({ kind: "error", text });
+      act({ type: "ui/toast", text });
+    } finally {
+      setPersistenceSuspended(false);
+      setBackupBusy(false);
+    }
+  };
+
+  const handleConfirmReset = async () => {
+    const clearPublishHistory = resetClearHistory;
+    closeResetModal();
+    setBackupBusy(true);
+    setBackupStatus(null);
+    setPersistenceSuspended(true);
+    try {
+      const initial = createInitialWorkbenchData();
+      const storedMkt =
+        typeof localStorage !== "undefined"
+          ? localStorage.getItem(MARKETING_CALENDAR_STORAGE_KEY)
+          : null;
+      const parsedMkt = storedMkt ? parseSelection(storedMkt) : null;
+      if (parsedMkt) {
+        (initial.settings as SettingsStateExtra).marketingRegions = {
+          defaultRegion: parsedMkt.default_region,
+          manualRegions: [...parsedMkt.manual_regions],
+        };
+      }
+      const workbenchPayload = stringifyEnvelope(buildEnvelope(storeForResetEnvelope(initial)));
+      await backupReset({ confirm: true, clearPublishHistory, workbenchPayload });
+      const slots = await readDiskSlots();
+      const hydrated = hydrateFromEnvelope(slots.main);
+      const nextData = hydrated?.data ?? withMemoryApiKeys(initial);
+      syncLocalStateFromWorkbench(nextData, true);
+      requestSkipNextHydrationWrite();
+      act({ type: "persist/hydrate", data: nextData });
+      clearDraftSyncCache();
+      notifyEnginesChanged();
+      await refreshEngines();
+      if (clearPublishHistory) {
+        notifyPublishHistoryChanged();
+      }
+      const text = "Workspace data reset to initial state.";
+      setBackupStatus({ kind: "ok", text });
+      act({ type: "ui/toast", text });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "Reset failed. Existing data was preserved.";
+      setBackupStatus({ kind: "error", text });
+      act({ type: "ui/toast", text });
+    } finally {
+      setPersistenceSuspended(false);
+      setBackupBusy(false);
+    }
+  };
 
   const refreshEngines = useCallback(async () => {
     try {
@@ -1257,22 +1575,177 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               {/* CV-50 E16：复选框写回 settings.privacyRedactPii。 */}
               <input type="checkbox" id="setPrivacyRedact" data-testid="setPrivacyRedact" checked={s.privacyRedactPii} onChange={(e) => act({ type: "settings/togglePrivacy", key: "privacyRedactPii", value: e.target.checked })} />
             </label>
-            <div className="card-subtle od-cluster">
-              {/* CV-50 E17：Export / Import / Reset 三按钮按 brief 明确标 N——
-                  导出/导入涉及 Blob 下载与文件读取、Reset 涉及整树重置，均不在
-                  本轮范围；不接 onClick，不做假时间戳。 */}
-              <button type="button" className="pill-btn pill-dark pill-sm">Export Workspace JSON</button>
-              <button type="button" className="pill-btn pill-light pill-sm">Import Backup JSON</button>
-              <input type="file" id="importWorkspaceFileInput" accept=".json,application/json" hidden />
-              <button type="button" className="pill-btn pill-danger pill-sm">Reset Demo Defaults</button>
+            <div className="card-subtle od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
+              <div className="od-cluster">
+                <button
+                  type="button"
+                  className="pill-btn pill-dark pill-sm"
+                  data-testid="backupExportBtn"
+                  disabled={backupBusy}
+                  onClick={openExportModal}
+                >
+                  Export Workspace JSON
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="backupImportBtn"
+                  disabled={backupBusy}
+                  onClick={() => importFileInputRef.current?.click()}
+                >
+                  Import Backup JSON
+                </button>
+                <input
+                  ref={importFileInputRef}
+                  type="file"
+                  id="importWorkspaceFileInput"
+                  data-testid="importWorkspaceFileInput"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={(e) => void handleImportFileChange(e)}
+                />
+                <button
+                  type="button"
+                  className="pill-btn pill-danger pill-sm"
+                  data-testid="backupResetBtn"
+                  disabled={backupBusy}
+                  onClick={openResetModal}
+                >
+                  Reset Workspace Data
+                </button>
+              </div>
+              {backupStatus ? (
+                <div
+                  role={backupStatus.kind === "error" ? "alert" : "status"}
+                  data-testid="backupStatusMessage"
+                  style={{
+                    fontSize: "12.5px",
+                    color:
+                      backupStatus.kind === "error"
+                        ? "var(--danger, #c43)"
+                        : backupStatus.kind === "warn"
+                          ? "var(--warn, #9a6700)"
+                          : "var(--ink-muted)",
+                  }}
+                >
+                  {backupStatus.text}
+                </div>
+              ) : null}
             </div>
+            {exportModalOpen ? (
+              <Modal id="backupExportDialog" title="Export Workspace Backup" onClose={closeExportModal}>
+                <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+                  <p style={{ margin: 0, fontSize: "13px", color: "var(--ink-muted)" }}>
+                    Exports your workspace state, all drafts, and non-secret engine and tool configuration as a JSON file. API keys and social credentials are never included.
+                  </p>
+                  <label className="od-row" style={{ gap: "8px", alignItems: "flex-start", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      data-testid="exportIncludeHistoryCheckbox"
+                      checked={exportIncludeHistory}
+                      onChange={(e) => setExportIncludeHistory(e.target.checked)}
+                    />
+                    <span style={{ fontSize: "13px" }}>Also export publish history</span>
+                  </label>
+                  {exportIncludeHistory ? (
+                    <p data-testid="exportHistoryImpact" style={{ margin: 0, fontSize: "12px", color: "var(--ink-muted)" }}>
+                      {EXPORT_HISTORY_IMPACT}
+                    </p>
+                  ) : null}
+                  <div className="od-row" style={{ justifyContent: "flex-end", gap: "8px" }}>
+                    <button type="button" className="pill-btn pill-light pill-sm" onClick={closeExportModal}>Cancel</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="exportConfirmBtn" onClick={() => void handleConfirmExport()}>Export</button>
+                  </div>
+                </div>
+              </Modal>
+            ) : null}
+            {importModal ? (
+              <Modal id="backupImportDialog" title="Import Workspace Backup" onClose={closeImportModal}>
+                <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+                  <p style={{ margin: 0, fontSize: "13px", color: "var(--ink-muted)" }}>
+                    Importing will replace your current workspace content, drafts ({importModal.summary.drafts}), and engine/tool configuration. API keys and social connections will not change.
+                  </p>
+                  {importModal.summary.dataProfile &&
+                  importModal.summary.currentProfile &&
+                  importModal.summary.dataProfile !== importModal.summary.currentProfile ? (
+                    <p data-testid="importProfileNotice" style={{ margin: 0, fontSize: "12px", color: "var(--warn, #9a6700)" }}>
+                      This backup came from another data environment ({importModal.summary.dataProfile}) and will be imported into the current environment ({importModal.summary.currentProfile}).
+                    </p>
+                  ) : null}
+                  {importModal.summary.enginesRequiringUnlock.length > 0 ? (
+                    <p data-testid="importUnlockNotice" style={{ margin: 0, fontSize: "12px", color: "var(--warn, #9a6700)" }}>
+                      These engines changed endpoint or private-network settings and will require unlocking keys again: {importModal.summary.enginesRequiringUnlock.join(", ")}.
+                    </p>
+                  ) : null}
+                  {importModal.summary.warnings.length > 0 ? (
+                    <p data-testid="importWarningsNotice" style={{ margin: 0, fontSize: "12px", color: "var(--warn, #9a6700)" }}>
+                      {importModal.summary.warnings.join(" ")}
+                    </p>
+                  ) : null}
+                  {importModal.summary.hasPublishHistory ? (
+                    <>
+                      <label className="od-row" style={{ gap: "8px", alignItems: "flex-start", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          data-testid="importIncludeHistoryCheckbox"
+                          checked={importIncludeHistory}
+                          onChange={(e) => setImportIncludeHistory(e.target.checked)}
+                        />
+                        <span style={{ fontSize: "13px" }}>
+                          Also import publish history from backup ({importModal.summary.publishHistory} records)
+                        </span>
+                      </label>
+                      {importIncludeHistory ? (
+                        <p data-testid="importHistoryImpact" style={{ margin: 0, fontSize: "12px", color: "var(--ink-muted)" }}>
+                          {IMPORT_HISTORY_IMPACT}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : null}
+                  <div className="od-row" style={{ justifyContent: "flex-end", gap: "8px" }}>
+                    <button type="button" className="pill-btn pill-light pill-sm" onClick={closeImportModal}>Cancel</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="importConfirmBtn" onClick={() => void handleConfirmImport()}>Confirm Import</button>
+                  </div>
+                </div>
+              </Modal>
+            ) : null}
+            {resetModalOpen ? (
+              <Modal id="backupResetDialog" title="Reset Workspace Data" onClose={closeResetModal}>
+                <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+                  <div style={{ fontSize: "13px", color: "var(--ink-muted)" }}>
+                    <strong>Will be cleared:</strong> workspace content (including backup and recovery files), all drafts, and pre-import backup snapshots.
+                  </div>
+                  <div style={{ fontSize: "13px", color: "var(--ink-muted)" }}>
+                    <strong>Will be kept:</strong> API key files and passphrases, social connections, saved engine and tool configuration (Models &amp; providers will still list saved engines), login state, and marketing calendar regions. Publish history is kept unless you opt in below.
+                  </div>
+                  <label className="od-row" style={{ gap: "8px", alignItems: "flex-start", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      data-testid="resetClearHistoryCheckbox"
+                      checked={resetClearHistory}
+                      onChange={(e) => setResetClearHistory(e.target.checked)}
+                    />
+                    <span style={{ fontSize: "13px" }}>Also clear publish history</span>
+                  </label>
+                  {resetClearHistory ? (
+                    <p data-testid="resetHistoryImpact" style={{ margin: 0, fontSize: "12px", color: "var(--ink-muted)" }}>
+                      {RESET_HISTORY_IMPACT}
+                    </p>
+                  ) : null}
+                  <div className="od-row" style={{ justifyContent: "flex-end", gap: "8px" }}>
+                    <button type="button" className="pill-btn pill-light pill-sm" onClick={closeResetModal}>Cancel</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" data-testid="resetConfirmBtn" onClick={() => void handleConfirmReset()}>Confirm Reset</button>
+                  </div>
+                </div>
+              </Modal>
+            ) : null}
           </div>
         </>
       );
     }
-    // about（原型 else 分支 L7160-7170）：Storage Footprint 用 React 侧同语义计算
-    // （JSON.stringify(workbench).length；与原型数值不同——回报差异清单披露）。
-    const bytesApprox = JSON.stringify(MOCK_WORKBENCH).length;
+    // about：从真实 store 读取统计，导入/重置后实时反映当前工作台数据。
+    const currentData = store ?? MOCK_WORKBENCH;
+    const bytesApprox = JSON.stringify(currentData).length;
     const activeCli = installedClis.find((c) => c.id === s.activeCliId) ?? installedClis[0];
     const lockedCount = s.memoryEnabled ? (s.memoryEntries ?? []).filter((m) => m.locked).length : 0;
     return (
@@ -1286,9 +1759,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <div><strong>Storage Footprint:</strong> {formatBytes(bytesApprox)}</div>
           </div>
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
-            <div><strong>Projects / Boards:</strong> {MOCK_WORKBENCH.projects.length} projects · {MOCK_WORKBENCH.canvas.boards.length} boards</div>
+            <div><strong>Projects / Boards:</strong> {currentData.projects.length} projects · {currentData.canvas.boards.length} boards</div>
             <div><strong>Memory Rules:</strong> {(s.memoryEntries ?? []).length} ({lockedCount} locked)</div>
-            <div><strong>Active Plugins / Calendar:</strong> {MOCK_WORKBENCH.plugins.filter((p) => p.enabled).length}/{MOCK_WORKBENCH.plugins.length} · {MOCK_WORKBENCH.calendar.events.length} events</div>
+            <div><strong>Active Plugins / Calendar:</strong> {currentData.plugins.filter((p) => p.enabled).length}/{currentData.plugins.length} · {currentData.calendar.events.length} events</div>
           </div>
         </div>
         <div className="od-row" style={{ marginTop: "14px", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>

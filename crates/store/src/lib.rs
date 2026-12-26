@@ -183,8 +183,30 @@ impl DraftStore {
         Ok(Self { dir })
     }
 
-    fn path(&self) -> PathBuf {
+    pub fn path(&self) -> PathBuf {
         self.dir.join(DRAFTS_FILE)
+    }
+
+    pub fn counter_path(&self) -> PathBuf {
+        self.dir.join(DRAFT_ID_COUNTER_FILE)
+    }
+
+    pub fn load_all(&self) -> Result<Vec<DraftRecord>, StoreError> {
+        self.load()
+    }
+
+    pub fn save_all(&self, drafts: &[DraftRecord]) -> Result<(), StoreError> {
+        self.store(drafts)
+    }
+
+    pub fn read_id_counter(&self) -> u64 {
+        load_id_counter(&self.dir)
+    }
+
+    pub fn write_id_counter_atomic(&self, value: u64) -> Result<(), StoreError> {
+        write_atomic(&self.counter_path(), value.to_string().as_bytes()).map_err(|err| match err {
+            AtomicWriteError::Io(err) => StoreError::DraftWriteFailed(err.to_string()),
+        })
     }
 
     fn load(&self) -> Result<Vec<DraftRecord>, StoreError> {

@@ -365,6 +365,13 @@ describe("the 20-command surface", () => {
     expect(errorHint(-32000, "Publish history file could not be read.", "publish.history")).toBe(
       "Publish history file could not be read.",
     );
+    expect(errorHint(-32000, "引擎配置中有一项看起来包含密钥", "backup.export")).toBe(
+      "引擎配置中有一项看起来包含密钥",
+    );
+    expect(errorHint(-32000, "备份版本不兼容", "backup.import")).toBe("备份版本不兼容");
+    expect(errorHint(-32000, "发布历史文件损坏，重置已中止", "backup.reset")).toBe(
+      "发布历史文件损坏，重置已中止",
+    );
   });
 
   // CV-70 / ADR-5: the three video wrappers use the fixed command names and

@@ -72,7 +72,10 @@ export type CrevvMethod =
   // result body, so -32001 here is a compatibility hint only (Qwen 附注).
   | "plugin.video_gen"
   | "plugin.video_gen.status"
-  | "plugin.video_gen.cancel";
+  | "plugin.video_gen.cancel"
+  | "backup.export"
+  | "backup.import"
+  | "backup.reset";
 
 /// Readable Chinese hint for a JSON-RPC error code. Mirrors the Rust
 /// `error_hint` mapping; unknown codes fall back to the raw message.
@@ -118,6 +121,13 @@ export function errorHint(code: number | undefined, message?: string, method?: C
         method === "publish.history"
       ) {
         return message?.trim() ? message : "Publish request failed. Please try again.";
+      }
+      if (
+        method === "backup.export" ||
+        method === "backup.import" ||
+        method === "backup.reset"
+      ) {
+        return message?.trim() ? message : "Backup request failed. Please try again.";
       }
       return "核心请求失败：请重试或重启核心";
     case -32004:
@@ -566,4 +576,52 @@ export function pluginVideoGenStatus(params: { call_id: string }): Promise<unkno
 
 export function pluginVideoGenCancel(params: { call_id: string }): Promise<unknown> {
   return callBridge("bridge_plugin_video_gen_cancel", { params }, "plugin.video_gen.cancel");
+}
+
+// --- Local workspace backup surface (export / import / reset) -------------
+
+export type BackupExportResult = {
+  backup: Record<string, unknown>;
+  warnings: string[];
+};
+
+export type BackupImportSummary = {
+  drafts: number;
+  dataProfile: string;
+  currentProfile: string;
+  enginesRequiringUnlock: string[];
+  hasPublishHistory: boolean;
+  publishHistory: number;
+  warnings: string[];
+};
+
+export type BackupImportDryRunResult = {
+  valid: boolean;
+  summary: BackupImportSummary;
+};
+
+export type BackupImportWriteResult = {
+  imported: boolean;
+};
+
+export function backupExport(params?: { includePublishHistory?: boolean }): Promise<BackupExportResult> {
+  return callBridge("bridge_backup_export", { params: params ?? {} }, "backup.export") as Promise<BackupExportResult>;
+}
+
+export function backupImport(params: {
+  payload: string;
+  dryRun?: boolean;
+  importPublishHistory?: boolean;
+}): Promise<BackupImportDryRunResult | BackupImportWriteResult> {
+  return callBridge("bridge_backup_import", { params }, "backup.import") as Promise<
+    BackupImportDryRunResult | BackupImportWriteResult
+  >;
+}
+
+export function backupReset(params: {
+  confirm: true;
+  clearPublishHistory?: boolean;
+  workbenchPayload?: string;
+}): Promise<{ reset: boolean }> {
+  return callBridge("bridge_backup_reset", { params }, "backup.reset") as Promise<{ reset: boolean }>;
 }

@@ -485,6 +485,21 @@ pub fn publish_history(params: serde_json::Value) -> BridgeResponse {
     forward("publish.history", params)
 }
 
+// --- Backup forwards (export / import / reset) ----------------------------
+// Kept outside the fixed BRIDGE_METHODS list (same as workbench.* / social.*).
+
+pub fn backup_export(params: serde_json::Value) -> BridgeResponse {
+    forward("backup.export", params)
+}
+
+pub fn backup_import(params: serde_json::Value) -> BridgeResponse {
+    forward("backup.import", params)
+}
+
+pub fn backup_reset(params: serde_json::Value) -> BridgeResponse {
+    forward("backup.reset", params)
+}
+
 /// Read-only marketing calendar events for one year, filtered by region.
 pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
     forward("marketing.calendar.list", params)
