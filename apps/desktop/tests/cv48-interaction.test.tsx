@@ -178,7 +178,7 @@ describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
     await click(getByTestId("workspace-switch-ws-editorial"));
     expect(() => getByTestId("dialog-workspaceDialog")).toThrow();
     expect(getByTestId("sidebarSpaceBtn").textContent).toContain("Editorial Lab");
-    expect(getByTestId("nav-project").textContent).toContain("Q4 Creator Audio Series");
+    expect(getByTestId("nav-project").textContent).toContain("Harbor Noir Ch.4");
   });
 
   it("F14 Create New Space adds the space, activates it and toasts", async () => {
@@ -197,6 +197,8 @@ describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
   it("F15 Open project closes the dialog, enters Project page and marks it active", async () => {
     const { getByTestId } = await renderShell();
     await click(getByTestId("sidebarSpaceBtn"));
+    await click(getByTestId("workspace-switch-ws-editorial"));
+    await click(getByTestId("sidebarSpaceBtn"));
     await click(getByTestId("workspace-open-prj-2"));
     expect(() => getByTestId("dialog-workspaceDialog")).toThrow();
     expect(getByTestId("page-project")).toBeTruthy();
@@ -214,6 +216,8 @@ describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
 
   it("F17 Delete removes the project from dialog and sidebar (more than one project)", async () => {
     const { getByTestId } = await renderShell();
+    await click(getByTestId("sidebarSpaceBtn"));
+    await click(getByTestId("workspace-switch-ws-editorial"));
     await click(getByTestId("sidebarSpaceBtn"));
     await click(getByTestId("workspace-delete-prj-2"));
     expect(() => getByTestId("workspace-project-prj-2")).toThrow();

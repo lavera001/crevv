@@ -142,39 +142,68 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`project/switch: unknown projectId "${action.projectId}"`);
         return store;
       }
-      if (target.id === d.activeProjectId && !action.nav) return store;
+      const targetWs = d.workspaces.find((ws) => ws.id === target.workspaceId);
+      const targetPersonaId = target.personaId ?? targetWs?.personaId ?? d.activePersonaId;
+      if (
+        target.id === d.activeProjectId &&
+        target.workspaceId === d.activeWorkspaceId &&
+        targetPersonaId === d.activePersonaId &&
+        !action.nav
+      ) {
+        return store;
+      }
       // 参考开关项目：当前 studio 存回 studioByProject[旧]，再取出新项目 studio。
       const nextData = { ...d };
+      const personaChanged = targetPersonaId !== d.activePersonaId;
       if (target.id !== d.activeProjectId) {
-        nextData.studioByProject = { ...d.studioByProject, [d.activeProjectId]: d.studio };
+        nextData.studioByProject = d.activeProjectId
+          ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
+          : d.studioByProject;
         // O-5=A：studio 回落保留 ?? d.studio（兼容 workbench-state.test.ts:64）。
         nextData.studio = d.studioByProject[target.id] ?? d.studio;
         nextData.activeProjectId = target.id;
-        // INV-4：项目引用完整——工作区 / 人设 / 画板 / 线程随当前项目同步。
-        nextData.activeWorkspaceId = target.workspaceId;
-        if (target.personaId && target.personaId !== d.activePersonaId) {
-          nextData.activePersonaId = target.personaId;
-        }
+      }
+      // INV-4：项目引用完整——工作区 / 人设 / 画板 / 线程随当前项目同步。
+      nextData.activeWorkspaceId = target.workspaceId;
+      nextData.activePersonaId = targetPersonaId;
+      if (target.id !== d.activeProjectId) {
         if (target.boardId) nextData.canvas = { ...d.canvas, activeBoardId: target.boardId };
         if (target.threadId) nextData.activeThreadId = target.threadId;
       }
       if (action.nav) nextData.activeNav = action.nav;
-      const synced = target.personaId && target.personaId !== d.activePersonaId ? syncStudioPlatforms(nextData) : nextData;
+      const synced = personaChanged ? syncStudioPlatforms(nextData) : nextData;
       const history = target.id !== d.activeProjectId ? pushHistory(store, "Switch project") : store;
       return { ...store, ...history, data: synced };
     }
     case "workspace/switch": {
-      const target = store.data.workspaces.find((ws) => ws.id === action.workspaceId);
+      const d = store.data;
+      const target = d.workspaces.find((ws) => ws.id === action.workspaceId);
       if (!target) {
         warnInvalid(`workspace/switch: unknown workspaceId "${action.workspaceId}"`);
         return store;
       }
-      if (target.id === store.data.activeWorkspaceId) return store;
-      const d = store.data;
-      let nextData = { ...d, activeWorkspaceId: target.id };
-      // F13/INV-4：切 Space 优先切到目标 Space 中当前 Persona 的首项目，否则回退首项目。
+      const mappedPersonaId =
+        target.personaId ??
+        d.personas.find((p) => p.workspaceId === target.id)?.id ??
+        d.projects.find((p) => p.workspaceId === target.id && p.personaId)?.personaId ??
+        d.activePersonaId;
+      const currentPrj = d.projects.find((p) => p.id === d.activeProjectId);
+      const currentAligned =
+        currentPrj &&
+        currentPrj.workspaceId === target.id &&
+        (!currentPrj.personaId || currentPrj.personaId === mappedPersonaId);
+      if (
+        target.id === d.activeWorkspaceId &&
+        mappedPersonaId === d.activePersonaId &&
+        currentAligned
+      ) {
+        return store;
+      }
+      const personaChanged = mappedPersonaId !== d.activePersonaId;
+      let nextData = { ...d, activeWorkspaceId: target.id, activePersonaId: mappedPersonaId };
+      // 方向 B：切 Space 同步切 Persona 及该项目空间下的首项目。
       const first =
-        d.projects.find((p) => p.workspaceId === target.id && (!p.personaId || p.personaId === d.activePersonaId)) ??
+        d.projects.find((p) => p.workspaceId === target.id && (!p.personaId || p.personaId === mappedPersonaId)) ??
         d.projects.find((p) => p.workspaceId === target.id);
       if (first && first.id !== d.activeProjectId) {
         nextData.studioByProject = d.activeProjectId
@@ -184,8 +213,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         nextData.activeProjectId = first.id;
         if (first.boardId) nextData.canvas = { ...d.canvas, activeBoardId: first.boardId };
         if (first.threadId) nextData.activeThreadId = first.threadId;
+      } else if (!first) {
+        nextData.activeProjectId = "";
       }
-      return { ...store, data: nextData };
+      return { ...store, data: personaChanged ? syncStudioPlatforms(nextData) : nextData, dirty: true };
     }
     case "persona/setActive": {
       const d = store.data;
@@ -194,14 +225,26 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`persona/setActive: unknown personaId "${action.personaId}"`);
         return store;
       }
-      if (target.id === d.activePersonaId) return store;
-      let nextData = { ...d, activePersonaId: target.id };
+      const targetWorkspaceId =
+        target.workspaceId ??
+        d.workspaces.find((ws) => ws.personaId === target.id)?.id ??
+        d.projects.find((p) => p.personaId === target.id)?.workspaceId ??
+        d.activeWorkspaceId;
       const currentPrj = d.projects.find((p) => p.id === d.activeProjectId);
-      const belongs = currentPrj && (!currentPrj.personaId || currentPrj.personaId === target.id);
+      const belongs =
+        currentPrj &&
+        currentPrj.workspaceId === targetWorkspaceId &&
+        (!currentPrj.personaId || currentPrj.personaId === target.id);
+      if (target.id === d.activePersonaId && targetWorkspaceId === d.activeWorkspaceId && belongs) {
+        return store;
+      }
+      // 方向 A：切 Persona 同步切 active Space (workspace) 与对应 Projects。
+      let nextData = { ...d, activePersonaId: target.id, activeWorkspaceId: targetWorkspaceId };
       if (!belongs) {
         const nextPrj =
-          d.projects.find((p) => p.personaId === target.id && p.workspaceId === d.activeWorkspaceId) ??
-          d.projects.find((p) => p.personaId === target.id);
+          d.projects.find((p) => p.workspaceId === targetWorkspaceId && (!p.personaId || p.personaId === target.id)) ??
+          d.projects.find((p) => p.personaId === target.id) ??
+          d.projects.find((p) => p.workspaceId === targetWorkspaceId);
         if (nextPrj) {
           nextData.studioByProject = d.activeProjectId
             ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
@@ -230,6 +273,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const wsId = `ws-${Date.now()}`;
       const workspace = {
         id: wsId,
+        personaId: store.data.activePersonaId,
         name,
         initial: name[0].toUpperCase(),
         kind: "Team",
@@ -382,18 +426,24 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           projects.find((p) => !p.personaId || p.personaId === d.activePersonaId) ??
           projects[0];
         if (fallback) {
+          const fallbackWs = d.workspaces.find((ws) => ws.id === fallback.workspaceId);
+          const fallbackPersonaId = fallback.personaId ?? fallbackWs?.personaId ?? d.activePersonaId;
           nextData = {
             ...nextData,
             studio: nextData.studioByProject[fallback.id] ?? d.studio,
             activeProjectId: fallback.id,
             activeNav: "project",
             activeWorkspaceId: fallback.workspaceId,
+            activePersonaId: fallbackPersonaId,
           };
           if (fallback.boardId && boards.some((b) => b.id === fallback.boardId)) {
             nextData.canvas = { ...nextData.canvas, activeBoardId: fallback.boardId };
           }
           if (fallback.threadId && chatThreads.some((t) => t.id === fallback.threadId)) {
             nextData.activeThreadId = fallback.threadId;
+          }
+          if (fallbackPersonaId !== d.activePersonaId) {
+            nextData = syncStudioPlatforms(nextData);
           }
         } else {
           nextData = {
@@ -646,7 +696,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           warnInvalid(`persona/upsert: duplicate id "${p.id}"`);
           return store;
         }
-        const data = { ...store.data, personas: [...store.data.personas, p], activePersonaId: p.id };
+        const newPersona = {
+          ...p,
+          workspaceId: (p as { workspaceId?: string }).workspaceId ?? store.data.activeWorkspaceId,
+        };
+        const data = { ...store.data, personas: [...store.data.personas, newPersona], activePersonaId: newPersona.id };
         // D-5 按选项 A 执行，待 Victoria 裁定：补 dirty:true。
         return { ...store, data: syncStudioPlatforms(data), dirty: true };
       }

@@ -36,13 +36,21 @@ export function createInitialWorkbenchData(): WorkbenchData {
     activeNav: "home",
     sidebarCollapsed: false,
     recentExpanded: true,
-    // 工作区 / 项目 / 人设
-    workspaces: wb.workspaces,
-    projects: wb.projects.map((p) => ({
-      ...p,
-      personaId: p.id === "prj-2" ? "per-noir" : "per-maya",
+    // 工作区 / 项目 / 人设（严格双向映射：Maya Creates ↔ Maya Space, Harbor Fiction Desk ↔ Editorial Lab）
+    workspaces: wb.workspaces.map((ws) => ({
+      ...ws,
+      personaId: ws.id === "ws-editorial" ? "per-noir" : "per-maya",
     })),
-    personas: wb.personas,
+    projects: wb.projects.map((p) => {
+      if (p.id === "prj-2" || p.id === "prj-3") {
+        return { ...p, workspaceId: "ws-editorial", personaId: "per-noir" };
+      }
+      return { ...p, workspaceId: "ws-personal", personaId: "per-maya" };
+    }),
+    personas: wb.personas.map((per) => ({
+      ...per,
+      workspaceId: per.id === "per-noir" ? "ws-editorial" : "ws-personal",
+    })),
     activeWorkspaceId: wb.activeWorkspaceId,
     activeProjectId: wb.activeProjectId,
     activePersonaId: wb.activePersonaId,

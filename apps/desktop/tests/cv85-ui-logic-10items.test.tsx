@@ -14,6 +14,7 @@ import { resetLocalSaveForTests } from "../src/components/state/localSave";
 import { AccountFlyout } from "../src/components/AccountFlyout";
 import { Sidebar } from "../src/components/Sidebar";
 import { HomeView } from "../src/components/views/home";
+import { PersonaView } from "../src/components/views/persona";
 import { ProjectView } from "../src/components/views/project";
 import { StudioView } from "../src/components/views/studio";
 import { WorkflowsView } from "../src/components/views/workflows";
@@ -370,6 +371,51 @@ describe("CV-85 Item 10: Persona-Project linkage & AccountFlyout cleanup", () =>
     dispatch({ type: "ui/setAccountFlyout", open: true });
     expect(view.getByTestId("accountFlyout")).toBeTruthy();
     expect(document.querySelector('[data-testid="flyoutPersonaSelect"]')).toBeNull();
+  });
+
+  it("syncs Persona ↔ Space ↔ Projects bidirectionally from Persona view and Space switcher", async () => {
+    const seed = createInitialWorkbenchData();
+    // Simulate the mismatched screenshot state: Maya selected while Space is still Editorial Lab.
+    seed.activePersonaId = "per-maya";
+    seed.activeWorkspaceId = "ws-editorial";
+    seed.activeProjectId = "prj-3";
+
+    const { view, data } = withWorkbench(
+      <>
+        <Sidebar active="persona" onNavigate={() => {}} />
+        <PersonaView />
+      </>,
+      seed,
+    );
+    const spaceBtn = view.getByTestId("sidebarSpaceBtn");
+    const sidebar = view.getByTestId("sidebar");
+
+    // Direction A: click Maya Creates -> Space becomes Maya Space & shows Maya's projects.
+    await click(view.getByTestId("personaChip-per-maya"));
+    expect(data().activePersonaId).toBe("per-maya");
+    expect(data().activeWorkspaceId).toBe("ws-personal");
+    expect(spaceBtn.textContent).toContain("Maya Space");
+    expect(sidebar.textContent).toContain("Morning Pour & 35mm");
+    expect(sidebar.textContent).not.toContain("Q4 Creator Audio Series");
+
+    // Direction A: click Harbor Fiction Desk -> Space becomes Editorial Lab & shows Harbor's projects.
+    await click(view.getByTestId("personaChip-per-noir"));
+    expect(data().activePersonaId).toBe("per-noir");
+    expect(data().activeWorkspaceId).toBe("ws-editorial");
+    expect(spaceBtn.textContent).toContain("Editorial Lab");
+    expect(sidebar.textContent).toContain("Harbor Noir Ch.4");
+    expect(sidebar.textContent).toContain("Q4 Creator Audio Series");
+    expect(sidebar.textContent).not.toContain("Morning Pour & 35mm");
+
+    // Direction B: switch Space via bottom-left switcher -> Persona & Projects sync back to Maya.
+    await click(spaceBtn);
+    await click(view.getByTestId("workspace-switch-ws-personal"));
+    expect(data().activeWorkspaceId).toBe("ws-personal");
+    expect(data().activePersonaId).toBe("per-maya");
+    expect(data().activeProjectId).toBe("prj-1");
+    expect(spaceBtn.textContent).toContain("Maya Space");
+    expect(sidebar.textContent).toContain("Morning Pour & 35mm");
+    expect(sidebar.textContent).not.toContain("Harbor Noir Ch.4");
   });
 
   it("filters Sidebar projects by activePersonaId and switches activeProjectId on persona change", async () => {

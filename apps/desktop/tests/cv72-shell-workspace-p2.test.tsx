@@ -314,7 +314,8 @@ describe("CV-72 T0 — S02/S04/S05/S06/S07/S09", () => {
     expect(g.getByTestId("page-project")).toBeTruthy();
     expect((document.querySelector('[data-select-project="prj-2"]') as HTMLElement).className).toContain("active");
     expect(dataRef!.activeProjectId).toBe("prj-2");
-    expect(dataRef!.activeWorkspaceId).toBe("ws-personal");
+    expect(dataRef!.activeWorkspaceId).toBe("ws-editorial");
+    expect(dataRef!.activePersonaId).toBe("per-noir");
     expect(dataRef!.canvas.activeBoardId).toBe("brd-2");
     expect(dataRef!.activeThreadId).toBe("th-2");
   });
@@ -393,7 +394,7 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     expect(() => g.getByTestId("accountFlyout")).toThrow();
     expect(g.getByTestId("dialog-workspaceDialog")).toBeTruthy();
     for (const id of ["workspace-switch-ws-personal", "workspace-switch-ws-editorial", "newWsNameInput",
-      "createWorkspaceBtn", "workspace-rename-prj-1", "workspace-open-prj-1", "workspace-delete-prj-1",
+      "createWorkspaceBtn", "workspace-rename-prj-1", "workspace-open-prj-1",
       "newProjectNameInput", "createProjectBtn"]) {
       expect(g.getByTestId(id)).toBeTruthy();
     }
@@ -432,9 +433,10 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     expect(() => g.getByTestId("dialog-workspaceDialog")).toThrow();
     expect(g.getByTestId("sidebarSpaceBtn").textContent).toContain("Editorial Lab");
     expect(dataRef!.activeWorkspaceId).toBe("ws-editorial");
-    expect(dataRef!.activeProjectId).toBe("prj-3");
-    expect(dataRef!.canvas.activeBoardId).toBe("brd-1");
-    expect(dataRef!.activeThreadId).toBe("th-3");
+    expect(dataRef!.activePersonaId).toBe("per-noir");
+    expect(dataRef!.activeProjectId).toBe("prj-2");
+    expect(dataRef!.canvas.activeBoardId).toBe("brd-2");
+    expect(dataRef!.activeThreadId).toBe("th-2");
   });
 
   it("AC-F13-2 切 Space 持久化：250ms 写盘后重挂保留 ws-editorial", async () => {
@@ -491,6 +493,8 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
   it("AC-F15-1 打开项目：弹窗关、进 Project 页、prj-2 高亮、activeNav=project、三字段同步", async () => {
     const g = mountShell(false);
     await click(g.getByTestId("sidebarSpaceBtn"));
+    await click(g.getByTestId("workspace-switch-ws-editorial"));
+    await click(g.getByTestId("sidebarSpaceBtn"));
     await click(g.getByTestId("workspace-open-prj-2"));
     expect(() => g.getByTestId("dialog-workspaceDialog")).toThrow();
     expect(g.getByTestId("page-project")).toBeTruthy();
@@ -505,6 +509,8 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     installDisk({ main: validArchive() });
     const g = mountShell();
     await settle();
+    await click(g.getByTestId("sidebarSpaceBtn"));
+    await click(g.getByTestId("workspace-switch-ws-editorial"));
     await click(g.getByTestId("sidebarSpaceBtn"));
     await click(g.getByTestId("workspace-open-prj-2"));
     await advance(LOCAL_SAVE_DEBOUNCE_MS + 20);
@@ -547,12 +553,14 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
   it("AC-F17-1 删非活跃项目：弹窗与侧栏移除，唯一项目不可删", async () => {
     const g = mountShell(false);
     await click(g.getByTestId("sidebarSpaceBtn"));
+    await click(g.getByTestId("workspace-switch-ws-editorial"));
+    await click(g.getByTestId("sidebarSpaceBtn"));
     await click(g.getByTestId("workspace-delete-prj-2"));
     expect(() => g.getByTestId("workspace-project-prj-2")).toThrow();
     expect(() => g.getByTestId("recent-project-prj-2")).toThrow();
-    const remaining = dataRef!.projects.filter((p) => p.workspaceId === "ws-personal");
+    const remaining = dataRef!.projects.filter((p) => p.workspaceId === "ws-editorial");
     expect(remaining.length).toBe(1);
-    expect(() => g.getByTestId("workspace-delete-prj-1")).toThrow();
+    expect(() => g.getByTestId("workspace-delete-prj-3")).toThrow();
   });
 
   it("AC-F17-1b 删除最后项目：安全清空并置空 activeProjectId", () => {
@@ -576,6 +584,8 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     installDisk({ main: validArchive() });
     const g = mountShell();
     await settle();
+    await click(g.getByTestId("sidebarSpaceBtn"));
+    await click(g.getByTestId("workspace-switch-ws-editorial"));
     await click(g.getByTestId("sidebarSpaceBtn"));
     await click(g.getByTestId("workspace-delete-prj-2"));
     await advance(LOCAL_SAVE_DEBOUNCE_MS + 20);

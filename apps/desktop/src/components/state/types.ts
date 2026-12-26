@@ -123,6 +123,16 @@ export interface ProjectWithPersona extends Project {
   personaId?: string;
 }
 
+/** Workspace 扩展：绑定默认对应的 personaId。 */
+export interface WorkspaceWithPersona extends Workspace {
+  personaId?: string;
+}
+
+/** Persona 扩展：绑定默认对应的 workspaceId（Space）。 */
+export interface PersonaWithWorkspace extends Persona {
+  workspaceId?: string;
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -130,9 +140,9 @@ export interface WorkbenchData {
   sidebarCollapsed: boolean;
   recentExpanded: boolean;
   // 工作区 / 项目 / 人设
-  workspaces: Workspace[];
+  workspaces: WorkspaceWithPersona[];
   projects: ProjectWithPersona[];
-  personas: Persona[];
+  personas: PersonaWithWorkspace[];
   activeWorkspaceId: string;
   activeProjectId: string;
   activePersonaId: string;
