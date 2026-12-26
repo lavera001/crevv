@@ -60,6 +60,11 @@ export type CanvasNodeWithDraft = import("../../bridge-contract.draft").CanvasNo
   draftId?: string;
 };
 
+/** CalendarEvent extended with optional core draftId binding. */
+export type CalendarEventWithDraft = import("../../bridge-contract.draft").CalendarEvent & {
+  draftId?: string;
+};
+
 /**
  * CV-50：ChatMessage 的 Quick Post 结果卡扩展。冻结的 ChatMessage 只有 id/role/text，
  * 本扩展只在容器内追加可选字段（与 StudioMediaState 同理），不改冻结契约。

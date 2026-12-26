@@ -162,8 +162,18 @@ function checkInvariants(seed: number, step: number, action: string, trace: stri
     calendarTitles: d.calendar.events.map((e) => e.title),
   });
   expect(KEY_SHAPE.test(writable), `seed=${seed} step=${step} 真实key形态\n${trace.join("→")}`).toBe(false);
-  // 零真实网络：bridge 调用只涉及本机 core RPC（workbench read/write、engine.list、draft.list）
-  for (const c of bridgeCalls) expect([WORKBENCH_READ_COMMAND, WORKBENCH_WRITE_COMMAND, "bridge_engine_list", "bridge_draft_list"], `seed=${seed} step=${step} 真实网络命令 ${c}`).toContain(c);
+  // 零真实网络：bridge 调用只涉及本机 core RPC（workbench / engine.list / draft.* / publish.history / publish.preflight）
+  for (const c of bridgeCalls) expect([
+    WORKBENCH_READ_COMMAND,
+    WORKBENCH_WRITE_COMMAND,
+    "bridge_engine_list",
+    "bridge_draft_list",
+    "bridge_draft_create",
+    "bridge_draft_save",
+    "bridge_draft_read",
+    "bridge_publish_history",
+    "bridge_publish_preflight",
+  ], `seed=${seed} step=${step} 真实网络命令 ${c}`).toContain(c);
 }
 
 beforeEach(() => { vi.useFakeTimers(); dataRef = null; storeRef = null; resetLocalSaveForTests(); });

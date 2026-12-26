@@ -10,9 +10,9 @@ use crevv_desktop_bridge::{
     draft_create, draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save,
     draft_status, engine_cli_scan, engine_config_delete, engine_config_save, engine_list,
     engine_secret_set, engine_secret_unlock, marketing_calendar_list, ping,
-    plugin_video_gen, plugin_video_gen_cancel, plugin_video_gen_status, publish_post,
-    publish_preflight, publish_test_post, shutdown, social_connect, social_disconnect,
-    social_status, BridgeClient, BridgeError, BridgeResponse,
+    plugin_video_gen, plugin_video_gen_cancel, plugin_video_gen_status, publish_history,
+    publish_post, publish_preflight, publish_test_post, shutdown, social_connect,
+    social_disconnect, social_status, BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -256,6 +256,11 @@ pub fn bridge_publish_post(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_publish_test_post(params: serde_json::Value) -> BridgeResponse {
     publish_test_post(params)
+}
+
+#[tauri::command]
+pub fn bridge_publish_history(params: serde_json::Value) -> BridgeResponse {
+    publish_history(params)
 }
 
 #[cfg(test)]

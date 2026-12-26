@@ -14,12 +14,14 @@
  * calendar.events、library、settings），派生函数逐字照原型（L2836-2903）。
  */
 
+import { useEffect, useState } from "react";
 import {
   MOCK_WORKBENCH,
   MOCK_DESTINATIONS,
   type Campaign,
   type Persona,
 } from "../../bridge-contract.draft";
+import { draftList, type DraftRecordWire } from "../../bridge";
 import { layout, spacing } from "../../tokens";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import {
@@ -31,8 +33,10 @@ import {
   type BlueskyConnectionState,
 } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
+import type { CalendarEventWithDraft } from "../state/types";
 import { navigateTo } from "../navigate";
 import { PageStates } from "../ui/PageStates";
+import { PublishConfirmModal, type PublishSlotItem } from "../ui/PublishConfirmModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -180,8 +184,52 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     (slotsByDate[sl.date] = slotsByDate[sl.date] || []).push(sl);
   });
   const times = planTimes(plan);
-  // CV-76 G08（D-1 A）：演示按钮保留可见反馈，但不再伪装真实发布/排期写回。
-  // 真实执行归 CV-54；此处仅 toast + data-demo="true"，零持久化副作用。
+  const [savedDrafts, setSavedDrafts] = useState<DraftRecordWire[]>([]);
+  const [publishSlots, setPublishSlots] = useState<PublishSlotItem[] | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    draftList()
+      .then((res) => {
+        if (!alive) return;
+        setSavedDrafts(
+          Array.isArray(res?.drafts)
+            ? res.drafts.filter((d) => d.status === "succeeded")
+            : [],
+        );
+      })
+      .catch(() => {
+        if (alive) setSavedDrafts([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [plan.id]);
+
+  const openCampaignPublish = () => {
+    const slots = planSlots(plan, store?.calendar.events) as CalendarEventWithDraft[];
+    if (!slots.length) {
+      act({
+        type: "ui/toast",
+        text: "No calendar slots yet. Prepare draft slots first, then bind saved drafts to publish.",
+      });
+      return;
+    }
+    const items: PublishSlotItem[] = slots.map((sl) => {
+      const bound = sl.draftId ? savedDrafts.find((d) => d.draft_id === sl.draftId) : undefined;
+      return {
+        slotId: sl.id,
+        title: sl.title,
+        date: sl.date,
+        time: sl.time,
+        platforms: sl.platforms?.length ? sl.platforms : [...(plan.platforms || [])],
+        draftId: sl.draftId,
+        draftText: bound?.text,
+        draftUpdatedAt: bound?.updated_at,
+      };
+    });
+    setPublishSlots(items);
+  };
   const activeCli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === MOCK_WORKBENCH.settings.activeCliId);
   const runsOnName = activeCli?.name ?? "Crevv CLI";
   const personaConnectedCount = countLiveConnectedChannels(bluesky);
@@ -248,8 +296,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <input className="input" id="planNameInput" data-testid="campPlanNameInput" type="text" value={plan.name} aria-label="Plan name" onChange={(e) => { if (e.target.value.trim()) act({ type: "plan/rename", planId: plan.id, name: e.target.value }); }} onBlur={() => act({ type: "ui/toast", text: `Renamed plan "${plan.name}"` })} style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", minWidth: "240px" }} />
               <span className={`badge-pill ${statusBadge[0]}`}>{statusBadge[1]}</span>
-              <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`}>
-                <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
+              <span className="badge-pill badge-active" title="Publishing always requires confirmation">
+                <UiIcon name="lock" size={10} /> Manual approval
               </span>
             </div>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
@@ -366,12 +414,35 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                     <div className="plan-day-slots">
                       {slots.length
-                        ? slots.map((sl) => (
-                            <span key={sl.id} className={`plan-slot ${sl.status === "published" ? "sent" : sl.status === "scheduled" ? "sched" : "draft"}`}>
-                              {sl.time}
-                              <em>{sl.status === "published" ? "sent" : sl.status === "scheduled" ? "scheduled" : "draft"}</em>
-                            </span>
-                          ))
+                        ? slots.map((rawSl) => {
+                            const sl = rawSl as CalendarEventWithDraft;
+                            return (
+                              <span key={sl.id} className={`plan-slot ${sl.status === "published" ? "sent" : sl.status === "scheduled" ? "sched" : "draft"}`} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                {sl.time}
+                                <em>{sl.status === "published" ? "sent" : sl.status === "scheduled" ? "scheduled" : "draft"}</em>
+                                <DarkSelect
+                                  aria-label={`Draft for ${sl.title}`}
+                                  data-testid={`camp-slot-draft-${sl.id}`}
+                                  value={sl.draftId ?? ""}
+                                  onChange={(e) =>
+                                    act({
+                                      type: "calendar/bindDraft",
+                                      eventId: sl.id,
+                                      draftId: e.target.value || undefined,
+                                    })
+                                  }
+                                  style={{ fontSize: 10.5, padding: "1px 4px", maxWidth: 140 }}
+                                >
+                                  <option value="">No draft bound</option>
+                                  {savedDrafts.map((d) => (
+                                    <option key={d.draft_id} value={d.draft_id}>
+                                      {(d.one_liner || d.text || d.draft_id).slice(0, 28)}
+                                    </option>
+                                  ))}
+                                </DarkSelect>
+                              </span>
+                            );
+                          })
                         : times.map((time) => (
                             <span key={time} className="plan-slot ghost">{time}</span>
                           ))}
@@ -436,8 +507,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                 {total} items · {plan.days} days · {ch.confirmed}/{ch.total} channels · {plan.lastAction}
               </div>
             </div>
-            <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`}>
-              <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
+            <span className="badge-pill badge-active" title="Publishing always requires confirmation">
+              <UiIcon name="lock" size={10} /> {approvalBadgeLabel(false)}
             </span>
           </div>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
@@ -452,13 +523,24 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               act({ type: "workflow/create", workflow: wf });
               go("workflows");
             }}><UiIcon name="workflow" size={12} /> Save as Workflow</button>
-            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Confirm & Publish (demo only — nothing goes live)" })}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
+            <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" onClick={openCampaignPublish}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
           </div>
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-            Confirm &amp; Publish goes live{plan.autoApprove ? " · Auto-approve on" : ""}. {counts.total ? `${counts.total} draft slot(s) in Calendar.` : ""}
+            Confirm &amp; Publish always asks you to confirm each slot with a bound draft. {counts.total ? `${counts.total} slot(s) in Calendar.` : ""}
           </span>
         </div>
       </div>
+      {publishSlots ? (
+        <PublishConfirmModal
+          id="campaignPublishConfirm"
+          title={`Confirm & Publish · ${plan.name}`}
+          slots={publishSlots}
+          onClose={() => setPublishSlots(null)}
+          onSlotPublished={(slotId) => {
+            act({ type: "calendar/publishEvent", eventId: slotId });
+          }}
+        />
+      ) : null}
     </div>
   );
 

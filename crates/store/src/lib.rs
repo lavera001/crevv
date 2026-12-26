@@ -15,8 +15,14 @@
 
 pub mod brand_pack;
 pub mod marketing_calendar;
+pub mod publish_history;
 pub mod workbench;
 pub mod x_pricing;
+
+pub use publish_history::{
+    PublishHistoryRecord, PublishHistoryStore, PublishRecordStatus, DEFAULT_HISTORY_LIMIT,
+    MAX_HISTORY_LIMIT, PUBLISH_DIR, PUBLISH_HISTORY_FILE,
+};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +66,12 @@ pub enum StoreError {
     DraftCorrupted(String),
     #[error("草稿参数有误：{0}")]
     DraftInvalidParam(String),
+    #[error("发布历史读取失败：{0}")]
+    PublishHistoryReadFailed(String),
+    #[error("发布历史写入失败：{0}")]
+    PublishHistoryWriteFailed(String),
+    #[error("发布历史文件损坏，请检查 publish/history.json：{0}")]
+    PublishHistoryCorrupted(String),
 }
 
 /// Parent directory under which the selected data directory is placed.

@@ -215,7 +215,7 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
     expect(document.querySelector('[data-testid="homePlanSummary"]')).toBeTruthy();
   });
 
-  it("AC-71-H08-2 / INV-71-3 点击 homePlanConfirmBtn 恰新增 1 条 distribution plan 并解除 armed", async () => {
+  it("AC-71-H08-2 / INV-71-3 点击 homePlanConfirmBtn 保存为 draft distribution plan 并解除 armed", async () => {
     const ui = mountApp();
     await flushMicrotasks();
     const beforePlans = ui.data().plans.length;
@@ -224,12 +224,12 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
     expect(ui.data().plans.length).toBe(beforePlans + 1);
     const created = ui.data().plans[ui.data().plans.length - 1];
     expect(created.kind).toBe("distribution");
-    expect(created.status).toBe("scheduled");
+    expect(created.status).toBe("draft");
     expect(ui.store().dirty).toBe(true);
     expect(ui.getByTestId("homePublishBtn").getAttribute("data-armed")).toBe("false");
     expect(ui.getByTestId("homePublishBtn").textContent).toContain("Confirm & Publish");
     expect(document.querySelector('[data-testid="homePlanSummary"]')).toBeNull();
-    expect(ui.store().ui.toast?.text).toContain("Published distribution plan");
+    expect(ui.store().ui.toast?.text).toContain("not yet published");
   });
 
   it("AC-71-H08-3 / INV-71-3 点击 Cancel 或 Keep as drafts 均关闭摘要且零新增", async () => {
@@ -547,7 +547,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
     expect(btn.textContent).toBe("Confirm & publish?");
   });
 
-  it("AC-71-H27-2 / INV-71-8 二次确认同步日历/Analytics(<=8)/quota(正哨兵封顶)/逐字 toast", async () => {
+  it("AC-71-H27-2 / INV-71-8 Unbound Quick Post never fabricates published, Analytics, or quota", async () => {
     persistAuth({
       signedIn: true,
       user: { name: "Maya Lin", email: "maya@crevv.studio", plan: "Local", initial: "M", quotaUsed: 16, quotaLimit: 20 },
@@ -573,18 +573,13 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
     await click(btn);
 
     const qp = (ui.data().chatThreads[0].messages[0] as { quickPost: ReturnType<typeof makeQuickPost> }).quickPost;
-    expect(qp.published).toBe(true);
-    expect(ui.data().calendar.events.length).toBe(beforeEvents + 1);
-    expect(ui.data().calendar.events[0].status).toBe("published");
-    expect(ui.data().calendar.events[0].body).toBe("QP Launch Body");
+    expect(qp.published).toBe(false);
+    expect(ui.data().calendar.events.length).toBe(beforeEvents);
     expect(ui.data().closedLoop.analytics.length).toBe(8);
-    expect(ui.data().closedLoop.analytics[0].title).toContain("QP Launch Title");
-    expect(ui.data().closedLoop.analytics[0].applied).toBe(false);
-    // 正哨兵：16 + 8 = 24 被 quotaLimit=20 封顶为 20。
-    expect(readAuthState().user.quotaUsed).toBe(20);
-    expect(ui.store().ui.toast?.text).toBe("Quick Post published after your confirm & synced to Analytics");
+    expect(ui.data().closedLoop.analytics[0].id).toBe("an-seed-0");
+    expect(readAuthState().user.quotaUsed).toBe(16);
+    expect(ui.store().ui.toast?.text).toContain("Not yet published");
     expect(btn.getAttribute("data-armed")).toBe("false");
-    expect(btn.textContent).toBe("Publish again");
   });
 
   it("AC-71-H27-3 / INV-71-2 外部点击解除 armed 且零副作用", async () => {
@@ -628,7 +623,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
     expect(ui.data().calendar.events.length).toBe(beforeEvents);
   });
 
-  it("AC-71-H27-5 Publish again 仍走两段确认并受 8 条上限约束", async () => {
+  it("AC-71-H27-5 Publish again never writes fake Analytics when unbound", async () => {
     const ui = mountApp({
       patch: (d) => {
         seedQp(d, true);
@@ -651,7 +646,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
 
     await click(btn);
     expect(ui.data().closedLoop.analytics.length).toBe(8);
-    expect(ui.data().closedLoop.analytics[0].id).not.toBe("an-seed-0");
+    expect(ui.data().closedLoop.analytics[0].id).toBe("an-seed-0");
   });
 });
 

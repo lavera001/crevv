@@ -366,15 +366,19 @@ describe("CV-76 T7 活动（G01–G08）", () => {
     expect(ui.state().plans[0].autoApprove).toBe(before);
   });
 
-  it("AC-76-G08-1 演示按钮：三按钮 data-demo + demo 文案、无 status 写回（D-1 A）", async () => {
+  it("AC-76-G08-1 演示按钮保持 data-demo，Confirm & Publish 不再是演示按钮", async () => {
     const ui = mount("campaigns");
     const before = ui.state().plans[0].status;
-    for (const id of ["campDryRunBtn", "campPrepareBtn", "campPublishBtn"]) {
+    for (const id of ["campDryRunBtn", "campPrepareBtn"]) {
       const btn = ui.getByTestId(id);
       expect(btn.getAttribute("data-demo")).toBe("true");
       await click(btn);
       expect(ui.state().toast).toMatch(/demo/i);
     }
+    const pubBtn = ui.getByTestId("campPublishBtn");
+    expect(pubBtn.getAttribute("data-demo")).toBeNull();
+    await click(pubBtn);
+    expect(ui.state().toast).not.toMatch(/demo/i);
     expect(ui.state().plans[0].status).toBe(before);
     expect(ui.state().dirty).toBe(false);
   });

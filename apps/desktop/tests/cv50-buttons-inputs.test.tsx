@@ -788,11 +788,12 @@ describe("CV-50 B3 Calendar：可证伪接线", () => {
     expect(JSON.stringify(ui.state().dialogPayload)).toContain("ev-1");
   });
 
-  it("C09 Publish 写回 calendar.events[].status", async () => {
+  it("C09 Publish unbound event never fabricates published status", async () => {
     const ui = mountView("calendar");
     await click(ui.getByTestId("cal-event-1-publish"));
     const ev = (ui.state().calendar.events as Array<{ id: string; status: string }>).find((e) => e.id === "ev-1");
-    expect(ev?.status).toBe("published");
+    expect(ev?.status).toBe("scheduled");
+    expect(ui.state().toast).toContain("Not yet published");
   });
 
   it("C09b +1d 写回 calendar.events[].date", async () => {
@@ -850,14 +851,12 @@ describe("CV-50 B3 Calendar：可证伪接线", () => {
     expect(slots.every((s) => s.status === "draft")).toBe(true);
   });
 
-  it("C12b Confirm & Publish 写回 published 计划槽（替换旧槽）", async () => {
+  it("C12b Confirm & Publish without bound drafts never fabricates published slots", async () => {
     const ui = mountView("calendar");
     await click(ui.getByTestId("cal-plan-publish-plan-1"));
     const slots = ui.state().planSlots as Array<{ status: string }>;
-    expect(slots.length).toBeGreaterThan(0);
-    expect(slots.every((s) => s.status === "published")).toBe(true);
-    // UI 同步显示槽数徽标（不是硬编码 0）
-    expect(document.querySelector('[data-testid="cal-plan-plan-1"]')?.textContent).not.toContain("no slots written");
+    expect(slots.every((s) => s.status !== "published")).toBe(true);
+    expect(ui.state().toast).toContain("Not yet published");
   });
 
   it("C13 Load Studio Draft 写回 UI 弹窗态", async () => {
@@ -941,15 +940,14 @@ describe("CV-50 B4 Campaigns：可证伪接线", () => {
     expect(ui.state().toast).toMatch(/demo/i);
   });
 
-  // CV-76 D-1 A 留痕：同上，Publish 旧断言（写 published 槽）改为 demo 语义。
-  it("G08b Confirm & Publish 演示态：data-demo + demo toast + 零写回（CV-76 D-1 A）", async () => {
+  it("G08b Confirm & Publish never uses demo publish toast or writes fake slots", async () => {
     const ui = mountView("campaigns");
     const btn = ui.getByTestId("campPublishBtn");
-    expect(btn.getAttribute("data-demo")).toBe("true");
+    expect(btn.getAttribute("data-demo")).toBeNull();
     await click(btn);
     const slots = (ui.state().planSlots as Array<{ planId: string; status: string }>).filter((s) => s.planId === "plan-1");
     expect(slots.length).toBe(0);
-    expect(ui.state().toast).toMatch(/demo/i);
+    expect(ui.state().toast).not.toMatch(/demo/i);
   });
 
   it("G09 Save as Workflow 新建工作流并导航", async () => {

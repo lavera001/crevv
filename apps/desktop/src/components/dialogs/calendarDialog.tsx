@@ -9,6 +9,7 @@ import { useState, type CSSProperties } from "react";
 import { colors } from "../../tokens";
 import { MOCK_DESTINATIONS, addDaysLocalIso } from "../../bridge-contract.draft";
 import type { CalendarEvent } from "../../bridge-contract.draft";
+import type { CalendarEventWithDraft } from "../state/types";
 import type { PageId } from "../../nav";
 import { navigateTo } from "../navigate";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -20,6 +21,7 @@ import {
   useBlueskyState,
 } from "../state/socialStatus";
 import { Modal } from "../ui/Modal";
+import { PublishConfirmModal } from "../ui/PublishConfirmModal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogSelect, type DialogProps } from "./bits";
 
@@ -54,7 +56,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     typeof payload?.editingId === "string" ? payload.editingId
     : typeof payload?.eventId === "string" ? payload.eventId
     : "";
-  const existing = data.calendar.events.find((e) => e.id === editingId);
+  const existing = data.calendar.events.find((e) => e.id === editingId) as CalendarEventWithDraft | undefined;
 
   const payloadDate =
     typeof payload?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
@@ -92,7 +94,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     existing?.platforms ?? (payloadPlatforms ? [...payloadPlatforms] : [...data.studio.selectedPlatforms]),
   );
   const [armed, setArmed] = useState(false);
-  const [publishArmed, setPublishArmed] = useState(false);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
 
   const bluesky = useBlueskyState();
   const persona = data.personas.find((p) => p.id === personaId);
@@ -117,19 +119,20 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       return;
     }
     const hashtags = normalizeHashtags(tags);
-    const event: CalendarEvent = {
+    const event: CalendarEventWithDraft = {
       id: existing?.id ?? `ev-${Date.now()}`,
       date,
       time: sanitizeTimeHHMM(time, "18:00"),
       title: trimmed,
       body,
-      status,
+      status: status === "published" && existing?.status !== "published" ? "draft" : status,
       personaId,
       platforms: channels.length ? channels : [...data.studio.selectedPlatforms],
       hashtags,
       bundleSummary: "Bundle",
       projectId: data.activeProjectId,
       assetIds: existing?.assetIds ?? (presetAsset ? [presetAsset.id] : []),
+      ...(existing?.draftId ? { draftId: existing.draftId } : {}),
     };
     dispatch({
       type: "calendar/upsertEvent",
@@ -143,8 +146,8 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
     dispatch({
       type: "ui/toast",
       text:
-        status === "published"
-          ? "Published after your confirm"
+        status === "published" && existing?.status !== "published"
+          ? "Not yet published — saved as draft. Open in Studio or bind a draft to publish live."
           : existing
             ? "Schedule updated — the Library asset follows this slot"
             : "Saved to Calendar and Library — nothing sent",
@@ -153,13 +156,9 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   };
 
   const save = () => {
-    if (status !== "published") {
+    if (status === "published" && existing?.status !== "published") {
+      setArmed(false);
       performSave();
-      return;
-    }
-    // 原型 liveGate L9012：published 第一次点击只进入确认态，第二次才写回。
-    if (!armed) {
-      setArmed(true);
       return;
     }
     performSave();
@@ -214,13 +213,14 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
 
   const publishNow = () => {
     if (!existing) return;
-    if (!publishArmed) {
-      setPublishArmed(true);
+    if (existing.draftId && (existing.platforms ?? []).includes("bluesky")) {
+      setPublishModalOpen(true);
       return;
     }
-    dispatch({ type: "calendar/publishEvent", eventId: existing.id });
-    dispatch({ type: "ui/toast", text: `Published "${existing.title}" after your confirm` });
-    onClose();
+    dispatch({
+      type: "ui/toast",
+      text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
+    });
   };
 
   return (
@@ -302,6 +302,16 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
         <DialogInput id="calendar-body" label="Caption / Notes" value={body} onChange={setBody} multiline rows={3} />
         <DialogInput id="calendar-tags" label="Hashtags" value={tags} onChange={setTags} />
 
+        {existing?.draftId ? (
+          <div data-testid="calendar-bound-draft" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+            Bound draft: <code>{existing.draftId}</code>
+          </div>
+        ) : existing ? (
+          <div data-testid="calendar-unbound-draft" style={{ fontSize: 12, color: "var(--ink-subtle)" }}>
+            No draft bound yet — bind a saved draft in Campaigns or open in Studio to publish.
+          </div>
+        ) : null}
+
         <div data-testid="calendar-confirm-note" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
           最终发布仍需你人工确认。
         </div>
@@ -328,10 +338,9 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
                 type="button"
                 className="pill-btn pill-outline pill-sm"
                 data-testid="calendar-publish-now"
-                data-armed={publishArmed ? "true" : "false"}
                 onClick={publishNow}
               >
-                {publishArmed ? "Confirm publish?" : "Publish Now"}
+                Publish Now
               </button>
             ) : null}
             <button
@@ -349,6 +358,23 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       </div>
       {/* 供 cmdk/picker 等调用方跳转用；本卡不改页面组件本体。 */}
       <button type="button" data-testid="calendar-nav-studio" hidden onClick={() => dispatch({ type: "nav/set", nav: "studio" as PageId })} />
+      {publishModalOpen && existing ? (
+        <PublishConfirmModal
+          id="calendarDialogPublishConfirm"
+          title="Confirm & Publish"
+          platforms={existing.platforms}
+          draftId={existing.draftId}
+          postTitle={existing.title}
+          previewText={existing.body}
+          onClose={() => setPublishModalOpen(false)}
+          onPublished={() => {
+            dispatch({ type: "calendar/publishEvent", eventId: existing.id });
+            dispatch({ type: "ui/toast", text: `Published "${existing.title}" to Bluesky` });
+            setPublishModalOpen(false);
+            onClose();
+          }}
+        />
+      ) : null}
     </Modal>
   );
 }

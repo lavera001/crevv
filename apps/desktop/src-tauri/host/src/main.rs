@@ -58,6 +58,7 @@ fn main() {
             commands::bridge_publish_preflight,
             commands::bridge_publish_post,
             commands::bridge_publish_test_post,
+            commands::bridge_publish_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

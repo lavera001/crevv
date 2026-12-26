@@ -16,8 +16,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
 import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard } from "../../bridge-contract.draft";
-import { persistAuth, readAuthState } from "../AuthGate";
-import { notifyAuthChanged } from "../authBus";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -31,6 +29,7 @@ import {
 import type { WorkbenchAction } from "../state/actions";
 import type { ChatThreadWithExtra, ProjectWithPersona } from "../state/types";
 import { PageStates } from "../ui/PageStates";
+import { PublishConfirmModal } from "../ui/PublishConfirmModal";
 import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -203,6 +202,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const [renameText, setRenameText] = useState("");
   const [homePlanArmed, setHomePlanArmed] = useState(false);
   const [qpArmedId, setQpArmedId] = useState<string | null>(null);
+  const [qpPublishModal, setQpPublishModal] = useState<{
+    msgId: string;
+    draftId: string;
+    title: string;
+    body: string;
+    platforms: string[];
+    hashtags: string[];
+  } | null>(null);
   const qpTagInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
   const planSeqRef = useRef(0);
   const qpPublishSeqRef = useRef(0);
@@ -727,15 +734,18 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       platforms: homeTargets,
                       personaId: per.id,
                       autoApprove: Boolean((studio as { autoApprove?: boolean }).autoApprove),
-                      status: "scheduled",
+                      status: "draft",
                       assetIds: [],
                     },
                   });
                   setHomePlanArmed(false);
-                  act({ type: "ui/toast", text: `Published distribution plan to ${homeTargets.length} destination${homeTargets.length === 1 ? "" : "s"}` });
+                  act({
+                    type: "ui/toast",
+                    text: "Saved distribution plan as draft — not yet published. Open in Studio to publish live.",
+                  });
                 }}
               >
-                Confirm &amp; Publish
+                Save as Draft Plan
               </button>
               <button
                 type="button"
@@ -942,48 +952,23 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                             return;
                           }
                           setQpArmedId(null);
-                          const connected = qp.platforms.filter((pid) => isPlatformLiveConnected(pid, bluesky));
-                          if (!connected.length) return;
-                          patchQp({ published: true });
-                          const now = Date.now();
-                          qpPublishSeqRef.current += 1;
-                          const eventId = `ev-qp-${now}-${qpPublishSeqRef.current}`;
-                          act({
-                            type: "calendar/upsertEvent",
-                            createLibraryAsset: true,
-                            newAssetId: `lib-${eventId}`,
-                            event: {
-                              id: eventId,
-                              date: wb.calendar.todayIso,
-                              time: "18:00",
+                          const boundDraftId = msg.draftId;
+                          const targetsBluesky = qp.platforms.includes("bluesky");
+                          if (boundDraftId && targetsBluesky) {
+                            setQpPublishModal({
+                              msgId: msg.id,
+                              draftId: boundDraftId,
                               title: qp.title || "Quick Post",
                               body: qp.body,
-                              status: "published",
-                              personaId: per.id,
                               platforms: [...qp.platforms],
                               hashtags: [...qp.hashtags],
-                              bundleSummary: "Quick Post",
-                              projectId: wb.activeProjectId,
-                              assetIds: [],
-                            },
-                          });
-                          const platNames = qp.platforms.map((pid) => PLATFORM_NAME[pid] ?? pid).join(" + ") || "Social";
+                            });
+                            return;
+                          }
                           act({
-                            type: "closedLoop/addAnalytics",
-                            item: {
-                              id: `an-${now}-${qpPublishSeqRef.current}`,
-                              title: `${qp.title || "Published Post"} (${platNames})`,
-                              reads: "1.2K initial",
-                              saves: "94",
-                              insight: `Dispatched Quick Post with ${qp.hashtags.slice(0, 3).join(" ") || "curated tags"} — early saves trending +18% above baseline.`,
-                              applied: false,
-                            },
+                            type: "ui/toast",
+                            text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
                           });
-                          const auth = readAuthState();
-                          const nextQuota = Math.min(auth.user.quotaLimit, auth.user.quotaUsed + 8);
-                          persistAuth({ ...auth, user: { ...auth.user, quotaUsed: nextQuota } });
-                          notifyAuthChanged();
-                          act({ type: "ui/toast", text: "Quick Post published after your confirm & synced to Analytics" });
                         }}
                       >
                         {isQpArmed ? "Confirm & publish?" : qp.published ? "Publish again" : "Confirm & Publish"}
@@ -1482,6 +1467,41 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           }
         }}
       />
+      {qpPublishModal ? (
+        <PublishConfirmModal
+          id="homeQuickPostPublishConfirm"
+          title="Confirm & Publish"
+          platforms={qpPublishModal.platforms}
+          draftId={qpPublishModal.draftId}
+          postTitle={qpPublishModal.title}
+          previewText={qpPublishModal.body}
+          onClose={() => setQpPublishModal(null)}
+          onPublished={() => {
+            qpPublishSeqRef.current += 1;
+            const eventId = `ev-qp-${Date.now()}-${qpPublishSeqRef.current}`;
+            act({
+              type: "calendar/upsertEvent",
+              createLibraryAsset: true,
+              newAssetId: `lib-${eventId}`,
+              event: {
+                id: eventId,
+                date: wb.calendar.todayIso,
+                time: "18:00",
+                title: qpPublishModal.title,
+                body: qpPublishModal.body,
+                status: "published",
+                personaId: per.id,
+                platforms: ["bluesky"],
+                hashtags: [...qpPublishModal.hashtags],
+                bundleSummary: "Quick Post",
+                projectId: wb.activeProjectId,
+                assetIds: [],
+              },
+            });
+            act({ type: "ui/toast", text: "Quick Post published to Bluesky" });
+          }}
+        />
+      ) : null}
     </div>
   );
 

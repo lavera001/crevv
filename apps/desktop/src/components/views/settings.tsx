@@ -1082,7 +1082,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <span className="badge-pill badge-active"><UiIcon name="lock" size={10} /> Manual approval</span>
                 <strong style={{ fontSize: "13.5px" }}>Live publishing always asks you first</strong>
               </div>
-              <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>There is no global “one-click publish” switch. Studio, Quick Post, Calendar and workflow runs each stop for a confirm. If you want a specific plan or workflow to send without the extra click, turn on Auto-approve on that plan or workflow — the badge there will say so.</span>
+              <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>There is no global “one-click publish” switch. Studio, Quick Post, Calendar, Campaigns, and workflow runs always stop for your confirmation before anything goes live.</span>
               <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                 <button type="button" className="pill-btn pill-light pill-sm">Review workflow gates ›</button>
                 <button type="button" className="pill-btn pill-light pill-sm">Review distribution plans ›</button>

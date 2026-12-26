@@ -28,9 +28,11 @@ import {
   engineSecretSet,
   engineSecretUnlock,
   errorHint,
+  BridgeCallError,
   pluginVideoGen,
   pluginVideoGenCancel,
   pluginVideoGenStatus,
+  publishHistory,
   publishPost,
   publishPreflight,
   publishTestPost,
@@ -293,8 +295,14 @@ describe("the 20-command surface", () => {
     await socialConnect({ identifier: "alice.bsky.social", password: "app-canary" });
     await socialStatus();
     await socialDisconnect();
-    await publishPreflight({ text: "hello" });
-    await publishPost({ text: "hello", collection: "app.bsky.feed.post" });
+    await publishPreflight({ platform: "bluesky", draft_id: "d1", text: "hello" });
+    await publishPost({
+      platform: "bluesky",
+      draft_id: "d1",
+      draft_updated_at: "2026-12-26T10:00:00Z",
+      idempotency_key: "idem-1",
+    });
+    await publishHistory({ draft_id: "d1", limit: 20 });
     await publishTestPost({ text: "hello", collection: "app.bsky.feed.post" });
 
     expect(captured.map((c) => c.command)).toEqual([
@@ -303,6 +311,7 @@ describe("the 20-command surface", () => {
       "bridge_social_disconnect",
       "bridge_publish_preflight",
       "bridge_publish_post",
+      "bridge_publish_history",
       "bridge_publish_test_post",
     ]);
     for (const entry of captured) {
@@ -313,20 +322,49 @@ describe("the 20-command surface", () => {
     });
     expect(captured[1].args).toEqual({ params: {} });
     expect(captured[2].args).toEqual({ params: {} });
-    expect(captured[3].args).toEqual({ params: { text: "hello" } });
+    expect(captured[3].args).toEqual({ params: { platform: "bluesky", draft_id: "d1", text: "hello" } });
     expect(captured[4].args).toEqual({
-      params: { text: "hello", collection: "app.bsky.feed.post" },
+      params: {
+        platform: "bluesky",
+        draft_id: "d1",
+        draft_updated_at: "2026-12-26T10:00:00Z",
+        idempotency_key: "idem-1",
+      },
+    });
+    expect(captured[5].args).toEqual({
+      params: { draft_id: "d1", limit: 20 },
     });
   });
 
-  it("M4 failure kinds travel in data, never in a new error code", async () => {
+  it("M4 failure kinds travel in data and publish errors keep rawMessage", async () => {
     setInvoke(async () => ({
       ok: false,
       code: -32000,
-      message: "核心请求失败：请重试或重启核心",
-      data: { kind: "rate_limited" },
+      message: "Bluesky rate-limited this request. Wait a moment and try again.",
+      data: { kind: "rate_limited", record_id: "pub_1" },
     }) satisfies BridgeResult);
-    await expect(publishPost({ text: "x", collection: "app.bsky.feed.post" })).rejects.toThrow();
+    let caught: unknown;
+    try {
+      await publishPost({
+        platform: "bluesky",
+        draft_id: "d1",
+        draft_updated_at: "2026-12-26T10:00:00Z",
+        idempotency_key: "idem-1",
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(BridgeCallError);
+    const err = caught as BridgeCallError;
+    expect(err.message).toBe("Bluesky rate-limited this request. Wait a moment and try again.");
+    expect(err.rawMessage).toBe("Bluesky rate-limited this request. Wait a moment and try again.");
+    expect(err.data).toEqual({ kind: "rate_limited", record_id: "pub_1" });
+    expect(errorHint(-32000, "Could not reach Bluesky before sending.", "publish.post")).toBe(
+      "Could not reach Bluesky before sending.",
+    );
+    expect(errorHint(-32000, "Publish history file could not be read.", "publish.history")).toBe(
+      "Publish history file could not be read.",
+    );
   });
 
   // CV-70 / ADR-5: the three video wrappers use the fixed command names and
