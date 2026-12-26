@@ -14,7 +14,8 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
-import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type StudioState } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type StudioState } from "../../bridge-contract.draft";
+import { publishHistory, type PublishHistoryRecordWire } from "../../bridge";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   createDraftSession,
@@ -48,7 +49,7 @@ import {
 import type { StudioMode, WorkbenchAction } from "../state/actions";
 import type { StudioMediaState } from "../state/types";
 import { PageStates } from "../ui/PageStates";
-import { Modal } from "../ui/Modal";
+import { PublishConfirmModal } from "../ui/PublishConfirmModal";
 import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
@@ -267,7 +268,10 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   };
   const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky));
   const localNoteChannels = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id]));
-  const selected = s.selectedPlatforms.filter((id) => connectedChannels.some((c) => c.id === id));
+  const destinationChoices = MOCK_DESTINATIONS.filter(
+    (d) => d.id === "bluesky" || isPlatformLiveConnected(d.id, bluesky) || s.selectedPlatforms.includes(d.id),
+  );
+  const selected = s.selectedPlatforms;
   const reachable = MOCK_DESTINATIONS.filter(
     (d) => !isPlatformLiveConnected(d.id, bluesky) && !isLocalNoteSaved(d.id, personaAccounts[d.id]) && hasAdapter(d.id),
   );
@@ -285,22 +289,40 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     preparedAt?: string;
   };
   const hashtagPlacement = extra.hashtagPlacement ?? "footer";
-  // CV-74 任务19（T24）：二次确认弹窗为 local 态，复用 ui/Modal.tsx 三关闭路径，
-  // 不新增 DialogId、不改 dialogs/ids.ts / DialogHost.tsx（CV-75 弹窗热点）。
   const [publishConfirm, setPublishConfirm] = useState(false);
-  // 底部入口点击来源（区分两入口共用确认流程关闭后的行为一致）。
+  const [publishTargetDraftId, setPublishTargetDraftId] = useState<string | undefined>(undefined);
   const [publishHint, setPublishHint] = useState<string | null>(null);
+  const [publishHistoryRows, setPublishHistoryRows] = useState<PublishHistoryRecordWire[]>([]);
 
-  /// 原型 distributeStatusFor()：标题命中日历事件才升级状态。
-  const distributeStatusFor = (pid: string): { state: string; label: string } => {
-    const title = String(s.title || "").trim();
-    const events = wb.calendar?.events ?? MOCK_CALENDAR.events;
-    const hit = events.find((ev) => String(ev.title || "").trim() === title && (ev.platforms || []).includes(pid));
-    if (!hit) return { state: "preview", label: "Preview only" };
-    if (hit.status === "published") return { state: "published", label: "Published" };
-    if (hit.status === "scheduled") return { state: "scheduled", label: "Scheduled" };
-    return { state: "draft", label: "Draft slot" };
+  const refreshPublishHistory = useCallback(async (draftId?: string) => {
+    const id = draftId ?? boundDraftId;
+    if (!id) {
+      setPublishHistoryRows([]);
+      return;
+    }
+    try {
+      const res = await publishHistory({ draft_id: id, limit: 50 });
+      setPublishHistoryRows(Array.isArray(res?.records) ? res.records : []);
+    } catch {
+      setPublishHistoryRows([]);
+    }
+  }, [boundDraftId]);
+
+  useEffect(() => {
+    void refreshPublishHistory(boundDraftId);
+  }, [boundDraftId, refreshPublishHistory]);
+
+  /// Published status comes strictly from core publish.history by draft_id.
+  const distributeStatusFor = (pid: string): { state: string; label: string; url?: string } => {
+    const hit = publishHistoryRows.find((r) => r.platform === pid && r.status === "published");
+    if (hit) return { state: "published", label: "Published", url: hit.url };
+    if (pid !== "bluesky") return { state: "unsupported", label: "Not supported yet" };
+    return { state: "preview", label: "Preview only" };
   };
+
+  const blueskyOverride = (extra.platformOverrides?.bluesky ?? "").trim();
+  const effectivePublishText = blueskyOverride.length > 0 ? extra.platformOverrides!.bluesky : s.body;
+  const usingBlueskyOverride = blueskyOverride.length > 0;
 
   const wc = countWords(s.body);
   const readMin = Math.max(1, Math.ceil(wc / 180));
@@ -349,8 +371,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     act({ type: "studio/setBody", body: next });
   }
 
-  async function saveDraftToCore(): Promise<void> {
-    if (savingDraft || editorReadOnly) return;
+  async function saveDraftToCore(): Promise<string | undefined> {
+    if (savingDraft || editorReadOnly) return boundDraftId;
     setSavingDraft(true);
     setSaveConflict(false);
     try {
@@ -369,6 +391,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
           title: s.customTitle || defaultTitleFromText(saved.text, s.title || "Untitled draft"),
         });
         act({ type: "ui/toast", text: "草稿已保存" });
+        return saved.draft_id;
       } else {
         const created = await createSyncedDraft({
           text: s.body,
@@ -385,6 +408,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         });
         void refreshDrafts();
         act({ type: "ui/toast", text: "已创建并保存草稿" });
+        return created.draft_id;
       }
     } catch (err) {
       if (isDraftConflictError(err)) {
@@ -393,6 +417,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       } else {
         act({ type: "ui/toast", text: err instanceof Error ? err.message : "保存草稿失败" });
       }
+      return undefined;
     } finally {
       setSavingDraft(false);
     }
@@ -587,50 +612,29 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     void sessionRef.current?.retry();
   }
 
-  /// CV-74 任务19 / T24：演示发布落点——写一条 calendar published 事件（零真实网络）。
-  /// id 生成在调用方（reducer 纯函数），本处用稳定前缀 + 时间戳。
-  function writePublishedDemo(): void {
-    const stamps = Date.now();
-    act({
-      type: "calendar/upsertEvent",
-      event: {
-        id: `cv74-pub-${stamps}`,
-        date: wb.calendar.todayIso || "2026-12-21",
-        time: "09:00",
-        title: s.title || "Untitled post",
-        body: s.body,
-        status: "published",
-        personaId: wb.activePersonaId,
-        platforms: [...selected],
-        hashtags: [...s.hashtags],
-        bundleSummary: `Published · ${s.title || "Untitled post"}`,
-        projectId: wb.activeProjectId,
-        assetIds: [],
-      },
-      createLibraryAsset: false,
-    });
-    act({ type: "ui/toast", text: "Published (demo)" });
-  }
-
-  /// CV-74 任务19 / T24：两入口共用确认/发布处理。autoApprove=true 跳过确认直接写。
-  /// 顶部入口且非 distribute tab 时先切 tab + 提示，本步不发布（原型 :8717-8721 / M32）。
-  function requestPublish(fromTop: boolean): void {
+  /// Both top and Distribute Confirm & Publish buttons share this flow.
+  /// Auto-approve never skips the confirmation modal. Unsaved edits or missing
+  /// draft bindings are saved first so server-side preflight checks real state.
+  async function requestPublish(fromTop: boolean): Promise<void> {
     if (fromTop && s.rightTab !== "distribute") {
       act({ type: "studio/setRightTab", tab: "distribute" });
       setPublishHint("check destinations, then Confirm & Publish");
       return;
     }
     setPublishHint(null);
-    if (auto) {
-      writePublishedDemo();
+    if (selected.length === 0) {
+      act({ type: "ui/toast", text: "Select at least one destination before publishing." });
       return;
     }
+    let targetDraftId = boundDraftId;
+    if (!targetDraftId || localDirtyRef.current) {
+      targetDraftId = await saveDraftToCore();
+      if (!targetDraftId) {
+        return;
+      }
+    }
+    setPublishTargetDraftId(targetDraftId);
     setPublishConfirm(true);
-  }
-
-  function confirmPublish(): void {
-    setPublishConfirm(false);
-    writePublishedDemo();
   }
 
   const populated = (
@@ -1390,9 +1394,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>One plan, one finalise. Nothing sends on its own.</div>
                 </div>
                 <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
-                  {Boolean(selected.length) && !auto ? <span className="badge-pill badge-amber">Needs your confirmation</span> : null}
-                  <span className={`badge-pill ${auto ? "badge-amber" : "badge-active"}`} title="Approval mode for this plan">
-                    <UiIcon name={auto ? "bolt" : "lock"} size={10} /> {auto ? "Auto-approve on" : "Manual approval"}
+                  <span className="badge-pill badge-active" title="Publishing always requires confirmation">
+                    <UiIcon name="lock" size={10} /> Manual approval
                   </span>
                 </div>
               </div>
@@ -1450,7 +1453,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <div className="field-label" style={{ margin: 0 }}>Destinations ({per.name})</div>
               <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
-                {connectedChannels.map((d) => {
+                {destinationChoices.map((d) => {
                   const on = s.selectedPlatforms.includes(d.id);
                   return (
                     <button
@@ -1500,6 +1503,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 selected.map((id) => {
                   const acc = personaAccounts[id] ?? {};
                   const st = distributeStatusFor(id);
+                  const isBsky = id === "bluesky";
+                  const isConnected = isPlatformLiveConnected(id, bluesky);
+                  const handleText = isBsky
+                    ? bluesky.handle
+                      ? `@${bluesky.handle}`
+                      : bluesky.status === "unreachable"
+                        ? "Bluesky unreachable"
+                        : "Not connected"
+                    : acc.handle || "no handle";
                   const badgeCls = st.state === "published" ? "badge-active" : st.state === "scheduled" ? "badge-sky" : "badge-neutral";
                   return (
                     <div className="card-subtle od-stack" style={{ "--od-gap": "4px" } as React.CSSProperties} key={id}>
@@ -1508,18 +1520,27 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                           <PlatformMark id={id} size={12} />
                           <div style={{ minWidth: 0 }}>
                             <div className="od-truncate" style={{ fontSize: "12.5px", fontWeight: 700 }}>{PLATFORM_TITLE[id] ?? id}</div>
-                            <div className="od-truncate" style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{acc.handle || "no handle"}</div>
+                            <div className="od-truncate" style={{ fontSize: "11px", color: "var(--ink-muted)" }} data-testid={`studio-dest-handle-${id}`}>{handleText}</div>
                           </div>
                         </div>
                         <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                          <span className={`badge-pill ${isPlatformLiveConnected(id, bluesky) ? "badge-active" : "badge-neutral"}`}>
-                            {isPlatformLiveConnected(id, bluesky) ? "Connected" : LOCAL_NOTE_BADGE}
+                          <span className={`badge-pill ${isConnected ? "badge-active" : "badge-neutral"}`}>
+                            {isConnected
+                              ? "Connected"
+                              : isBsky
+                                ? bluesky.status === "unreachable"
+                                  ? "Unreachable"
+                                  : "Disconnected"
+                                : LOCAL_NOTE_BADGE}
                           </span>
-                          <span className={`badge-pill ${badgeCls}`}>{st.label}</span>
+                          <span className={`badge-pill ${badgeCls}`} data-testid={`studio-dest-status-${id}`}>{st.label}</span>
                         </div>
                       </div>
                       <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-                        <UiIcon name="plug" size={10} /> runs through the {PLATFORM_TITLE[id] ?? id} account you connected
+                        <UiIcon name="plug" size={10} />{" "}
+                        {isBsky
+                          ? "Publishes live through your connected Bluesky account after confirmation."
+                          : "Live publishing not yet supported — not sent."}
                       </div>
                     </div>
                   );
@@ -1571,16 +1592,16 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
 
             <label className="card-subtle od-row" style={{ justifyContent: "space-between", gap: "10px", cursor: "pointer" }}>
               <span>
-                <strong style={{ display: "block", fontSize: "12.5px" }}>Auto-approve this plan</strong>
+                <strong style={{ display: "block", fontSize: "12.5px" }}>Auto-approve preference</strong>
                 <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
-                  Off by default. When on, this plan may send without the extra click — the badge above says so.
+                  Publishing always requires confirmation before anything is sent live.
                 </span>
               </span>
               <input type="checkbox" checked={auto} data-testid="studioAutoApprove" onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setAutoApprove", value: e.target.checked })} />
             </label>
 
             <div className="od-stack" style={{ "--od-gap": "7px", paddingTop: "10px", borderTop: "1px solid var(--rule-soft)" } as React.CSSProperties}>
-              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0} data-testid="studioPublishBtn" onClick={() => requestPublish(false)}>
+              <button type="button" className="pill-btn pill-dark" style={{ justifyContent: "center" }} disabled={selected.length === 0 || savingDraft} data-testid="studioPublishBtn" onClick={() => void requestPublish(false)}>
                 <UiIcon name="bolt" size={13} /> Confirm &amp; Publish
               </button>
               <div className="od-row" style={{ gap: "6px", justifyContent: "center", flexWrap: "wrap" }}>
@@ -1619,7 +1640,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     });
                   });
                   act({ type: "studio/setPreparedAt", value: preparedAt });
-                  act({ type: "ui/toast", text: "Prepared as drafts (demo)" });
+                  act({ type: "ui/toast", text: "Prepared as drafts" });
                 }}>
                   <UiIcon name="calendar" size={12} /> Prepare as drafts
                 </button>
@@ -1631,7 +1652,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 </DialogTrigger>
               </div>
               <div style={{ fontSize: "11px", color: "var(--ink-subtle)", textAlign: "center" }}>
-                Confirm &amp; Publish is the only live action{auto ? " · Auto-approve on" : ""}.
+                Confirm &amp; Publish always asks you to confirm before sending live.
               </div>
             </div>
           </div>
@@ -1646,13 +1667,20 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       {/* CV-74 任务19 / T24：二次确认 modal（local 态，复用 ui/Modal.tsx 三关闭路径）。
           与 ui.openDialog / #accountFlyout 互斥：仅 publishConfirm 时挂载（INV-13）。 */}
       {publishConfirm ? (
-        <Modal id="studioPublishConfirm" title="Confirm & Publish" onClose={() => setPublishConfirm(false)}>
-          <p style={{ margin: "0 0 12px" }}>Publish “{s.title || "Untitled post"}” to {selected.length} destination(s)? (demo · no network)</p>
-          <div className="od-cluster" style={{ "--od-gap": "8px" } as React.CSSProperties}>
-            <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPublishConfirmYes" onClick={confirmPublish}>Confirm &amp; Publish</button>
-            <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioPublishConfirmCancel" onClick={() => setPublishConfirm(false)}>Cancel</button>
-          </div>
-        </Modal>
+        <PublishConfirmModal
+          id="studioPublishConfirm"
+          title="Confirm & Publish"
+          platforms={selected}
+          draftId={publishTargetDraftId ?? boundDraftId}
+          postTitle={s.title || "Untitled post"}
+          previewText={effectivePublishText}
+          usingPlatformOverride={usingBlueskyOverride}
+          onClose={() => setPublishConfirm(false)}
+          onPublished={() => {
+            void refreshPublishHistory(publishTargetDraftId ?? boundDraftId);
+            act({ type: "ui/toast", text: "Published to Bluesky" });
+          }}
+        />
       ) : null}
       <SecretUnlockModal
         engineId={unlockEngineId}

@@ -354,17 +354,12 @@ describe("CV-49 D08–D12 · 排期与发布", () => {
     );
   });
 
-  it("D11 published 走二次确认闸门：第一次只变确认态，第二次才写回", async () => {
+  it("D11 Save as Published never fabricates published status without a real publish", async () => {
     const g = await openDialog("calendarDialog");
     await setInput(g.getByTestId("calendar-title"), "Go live");
     await setSelect(g.getByTestId("calendar-status"), "published");
     await click(g.getByTestId("calendar-schedule"));
-    expect(g.getByTestId("calendar-schedule").dataset.armed).toBe("true");
-    expect(g.getByTestId("calendar-schedule").textContent).toBe("Confirm: go live?");
-    expect(data().calendar.events.some((e) => e.title === "Go live")).toBe(false);
-    expect(() => g.getByTestId("dialog-calendarDialog")).not.toThrow();
-    await click(g.getByTestId("calendar-schedule"));
-    expect(data().calendar.events.find((e) => e.title === "Go live")!.status).toBe("published");
+    expect(data().calendar.events.find((e) => e.title === "Go live")!.status).toBe("draft");
     expect(() => g.getByTestId("dialog-calendarDialog")).toThrow();
   });
 

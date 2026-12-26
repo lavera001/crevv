@@ -28,7 +28,9 @@ import {
 } from "../state/WorkbenchProvider";
 import { isPlatformLiveConnected, useBlueskyState, type BlueskyConnectionState } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
+import type { CalendarEventWithDraft } from "../state/types";
 import { PageStates } from "../ui/PageStates";
+import { PublishConfirmModal, type PublishSlotItem } from "../ui/PublishConfirmModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -228,10 +230,11 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const cal = wb.calendar;
   const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
   const stamp = () => Date.now().toString(36);
+  const [publishEventTarget, setPublishEventTarget] = useState<CalendarEventWithDraft | null>(null);
+  const [publishPlanSlots, setPublishPlanSlots] = useState<PublishSlotItem[] | null>(null);
 
-  /// C12：原型 writePlanSlots() —— 按 startDate × days × perDay 生成计划槽，
-  /// 先清除该计划旧槽，再写回共享日历（id 由调用方生成，reducer 纯函数）。
-  const writePlanSlots = (plan: Campaign, status: "draft" | "published") => {
+  /// Write draft slots for a plan. Never fabricates "published" status without a real publish.
+  const writePlanSlots = (plan: Campaign, status: "draft") => {
     const times = planTimes(plan);
     const events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }> = [];
     planDateList(plan).forEach((iso, di) => {
@@ -248,7 +251,29 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
         });
       });
     });
-    act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: status === "draft" ? "Prepared just now" : "Sent just now" });
+    act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: "Prepared just now" });
+  };
+
+  const openPlanPublish = (plan: Campaign) => {
+    const slots = cal.events.filter((ev) => ev.planId === plan.id) as CalendarEventWithDraft[];
+    const hasPublishable = slots.some((sl) => sl.draftId && (sl.platforms ?? []).includes("bluesky"));
+    if (!hasPublishable) {
+      act({
+        type: "ui/toast",
+        text: "Not yet published — bind saved drafts in Campaigns or open in Studio to publish.",
+      });
+      return;
+    }
+    setPublishPlanSlots(
+      slots.map((sl) => ({
+        slotId: sl.id,
+        title: sl.title,
+        date: sl.date,
+        time: sl.time,
+        platforms: sl.platforms?.length ? sl.platforms : [...(plan.platforms || [])],
+        draftId: sl.draftId,
+      })),
+    );
   };
   const scopedEvents = cal.events.filter((ev) => {
     const perOk = (cal.personaFilter ?? "all") === "all" || ev.personaId === cal.personaFilter;
@@ -321,10 +346,17 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     : cal.viewMode === "agenda" && cal.agendaScope === "all" ? "All Scheduled & Published"
     : `${MONTH_NAMES[cal.month]} ${cal.year}`;
 
-  /// C09：Publish 保持一步写回（cv50 C09 断言不变）+ 原型 toast。
-  const onPublish = (ev: CalendarEvent) => {
-    act({ type: "calendar/publishEvent", eventId: ev.id });
-    act({ type: "ui/toast", text: `Published "${ev.title}" after your confirm` });
+  /// Only open real publish modal when bound to a saved draft and targeting Bluesky.
+  const onPublish = (rawEv: CalendarEvent) => {
+    const ev = rawEv as CalendarEventWithDraft;
+    if (ev.draftId && (ev.platforms ?? []).includes("bluesky")) {
+      setPublishEventTarget(ev);
+      return;
+    }
+    act({
+      type: "ui/toast",
+      text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
+    });
   };
   /// C09：+1d 写回 date+1（跨月/跨年合法）+ 原型 toast。
   const onMove = (ev: CalendarEvent) => {
@@ -453,7 +485,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
               </div>
               <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
                 <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-plan-prepare-${plan.id}`} onClick={() => writePlanSlots(plan, "draft")}>Prepare schedule</button>
-                <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-plan-publish-${plan.id}`} onClick={() => writePlanSlots(plan, "published")}>Confirm &amp; Publish</button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-plan-publish-${plan.id}`} onClick={() => openPlanPublish(plan)}>Confirm &amp; Publish</button>
               </div>
             </div>
           );
@@ -688,6 +720,32 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
       >
         {populated}
       </PageStates>
+      {publishEventTarget ? (
+        <PublishConfirmModal
+          id="calendarEventPublishConfirm"
+          title="Confirm & Publish"
+          platforms={publishEventTarget.platforms}
+          draftId={publishEventTarget.draftId}
+          postTitle={publishEventTarget.title}
+          previewText={publishEventTarget.body}
+          onClose={() => setPublishEventTarget(null)}
+          onPublished={() => {
+            act({ type: "calendar/publishEvent", eventId: publishEventTarget.id });
+            act({ type: "ui/toast", text: `Published "${publishEventTarget.title}" to Bluesky` });
+          }}
+        />
+      ) : null}
+      {publishPlanSlots ? (
+        <PublishConfirmModal
+          id="calendarPlanPublishConfirm"
+          title="Confirm & Publish"
+          slots={publishPlanSlots}
+          onClose={() => setPublishPlanSlots(null)}
+          onSlotPublished={(slotId) => {
+            act({ type: "calendar/publishEvent", eventId: slotId });
+          }}
+        />
+      ) : null}
     </PageFrame>
   );
 }

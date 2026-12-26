@@ -443,7 +443,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
             <UiIcon name="lock" size={11} />{" "}
             {gateStep ? (
-              <>This loop stops at <strong>04a User approval</strong> before Distribute — unless Auto-approve is on for this workflow.</>
+              <>This loop stops at <strong>04a User approval</strong> before Distribute — publishing always requires confirmation.</>
             ) : (
               <><strong>04a User approval is switched off.</strong> A run may only leave drafts; re-enable the step to schedule live.</>
             )}

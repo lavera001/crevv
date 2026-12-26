@@ -481,6 +481,10 @@ pub fn publish_test_post(params: serde_json::Value) -> BridgeResponse {
     forward("publish.test_post", params)
 }
 
+pub fn publish_history(params: serde_json::Value) -> BridgeResponse {
+    forward("publish.history", params)
+}
+
 /// Read-only marketing calendar events for one year, filtered by region.
 pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
     forward("marketing.calendar.list", params)

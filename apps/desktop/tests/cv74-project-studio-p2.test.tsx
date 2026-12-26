@@ -65,6 +65,47 @@ function installDisk(initial: Partial<Disk> = {}): void {
         },
       };
     }
+    if (command === "bridge_draft_list") {
+      return { ok: true, result: { drafts: [] } };
+    }
+    if (command === "bridge_draft_create" || command === "bridge_draft_save" || command === "bridge_draft_read") {
+      const p = ((args as { params?: Record<string, unknown> })?.params ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        result: {
+          draft_id: typeof p.draft_id === "string" ? p.draft_id : "d-cv74",
+          one_liner: typeof p.one_liner === "string" ? p.one_liner : "Studio draft",
+          engine: "api",
+          engine_id: "manual",
+          status: "succeeded",
+          text: typeof p.text === "string" ? p.text : "Studio body",
+          created_at: "2026-12-26T00:00:00Z",
+          updated_at: "2026-12-26T00:00:00Z",
+        },
+      };
+    }
+    if (command === "bridge_publish_history") {
+      return { ok: true, result: { records: [] } };
+    }
+    if (command === "bridge_publish_preflight") {
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          platform: "bluesky",
+          account: { handle: "alice.bsky.social", did: "did:plc:alice" },
+          connection: "connected",
+          checks: [{ id: "non_blank", ok: true, level: "block", message: "OK" }],
+          graphemes: 11,
+          grapheme_limit: 300,
+          bytes: 11,
+          byte_limit: 3000,
+          links: [],
+          text_sha256: "abc",
+          draft_updated_at: "2026-12-26T00:00:00Z",
+        },
+      };
+    }
     throw new Error(`unexpected command: ${command}`);
   });
 }
@@ -459,8 +500,8 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
     expect(data().studio.body).toBe("标题行\n正文段落内容");
     // 流式帧不进 reducer：只有 generateDraft 的 history/checkpoint + setTitle/setBody，无高频帧 dispatch。
     expect(store().past.length).toBeLessThanOrEqual(pastBefore + 2);
-    // 零真实网络：bridge 调用均为 draft_*、workbench_* 或 engine_list（mock 拦截，无真实出网）。
-    for (const c of calls) expect(c.command).toMatch(/^bridge_(draft_|workbench_|engine_list$)/);
+    // 零真实网络：bridge 调用均为 draft_*、workbench_*、publish_history 或 engine_list（mock 拦截，无真实出网）。
+    for (const c of calls) expect(c.command).toMatch(/^bridge_(draft_|workbench_|publish_history$|engine_list$)/);
   });
 
   it("AC-74-T08-1 标题/正文写回 + lastChecks=null", async () => {
@@ -600,12 +641,12 @@ describe("T5 Studio 检查/标签/分发（T16/T17/T18/T20/T21）", () => {
     expect(studioExtra(back.studio).planName).toBe("Q1 Launch Plan");
   });
 
-  it("AC-74-T21-1 Auto-approve 勾选 + 徽标切换 + 再点回 false + 重挂", async () => {
+  it("AC-74-T21-1 Auto-approve 勾选持久化且始终保持人工确认语义", async () => {
     mountView("studio"); await settle();
     const cb = byId("studioAutoApprove");
     await toggleCheck(cb);
     expect(studioExtra().autoApprove).toBe(true);
-    expect(document.body.textContent).toContain("Auto-approve on");
+    expect(document.body.textContent).toContain("always requires confirmation");
     await toggleCheck(cb);
     expect(studioExtra().autoApprove).toBe(false);
     await toggleCheck(cb);
@@ -627,46 +668,39 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
     expect(back.library.some((a) => a.id === created.id)).toBe(true);
   });
 
-  it("AC-74-T24-1 双入口 auto=false 二次确认：取消/Esc/× 不写发布态，确认写（F1）", async () => {
+  it("AC-74-T24-1 双入口 auto=false 打开共享确认弹窗：取消/Esc/× 均不发布", async () => {
     for (const testid of ["studioTopPublishBtn", "studioPublishBtn"]) {
       mountView("studio", (d) => { studioExtra(d.studio).autoApprove = false; }); await settle();
-      // 保证有已连接目的地使底部按钮可用
       expect(allByPrefix("studioPlatform-").length).toBeGreaterThan(0);
       const evBefore = data().calendar.events.length;
       await click(byId(testid));
+      await settle();
       expect(byId("dialog-studioPublishConfirm")).toBeTruthy();
-      // 取消关闭
-      await click(byId("studioPublishConfirmCancel"));
+      await click(byId("publishConfirmCancel"));
       expect(document.querySelector('[data-testid="dialog-studioPublishConfirm"]')).toBeNull();
       expect(data().calendar.events.length).toBe(evBefore);
-      // 再开 → Esc 关闭不写
       await click(byId(testid));
+      await settle();
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       expect(document.querySelector('[data-testid="dialog-studioPublishConfirm"]')).toBeNull();
       expect(data().calendar.events.length).toBe(evBefore);
-      // 再开 → × 关闭不写
       await click(byId(testid));
+      await settle();
       await click(byId("modal-close"));
       expect(document.querySelector('[data-testid="dialog-studioPublishConfirm"]')).toBeNull();
       expect(data().calendar.events.length).toBe(evBefore);
-      // 再开 → 确认写发布态
-      await click(byId(testid));
-      await click(byId("studioPublishConfirmYes"));
-      expect(data().calendar.events.length).toBe(evBefore + 1);
-      expect(data().calendar.events[0].status).toBe("published");
       cleanup(); vi.clearAllTimers();
     }
   });
 
-  it("AC-74-T24-2 双入口 auto=true 跳过确认直接写发布态 + 零真实网络（F1）", async () => {
+  it("AC-74-T24-2 双入口 auto=true 绝不跳过确认弹窗", async () => {
     for (const testid of ["studioTopPublishBtn", "studioPublishBtn"]) {
       mountView("studio", (d) => { studioExtra(d.studio).autoApprove = true; }); await settle();
       const evBefore = data().calendar.events.length;
       await click(byId(testid));
-      expect(document.querySelector('[data-testid="dialog-studioPublishConfirm"]')).toBeNull();
-      expect(data().calendar.events.length).toBe(evBefore + 1);
-      // 零真实网络：所有 bridge 调用只涉及本机 core RPC（workbench / social.status / engine.list / draft.list）
-      for (const c of calls) expect([WORKBENCH_READ_COMMAND, WORKBENCH_WRITE_COMMAND, "bridge_social_status", "bridge_engine_list", "bridge_draft_list"]).toContain(c.command);
+      await settle();
+      expect(byId("dialog-studioPublishConfirm")).toBeTruthy();
+      expect(data().calendar.events.length).toBe(evBefore);
       cleanup(); vi.clearAllTimers();
     }
   });
@@ -677,10 +711,12 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
     await click(byId("studioTopPublishBtn"));
     expect(data().studio.rightTab).toBe("distribute");
     expect(byId("studioPublishHint").textContent).toContain("check destinations");
-    expect(data().calendar.events.length).toBe(evBefore); // 本步不发布
-    // 再次点击才进入发布流程
+    expect(data().calendar.events.length).toBe(evBefore);
+    // Second click opens confirmation modal (never skips confirm).
     await click(byId("studioTopPublishBtn"));
-    expect(data().calendar.events.length).toBe(evBefore + 1);
+    await settle();
+    expect(byId("dialog-studioPublishConfirm")).toBeTruthy();
+    expect(data().calendar.events.length).toBe(evBefore);
     const back = await roundTrip();
     expect(back.studio.rightTab).toBe("distribute");
   });
@@ -696,12 +732,15 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
   });
 
   it("AC-74-T25-2 Prepare 无目的地拒绝 / 有目的地写日历草稿 + preparedAt（N9）", async () => {
-    // 无目的地：mock social_status 为 disconnected
+    const emptyData = structuredClone(createInitialWorkbenchData());
+    emptyData.personas.forEach((p) => { p.accounts = {}; });
+    emptyData.studio.selectedPlatforms = [];
+    // 无目的地：mock social_status 为 disconnected 并返回 emptyData（无已选目的地）
     setInvoke(async (command, args) => {
       if (command === "bridge_social_status") {
         return { ok: true, result: { platforms: [{ platform: "bluesky", status: "disconnected", handle: null, did: null, checked_at: "2026-12-26T00:00:00Z" }] } };
       }
-      if (command === WORKBENCH_READ_COMMAND) return { ok: true, result: { main: validArchiveText(structuredClone(createInitialWorkbenchData())), backup: null } };
+      if (command === WORKBENCH_READ_COMMAND) return { ok: true, result: { main: validArchiveText(emptyData), backup: null } };
       if (command === WORKBENCH_WRITE_COMMAND) {
         const params = (args as { params: { payload: string } }).params;
         disk.main = params.payload;
@@ -709,9 +748,6 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
       }
       return { ok: true, result: {} };
     });
-    const emptyData = structuredClone(createInitialWorkbenchData());
-    emptyData.personas.forEach((p) => { p.accounts = {}; });
-    emptyData.studio.selectedPlatforms = [];
     render(
       <WorkbenchProvider>
         <SocialStatusProvider>

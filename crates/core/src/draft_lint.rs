@@ -622,6 +622,13 @@ fn grapheme_count(chars: &[char]) -> usize {
     grapheme_clusters(chars).len()
 }
 
+/// Count Unicode grapheme clusters using the same segmentation rules as
+/// platform length checks (used by Bluesky publish preflight).
+pub fn count_graphemes(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    grapheme_count(&chars)
+}
+
 fn is_cjk(c: char) -> bool {
     let u = c as u32;
     matches!(

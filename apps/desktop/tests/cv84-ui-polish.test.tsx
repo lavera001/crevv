@@ -137,8 +137,11 @@ describe("CV-84 4. High-contrast platform icons on lime selected pills", () => {
     expect(studio.getByTestId("studioComplianceProfile").className).toContain("select");
     await click(studio.getByTestId("studioTab-distribute"));
     const studioSelected = document.querySelectorAll<HTMLButtonElement>('[data-testid^="studioPlatform-"].pill-dark');
-    // Without a live Bluesky session, no destination is selected/connected on boot.
-    expect(studioSelected.length).toBe(0);
+    // User-selected destinations stay visible so Confirm & Publish can open preflight and explain any block.
+    expect(studioSelected.length).toBeGreaterThan(0);
+    for (const pill of studioSelected) {
+      expect(pill.querySelector("svg")).not.toBeNull();
+    }
     cleanup();
 
     const cal = render(

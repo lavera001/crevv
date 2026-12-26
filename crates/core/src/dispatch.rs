@@ -32,7 +32,8 @@ use crate::engine::{
 use crate::keyring::{KeyringStore, OsKeyringStore, SecretString};
 use crate::probe as probe_logic;
 use crate::publish::{
-    probe_session, HttpVerb, ProbeOutcome, XrpcCall, XrpcFailure, XrpcTransport, OFFICIAL_HOST,
+    adapter_for_platform, is_record_not_found, probe_session, HttpVerb, PostParams, ProbeOutcome,
+    PublishOutcomeClass, XrpcCall, XrpcFailure, XrpcTransport, OFFICIAL_HOST,
 };
 use crate::session::{
     connect as social_session_connect, disconnect_reporting as social_session_disconnect,
@@ -56,7 +57,10 @@ use crevv_adapters::{
 use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcResponse};
 use crevv_store::marketing_calendar::{CalendarSelection, Region};
 use crevv_store::workbench as workbench_store;
-use crevv_store::{DraftListCursor, DraftRecord, DraftStatus, DraftStore, StoreError};
+use crevv_store::{
+    DraftListCursor, DraftRecord, DraftStatus, DraftStore, PublishHistoryRecord,
+    PublishHistoryStore, PublishRecordStatus, StoreError,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
@@ -143,6 +147,41 @@ impl Default for BlueskyUreqTransport {
     }
 }
 
+/// Build an XRPC URL on `host`, URL-encoding GET query parameters when present.
+fn build_xrpc_url(
+    host: &str,
+    nsid: &str,
+    verb: HttpVerb,
+    query: Option<&serde_json::Value>,
+) -> Result<String, XrpcFailure> {
+    let base = format!("https://{host}/xrpc/{nsid}");
+    let mut url = url::Url::parse(&base).map_err(|_| XrpcFailure::dial())?;
+    if verb == HttpVerb::Get {
+        if let Some(serde_json::Value::Object(map)) = query {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in map {
+                match v {
+                    serde_json::Value::String(s) => {
+                        pairs.append_pair(k, s);
+                    }
+                    serde_json::Value::Number(n) => {
+                        pairs.append_pair(k, &n.to_string());
+                    }
+                    serde_json::Value::Bool(b) => {
+                        pairs.append_pair(k, if *b { "true" } else { "false" });
+                    }
+                    serde_json::Value::Null => {}
+                    other => {
+                        pairs.append_pair(k, &other.to_string());
+                    }
+                }
+            }
+            drop(pairs);
+        }
+    }
+    Ok(url.into())
+}
+
 impl XrpcTransport for BlueskyUreqTransport {
     fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
         self.dials += 1;
@@ -161,7 +200,7 @@ impl XrpcTransport for BlueskyUreqTransport {
             .tls_config(tls_config)
             .build();
         let agent = ureq::Agent::new_with_config(config);
-        let url = format!("https://{OFFICIAL_HOST}/xrpc/{}", call.nsid);
+        let url = build_xrpc_url(OFFICIAL_HOST, call.nsid, call.verb, call.query.as_ref())?;
         let resp = match call.verb {
             HttpVerb::Get => {
                 let mut req = agent.get(&url);
@@ -186,14 +225,21 @@ impl XrpcTransport for BlueskyUreqTransport {
         }
         .map_err(|err| match err {
             ureq::Error::Timeout(_) => XrpcFailure::timeout(),
-            _ => XrpcFailure::dial(),
+            ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::BadUri(_)
+            | ureq::Error::InvalidProxyUrl => XrpcFailure::dial(),
+            _ => XrpcFailure::disconnect(),
         })?;
 
         let status = resp.status().as_u16();
-        let body_text = resp.into_body().read_to_string().unwrap_or_default();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
+        let body_text = resp
+            .into_body()
+            .read_to_string()
+            .map_err(|_| XrpcFailure::body_read())?;
         if (200..300).contains(&status) {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body_text).map_err(|_| XrpcFailure::body_read())?;
             return Ok(parsed);
         }
         if (300..400).contains(&status) {
@@ -202,6 +248,8 @@ impl XrpcTransport for BlueskyUreqTransport {
         if status >= 500 {
             return Err(XrpcFailure::server(status));
         }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
         let err_name = parsed
             .get("error")
             .and_then(|v| v.as_str())
@@ -227,6 +275,9 @@ struct SocialRuntime {
     keyring: Box<dyn KeyringStore + Send>,
     transport: Box<dyn XrpcTransport + Send>,
     endpoint: String,
+    publish_lock: Arc<Mutex<()>>,
+    publish_reconciled: bool,
+    record_seq: u64,
 }
 
 impl Default for SocialRuntime {
@@ -235,6 +286,9 @@ impl Default for SocialRuntime {
             keyring: Box::new(OsKeyringStore),
             transport: Box::new(BlueskyUreqTransport::default()),
             endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock: Arc::new(Mutex::new(())),
+            publish_reconciled: false,
+            record_seq: 0,
         }
     }
 }
@@ -704,6 +758,9 @@ impl Core {
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
             "social.disconnect" => self.social_disconnect(request),
+            "publish.preflight" => self.publish_preflight(request),
+            "publish.post" => self.publish_post(request),
+            "publish.history" => self.publish_history(request),
             "plugin.video_gen" => self.plugin_video_gen(request),
             "plugin.video_gen.status" => self.plugin_video_gen_status(request),
             "plugin.video_gen.cancel" => self.plugin_video_gen_cancel(request),
@@ -2667,6 +2724,1154 @@ impl Core {
             ),
             AfterResponse::Continue,
         )
+    }
+
+    /// Reconcile leftover `"sending"` records from a prior process lazily on
+    /// the first publish RPC call. Never called in `Core::new()`.
+    fn reconcile_leftover_sending(&mut self) -> Result<(), StoreError> {
+        if self.social.publish_reconciled {
+            return Ok(());
+        }
+        let root = self.config_root();
+        let history = PublishHistoryStore::open(&root);
+        let sending: Vec<PublishHistoryRecord> = {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            history
+                .load_all()?
+                .into_iter()
+                .filter(|r| r.status == PublishRecordStatus::Sending)
+                .collect()
+        };
+        if sending.is_empty() {
+            self.social.publish_reconciled = true;
+            return Ok(());
+        }
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        let stored_session = social_load_session(&keyring).ok().flatten();
+        let now = adapter_config::rfc3339_now();
+        let mut updates: Vec<PublishHistoryRecord> = Vec::with_capacity(sending.len());
+
+        for mut rec in sending {
+            let Some(adapter) = adapter_for_platform(&rec.platform) else {
+                rec.status = PublishRecordStatus::Unknown;
+                rec.failure_kind = Some("unknown_outcome".to_string());
+                rec.message = Some(
+                    "App restarted while publishing. Check the destination platform before retrying."
+                        .to_string(),
+                );
+                rec.updated_at = now.clone();
+                updates.push(rec);
+                continue;
+            };
+            let Some(tokens) = stored_session.as_ref() else {
+                rec.status = PublishRecordStatus::Unknown;
+                rec.failure_kind = Some("unknown_outcome".to_string());
+                rec.message = Some(
+                    "App restarted while publishing and no session is available. Check Bluesky before retrying."
+                        .to_string(),
+                );
+                rec.updated_at = now.clone();
+                updates.push(rec);
+                continue;
+            };
+            let mut transport = DynTransport(self.social.transport.as_mut());
+            match adapter.get_record(&mut transport, &self.social.endpoint, tokens, &rec.did, &rec.rkey) {
+                Ok(val) => {
+                    let uri = val.get("uri").and_then(serde_json::Value::as_str);
+                    let cid = val.get("cid").and_then(serde_json::Value::as_str);
+                    if let (Some(uri), Some(cid)) = (uri, cid) {
+                        if !uri.is_empty() && !cid.is_empty() {
+                            rec.status = PublishRecordStatus::Published;
+                            rec.uri = Some(uri.to_string());
+                            rec.cid = Some(cid.to_string());
+                            let h = rec.handle.as_deref().or(Some(tokens.handle.as_str()));
+                            rec.url = adapter.post_url(uri, h);
+                            if rec.handle.is_none() {
+                                rec.handle = Some(tokens.handle.clone());
+                            }
+                            rec.failure_kind = None;
+                            rec.message = None;
+                            rec.updated_at = now.clone();
+                            updates.push(rec);
+                            continue;
+                        }
+                    }
+                    rec.status = PublishRecordStatus::Unknown;
+                    rec.failure_kind = Some("unknown_outcome".to_string());
+                    rec.message = Some(PublishOutcomeClass::Unknown.message().to_string());
+                    rec.updated_at = now.clone();
+                    updates.push(rec);
+                }
+                Err(err) if is_record_not_found(&err) => {
+                    rec.status = PublishRecordStatus::Failed;
+                    rec.failure_kind = Some("network".to_string());
+                    rec.message = Some(
+                        "Previous attempt did not create a post on Bluesky. You can safely retry."
+                            .to_string(),
+                    );
+                    rec.updated_at = now.clone();
+                    updates.push(rec);
+                }
+                Err(_) => {
+                    rec.status = PublishRecordStatus::Unknown;
+                    rec.failure_kind = Some("unknown_outcome".to_string());
+                    rec.message = Some(PublishOutcomeClass::Unknown.message().to_string());
+                    rec.updated_at = now.clone();
+                    updates.push(rec);
+                }
+            }
+        }
+
+        {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            let mut all = history.load_all()?;
+            for upd in updates {
+                if let Some(existing) = all.iter_mut().find(|r| r.record_id == upd.record_id) {
+                    *existing = upd;
+                } else {
+                    all.push(upd);
+                }
+            }
+            history.save_all(&all)?;
+        }
+        self.social.publish_reconciled = true;
+        Ok(())
+    }
+
+    fn next_publish_record_id(&mut self) -> String {
+        self.social.record_seq += 1;
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        format!("pub_{millis}_{:04}", self.social.record_seq)
+    }
+
+    fn publish_history_error(id: u64, err: StoreError) -> JsonRpcResponse {
+        error_with_data(
+            id,
+            -32000,
+            "Publish history file could not be read. Publishing is blocked until publish/history.json is repaired.",
+            serde_json::json!({
+                "kind": "history_corrupt",
+                "detail": err.to_string(),
+            }),
+        )
+    }
+
+    fn publish_success_json(rec: &PublishHistoryRecord) -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "status": "published",
+            "record_id": rec.record_id,
+            "platform": rec.platform,
+            "draft_id": rec.draft_id,
+            "uri": rec.uri,
+            "cid": rec.cid,
+            "url": rec.url,
+            "handle": rec.handle,
+            "published_at": rec.updated_at,
+        });
+        if let Some(dup_of) = &rec.duplicate_of {
+            obj["duplicate_of"] = serde_json::json!(dup_of);
+        }
+        obj
+    }
+
+    /// `publish.preflight`: non-short-circuiting check for platform support,
+    /// connection state, draft existence/status, text limits, links, and
+    /// duplicate detection.
+    fn publish_preflight(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "publish.preflight: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let platform = match request.params.get("platform").and_then(|v| v.as_str()) {
+            Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => {
+                return (
+                    error(request.id, -32602, "publish.preflight: platform is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let draft_id = match request.params.get("draft_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
+                Some(s.trim().to_string())
+            }
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.preflight: draft_id must be a non-empty string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let text_override = match request.params.get("text") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.preflight: text must be a string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if draft_id.is_none() && text_override.is_none() {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "publish.preflight: at least one of draft_id or text is required",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        let Some(adapter) = adapter_for_platform(&platform) else {
+            let preview_text = text_override.unwrap_or_default();
+            let local = crate::publish::preflight_bluesky_full(&preview_text);
+            let mut checks = vec![serde_json::json!({
+                "id": "platform_support",
+                "ok": false,
+                "level": "block",
+                "message": "Live publishing is not yet supported for this platform.",
+                "detail": "platform_unsupported",
+            })];
+            for c in &local.checks {
+                checks.push(serde_json::to_value(c).expect("check serializes"));
+            }
+            return (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "ok": false,
+                        "platform": platform,
+                        "account": serde_json::Value::Null,
+                        "connection": "unsupported",
+                        "checks": checks,
+                        "graphemes": local.graphemes,
+                        "grapheme_limit": local.grapheme_limit,
+                        "bytes": local.bytes,
+                        "byte_limit": local.byte_limit,
+                        "links": local.links,
+                        "text_sha256": local.text_sha256,
+                    }),
+                ),
+                AfterResponse::Continue,
+            );
+        };
+
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (
+                Self::publish_history_error(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
+
+        let root = self.config_root();
+        let mut checks: Vec<serde_json::Value> = Vec::new();
+        let mut draft_updated_at: Option<String> = None;
+        let mut effective_text = text_override.clone().unwrap_or_default();
+
+        if let Some(ref did_draft) = draft_id {
+            let draft_result = {
+                let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+                DraftStore::open(&root).and_then(|s| s.read(did_draft))
+            };
+            match draft_result {
+                Ok(draft) => {
+                    draft_updated_at = Some(draft.updated_at.clone());
+                    if text_override.is_none() {
+                        effective_text = draft.text.clone();
+                    }
+                    let ready = draft.status == DraftStatus::Succeeded;
+                    checks.push(serde_json::json!({
+                        "id": "draft_status",
+                        "ok": ready,
+                        "level": "block",
+                        "message": if ready {
+                            "Saved draft is ready to publish."
+                        } else {
+                            "Only completed saved drafts can be published."
+                        },
+                        "detail": draft.status.as_str(),
+                    }));
+                }
+                Err(StoreError::DraftNotFound(_)) => {
+                    checks.push(serde_json::json!({
+                        "id": "draft_exists",
+                        "ok": false,
+                        "level": "block",
+                        "message": "Draft not found. Save this content as a draft before publishing.",
+                    }));
+                }
+                Err(_) => {
+                    checks.push(serde_json::json!({
+                        "id": "draft_exists",
+                        "ok": false,
+                        "level": "block",
+                        "message": "Could not read the saved draft from local storage.",
+                    }));
+                }
+            }
+        }
+
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        let conn = {
+            let mut transport = DynTransport(self.social.transport.as_mut());
+            adapter.connection_status(&mut transport, &keyring, &self.social.endpoint)
+        };
+        let (connection_str, account_json, connected_did) = match conn {
+            Ok(crate::publish::AdapterConnectionStatus::Connected { handle, did }) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": true,
+                    "level": "block",
+                    "message": format!("Connected to Bluesky as @{handle}."),
+                }));
+                (
+                    "connected",
+                    serde_json::json!({ "handle": handle, "did": did }),
+                    Some(did),
+                )
+            }
+            Ok(crate::publish::AdapterConnectionStatus::Unreachable { handle, did }) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "Cannot reach Bluesky right now. Check your connection and try again.",
+                    "detail": "unreachable",
+                }));
+                (
+                    "unreachable",
+                    serde_json::json!({ "handle": handle, "did": did }),
+                    None,
+                )
+            }
+            Ok(crate::publish::AdapterConnectionStatus::Disconnected) | Err(_) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "Bluesky is not connected. Connect your account in Settings before publishing.",
+                    "detail": "not_connected",
+                }));
+                ("disconnected", serde_json::Value::Null, None)
+            }
+        };
+
+        let local = adapter.preflight_local(&effective_text);
+        for c in &local.checks {
+            checks.push(serde_json::to_value(c).expect("check serializes"));
+        }
+
+        let mut already_published: Option<serde_json::Value> = None;
+        if let (Some(did), Some(draft_id_ref)) = (connected_did.as_deref(), draft_id.as_deref()) {
+            let dup_result = {
+                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                PublishHistoryStore::open(&root).find_published_duplicate(
+                    adapter.platform_id(),
+                    draft_id_ref,
+                    did,
+                    &local.text_sha256,
+                )
+            };
+            match dup_result {
+                Ok(Some(dup)) => {
+                    already_published = Some(serde_json::json!({
+                        "url": dup.url,
+                        "uri": dup.uri,
+                        "published_at": dup.updated_at,
+                        "record_id": dup.record_id,
+                    }));
+                    checks.push(serde_json::json!({
+                        "id": "duplicate",
+                        "ok": false,
+                        "level": "block",
+                        "message": "This draft with identical text was already published to this Bluesky account.",
+                        "detail": "already_published",
+                    }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    return (
+                        Self::publish_history_error(request.id, err),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+        }
+
+        let all_ok = checks.iter().all(|c| {
+            let level = c.get("level").and_then(|v| v.as_str()).unwrap_or("block");
+            let ok = c.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            level != "block" || ok
+        });
+
+        let mut resp = serde_json::json!({
+            "ok": all_ok,
+            "platform": adapter.platform_id(),
+            "account": account_json,
+            "connection": connection_str,
+            "checks": checks,
+            "graphemes": local.graphemes,
+            "grapheme_limit": local.grapheme_limit,
+            "bytes": local.bytes,
+            "byte_limit": local.byte_limit,
+            "links": local.links,
+            "text_sha256": local.text_sha256,
+        });
+        if let Some(updated_at) = draft_updated_at {
+            resp["draft_updated_at"] = serde_json::json!(updated_at);
+        }
+        if let Some(dup) = already_published {
+            resp["already_published"] = dup;
+        }
+        (ok(request.id, resp), AfterResponse::Continue)
+    }
+
+    /// `publish.post`: server-verified live publish with idempotency, duplicate
+    /// protection, atomic history tracking, and `getRecord` reconciliation on
+    /// uncertain outcomes.
+    fn publish_post(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let Some(map) = request.params.as_object() else {
+            return (
+                error(request.id, -32602, "publish.post: params must be an object"),
+                AfterResponse::Continue,
+            );
+        };
+        const FORBIDDEN: &[&str] = &[
+            "repo",
+            "rkey",
+            "collection",
+            "endpoint",
+            "password",
+            "app_password",
+            "access_jwt",
+            "refresh_jwt",
+            "accessJwt",
+            "refreshJwt",
+            "token",
+            "auth",
+            "authorization",
+            "did",
+            "session",
+            "credentials",
+        ];
+        for key in FORBIDDEN {
+            if map.contains_key(*key) {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        format!("publish.post: forbidden parameter '{key}'"),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+        let req_str = |field: &str| -> Result<String, &'static str> {
+            match map.get(field).and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => Ok(s.trim().to_string()),
+                _ => Err("missing or empty required string"),
+            }
+        };
+        let platform = match req_str("platform") {
+            Ok(s) => s,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: platform is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let draft_id = match req_str("draft_id") {
+            Ok(s) => s,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: draft_id is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let draft_updated_at = match req_str("draft_updated_at") {
+            Ok(s) => s,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: draft_updated_at is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let idempotency_key = match req_str("idempotency_key") {
+            Ok(s) => s,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: idempotency_key is required"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let text_override = match map.get("text") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: text must be a string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let allow_duplicate = match map.get("allow_duplicate") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(b)) => *b,
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.post: allow_duplicate must be a boolean"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        let Some(adapter) = adapter_for_platform(&platform) else {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Live publishing is not yet supported for this platform.",
+                    serde_json::json!({ "kind": "platform_unsupported" }),
+                ),
+                AfterResponse::Continue,
+            );
+        };
+
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (
+                Self::publish_history_error(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
+
+        let root = self.config_root();
+        let draft = {
+            let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+            DraftStore::open(&root).and_then(|s| s.read(&draft_id))
+        };
+        let draft = match draft {
+            Ok(d) => d,
+            Err(StoreError::DraftNotFound(_)) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Draft not found. Save your content as a draft before publishing.",
+                        serde_json::json!({ "kind": "content_rejected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            Err(_) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Could not read the draft from local storage.",
+                        serde_json::json!({ "kind": "content_rejected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if draft.status != DraftStatus::Succeeded {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Only completed saved drafts can be published.",
+                    serde_json::json!({ "kind": "content_rejected" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        if draft.updated_at != draft_updated_at {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "This draft changed since preflight ran. Review the updated text and try again.",
+                    serde_json::json!({ "kind": "draft_changed" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        let text = text_override.unwrap_or_else(|| draft.text.clone());
+        let local = adapter.preflight_local(&text);
+        if local.checks.iter().any(|c| c.level == "block" && !c.ok) {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Post content did not pass preflight checks.",
+                    serde_json::json!({
+                        "kind": "content_rejected",
+                        "checks": local.checks,
+                    }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        // Fail closed immediately if publish/history.json is corrupt before any network call.
+        {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            if let Err(err) = PublishHistoryStore::open(&root).load_all() {
+                return (
+                    Self::publish_history_error(request.id, err),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+
+        let new_record_id = self.next_publish_record_id();
+        let keyring = DynKeyring(self.social.keyring.as_ref());
+        let conn = {
+            let mut transport = DynTransport(self.social.transport.as_mut());
+            adapter.connection_status(&mut transport, &keyring, &self.social.endpoint)
+        };
+        match conn {
+            Ok(crate::publish::AdapterConnectionStatus::Connected { .. }) => {}
+            Ok(crate::publish::AdapterConnectionStatus::Unreachable { .. }) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Cannot reach Bluesky right now. Check your connection and try again.",
+                        serde_json::json!({ "kind": "unreachable" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            Ok(crate::publish::AdapterConnectionStatus::Disconnected) | Err(_) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Bluesky is not connected. Connect your account in Settings before publishing.",
+                        serde_json::json!({ "kind": "not_connected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+        let tokens = match social_load_session(&keyring) {
+            Ok(Some(t)) => t,
+            _ => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Bluesky is not connected. Connect your account in Settings before publishing.",
+                        serde_json::json!({ "kind": "not_connected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        let history = PublishHistoryStore::open(&root);
+        let now = adapter_config::rfc3339_now();
+        let now_micros = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_micros() as u64)
+            .unwrap_or(0);
+
+        // Critical section: check idempotency, duplicate, and persist "sending".
+        enum PrepOutcome {
+            Ready(PublishHistoryRecord),
+            AlreadySucceeded(PublishHistoryRecord),
+            NeedsReconcile(PublishHistoryRecord),
+            Conflict(&'static str),
+            InProgress(String),
+            HistoryErr(StoreError),
+        }
+
+        let prep = {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            match history.load_all() {
+                Err(err) => PrepOutcome::HistoryErr(err),
+                Ok(mut all) => {
+                    if let Some(existing) = all
+                        .iter_mut()
+                        .find(|r| r.idempotency_key == idempotency_key)
+                    {
+                        if existing.draft_id != draft_id
+                            || existing.did != tokens.did
+                            || existing.text_sha256 != local.text_sha256
+                        {
+                            PrepOutcome::Conflict(
+                                "publish.post: idempotency_key reused with different draft_id, did, or text",
+                            )
+                        } else {
+                            match existing.status {
+                                PublishRecordStatus::Published => {
+                                    PrepOutcome::AlreadySucceeded(existing.clone())
+                                }
+                                PublishRecordStatus::Sending => {
+                                    PrepOutcome::InProgress(existing.record_id.clone())
+                                }
+                                PublishRecordStatus::Unknown => {
+                                    PrepOutcome::NeedsReconcile(existing.clone())
+                                }
+                                PublishRecordStatus::Failed => {
+                                    existing.status = PublishRecordStatus::Sending;
+                                    existing.failure_kind = None;
+                                    existing.message = None;
+                                    existing.handle = Some(tokens.handle.clone());
+                                    existing.updated_at = now.clone();
+                                    let rec = existing.clone();
+                                    match history.save_all(&all) {
+                                        Ok(()) => PrepOutcome::Ready(rec),
+                                        Err(err) => PrepOutcome::HistoryErr(err),
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(in_flight) = all.iter().find(|r| {
+                        r.status == PublishRecordStatus::Sending
+                            && r.platform == adapter.platform_id()
+                            && r.draft_id == draft_id
+                            && r.did == tokens.did
+                            && r.text_sha256 == local.text_sha256
+                    }) {
+                        PrepOutcome::InProgress(in_flight.record_id.clone())
+                    } else {
+                        let dup = all.iter().rev().find(|r| {
+                            r.status == PublishRecordStatus::Published
+                                && r.platform == adapter.platform_id()
+                                && r.draft_id == draft_id
+                                && r.did == tokens.did
+                                && r.text_sha256 == local.text_sha256
+                        }).cloned();
+                        if let Some(ref existing_dup) = dup {
+                            if !allow_duplicate {
+                                return (
+                                    error_with_data(
+                                        request.id,
+                                        -32000,
+                                        "This draft with identical text was already published to this Bluesky account.",
+                                        serde_json::json!({
+                                            "kind": "already_published",
+                                            "record_id": existing_dup.record_id,
+                                            "url": existing_dup.url,
+                                            "uri": existing_dup.uri,
+                                            "published_at": existing_dup.updated_at,
+                                        }),
+                                    ),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        }
+                        let rkey = crate::publish::generate_tid(&idempotency_key, now_micros);
+                        let rec = PublishHistoryRecord {
+                            record_id: new_record_id,
+                            platform: adapter.platform_id().to_string(),
+                            draft_id: draft_id.clone(),
+                            did: tokens.did.clone(),
+                            rkey,
+                            idempotency_key: idempotency_key.clone(),
+                            text_sha256: local.text_sha256.clone(),
+                            status: PublishRecordStatus::Sending,
+                            uri: None,
+                            cid: None,
+                            url: None,
+                            handle: Some(tokens.handle.clone()),
+                            failure_kind: None,
+                            message: None,
+                            created_at: now.clone(),
+                            updated_at: now.clone(),
+                            duplicate_of: dup.map(|d| d.record_id),
+                        };
+                        all.push(rec.clone());
+                        match history.save_all(&all) {
+                            Ok(()) => PrepOutcome::Ready(rec),
+                            Err(err) => PrepOutcome::HistoryErr(err),
+                        }
+                    }
+                }
+            }
+        };
+
+        let mut record = match prep {
+            PrepOutcome::HistoryErr(err) => {
+                return (
+                    Self::publish_history_error(request.id, err),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::Conflict(msg) => {
+                return (error(request.id, -32602, msg), AfterResponse::Continue);
+            }
+            PrepOutcome::AlreadySucceeded(rec) => {
+                return (
+                    ok(request.id, Self::publish_success_json(&rec)),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::InProgress(record_id) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "This post is already being published. Please wait for the current attempt to finish.",
+                        serde_json::json!({ "kind": "in_progress", "record_id": record_id }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::NeedsReconcile(mut rec) => {
+                // Reconcile via getRecord before ever reposting an unknown outcome.
+                let get_res = {
+                    let mut transport = DynTransport(self.social.transport.as_mut());
+                    adapter.get_record(
+                        &mut transport,
+                        &self.social.endpoint,
+                        &tokens,
+                        &rec.did,
+                        &rec.rkey,
+                    )
+                };
+                match get_res {
+                    Ok(val) => {
+                        let uri = val.get("uri").and_then(serde_json::Value::as_str);
+                        let cid = val.get("cid").and_then(serde_json::Value::as_str);
+                        if let (Some(uri), Some(cid)) = (uri, cid) {
+                            if !uri.is_empty() && !cid.is_empty() {
+                                rec.status = PublishRecordStatus::Published;
+                                rec.uri = Some(uri.to_string());
+                                rec.cid = Some(cid.to_string());
+                                rec.url = adapter.post_url(uri, Some(&tokens.handle));
+                                rec.handle = Some(tokens.handle.clone());
+                                rec.failure_kind = None;
+                                rec.message = None;
+                                rec.updated_at = adapter_config::rfc3339_now();
+                                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                                if let Err(err) = history.upsert(rec.clone()) {
+                                    return (
+                                        Self::publish_history_error(request.id, err),
+                                        AfterResponse::Continue,
+                                    );
+                                }
+                                return (
+                                    ok(request.id, Self::publish_success_json(&rec)),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        }
+                        return (
+                            error_with_data(
+                                request.id,
+                                -32000,
+                                PublishOutcomeClass::Unknown.message(),
+                                serde_json::json!({
+                                    "kind": "unknown_outcome",
+                                    "record_id": rec.record_id,
+                                }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                    Err(err) if is_record_not_found(&err) => {
+                        rec.status = PublishRecordStatus::Sending;
+                        rec.failure_kind = None;
+                        rec.message = None;
+                        rec.updated_at = adapter_config::rfc3339_now();
+                        let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                        if let Err(err) = history.upsert(rec.clone()) {
+                            return (
+                                Self::publish_history_error(request.id, err),
+                                AfterResponse::Continue,
+                            );
+                        }
+                        rec
+                    }
+                    Err(_) => {
+                        return (
+                            error_with_data(
+                                request.id,
+                                -32000,
+                                PublishOutcomeClass::Unknown.message(),
+                                serde_json::json!({
+                                    "kind": "unknown_outcome",
+                                    "record_id": rec.record_id,
+                                }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+            }
+            PrepOutcome::Ready(rec) => rec,
+        };
+
+        let post_params = PostParams {
+            text,
+            repo: tokens.did.clone(),
+            collection: "app.bsky.feed.post".to_string(),
+            rkey: record.rkey.clone(),
+            created_at: now.clone(),
+        };
+
+        // Network I/O executes OUTSIDE publish_lock.
+        let post_res = {
+            let mut transport = DynTransport(self.social.transport.as_mut());
+            adapter.create_post(
+                &mut transport,
+                &keyring,
+                &self.social.endpoint,
+                &tokens,
+                &post_params,
+            )
+        };
+
+        match post_res {
+            Ok(published) => {
+                let latest_handle = social_load_session(&keyring)
+                    .ok()
+                    .flatten()
+                    .map(|t| t.handle)
+                    .unwrap_or_else(|| tokens.handle.clone());
+                record.status = PublishRecordStatus::Published;
+                record.uri = Some(published.uri);
+                record.cid = Some(published.cid);
+                record.url = published.url;
+                record.handle = Some(latest_handle);
+                record.failure_kind = None;
+                record.message = None;
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(err) = history.upsert(record.clone()) {
+                        return (
+                            Self::publish_history_error(request.id, err),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+                (
+                    ok(request.id, Self::publish_success_json(&record)),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) if err.kind == PublishOutcomeClass::Unknown => {
+                record.status = PublishRecordStatus::Unknown;
+                record.failure_kind = Some("unknown_outcome".to_string());
+                record.message = Some(err.kind.message().to_string());
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(e) = history.upsert(record.clone()) {
+                        return (
+                            Self::publish_history_error(request.id, e),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+                // Reconcile immediately via getRecord; NEVER auto-replay createRecord.
+                let reconcile = {
+                    let mut transport = DynTransport(self.social.transport.as_mut());
+                    adapter.get_record(
+                        &mut transport,
+                        &self.social.endpoint,
+                        &tokens,
+                        &record.did,
+                        &record.rkey,
+                    )
+                };
+                match reconcile {
+                    Ok(val) => {
+                        let uri = val.get("uri").and_then(serde_json::Value::as_str);
+                        let cid = val.get("cid").and_then(serde_json::Value::as_str);
+                        if let (Some(uri), Some(cid)) = (uri, cid) {
+                            if !uri.is_empty() && !cid.is_empty() {
+                                record.status = PublishRecordStatus::Published;
+                                record.uri = Some(uri.to_string());
+                                record.cid = Some(cid.to_string());
+                                record.url = adapter.post_url(uri, Some(&tokens.handle));
+                                record.handle = Some(tokens.handle.clone());
+                                record.failure_kind = None;
+                                record.message = None;
+                                record.updated_at = adapter_config::rfc3339_now();
+                                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                                if let Err(e) = history.upsert(record.clone()) {
+                                    return (
+                                        Self::publish_history_error(request.id, e),
+                                        AfterResponse::Continue,
+                                    );
+                                }
+                                return (
+                                    ok(request.id, Self::publish_success_json(&record)),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        }
+                        (
+                            error_with_data(
+                                request.id,
+                                -32000,
+                                PublishOutcomeClass::Unknown.message(),
+                                serde_json::json!({
+                                    "kind": "unknown_outcome",
+                                    "record_id": record.record_id,
+                                }),
+                            ),
+                            AfterResponse::Continue,
+                        )
+                    }
+                    Err(get_err) if is_record_not_found(&get_err) => {
+                        record.status = PublishRecordStatus::Failed;
+                        record.failure_kind = Some("network".to_string());
+                        record.message = Some(
+                            "The post was not found on Bluesky after the interrupted request. You can safely retry."
+                                .to_string(),
+                        );
+                        record.updated_at = adapter_config::rfc3339_now();
+                        {
+                            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                            if let Err(e) = history.upsert(record.clone()) {
+                                return (
+                                    Self::publish_history_error(request.id, e),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        }
+                        (
+                            error_with_data(
+                                request.id,
+                                -32000,
+                                "The post was not found on Bluesky after the interrupted request. You can safely retry.",
+                                serde_json::json!({
+                                    "kind": "network",
+                                    "record_id": record.record_id,
+                                }),
+                            ),
+                            AfterResponse::Continue,
+                        )
+                    }
+                    Err(_) => (
+                        error_with_data(
+                            request.id,
+                            -32000,
+                            PublishOutcomeClass::Unknown.message(),
+                            serde_json::json!({
+                                "kind": "unknown_outcome",
+                                "record_id": record.record_id,
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                }
+            }
+            Err(err) => {
+                record.status = PublishRecordStatus::Failed;
+                record.failure_kind = Some(err.kind.kind_str().to_string());
+                record.message = Some(err.kind.message().to_string());
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(e) = history.upsert(record.clone()) {
+                        return (
+                            Self::publish_history_error(request.id, e),
+                            AfterResponse::Continue,
+                        );
+                    }
+                }
+                let mut data = serde_json::json!({
+                    "kind": err.kind.kind_str(),
+                    "record_id": record.record_id,
+                });
+                if err.kind == PublishOutcomeClass::AuthExpired && err.manual_reauth {
+                    data["manual_reauth"] = serde_json::json!(true);
+                }
+                (
+                    error_with_data(request.id, -32000, err.kind.message(), data),
+                    AfterResponse::Continue,
+                )
+            }
+        }
+    }
+
+    /// `publish.history`: list publish history records newest first, optional
+    /// `draft_id` / `platform` filters, `limit` default 50 / max 200.
+    fn publish_history(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "publish.history: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let draft_id = match request.params.get("draft_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
+                Some(s.trim().to_string())
+            }
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.history: draft_id must be a non-empty string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let platform = match request.params.get("platform") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
+                Some(s.trim().to_string())
+            }
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.history: platform must be a non-empty string"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let limit = match request.params.get("limit") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Number(n)) => n.as_u64().map(|v| v as usize),
+            Some(_) => {
+                return (
+                    error(request.id, -32602, "publish.history: limit must be a non-negative integer"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (
+                Self::publish_history_error(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let records = {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            PublishHistoryStore::open(&root).list(
+                draft_id.as_deref(),
+                platform.as_deref(),
+                limit,
+            )
+        };
+        match records {
+            Ok(records) => (
+                ok(request.id, serde_json::json!({ "records": records })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                Self::publish_history_error(request.id, err),
+                AfterResponse::Continue,
+            ),
+        }
     }
 
     /// `engine.config.save`: validate + persist one engine entry; keyRef is
@@ -8835,6 +10040,9 @@ for raw in sys.stdin:
             keyring: Box::new(SharedKeyring(keyring.clone())),
             transport: Box::new(SharedTransport(shared_transport.clone())),
             endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock: Arc::new(Mutex::new(())),
+            publish_reconciled: false,
+            record_seq: 0,
         };
 
         let (resp, _) = core.dispatch(&cv70_request(1, "social.status", serde_json::json!({})));
@@ -8936,11 +10144,9 @@ for raw in sys.stdin:
         assert!(!err.message.contains(password_canary));
         assert!(!err.message.contains(access_canary));
 
-        // 9. publish.* must remain unregistered in dispatch.
-        for method in ["publish.preflight", "publish.post", "publish.test_post"] {
-            let (resp, _) = core.dispatch(&cv70_request(10, method, serde_json::json!({})));
-            assert_eq!(resp.error.unwrap().code, -32601, "{method} must not be registered");
-        }
+        // 9. publish.test_post must remain unregistered in dispatch.
+        let (resp, _) = core.dispatch(&cv70_request(10, "publish.test_post", serde_json::json!({})));
+        assert_eq!(resp.error.unwrap().code, -32601, "publish.test_post must not be registered");
     }
 
     #[test]
@@ -9184,5 +10390,688 @@ for raw in sys.stdin:
         assert_eq!(row["interrupted"], true);
         assert_eq!(row["text"], "kept partial prefix");
         assert!(row["error"].as_str().is_some());
+    }
+
+    #[test]
+    fn bluesky_ureq_transport_encodes_get_query_params() {
+        let query = serde_json::json!({
+            "repo": "did:plc:abc+123",
+            "collection": "app.bsky.feed.post",
+            "rkey": "3l xyz/=&?",
+            "unused": null,
+        });
+        let encoded = build_xrpc_url(
+            OFFICIAL_HOST,
+            "com.atproto.repo.getRecord",
+            HttpVerb::Get,
+            Some(&query),
+        )
+        .unwrap();
+        let parsed = url::Url::parse(&encoded).unwrap();
+        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.host_str(), Some(OFFICIAL_HOST));
+        assert_eq!(parsed.path(), "/xrpc/com.atproto.repo.getRecord");
+        let pairs: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("repo").map(String::as_str), Some("did:plc:abc+123"));
+        assert_eq!(
+            pairs.get("collection").map(String::as_str),
+            Some("app.bsky.feed.post")
+        );
+        assert_eq!(pairs.get("rkey").map(String::as_str), Some("3l xyz/=&?"));
+        assert!(!pairs.contains_key("unused"));
+        assert!(encoded.contains("repo=did%3Aplc%3Aabc%2B123"));
+
+        // POST ignores query parameters.
+        let post_url = build_xrpc_url(
+            OFFICIAL_HOST,
+            "com.atproto.repo.createRecord",
+            HttpVerb::Post,
+            Some(&query),
+        )
+        .unwrap();
+        assert_eq!(
+            post_url,
+            "https://bsky.social/xrpc/com.atproto.repo.createRecord"
+        );
+    }
+
+    fn make_publish_test_core(
+        dir: &std::path::Path,
+        transport: Arc<Mutex<crate::publish::FakeTransport>>,
+        keyring: Arc<crate::publish::MemoryKeyring>,
+    ) -> Core {
+        struct ArcKr(Arc<crate::publish::MemoryKeyring>);
+        impl KeyringStore for ArcKr {
+            fn set(&self, k: &str, v: &SecretString) -> Result<(), crate::keyring::KeyringError> {
+                self.0.set(k, v)
+            }
+            fn get(&self, k: &str) -> Result<SecretString, crate::keyring::KeyringError> {
+                self.0.get(k)
+            }
+            fn delete(&self, k: &str) -> Result<(), crate::keyring::KeyringError> {
+                self.0.delete(k)
+            }
+        }
+        struct ArcTr(Arc<Mutex<crate::publish::FakeTransport>>);
+        impl XrpcTransport for ArcTr {
+            fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+                self.0.lock().unwrap().call(call)
+            }
+            fn dials(&self) -> usize {
+                self.0.lock().unwrap().dials()
+            }
+            fn redirects_followed(&self) -> usize {
+                self.0.lock().unwrap().redirects_followed()
+            }
+            fn calls(&self) -> Vec<XrpcCall> {
+                self.0.lock().unwrap().calls()
+            }
+        }
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(dir.to_path_buf());
+        core.social = SocialRuntime {
+            keyring: Box::new(ArcKr(keyring)),
+            transport: Box::new(ArcTr(transport)),
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock: Arc::new(Mutex::new(())),
+            publish_reconciled: false,
+            record_seq: 0,
+        };
+        core
+    }
+
+    fn seed_session(kr: &crate::publish::MemoryKeyring, access: &str, refresh: &str) {
+        let tokens =
+            crate::session::SessionTokens::new(access, refresh, "did:plc:alice", "alice.bsky.social")
+                .unwrap();
+        crate::session::store_session(kr, &tokens).unwrap();
+    }
+
+    fn seed_draft(dir: &std::path::Path, draft_id: &str, text: &str, status: DraftStatus, updated_at: &str) {
+        let store = DraftStore::open(dir).unwrap();
+        store
+            .insert(DraftRecord {
+                draft_id: draft_id.to_string(),
+                one_liner: "test".to_string(),
+                engine: "api".to_string(),
+                engine_id: "manual".to_string(),
+                persona: None,
+                status,
+                text: text.to_string(),
+                created_at: updated_at.to_string(),
+                updated_at: updated_at.to_string(),
+                error: None,
+                interrupted: None,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn publish_preflight_covers_limits_states_and_unsupported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let tr = Arc::new(Mutex::new(crate::publish::FakeTransport::default()));
+        let mut core = make_publish_test_core(tmp.path(), tr.clone(), kr.clone());
+
+        // Missing both draft_id and text -> -32602.
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky" }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // Unsupported platform -> zero network calls.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "publish.preflight",
+            serde_json::json!({ "platform": "instagram", "text": "hello" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["connection"], "unsupported");
+        assert!(res["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["detail"] == "platform_unsupported"));
+        assert_eq!(tr.lock().unwrap().dials, 0);
+
+        // Disconnected Bluesky.
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "text": "hello https://example.com" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["connection"], "disconnected");
+        assert_eq!(res["links"].as_array().unwrap().len(), 1);
+        assert_eq!(res["grapheme_limit"], 300);
+        assert_eq!(res["byte_limit"], 3000);
+
+        // Connected Bluesky + exact 300/301 grapheme & 3000/3001 byte boundaries.
+        seed_session(&kr, "access-canary-pf", "refresh-canary-pf");
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "text": "a".repeat(300) }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["graphemes"], 300);
+        assert_eq!(res["bytes"], 300);
+
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "text": "a".repeat(301) }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["graphemes"], 301);
+        assert!(res["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "grapheme_limit" && c["ok"] == false));
+        assert!(res["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "byte_limit" && c["ok"] == true));
+
+        // 300 graphemes, > 3000 bytes.
+        let byte_over = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}".repeat(300);
+        assert_eq!(byte_over.len(), 3300);
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            6,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "text": byte_over }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["graphemes"], 300);
+        assert_eq!(res["bytes"], 3300);
+        assert!(res["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "byte_limit" && c["ok"] == false));
+
+        // Unreachable Bluesky.
+        tr.lock().unwrap().script.push_back(Err(XrpcFailure::dial()));
+        let (resp, _) = core.dispatch(&cv70_request(
+            7,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "text": "hi" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["connection"], "unreachable");
+
+        // Draft with non-succeeded status is blocked even when text override is valid.
+        seed_draft(tmp.path(), "d-run", "partial", DraftStatus::Running, "2026-12-26T00:00:00Z");
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            8,
+            "publish.preflight",
+            serde_json::json!({ "platform": "bluesky", "draft_id": "d-run", "text": "valid override" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert!(res["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "draft_status" && c["ok"] == false));
+    }
+
+    #[test]
+    fn publish_post_validates_idempotency_duplicates_and_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let tr = Arc::new(Mutex::new(crate::publish::FakeTransport::default()));
+        let access_canary = format!("acc-{}-canary", std::process::id());
+        let refresh_canary = format!("ref-{}-canary", std::process::id());
+        seed_session(&kr, &access_canary, &refresh_canary);
+        seed_draft(tmp.path(), "d1", "Hello live Bluesky!", DraftStatus::Succeeded, "2026-12-26T10:00:00Z");
+        seed_draft(tmp.path(), "d2", "Hello live Bluesky!", DraftStatus::Succeeded, "2026-12-26T10:00:00Z");
+        let mut core = make_publish_test_core(tmp.path(), tr.clone(), kr.clone());
+
+        // Forbidden params rejected with -32602.
+        for bad in ["repo", "rkey", "collection", "endpoint", "password", "accessJwt"] {
+            let mut params = serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "k-bad",
+            });
+            params[bad] = serde_json::json!("evil");
+            let (resp, _) = core.dispatch(&cv70_request(1, "publish.post", params));
+            assert_eq!(resp.error.unwrap().code, -32602, "forbidden param {bad}");
+        }
+
+        // Stale draft_updated_at -> -32000 draft_changed.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-25T00:00:00Z",
+                "idempotency_key": "k-stale",
+            }),
+        ));
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32000);
+        assert_eq!(err.data.unwrap()["kind"], "draft_changed");
+
+        // First publish succeeds.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "uri": "at://did:plc:alice/app.bsky.feed.post/3labc",
+            "cid": "bafycid1"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-1",
+            }),
+        ));
+        let res1 = resp.result.unwrap();
+        assert_eq!(res1["status"], "published");
+        assert_eq!(res1["url"], "https://bsky.app/profile/alice.bsky.social/post/3labc");
+        let rec1_id = res1["record_id"].as_str().unwrap().to_string();
+
+        // Same idempotency_key replays original success WITHOUT createRecord.
+        let creates_before = tr.lock().unwrap().count("com.atproto.repo.createRecord");
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-1",
+            }),
+        ));
+        assert_eq!(resp.result.unwrap()["record_id"], rec1_id);
+        assert_eq!(tr.lock().unwrap().count("com.atproto.repo.createRecord"), creates_before);
+
+        // Same idempotency_key with different draft_id -> -32602 conflict.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d2",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-1",
+            }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // New idempotency_key with SAME draft_id + did + text -> blocked as already_published.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            6,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-2",
+            }),
+        ));
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32000);
+        assert_eq!(err.data.as_ref().unwrap()["kind"], "already_published");
+        assert_eq!(
+            err.data.as_ref().unwrap()["url"],
+            "https://bsky.app/profile/alice.bsky.social/post/3labc"
+        );
+
+        // Explicit allow_duplicate: true publishes and records duplicate_of.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "uri": "at://did:plc:alice/app.bsky.feed.post/3ldup",
+            "cid": "bafycid2"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            7,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-2",
+                "allow_duplicate": true,
+            }),
+        ));
+        let dup_res = resp.result.unwrap();
+        assert_eq!(dup_res["status"], "published");
+        assert_eq!(dup_res["duplicate_of"], rec1_id);
+
+        // Different draft_id with identical text is NOT a duplicate.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "uri": "at://did:plc:alice/app.bsky.feed.post/3ldiff",
+            "cid": "bafycid3"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            8,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d2",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-3",
+            }),
+        ));
+        let diff_res = resp.result.unwrap();
+        assert_eq!(diff_res["status"], "published");
+        assert!(diff_res.get("duplicate_of").is_none());
+
+        // History file contains ZERO secrets and ZERO post body text.
+        let hist_path = tmp.path().join("publish").join("history.json");
+        let hist_raw = std::fs::read_to_string(&hist_path).unwrap();
+        assert!(!hist_raw.contains(&access_canary));
+        assert!(!hist_raw.contains(&refresh_canary));
+        assert!(!hist_raw.contains("Hello live Bluesky!"));
+    }
+
+    #[test]
+    fn publish_post_reconciles_uncertain_outcomes_without_auto_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let tr = Arc::new(Mutex::new(crate::publish::FakeTransport::default()));
+        seed_session(&kr, "acc-u", "ref-u");
+        seed_draft(tmp.path(), "d1", "uncertain test", DraftStatus::Succeeded, "2026-12-26T10:00:00Z");
+        let mut core = make_publish_test_core(tmp.path(), tr.clone(), kr.clone());
+
+        // 1. Timeout on createRecord -> getRecord returns existing post -> published!
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Err(XrpcFailure::timeout()));
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "uri": "at://did:plc:alice/app.bsky.feed.post/3lfound",
+            "cid": "bafyfound"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "u-timeout-found",
+            }),
+        ));
+        assert_eq!(resp.result.unwrap()["status"], "published");
+        assert_eq!(tr.lock().unwrap().count("com.atproto.repo.createRecord"), 1);
+        assert_eq!(tr.lock().unwrap().count("com.atproto.repo.getRecord"), 1);
+
+        // 2. 5xx on createRecord -> getRecord returns RecordNotFound -> failed (safe retry).
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Err(XrpcFailure::server(503)));
+        tr.lock().unwrap().script.push_back(Err(XrpcFailure::xrpc("RecordNotFound", 400)));
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "u-5xx-missing",
+                "allow_duplicate": true,
+            }),
+        ));
+        assert_eq!(resp.error.unwrap().data.unwrap()["kind"], "network");
+
+        // 3. 2xx missing uri/cid -> getRecord unverifiable -> unknown_outcome.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "did": "did:plc:alice", "handle": "alice.bsky.social"
+        })));
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({ "uri": "at://only-uri" })));
+        tr.lock().unwrap().script.push_back(Err(XrpcFailure::timeout()));
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "u-incomplete",
+                "allow_duplicate": true,
+            }),
+        ));
+        assert_eq!(resp.error.unwrap().data.unwrap()["kind"], "unknown_outcome");
+        // Never auto-replayed createRecord.
+        assert_eq!(tr.lock().unwrap().count("com.atproto.repo.createRecord"), 3);
+
+        // 4. Corrupt history.json fails closed without overwriting.
+        let hist_path = tmp.path().join("publish").join("history.json");
+        std::fs::write(&hist_path, "{broken").unwrap();
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "publish.history",
+            serde_json::json!({}),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32000);
+        assert_eq!(std::fs::read_to_string(&hist_path).unwrap(), "{broken");
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d1",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "u-after-corrupt",
+                "allow_duplicate": true,
+            }),
+        ));
+        assert_eq!(resp.error.unwrap().data.unwrap()["kind"], "history_corrupt");
+        assert_eq!(std::fs::read_to_string(&hist_path).unwrap(), "{broken");
+    }
+
+    #[test]
+    fn publish_lazy_reconciles_leftover_sending_on_first_publish_rpc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let tr = Arc::new(Mutex::new(crate::publish::FakeTransport::default()));
+        seed_session(&kr, "acc-lazy", "ref-lazy");
+
+        let history = PublishHistoryStore::open(tmp.path());
+        history
+            .upsert(PublishHistoryRecord {
+                record_id: "pub-leftover".to_string(),
+                platform: "bluesky".to_string(),
+                draft_id: "d1".to_string(),
+                did: "did:plc:alice".to_string(),
+                rkey: "3lleftover123".to_string(),
+                idempotency_key: "k-leftover".to_string(),
+                text_sha256: "deadbeef".to_string(),
+                status: PublishRecordStatus::Sending,
+                uri: None,
+                cid: None,
+                url: None,
+                handle: Some("alice.bsky.social".to_string()),
+                failure_kind: None,
+                message: None,
+                created_at: "2026-12-26T00:00:00Z".to_string(),
+                updated_at: "2026-12-26T00:00:00Z".to_string(),
+                duplicate_of: None,
+            })
+            .unwrap();
+
+        // Core constructor MUST NOT dial or touch keyring.
+        let ops_before = *kr.operations.lock().unwrap();
+        let mut core = make_publish_test_core(tmp.path(), tr.clone(), kr.clone());
+        assert_eq!(tr.lock().unwrap().dials, 0);
+        assert_eq!(*kr.operations.lock().unwrap(), ops_before);
+
+        // First publish.history call lazily reconciles via getRecord.
+        tr.lock().unwrap().script.push_back(Ok(serde_json::json!({
+            "uri": "at://did:plc:alice/app.bsky.feed.post/3lleftover123",
+            "cid": "bafyleftover"
+        })));
+        let (resp, _) = core.dispatch(&cv70_request(1, "publish.history", serde_json::json!({})));
+        let recs = resp.result.unwrap()["records"].as_array().unwrap().clone();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["status"], "published");
+        assert_eq!(
+            recs[0]["url"],
+            "https://bsky.app/profile/alice.bsky.social/post/3lleftover123"
+        );
+        assert_eq!(tr.lock().unwrap().count("com.atproto.repo.getRecord"), 1);
+    }
+
+    #[test]
+    fn publish_concurrent_identical_requests_produce_single_post() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        seed_session(&kr, "acc-conc", "ref-conc");
+        seed_draft(tmp.path(), "d-conc", "concurrent post", DraftStatus::Succeeded, "2026-12-26T10:00:00Z");
+
+        let shared_lock = Arc::new(Mutex::new(()));
+        let create_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered_create = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release_create = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        struct SlowTransport {
+            create_calls: Arc<std::sync::atomic::AtomicUsize>,
+            entered_create: Arc<std::sync::atomic::AtomicBool>,
+            release_create: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl XrpcTransport for SlowTransport {
+            fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+                match call.nsid {
+                    "com.atproto.server.getSession" => Ok(serde_json::json!({
+                        "did": "did:plc:alice", "handle": "alice.bsky.social"
+                    })),
+                    "com.atproto.repo.createRecord" => {
+                        self.create_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        self.entered_create.store(true, std::sync::atomic::Ordering::SeqCst);
+                        while !self.release_create.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Ok(serde_json::json!({
+                            "uri": "at://did:plc:alice/app.bsky.feed.post/3lconc",
+                            "cid": "bafyconc"
+                        }))
+                    }
+                    _ => Err(XrpcFailure::xrpc("InvalidRequest", 400)),
+                }
+            }
+            fn dials(&self) -> usize { 0 }
+            fn redirects_followed(&self) -> usize { 0 }
+            fn calls(&self) -> Vec<XrpcCall> { Vec::new() }
+        }
+        struct ArcKr(Arc<crate::publish::MemoryKeyring>);
+        impl KeyringStore for ArcKr {
+            fn set(&self, k: &str, v: &SecretString) -> Result<(), crate::keyring::KeyringError> { self.0.set(k, v) }
+            fn get(&self, k: &str) -> Result<SecretString, crate::keyring::KeyringError> { self.0.get(k) }
+            fn delete(&self, k: &str) -> Result<(), crate::keyring::KeyringError> { self.0.delete(k) }
+        }
+
+        let dir = tmp.path().to_path_buf();
+        let kr1 = kr.clone();
+        let lock1 = shared_lock.clone();
+        let c1 = create_calls.clone();
+        let e1 = entered_create.clone();
+        let r1 = release_create.clone();
+
+        let t1 = std::thread::spawn(move || {
+            let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+            core.config_dir = Some(dir);
+            core.social = SocialRuntime {
+                keyring: Box::new(ArcKr(kr1)),
+                transport: Box::new(SlowTransport { create_calls: c1, entered_create: e1, release_create: r1 }),
+                endpoint: format!("https://{OFFICIAL_HOST}"),
+                publish_lock: lock1,
+                publish_reconciled: true,
+                record_seq: 0,
+            };
+            core.dispatch(&cv70_request(
+                1,
+                "publish.post",
+                serde_json::json!({
+                    "platform": "bluesky",
+                    "draft_id": "d-conc",
+                    "draft_updated_at": "2026-12-26T10:00:00Z",
+                    "idempotency_key": "idem-conc-1",
+                }),
+            ))
+            .0
+        });
+
+        while !entered_create.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Thread 2 runs while Thread 1 is blocked inside createRecord (lock must be released).
+        let mut core2 = Core::from_env_values(None, None, None, None, None, None, None);
+        core2.config_dir = Some(tmp.path().to_path_buf());
+        core2.social = SocialRuntime {
+            keyring: Box::new(ArcKr(kr)),
+            transport: Box::new(SlowTransport {
+                create_calls: create_calls.clone(),
+                entered_create: entered_create.clone(),
+                release_create: release_create.clone(),
+            }),
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock: shared_lock,
+            publish_reconciled: true,
+            record_seq: 100,
+        };
+        let (resp2, _) = core2.dispatch(&cv70_request(
+            2,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "d-conc",
+                "draft_updated_at": "2026-12-26T10:00:00Z",
+                "idempotency_key": "idem-conc-2",
+            }),
+        ));
+        assert_eq!(resp2.error.unwrap().data.unwrap()["kind"], "in_progress");
+
+        release_create.store(true, std::sync::atomic::Ordering::SeqCst);
+        let resp1 = t1.join().unwrap();
+        assert_eq!(resp1.result.unwrap()["status"], "published");
+        assert_eq!(create_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

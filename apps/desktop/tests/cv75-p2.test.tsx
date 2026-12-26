@@ -1083,16 +1083,12 @@ describe("CV-75 C09 event Publish / +1d / Studio", () => {
 
   const EV1_TITLE = "One-Lens 35mm Morning Carousel";
 
-  it("AC-75-C09-1 Publish 一步写回 + chip 变 Live + dirty + toast 逐字", async () => {
+  it("AC-75-C09-1 Publish on unbound event never fabricates published status", async () => {
     const m = mount({ view: <CalendarView /> });
     expect(m.data().calendar.events.find((e) => e.id === "ev-1")!.status).toBe("scheduled");
     await clickTid(m, "cal-event-1-publish");
-    expect(m.data().calendar.events.find((e) => e.id === "ev-1")!.status).toBe("published");
-    // chip 变 Live：publish 按钮消失，chip 文本含 Live
-    expect(m.q("cal-event-1-publish")).toBeNull();
-    expect(m.get("cal-event-1").textContent).toContain("Live");
-    expect(m.meta().dirty).toBe(true);
-    expect((m.meta().ui.toast as { text: string }).text).toBe(`Published "${EV1_TITLE}" after your confirm`);
+    expect(m.data().calendar.events.find((e) => e.id === "ev-1")!.status).toBe("scheduled");
+    expect((m.meta().ui.toast as { text: string }).text).toContain("Not yet published");
   });
 
   it("AC-75-C09-2 +1d 写回 date+1（跨月/跨年合法）+ dirty + toast 逐字", async () => {
@@ -1138,11 +1134,11 @@ describe("CV-75 C09 event Publish / +1d / Studio", () => {
     expect((m.meta().ui.toast as { text: string }).text).toBe(`Loaded "${ev.title}" into Studio › Distribute`);
   });
 
-  it("AC-75-C09-4 持久化：publish / +1d / Studio › 三动作后 serialize→hydrate 保留", async () => {
+  it("AC-75-C09-4 持久化：unbound publish 不伪造 published；+1d / Studio › 动作后保留", async () => {
     const m = mount({ view: <CalendarView /> });
     await clickTid(m, "cal-event-1-publish");
     const afterPublish = roundTrip(m.data());
-    expect(afterPublish.calendar.events.find((e) => e.id === "ev-1")!.status).toBe("published");
+    expect(afterPublish.calendar.events.find((e) => e.id === "ev-1")!.status).toBe("scheduled");
     m.unmount();
 
     const m2 = mount({ view: <CalendarView /> });

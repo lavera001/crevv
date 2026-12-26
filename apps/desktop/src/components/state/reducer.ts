@@ -1777,6 +1777,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       };
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
+    case "calendar/bindDraft": {
+      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) return store;
+      const calendar = {
+        ...store.data.calendar,
+        events: store.data.calendar.events.map((e) => {
+          if (e.id !== action.eventId) return e;
+          const next = { ...e } as typeof e & { draftId?: string };
+          if (action.draftId) next.draftId = action.draftId;
+          else delete next.draftId;
+          return next;
+        }),
+      };
+      return { ...store, data: { ...store.data, calendar }, dirty: true };
+    }
     case "calendar/copyEvent": {
       const src = store.data.calendar.events.find((e) => e.id === action.eventId);
       if (!src) return store;

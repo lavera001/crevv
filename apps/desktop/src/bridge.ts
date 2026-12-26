@@ -66,6 +66,7 @@ export type CrevvMethod =
   | "social.disconnect"
   | "publish.preflight"
   | "publish.post"
+  | "publish.history"
   | "publish.test_post"
   // CV-70 · video generation boundary (ADR-5). Domain failures travel in the
   // result body, so -32001 here is a compatibility hint only (Qwen 附注).
@@ -111,6 +112,13 @@ export function errorHint(code: number | undefined, message?: string, method?: C
     case -32003:
       return "MCP 对端协议错误：请查看对端返回详情";
     case -32000:
+      if (
+        method === "publish.preflight" ||
+        method === "publish.post" ||
+        method === "publish.history"
+      ) {
+        return message?.trim() ? message : "Publish request failed. Please try again.";
+      }
       return "核心请求失败：请重试或重启核心";
     case -32004:
       return "核心不可达：请确认 crevv-core 正在运行";
@@ -415,20 +423,109 @@ export function socialDisconnect(params?: { platform?: string }): Promise<unknow
   return callBridge("bridge_social_disconnect", { params: params ?? {} }, "social.disconnect");
 }
 
-/// Local-only preflight: length + URL facet candidates; no network call.
-export function publishPreflight(params: { text: string }): Promise<unknown> {
-  return callBridge("bridge_publish_preflight", { params }, "publish.preflight");
+export type PublishPreflightCheck = {
+  id: string;
+  ok: boolean;
+  level: "block" | "warn";
+  message: string;
+  detail?: string;
+};
+
+export type PublishPreflightLink = {
+  uri: string;
+  byte_start: number;
+  byte_end: number;
+};
+
+export type PublishAlreadyPublished = {
+  url?: string | null;
+  uri?: string | null;
+  published_at: string;
+  record_id?: string;
+};
+
+export type PublishPreflightResult = {
+  ok: boolean;
+  platform: string;
+  account: { handle: string; did: string } | null;
+  connection: "connected" | "disconnected" | "unreachable" | "unsupported";
+  checks: PublishPreflightCheck[];
+  graphemes: number;
+  grapheme_limit: number;
+  bytes: number;
+  byte_limit: number;
+  links: PublishPreflightLink[];
+  text_sha256: string;
+  draft_updated_at?: string;
+  already_published?: PublishAlreadyPublished;
+};
+
+export type PublishPostResult = {
+  status: "published";
+  record_id: string;
+  platform: string;
+  draft_id: string;
+  uri: string;
+  cid: string;
+  url?: string | null;
+  handle?: string | null;
+  published_at: string;
+  duplicate_of?: string;
+};
+
+export type PublishHistoryRecordWire = {
+  record_id: string;
+  platform: string;
+  draft_id: string;
+  did: string;
+  rkey: string;
+  idempotency_key: string;
+  text_sha256: string;
+  status: "sending" | "published" | "failed" | "unknown";
+  uri?: string;
+  cid?: string;
+  url?: string;
+  handle?: string;
+  failure_kind?: string;
+  message?: string;
+  created_at: string;
+  updated_at: string;
+  duplicate_of?: string;
+};
+
+export type PublishHistoryResult = {
+  records: PublishHistoryRecordWire[];
+};
+
+/// Server-verified preflight: platform support, connection state, draft status,
+/// grapheme/byte limits, link candidates, and duplicate detection.
+export function publishPreflight(params: {
+  platform: string;
+  draft_id?: string;
+  text?: string;
+}): Promise<PublishPreflightResult> {
+  return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
 
-/// createRecord + AT URI/CID write-back. Four failure kinds travel in data.kind;
-/// no dedicated JSON-RPC code is introduced (Victoria P-4).
+/// Live publish through core. Failure kinds travel in data.kind on -32000 errors.
 export function publishPost(params: {
-  text: string;
-  collection: string;
-  repo?: string;
-  rkey?: string;
-}): Promise<unknown> {
-  return callBridge("bridge_publish_post", { params }, "publish.post");
+  platform: string;
+  draft_id: string;
+  text?: string;
+  draft_updated_at: string;
+  idempotency_key: string;
+  allow_duplicate?: boolean;
+}): Promise<PublishPostResult> {
+  return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
+}
+
+/// Read persisted publish history sorted newest first.
+export function publishHistory(params?: {
+  draft_id?: string;
+  platform?: string;
+  limit?: number;
+}): Promise<PublishHistoryResult> {
+  return callBridge("bridge_publish_history", { params: params ?? {} }, "publish.history") as Promise<PublishHistoryResult>;
 }
 
 /// Offline test-post loop: createRecord -> deleteRecord -> getRecord.
