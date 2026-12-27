@@ -36,6 +36,15 @@ export interface PublishSlotItem {
   draftUpdatedAt?: string;
 }
 
+export interface PublishErrorInfo {
+  kind?: string;
+  message: string;
+  recordId?: string;
+  idempotencyKey: string;
+  code?: number;
+  isConflict?: boolean;
+}
+
 export interface PublishConfirmModalProps {
   id?: string;
   title?: string;
@@ -49,16 +58,23 @@ export interface PublishConfirmModalProps {
   previewText?: string;
   /** Single-post mode: true when publishing a Bluesky adapted override copy. */
   usingPlatformOverride?: boolean;
+  /** Single-post mode: optional existing idempotency key to reuse for NeedsReconcile. */
+  idempotencyKey?: string;
   /** Multi-slot mode (Campaigns). When provided, renders per-slot preflight & results. */
   slots?: PublishSlotItem[];
   onClose: () => void;
   onPublished?: (result: PublishPostResult) => void;
   onSlotPublished?: (slotId: string, result: PublishPostResult) => void;
+  /** Single-post mode: invoked when publish.post fails (never called for preflight errors). */
+  onError?: (info: PublishErrorInfo) => void;
 }
 
 type SlotErrorState = {
   kind?: string;
   message: string;
+  recordId?: string;
+  code?: number;
+  isConflict?: boolean;
   alreadyPublished?: PublishAlreadyPublished;
 };
 
@@ -88,20 +104,23 @@ function extractErrorState(err: unknown): SlotErrorState {
   if (err instanceof BridgeCallError) {
     const data = err.data && typeof err.data === "object" ? (err.data as Record<string, unknown>) : null;
     const kind = typeof data?.kind === "string" ? data.kind : undefined;
-    const message =
+    const recordId = typeof data?.record_id === "string" && data.record_id.trim() ? data.record_id : undefined;
+    const rawMsg =
       (err.rawMessage && err.rawMessage.trim()) ||
       (err.message && err.message.trim()) ||
       "Publish failed. Please try again.";
+    const isConflict =
+      err.code === -32602 && !kind && /idempotency_key|conflict|different draft_id/i.test(rawMsg);
     const alreadyPublished: PublishAlreadyPublished | undefined =
       kind === "already_published"
         ? {
             url: typeof data?.url === "string" ? data.url : null,
             uri: typeof data?.uri === "string" ? data.uri : null,
             published_at: typeof data?.published_at === "string" ? data.published_at : "",
-            record_id: typeof data?.record_id === "string" ? data.record_id : undefined,
+            record_id: recordId,
           }
         : undefined;
-    return { kind, message, alreadyPublished };
+    return { kind, message: rawMsg, recordId, code: err.code, isConflict, alreadyPublished };
   }
   if (err instanceof Error && err.message.trim()) {
     return { message: err.message };
@@ -131,10 +150,12 @@ export function PublishConfirmModal({
   postTitle,
   previewText = "",
   usingPlatformOverride = false,
+  idempotencyKey,
   slots,
   onClose,
   onPublished,
   onSlotPublished,
+  onError,
 }: PublishConfirmModalProps) {
   const dispatch = useWorkbenchDispatchOptional();
   const isBatch = Array.isArray(slots);
@@ -156,7 +177,7 @@ export function PublishConfirmModal({
     const initial: Record<string, SlotRuntime> = {};
     for (const slot of normalizedSlots) {
       initial[slot.slotId] = {
-        idempotencyKey: makeIdempotencyKey("pub"),
+        idempotencyKey: !isBatch && idempotencyKey ? idempotencyKey : makeIdempotencyKey("pub"),
         selected: true,
         loading: Boolean(slot.draftId && slot.platforms.includes("bluesky")),
         publishing: false,
@@ -289,6 +310,16 @@ export function PublishConfirmModal({
             ? { ...rt.preflight, already_published: parsed.alreadyPublished }
             : rt.preflight,
       });
+      if (!isBatch) {
+        onError?.({
+          kind: parsed.kind,
+          message: parsed.message,
+          recordId: parsed.recordId,
+          idempotencyKey: rt.idempotencyKey,
+          code: parsed.code,
+          isConflict: parsed.isConflict,
+        });
+      }
     }
   };
 

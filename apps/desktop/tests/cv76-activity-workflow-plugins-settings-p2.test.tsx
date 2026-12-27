@@ -30,6 +30,7 @@ import {
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
+import { createInitialWorkbenchData } from "../src/components/state/initial";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import type { WorkbenchData } from "../src/components/state/types";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
@@ -132,7 +133,7 @@ function mount(view: View, seed?: WorkbenchData) {
   const ui = render(
     <WorkbenchProvider>
       <DialogHost>
-        {seed ? <Seed data={seed}>{children}</Seed> : children}
+        <Seed data={seed ?? createInitialWorkbenchData()}>{children}</Seed>
       </DialogHost>
     </WorkbenchProvider>,
   );
@@ -411,13 +412,13 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     expect(ui.state().dirty).toBe(dirtyBefore);
   });
 
-  it("AC-76-W03-1 拉信号：DOM 新增节点且 store 集合长度一致", async () => {
+  it("AC-76-W03-1 拉信号：不伪造新增信号，提示手动添加", async () => {
     const ui = mount("workflows");
     const before = ui.state().closedLoop.signals.length;
     await click(ui.getByTestId("wfPullSignalsBtn"));
     const s = ui.state();
-    expect(s.closedLoop.signals.length).toBe(before + 1);
-    expect(allByPrefix("wfPickSignal-").length).toBe(s.closedLoop.signals.length);
+    expect(s.closedLoop.signals.length).toBe(before);
+    expect(s.toast).toContain("手动添加");
   });
   it("AC-76-W03-2 手动信号：Enter 写入、空/重复不新增", async () => {
     const ui = mount("workflows");
@@ -433,29 +434,28 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     await click(ui.getByTestId("wfAddSignalBtn"));
     expect(ui.state().closedLoop.signals.length).toBe(n);
   });
-  it("AC-76-W03-3 持久化：信号集合往返保留", async () => {
+  it("AC-76-W03-3 持久化：Pull Signals 不污染已保存信号集合", async () => {
     const ui = mount("workflows");
+    const before = ui.state().closedLoop.signals.length;
     await click(ui.getByTestId("wfPullSignalsBtn"));
-    expect(roundTrip(ui.data()).closedLoop.signals.length).toBe(ui.state().closedLoop.signals.length);
+    expect(roundTrip(ui.data()).closedLoop.signals.length).toBe(before);
   });
 
-  it("AC-76-W04-1 应用洞察：写 appliedInsightIds、路由 settings、按钮 disabled", async () => {
+  it("AC-76-W04-1 应用洞察：本卡不写入 Memory，不跳转 settings", async () => {
     const ui = mount("workflows");
     const btn = ui.getByTestId("wfApplyInsight-an-1");
-    expect(btn.getAttribute("data-nav")).toBe("settings");
     await click(btn);
     const s = ui.state();
-    expect(s.closedLoop.appliedInsightIds).toContain("an-1");
-    expect(s.activeNav).toBe("settings");
-    expect((ui.getByTestId("wfApplyInsight-an-1") as HTMLButtonElement).disabled).toBe(true);
+    expect(s.closedLoop.appliedInsightIds ?? []).not.toContain("an-1");
+    expect(s.activeNav).not.toBe("settings");
+    expect(s.toast).toContain("不写入 Memory");
   });
-  it("AC-76-W04-2 持久化+幂等：往返保留、重复点击 no-op", async () => {
+  it("AC-76-W04-2 幂等：重复点击不改状态不污染历史", async () => {
     const ui = mount("workflows");
-    await click(ui.getByTestId("wfApplyInsight-an-1"));
-    expect(roundTrip(ui.data()).closedLoop.appliedInsightIds).toContain("an-1");
     const past = ui.state().past;
     await click(ui.getByTestId("wfApplyInsight-an-1"));
-    expect(ui.state().closedLoop.appliedInsightIds.filter((x: string) => x === "an-1").length).toBe(1);
+    await click(ui.getByTestId("wfApplyInsight-an-1"));
+    expect(ui.state().closedLoop.appliedInsightIds ?? []).not.toContain("an-1");
     expect(ui.state().past).toBe(past);
   });
 
@@ -494,29 +494,26 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     expect(before).toBeTruthy();
   });
 
-  it("AC-76-W07-3 暂停 Demo：data-demo + toast、paused 不写回（D-1 A）", async () => {
+  it("AC-76-W07-3 暂停真实切换：非 demo、paused 真实翻转", async () => {
     const ui = mount("workflows");
     const btn = ui.getByTestId("wfPauseBtn");
-    expect(btn.getAttribute("data-demo")).toBe("true");
+    expect(btn.getAttribute("data-demo")).toBeNull();
     const before = ui.state().workflows.find((w: any) => w.id === "wf-1").paused;
     await click(btn);
-    expect(ui.state().toast).toMatch(/demo/i);
-    expect(ui.state().workflows.find((w: any) => w.id === "wf-1").paused).toBe(before);
+    expect(ui.state().toast).toContain("已暂停");
+    expect(ui.state().workflows.find((w: any) => w.id === "wf-1").paused).toBe(!before);
   });
-  it("AC-76-W07-1 按钮+菜单：Pause 文案随 paused、data-testid 稳定、aria-expanded 翻转、role=menu 无死按钮（D-1 A）", async () => {
+  it("AC-76-W07-1 按钮+菜单：Pause 文案随 paused 切换、aria-expanded 翻转、role=menu 无死按钮", async () => {
     const ui = mount("workflows");
-    // wfPauseBtn：文案基于 wf.paused 正确渲染，data-testid 稳定；D-1 A 下点击只发 demo toast、不翻转文案。
     const paused0 = ui.data().workflows.find((w) => w.id === "wf-1")!.paused;
-    const pauseText = paused0 ? "Resume schedule" : "Pause schedule";
-    expect(ui.getByTestId("wfPauseBtn").textContent ?? "").toContain(pauseText);
+    const beforeLabel = paused0 ? "Resume schedule" : "Pause schedule";
+    const afterLabel = paused0 ? "Pause schedule" : "Resume schedule";
+    expect(ui.getByTestId("wfPauseBtn").textContent ?? "").toContain(beforeLabel);
     await click(ui.getByTestId("wfPauseBtn"));
-    expect(ui.getByTestId("wfPauseBtn").textContent ?? "").toContain(pauseText); // data-testid 稳定、演示点击不翻转文案
-    // wfMoreBtn：aria-expanded 翻转、菜单 role=menu 打开、每项有可见文本反馈（无死按钮）。
+    expect(ui.getByTestId("wfPauseBtn").textContent ?? "").toContain(afterLabel);
     const more = ui.getByTestId("wfMoreBtn");
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await click(more);
-    // F1 返修：与 W09-1 同类「点菜单→读 DOM 属性」，改等待断言（轮询重查询）消除
-    // React 19 并发调度下菜单展开后的瞬态节点竞态；属性真缺失时 vi.waitFor 超时仍真红。
     await vi.waitFor(() => {
       expect(ui.getByTestId("wfMoreBtn").getAttribute("aria-expanded")).toBe("true");
       const menu = document.querySelector('#wfMorePopover');
@@ -525,47 +522,43 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
       expect((menu?.textContent ?? "").length).toBeGreaterThan(0);
     });
   });
-  it("AC-76-W07-2 持久化：paused 经 serialize→hydrate 往返保留、演示点击不污染（D-1 A）", async () => {
+  it("AC-76-W07-2 持久化：paused 经 serialize→hydrate 往返保留", async () => {
     const ui = mount("workflows");
     const before = ui.data().workflows.find((w) => w.id === "wf-1")!.paused;
-    await click(ui.getByTestId("wfPauseBtn")); // 演示态：不写 paused
-    expect(ui.data().workflows.find((w) => w.id === "wf-1")!.paused).toBe(before);
-    expect(roundTrip(ui.data()).workflows.find((w) => w.id === "wf-1")!.paused).toBe(before);
+    await click(ui.getByTestId("wfPauseBtn"));
+    expect(ui.data().workflows.find((w) => w.id === "wf-1")!.paused).toBe(!before);
+    expect(roundTrip(ui.data()).workflows.find((w) => w.id === "wf-1")!.paused).toBe(!before);
   });
 
-  it("AC-76-W09-1 试运行 Demo：data-demo + demo toast、不写 runStep（D-1 A）", async () => {
+  it("AC-76-W09-1 试运行：提示直接运行且发布仍需确认，不写 runStep 或 lastRunRecord", async () => {
     const ui = mount("workflows");
     await click(ui.getByTestId("wfMoreBtn"));
-    // F1 返修：原为单点 getAttribute，全量实跑下 React 19 并发调度在菜单展开后
-    // 短暂返回未带 data-demo 的瞬态节点（Qwen 9 次 2 红，日志栈 :533）。改等待断言：
-    // vi.waitFor 每次轮询都重新 getByTestId 查询 DOM，直到属性稳定为 "true" 才放行；
-    // 若属性真被移除（M-76-W09 删 data-demo），waitFor 超时抛错——仍真红，不会假绿。
     await vi.waitFor(() => {
       const el = ui.getByTestId("wfDryRunBtn");
-      expect(el.getAttribute("data-demo")).toBe("true");
+      expect(el.getAttribute("data-demo")).toBeNull();
     });
-    // 点击前重新查询取当前节点，避免 waitFor 返回后到点击间若有待定并发更新导致节点被替换。
     const before = ui.state().workflowRunStep;
     await click(ui.getByTestId("wfDryRunBtn"));
-    expect(ui.state().toast).toMatch(/demo/i);
+    expect(ui.state().toast).toBe("请直接运行，发布仍需确认");
     expect(ui.state().workflowRunStep).toBe(before);
+    expect(ui.data().workflows.find((w) => w.id === "wf-1")?.lastRunRecord).toBeFalsy();
   });
 
-  it("AC-76-W10-1 推进一步：runStep 按 (step+1)%n 推进、文案同步", async () => {
+  it("AC-76-W10-1 步骤只读指示：不再假推进 runStep", async () => {
     const ui = mount("workflows");
     const before = ui.state().workflowRunStep;
-    await click(ui.getByTestId("wfRunNextBtn"));
-    expect(ui.state().workflowRunStep).toBe((before + 1) % 7);
-    expect(ui.getByTestId("wfRunNextBtn").textContent).toMatch(/Step/);
+    const btn = ui.getByTestId("wfRunNextBtn") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe("7 steps");
+    await click(btn);
+    expect(ui.state().workflowRunStep).toBe(before);
   });
-  it("AC-76-W10-2 持久化+完整循环：runStep 往返、末步辅助按钮出现", async () => {
+  it("AC-76-W10-2 Run Full Loop 不再造假回执按钮", async () => {
     const ui = mount("workflows");
-    await click(ui.getByTestId("wfRunNextBtn"));
-    expect(roundTrip(ui.data()).workflowRunStep).toBe(ui.state().workflowRunStep);
     await click(ui.getByTestId("wfRunFullLoopBtn"));
-    expect(ui.state().workflowRunStep).toBe(6);
-    expect(q("wfViewLibraryBtn")).toBeTruthy();
-    expect(q("wfOpenSlotBtn")).toBeTruthy();
+    expect(q("wfViewLibraryBtn")).toBeNull();
+    expect(q("wfOpenSlotBtn")).toBeNull();
+    expect(ui.state().toast ?? "").not.toMatch(/Full loop complete/i);
   });
 
   it("AC-76-W12-1 Studio/删除对话框：跳 studio 且 active 保持、删除按钮开对话框", async () => {

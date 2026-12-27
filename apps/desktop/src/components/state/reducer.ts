@@ -86,8 +86,15 @@ function syncStudioPlatforms(data: WorkbenchStore["data"]): WorkbenchStore["data
   return { ...data, studio: { ...data.studio, selectedPlatforms: next } };
 }
 
-/** 从快照恢复文档数据（undo / redo 共用）。 */
+/** 从快照恢复文档数据（undo / redo 共用）。保留各工作流当前的 lastRunRecord（运行记录不可撤销）。 */
 function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): WorkbenchStore["data"] {
+  const currentRuns = new Map(data.workflows.map((w) => [w.id, w.lastRunRecord]));
+  const workflows = snap.workflows.map((w) => {
+    if (!currentRuns.has(w.id)) return w;
+    const currentRun = currentRuns.get(w.id);
+    if (currentRun === w.lastRunRecord) return w;
+    return { ...w, lastRunRecord: currentRun };
+  });
   return {
     ...data,
     activeProjectId: snap.activeProjectId,
@@ -97,8 +104,43 @@ function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): Workbe
     canvas: snap.canvas,
     library: snap.library,
     calendar: snap.calendar,
-    workflows: snap.workflows,
+    workflows,
   };
+}
+
+/** 重启水合时，把上次退出仍处于 running 的步骤改为失败并标记整体失败。 */
+function finalizeInterruptedWorkflowRuns(
+  workflows: WorkbenchStore["data"]["workflows"],
+): WorkbenchStore["data"]["workflows"] {
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  const next = workflows.map((w) => {
+    const rec = w.lastRunRecord;
+    if (!rec) return w;
+    const hasRunningStep = rec.steps.some((s) => s.status === "running");
+    if (!hasRunningStep && rec.status !== "running") return w;
+    changed = true;
+    const steps = rec.steps.map((s) =>
+      s.status === "running"
+        ? {
+            ...s,
+            status: "failed" as const,
+            error: "应用在运行中退出，这一步没有完成",
+            finishedAt: s.finishedAt ?? nowIso,
+          }
+        : s,
+    );
+    return {
+      ...w,
+      lastRunRecord: {
+        ...rec,
+        status: "failed" as const,
+        finishedAt: rec.finishedAt ?? nowIso,
+        steps,
+      },
+    };
+  });
+  return changed ? next : workflows;
 }
 
 /// CV-75：原型 addDaysIso()（calendar/autoSlot 的 nextOpen 用，纯日期算术）。
@@ -1161,6 +1203,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           workflows: [wf, ...store.data.workflows],
           activeWorkflowId: wf.id,
         },
+        dirty: true,
       };
     }
     case "community/remix": {
@@ -1931,10 +1974,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, workflows }, dirty: true };
     }
     case "workflow/runStep": {
-      return { ...store, data: { ...store.data, workflowRunStep: action.step } };
+      return store;
     }
     case "workflow/setRunStep": {
-      return { ...store, data: { ...store.data, workflowRunStep: action.step } };
+      return store;
     }
     case "workflow/approve": {
       const workflows = store.data.workflows.map((w) =>
@@ -1942,12 +1985,21 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           ? {
               ...w,
               awaitingApproval: false,
-              approvedAt: new Date(0).toISOString(),
-              ...(action.receipt ? { lastRunReceipt: action.receipt } : {}),
             }
           : w,
       );
       return { ...store, data: { ...store.data, workflows }, dirty: true };
+    }
+    case "workflow/setRunRecord": {
+      if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
+      const workflows = store.data.workflows.map((w) =>
+        w.id === action.workflowId ? { ...w, lastRunRecord: action.record } : w,
+      );
+      return {
+        ...store,
+        data: { ...store.data, workflows },
+        dirty: action.markDirty === false ? store.dirty : true,
+      };
     }
     case "workflow/openReceiptAsset": {
       // 原型 L8830-8837：land on that exact asset, filters cleared.
@@ -2450,7 +2502,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "persist/hydrate":
       return {
         ...store,
-        data: action.data,
+        data: {
+          ...action.data,
+          workflows: finalizeInterruptedWorkflowRuns(action.data.workflows),
+        },
         past: [],
         future: [],
         dirty: false,

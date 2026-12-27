@@ -7,24 +7,27 @@
 import { useState } from "react";
 import { spacing } from "../../tokens";
 import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
+import { useAvailableEngines } from "../../lib/engines";
+import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogRow, type DialogProps } from "./bits";
 
-/** 原型 #createWorkflowBtn 的 s1–s5 模板步骤。 */
+/** Template steps s1–s5 (no mock CLI IDs and no media-generation claim). */
 export const WORKFLOW_TEMPLATE_STEPS: WorkflowStep[] = [
-  { id: "s1", kind: "collect", title: "Collect Signals", tool: "Signal MCP", provider: "mcp-2", detail: "Gather fresh topics", enabled: true },
-  { id: "s2", kind: "craft", title: "Draft & Visuals", tool: "Crevv Studio", provider: "cli-claude", detail: "Optional stage — build the bundle", enabled: true },
-  { id: "s3", kind: "check", title: "Claim Checks", tool: "Claims Lint", provider: "cli-xhs-lint", detail: "Optional lint before distribute", enabled: true },
+  { id: "s1", kind: "collect", title: "Collect Signals", tool: "Local step", provider: "", detail: "Use selected topic or step detail", enabled: true },
+  { id: "s2", kind: "craft", title: "Draft", tool: "Draft engine", provider: "", detail: "Optional stage — generate text draft", enabled: true },
+  { id: "s3", kind: "check", title: "Claim Checks", tool: "Local step", provider: "", detail: "Check draft text before distribute", enabled: true },
   { id: "s4", kind: "approval", title: "User approval before Distribute", tool: "You", provider: "you", detail: "Required — nothing is sent without it", enabled: true },
-  { id: "s5", kind: "publish", title: "Distribute", tool: "Your platform CLI", provider: "pcli-x", detail: "Hand off after you approve", enabled: true },
+  { id: "s5", kind: "publish", title: "Distribute", tool: "Bluesky confirmation", provider: "", detail: "Creates a pending confirmation before publishing", enabled: true },
 ];
 
 export function WorkflowDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
   const ui = useWorkbenchUi();
+  const { engines } = useAvailableEngines();
   const [name, setName] = useState("");
   const [schedule, setSchedule] = useState("Weekly");
 
@@ -62,6 +65,7 @@ export function WorkflowDialog({ onClose, payload }: DialogProps) {
 
   const create = () => {
     const finalName = name.trim() || "Custom Creator Loop";
+    const defaultCraftProvider = findFirstRunnableEngine(engines)?.engine_id ?? "";
     const workflow: Workflow = {
       id: `wf-${Date.now()}`,
       name: finalName,
@@ -73,7 +77,10 @@ export function WorkflowDialog({ onClose, payload }: DialogProps) {
       frozenRules: ["Persona Memory"],
       awaitingApproval: false,
       lastRun: "Never",
-      steps: WORKFLOW_TEMPLATE_STEPS.map((step) => ({ ...step })),
+      steps: WORKFLOW_TEMPLATE_STEPS.map((step) => ({
+        ...step,
+        provider: step.kind === "craft" ? defaultCraftProvider : step.provider,
+      })),
     };
     dispatch({ type: "workflow/create", workflow });
     dispatch({ type: "ui/toast", text: `Created "${finalName}"` });

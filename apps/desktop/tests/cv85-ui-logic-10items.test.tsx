@@ -279,8 +279,8 @@ describe("CV-85 Item 4: Workflows card header vertical alignment", () => {
     expect(head.querySelector('[data-testid="wfMoreBtn"]')).toBeTruthy();
 
     const lastRunRow = head.nextElementSibling;
-    expect(lastRunRow?.textContent).toContain(`Last run · ${seed.workflows[0].lastRun}`);
-    expect(head.closest(".card")?.textContent).toContain(`Last run · ${seed.workflows[0].lastRun}`);
+    expect(lastRunRow?.textContent).toContain("Last run · Never");
+    expect(head.closest(".card")?.textContent).not.toContain("Today 08:42");
   });
 });
 

@@ -6,14 +6,36 @@
  */
 import { spacing } from "../../tokens";
 import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
+import { useAvailableEngines } from "../../lib/engines";
+import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogRow, type DialogProps } from "./bits";
 
+const UNSUPPORTED_STEP_CLAIM_RE =
+  /\b(visuals?|images?|photos?|videos?|audio|music|bgm|storyboard|crop|variants?|cuts?|shots?|re-?roll|lighting|color\s*grade|lufs|bpm|sidechain|normalize|duck|master|export\s+per-destination|header\s+set|48\s*h|48-hour|metrics?|analytics|retention|reads|saves|memory|cover|upload|16:9|4:5|1:1)\b|生图|生成图|视觉|视频|音频|音乐|裁剪|分镜|混音|48\s*小时|数据回收|阅读数|收藏数|写入\s*Memory|写回\s*Memory|更新\s*Memory/i;
+
+export function sanitizeForkedStepTitle(rawTitle: string, kind: WorkflowStep["kind"]): string {
+  const trimmed = rawTitle.trim();
+  if (trimmed && !UNSUPPORTED_STEP_CLAIM_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (kind === "collect") return "Collect topic";
+  if (kind === "publish") return "Distribute";
+  return "Draft";
+}
+
+function forkedStepDetail(kind: WorkflowStep["kind"]): string {
+  if (kind === "collect") return "Use selected topic or step detail";
+  if (kind === "publish") return "Creates a pending confirmation before publishing";
+  return "Optional stage — generate text draft";
+}
+
 export function CommunityDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
+  const { engines } = useAvailableEngines();
   const communityId =
     (typeof payload?.communityId === "string" ? payload.communityId : undefined) ?? data.community[0]?.id ?? "";
   const template = data.community.find((c) => c.id === communityId) ?? data.community[0];
@@ -34,15 +56,19 @@ export function CommunityDialog({ onClose, payload }: DialogProps) {
   };
 
   const fork = () => {
-    const steps: WorkflowStep[] = (template.steps ?? []).map((step, i) => ({
-      id: `cs-${i}`,
-      kind: i === 0 ? "collect" : i === template.steps.length - 1 ? "publish" : "craft",
-      title: step,
-      tool: "Crevv",
-      provider: "cli-crevv",
-      detail: template.title,
-      enabled: true,
-    }));
+    const defaultCraftProvider = findFirstRunnableEngine(engines)?.engine_id ?? "";
+    const steps: WorkflowStep[] = (template.steps ?? []).map((step, i) => {
+      const kind = i === 0 ? "collect" : i === template.steps.length - 1 ? "publish" : "craft";
+      return {
+        id: `cs-${i}`,
+        kind,
+        title: sanitizeForkedStepTitle(step, kind),
+        tool: kind === "craft" ? "Draft engine" : kind === "publish" ? "Bluesky confirmation" : "Local step",
+        provider: kind === "craft" ? defaultCraftProvider : "",
+        detail: forkedStepDetail(kind),
+        enabled: true,
+      };
+    });
     const workflow: Workflow = {
       id: `wf-${Date.now()}`,
       name: template.title,
@@ -53,7 +79,7 @@ export function CommunityDialog({ onClose, payload }: DialogProps) {
       sourceBoardId: "",
       frozenRules: [template.author],
       awaitingApproval: false,
-      lastRun: "Forked",
+      lastRun: "Never",
       steps,
     };
     dispatch({ type: "workflow/create", workflow });

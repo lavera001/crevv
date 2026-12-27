@@ -55,15 +55,15 @@ describe("batch 2c — workflows", () => {
     expect(getByTestId("workflow-cards-2col").textContent).toContain("94/100");
     expect(getByTestId("workflow-cards-2col").textContent).toContain("Applied to Memory");
     expect(getByTestId("workflow-head").textContent).not.toContain("Last run");
-    expect(getByTestId("page-workflows").textContent).toContain("Last run · Today 08:42");
-    // locked rules badge / Step n/m 在头卡 Targets 行（原型同布局），整页断言。
+    expect(getByTestId("page-workflows").textContent).toContain("Last run · Never");
+    // locked rules badge / Step readout in workflow card.
     expect(getByTestId("page-workflows").textContent).toContain("3 locked rules");
-    expect(getByTestId("page-workflows").textContent).toContain("Step 1/7");
+    expect(getByTestId("page-workflows").textContent).toContain("7 steps");
     expect(getByTestId("page-workflows").textContent).toContain("Not yet approved");
     expect(getByTestId("wf-stepper").textContent).toContain("You approve first");
     expect(getByTestId("wf-steps").children.length).toBe(7);
-    expect(getByTestId("wf-steps").textContent).toContain("Creator Trend & Signal · tool");
-    expect(getByTestId("wf-steps").textContent).toContain("Claim & continuity check");
+    expect(getByTestId("wfStepProvider-st-1").textContent).toBe("本机步骤");
+    expect(getByTestId("wfStepProvider-st-4").textContent).toBe("本机步骤");
   });
 
   it("is reachable by clicking nav-workflows", async () => {

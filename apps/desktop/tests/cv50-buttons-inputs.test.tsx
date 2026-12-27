@@ -106,7 +106,7 @@ function StoreProbe({ testid }: { testid: string }) {
     planSlots: data.calendar.events.filter((e) => e.planId).map((e) => ({ id: e.id, status: e.status, planId: e.planId })),
     campaigns: data.plans.map((p) => ({ id: p.id, name: p.name, days: p.days, perDay: p.perDay, startDate: p.startDate, autoApprove: p.autoApprove, status: p.status, platforms: p.platforms, expanded: p.expanded })),
     activePlanId: data.activePlanId,
-    workflows: data.workflows.map((w) => ({ id: w.id, name: w.name, schedule: w.schedule, paused: w.paused, autoApprove: w.autoApprove, awaitingApproval: w.awaitingApproval, lastRunReceipt: w.lastRunReceipt ?? null, steps: w.steps.map((s) => ({ id: s.id, title: s.title, detail: s.detail, enabled: s.enabled, provider: s.provider })) })),
+    workflows: data.workflows.map((w) => ({ id: w.id, name: w.name, schedule: w.schedule, paused: w.paused, autoApprove: w.autoApprove, awaitingApproval: w.awaitingApproval, lastRunReceipt: w.lastRunReceipt ?? null, lastRunRecord: w.lastRunRecord ?? null, steps: w.steps.map((s) => ({ id: s.id, title: s.title, detail: s.detail, enabled: s.enabled, provider: s.provider })) })),
     activeWorkflowId: data.activeWorkflowId,
     workflowRunStep: data.workflowRunStep,
     closedLoop: { activeStageTab: data.closedLoop.activeStageTab, selectedSignalId: data.closedLoop.selectedSignalId, signals: data.closedLoop.signals.map((s) => ({ id: s.id, title: s.title })), analytics: data.closedLoop.analytics.map((a) => ({ id: a.id, applied: a.applied })) },
@@ -493,7 +493,7 @@ function mountView(view: "project" | "studio" | "library" | "calendar" | "campai
   const ui = render(
     <WorkbenchProvider>
       <StoreProbe testid="probe" />
-      {view === "project" ? <ProjectView /> : view === "studio" ? <StudioView /> : view === "library" ? <LibraryView /> : view === "calendar" ? <CalendarView /> : view === "campaigns" ? <CampaignsView /> : view === "persona" ? <PersonaView /> : view === "community" ? <CommunityView /> : view === "settings" ? <SettingsView /> : <WorkflowsView />}
+      {view === "project" ? <ProjectView /> : view === "studio" ? <StudioView /> : view === "library" ? <LibraryView /> : view === "calendar" ? <CalendarView /> : view === "campaigns" ? <CampaignsView /> : view === "persona" ? <PersonaView /> : view === "community" ? <CommunityView /> : view === "settings" ? <SettingsView /> : <SeedPatch patch={() => {}}><WorkflowsView /></SeedPatch>}
     </WorkbenchProvider>,
   );
   return {
@@ -1020,11 +1020,12 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(JSON.stringify(ui.state().closedLoop)).toContain("CV-50 signal");
   });
 
-  it("W03b Pull Signals 追加信号", async () => {
+  it("W03b Pull Signals 不再伪造信号，提示手动添加", async () => {
     const ui = mountView("workflows");
     const before = (ui.state().closedLoop.signals as unknown[]).length;
     await click(ui.getByTestId("wfPullSignalsBtn"));
-    expect((ui.state().closedLoop.signals as unknown[]).length).toBeGreaterThan(before);
+    expect((ui.state().closedLoop.signals as unknown[]).length).toBe(before);
+    expect(ui.state().toast).toContain("手动添加");
   });
 
   it("W04 Pick 信号写回 selectedSignalId", async () => {
@@ -1033,12 +1034,13 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(ui.state().closedLoop.selectedSignalId).toBe("sig-2");
   });
 
-  it("W04b Apply Insight 写回 analytics[].applied", async () => {
+  it("W04b Apply Insight 不写入 Memory，仅提示", async () => {
     const ui = mountView("workflows");
     const an = (ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => !a.applied);
     expect(an).toBeTruthy();
     await click(ui.getByTestId(`wfApplyInsight-${an!.id}`));
-    expect((ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => a.id === an!.id)?.applied).toBe(true);
+    expect((ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => a.id === an!.id)?.applied).toBe(false);
+    expect(ui.state().toast).toContain("不写入 Memory");
   });
 
   it("W05 阶段页签写回 closedLoop.activeStageTab 并过滤步骤", async () => {
@@ -1058,16 +1060,14 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(wf?.schedule).toBe("Every Monday");
   });
 
-  // CV-76 D-1 A（Victoria 2026-12-21 02:16 裁定）：暂停为演示态，不写 paused，
-  // 真实执行归 CV-54。按计划 §9 R1「按 A 分支语义更新必要断言并留痕」修改本用例。
-  it("W07 Pause 演示态：data-demo + demo toast + paused 不写回（CV-76 D-1 A）", async () => {
+  it("W07 Pause 真实切换 workflow.paused（非 demo）", async () => {
     const ui = mountView("workflows");
     const btn = ui.getByTestId("wfPauseBtn");
-    expect(btn.getAttribute("data-demo")).toBe("true");
+    expect(btn.getAttribute("data-demo")).toBeNull();
     const before = (ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused;
     await click(btn);
-    expect((ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused).toBe(before);
-    expect(ui.state().toast).toMatch(/demo/i);
+    expect((ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused).toBe(!before);
+    expect(ui.state().toast).toContain("已暂停");
   });
 
   it("W07b More 菜单开合写回 UI 临时态（不入撤销栈）", async () => {
@@ -1085,24 +1085,36 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(ui.state().activeNav).toBe("canvas");
   });
 
-  it("W10 Step n 写回 workflowRunStep", async () => {
+  it("W10 Step readout 不再假推进 workflowRunStep", async () => {
     const ui = mountView("workflows");
     const before = ui.state().workflowRunStep;
-    await click(ui.getByTestId("wfRunNextBtn"));
-    expect(ui.state().workflowRunStep).not.toBe(before);
+    const btn = ui.getByTestId("wfRunNextBtn") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe("7 steps");
+    await click(btn);
+    expect(ui.state().workflowRunStep).toBe(before);
   });
 
-  it("W11 Keep as drafts / Approve 写回 awaitingApproval", async () => {
-    // fix1-r2：reducer 侧没有任何动作能把 awaitingApproval 置 true（approve/
-    // keepDrafts 都只置 false），故用 persist/hydrate 种子直接进入审批态，
-    // 对两个按钮分别断言 awaitingApproval 真实翻转（可证伪：种子态错即红）。
+  it("W11 真实审批卡片：Keep as drafts 取消后续步骤，Approve 不造假回执", async () => {
+    const makeApprovalSeed = (wf: { steps: Array<{ id: string; kind: string; title: string }>; lastRunRecord?: unknown }) => {
+      wf.lastRunRecord = {
+        runId: "run-w11",
+        startedAt: "2026-12-27T00:00:00.000Z",
+        status: "waiting_confirmation",
+        pendingPublish: null,
+        steps: wf.steps.map((s) =>
+          s.kind === "collect" || s.kind === "analyze" || s.kind === "craft" || s.kind === "check"
+            ? { stepId: s.id, kind: s.kind, title: s.title, status: "succeeded", draftId: s.kind === "craft" ? "dr-1" : undefined }
+            : { stepId: s.id, kind: s.kind, title: s.title, status: "waiting" },
+        ),
+      };
+    };
     const ui = render(
       <WorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
-            const wf = d.workflows.find((w) => w.id === "wf-1")!;
-            wf.awaitingApproval = true;
+            makeApprovalSeed(d.workflows.find((w) => w.id === "wf-1")!);
           }}
         >
           <WorkflowsView />
@@ -1111,21 +1123,20 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     );
     const state = () => JSON.parse(ui.getByTestId("probe").textContent ?? "{}");
     await vi.waitFor(() => {
-      const seeded = (state().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1");
-      expect(seeded?.awaitingApproval).toBe(true);
+      expect(ui.getByTestId("wfKeepDraftsBtn")).toBeTruthy();
     });
-    // Keep as drafts：awaitingApproval → false
     await click(ui.getByTestId("wfKeepDraftsBtn"));
-    expect((state().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1")?.awaitingApproval).toBe(false);
-    // 重新种子进入审批态，Approve：置 false 且生成回执（receipt 落地）
+    const afterKeep = (state().workflows as Array<{ id: string; lastRunRecord: { status: string; pendingPublish: unknown } }>).find((w) => w.id === "wf-1");
+    expect(afterKeep?.lastRunRecord.status).toBe("cancelled");
+    expect(afterKeep?.lastRunRecord.pendingPublish).toBeNull();
     cleanup();
+
     const ui2 = render(
       <WorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
-            const wf = d.workflows.find((w) => w.id === "wf-1")!;
-            wf.awaitingApproval = true;
+            makeApprovalSeed(d.workflows.find((w) => w.id === "wf-1")!);
           }}
         >
           <WorkflowsView />
@@ -1134,14 +1145,15 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     );
     const state2 = () => JSON.parse(ui2.getByTestId("probe").textContent ?? "{}");
     await vi.waitFor(() => {
-      const seeded = (state2().workflows as Array<{ id: string; awaitingApproval: boolean }>).find((w) => w.id === "wf-1");
-      expect(seeded?.awaitingApproval).toBe(true);
+      expect(ui2.getByTestId("wfApproveBtn")).toBeTruthy();
     });
     await click(ui2.getByTestId("wfApproveBtn"));
-    const afterApprove = (state2().workflows as Array<{ id: string; awaitingApproval: boolean; lastRunReceipt: { title: string } | null }>).find((w) => w.id === "wf-1");
-    expect(afterApprove?.awaitingApproval).toBe(false);
-    expect(afterApprove?.lastRunReceipt).toBeTruthy();
-    expect(afterApprove!.lastRunReceipt!.title.length).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      const afterApprove = (state2().workflows as Array<{ id: string; lastRunReceipt: unknown; lastRunRecord: { approvedAt?: string; status: string } }>).find((w) => w.id === "wf-1");
+      expect(afterApprove?.lastRunReceipt).toBeFalsy();
+      expect(afterApprove?.lastRunRecord.approvedAt).toBeTruthy();
+      expect(afterApprove?.lastRunRecord.approvedAt).not.toBe(new Date(0).toISOString());
+    });
   });
 
   it("W13 步骤标题编辑 + 上移 + 启停 + 删除 + 添加写回", async () => {
@@ -1163,40 +1175,23 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(JSON.stringify(wf().steps)).toContain("CV-50 new step");
   });
 
-  it("W14 View in Library / Open slot 按回执落地（原型 L6515/6526/6527/8830）", async () => {
+  it("W14 Run Full Loop 不再生成假回执条与演示 View in Library", async () => {
     const ui = mountView("workflows");
-    type Receipt = { assetId: string; eventId: string; title: string; live: boolean; date: string; time: string };
-    const receiptOf = () => (ui.state().workflows as Array<{ id: string; lastRunReceipt: Receipt | null }>).find((w) => w.id === "wf-1")!.lastRunReceipt;
-    // 无回执时 receipt-strip 条件块不渲染，两个按钮不存在（忠实原型 L6515）。
+    const receiptOf = () => (ui.state().workflows as Array<{ id: string; lastRunReceipt: unknown }>).find((w) => w.id === "wf-1")!.lastRunReceipt;
     expect(receiptOf()).toBeNull();
     expect(() => ui.getByTestId("wfViewLibraryBtn")).toThrow();
-    // Run Full Loop 生成回执（id 由调用方生成）后按钮可达。
     await click(ui.getByTestId("wfRunFullLoopBtn"));
-    const receipt = receiptOf();
-    expect(receipt).not.toBeNull();
-    expect(receipt!.assetId).toMatch(/^asset-run-/);
-    expect(receipt!.eventId).toMatch(/^ev-run-/);
-    expect(receipt!.title).toBeTruthy();
-    expect(receipt!.time).toBe("09:00");
-    // View in Library：跳 library + 用回执 title 设搜索 + 清空筛选（原型 L8831-8837）。
-    await click(ui.getByTestId("wfViewLibraryBtn"));
-    expect(ui.state().activeNav).toBe("library");
-    expect((ui.state().library as { search: string }).search).toBe(receipt!.title);
-    expect((ui.state().library as { filter: string; projectFilter: string; scheduleFilter: string; pinnedOnly: boolean; viewMode: string }).filter).toBe("all");
-    expect((ui.state().library as { projectFilter: string }).projectFilter).toBe("all");
-    expect((ui.state().library as { scheduleFilter: string }).scheduleFilter).toBe("any");
-    expect((ui.state().library as { pinnedOnly: boolean }).pinnedOnly).toBe(false);
-    expect((ui.state().library as { viewMode: string }).viewMode).toBe("grid");
+    expect(receiptOf()).toBeNull();
+    expect(() => ui.getByTestId("wfViewLibraryBtn")).toThrow();
+    expect(() => ui.getByTestId("wfOpenSlotBtn")).toThrow();
   });
 
-  it("W14b Open slot 按回执 eventId 打开日历事件编辑弹窗", async () => {
+  it("W14b Run Full Loop 不再写入假事件或直接完成", async () => {
     const ui = mountView("workflows");
     await click(ui.getByTestId("wfRunFullLoopBtn"));
-    const receipt = (ui.state().workflows as Array<{ id: string; lastRunReceipt: { eventId: string } | null }>).find((w) => w.id === "wf-1")!.lastRunReceipt!;
-    await click(ui.getByTestId("wfOpenSlotBtn"));
-    expect(ui.state().activeNav).toBe("calendar");
-    expect(ui.state().uiDialog).toBe("calendarDialog");
-    expect(JSON.stringify(ui.state().dialogPayload)).toContain(receipt.eventId);
+    const wf = (ui.state().workflows as Array<{ id: string; lastRunReceipt: unknown; lastRunRecord: { status: string } | null }>).find((w) => w.id === "wf-1")!;
+    expect(wf.lastRunReceipt).toBeFalsy();
+    expect(ui.state().toast ?? "").not.toMatch(/Full loop complete/i);
   });
 });
 
