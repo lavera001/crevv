@@ -15,6 +15,27 @@ export const canvasCss = `
   background-size: 24px 24px; overflow: hidden; user-select: none; touch-action: none;
 }
 .canvas-stage.panning { cursor: grabbing; }
+.canvas-stage.drag-over { border-color: var(--sky-accent); box-shadow: inset 0 0 0 2px rgba(195, 254, 19, 0.35), var(--glass-edge); }
+.canvas-context-menu {
+  position: fixed; z-index: 95; min-width: 200px; background: var(--surface-modal);
+  border: 1px solid var(--hair-strong); border-radius: 12px; padding: 6px;
+  box-shadow: var(--shadow-elevated), var(--glass-edge); display: flex; flex-direction: column; gap: 2px;
+}
+.canvas-context-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-ui); text-align: left;
+}
+.canvas-context-item:hover { background: var(--ground-rail); color: var(--ink-strong); }
+.canvas-context-item.danger { color: var(--red-ink); }
+.canvas-context-item.danger:hover { background: var(--red-bg); }
+.canvas-node-preview {
+  width: 100%; max-height: 152px; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--rule-light); display: block;
+}
+.canvas-wire-pill { fill: var(--surface-modal); stroke: var(--wire-live); stroke-width: 1; }
+.canvas-empty-prompt-row { display: flex; align-items: center; gap: 8px; }
+.canvas-empty-prompt-input { flex: 1; min-width: 0; }
+.frame-title-input { width: 140px; padding: 3px 6px; font-size: 12px; }
 .canvas-hud-top {
   position: absolute; top: 12px; left: 12px; right: 12px; z-index: 22;
   display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none; flex-wrap: wrap;

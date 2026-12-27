@@ -1,25 +1,41 @@
 /**
- * canvas.tsx — 空间画布（原型 renderCanvas() 的原样移植）
+ * canvas.tsx — Spatial board view.
  *
- * 负责：舞台（点阵底 / HUD 双 pill / 工具轨 / 缩略图 / 底部提示）、世界层
- * （frame / SVG 贝塞尔连线 + 箭头 / 节点卡 + 端口 / 选中节点的悬浮工具条与
- * 附加 composer）、右侧 Inspector 面板（点击节点选中后显示所选节点）与三态。
- * 不负责：样式（canvas.css.ts）；真实拖拽 / 缩放写回 / bridge / 节点生成。
- * 存在理由：画布是 Home / Project / Studio 之外唯一的空间界面，原型用
- * "世界层 transform + 绝对定位节点 + SVG 连线" 表达，只有照搬才能对齐。
- * 测试契约保留：canvas-stage / canvas-hud / canvas-tool-rail / canvas-minimap /
- * canvas-tool-<i> / canvas-skeleton / 空态文案 / canvasDropLibBtn / canvasPromoteBtn。
- * 数据全部来自 bridge-contract.draft.ts 的 mock。fix1（B1-F4/F5）：默认态 = 选中 Draft 节点 +
- * 打开的附加 composer（与原型一致）；Consistency Locks 标签带 ×；图片节点不占位。
+ * Manages the interactive canvas stage (dot grid, top HUD, tool rail, minimap,
+ * bottom hint), world layer (frames, SVG bezier wires with selection/hit layer,
+ * nodes, ports, floating toolbar, attached node composer), context menu, empty
+ * board starter overlay, drag-and-drop import, keyboard shortcuts, and the
+ * right-hand Inspector panel.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
   useWorkbenchUiOptional,
 } from "../state/WorkbenchProvider";
-import { MOCK_WORKBENCH, type CanvasBoard, type CanvasNode, type CanvasNodeKind } from "../../bridge-contract.draft";
+import {
+  MOCK_WORKBENCH,
+  type CanvasBoard,
+  type CanvasFrame,
+  type CanvasNode,
+  type CanvasNodeKind,
+  type CanvasWire,
+  type LibraryAsset,
+} from "../../bridge-contract.draft";
 import { engineList } from "../../bridge";
 import {
   createDraftSession,
@@ -37,7 +53,7 @@ import {
   useDraftDeletion,
   useSyncedDraft,
 } from "../../lib/draftSync";
-import type { CanvasNodeWithDraft } from "../state/types";
+import type { CanvasBoardWithFrame, CanvasNodeWithDraft } from "../state/types";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
@@ -51,32 +67,38 @@ import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "画布加载失败：请重试或重启核心";
 
-// ── CV-51 手势数学纯函数（计划 §6 ADR-1：与视图同文件导出，供测试直调） ──
-// 存在理由：所有公式照唯一真相原型逐字实现，视图层只负责事件翻译 + DOM 落地；
-// 纯函数无 React/Store 依赖，可被 property 测试以固定种子反复调用，变异时真红。
-// 不负责：事件分发、撤销栈、DOM 写入（交由视图层/reducer）。
+let idSeq = 0;
+function uid(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}-${Date.now()}-${idSeq}-${Math.random().toString(36).slice(2, 6)}`;
+}
 
-/** 原型 :7542 —— 捏合缩放：三位小数舍入后再 clamp [0.15,2.5]。 */
+// ── Gesture math helpers ──
+
 export function gestureZoom(oldZ: number, deltaY: number): number {
   const factor = Math.exp(-deltaY * 0.0085);
   return Math.max(0.15, Math.min(2.5, Number((oldZ * factor).toFixed(3))));
 }
 
-/** 原型 :7543-7544 —— 以光标为中心缩放后的 pan：光标下世界点不动。 */
-export function gestureZoomPan(mx: number, my: number, panX: number, panY: number, newZ: number, oldZ: number): { panX: number; panY: number } {
+export function gestureZoomPan(
+  mx: number,
+  my: number,
+  panX: number,
+  panY: number,
+  newZ: number,
+  oldZ: number,
+): { panX: number; panY: number } {
   return {
     panX: mx - (mx - panX) * (newZ / oldZ),
     panY: my - (my - panY) * (newZ / oldZ),
   };
 }
 
-/** 原型 :8413-8414 —— HUD +/-：只改 zoom（两位小数），不补偿 pan。 */
 export function hudZoom(zoom: number, delta: number): number {
   const z = Number((zoom + delta).toFixed(2));
   return delta >= 0 ? Math.min(2.5, z) : Math.max(0.15, z);
 }
 
-/** 原型 :4190-4202 —— Fit：照原型完整分母 + panY +16 + 空集重置。 */
 export function fitViewport(
   nodes: Array<{ x: number; y: number; w?: number; kind?: string }>,
   stageWidth: number,
@@ -92,7 +114,6 @@ export function fitViewport(
   });
   const cw = stageWidth - 110, ch = stageHeight - 130;
   const spanX = maxX - minX, spanY = maxY - minY;
-  // 分母是 max(300,·)/max(220,·)，不可简化为裸 span（变异⑦牙齿）。
   const raw = Math.min(cw / Math.max(300, spanX), ch / Math.max(220, spanY));
   const zoom = Number(Math.max(0.3, Math.min(1.25, raw)).toFixed(2));
   return {
@@ -102,7 +123,6 @@ export function fitViewport(
   };
 }
 
-/** 原型 :7722 —— 画板「内部节点」：只查原点 (n.x,n.y) 落在矩形内，不查整个包围盒。 */
 export function frameContainsOrigin(
   n: { x: number; y: number },
   fr: { x: number; y: number; w: number; h: number },
@@ -110,10 +130,15 @@ export function frameContainsOrigin(
   return n.x >= fr.x && n.x <= fr.x + fr.w && n.y >= fr.y && n.y <= fr.y + fr.h;
 }
 
-/** 原型 :7651 / :4215-4216 —— 双击建节点：raw 世界坐标 −130/−70，最终按 snap 取整。 */
 export function newNodeAt(
-  screenX: number, screenY: number, rectLeft: number, rectTop: number,
-  panX: number, panY: number, zoom: number, snap: boolean,
+  screenX: number,
+  screenY: number,
+  rectLeft: number,
+  rectTop: number,
+  panX: number,
+  panY: number,
+  zoom: number,
+  snap: boolean,
 ): { rawX: number; rawY: number; x: number; y: number } {
   const rawX = (screenX - rectLeft - panX) / zoom - 130;
   const rawY = (screenY - rectTop - panY) / zoom - 70;
@@ -121,18 +146,19 @@ export function newNodeAt(
   return { rawX, rawY, x: round(rawX), y: round(rawY) };
 }
 
-/** 原型 :7794-7795 —— 画板 resize：世界坐标尺寸，下限 280/180。 */
-export function resizedFrameSize(w0: number, h0: number, dx: number, dy: number, zoom: number): { w: number; h: number } {
+export function resizedFrameSize(
+  w0: number,
+  h0: number,
+  dx: number,
+  dy: number,
+  zoom: number,
+): { w: number; h: number } {
   return {
     w: Math.max(280, Math.round(w0 + dx / zoom)),
     h: Math.max(180, Math.round(h0 + dy / zoom)),
   };
 }
 
-/**
- * CV-51 手势瞬态联合类型（规格 §6.2：只存在组件 ref，不进 store、不进撤销栈）。
- * 每个变体携带原型 dragOp 的起点/原值；落地时按 type dispatch 一次对应 action。
- */
 type CanvasDragOp =
   | { type: "pan"; startX: number; startY: number; origPanX: number; origPanY: number }
   | { type: "nodes"; startX: number; startY: number; starts: Record<string, { x: number; y: number }>; ids: string[]; moved: boolean }
@@ -141,7 +167,14 @@ type CanvasDragOp =
   | { type: "frame"; frameId: string; startX: number; startY: number; starts: Record<string, { x: number; y: number }>; insideIds: string[] }
   | { type: "frame-resize"; frameId: string; startX: number; startY: number; origW: number; origH: number };
 
-/// 原型 getCanvasNodeDims()：宽度取节点数据，高度取实测，未实测前用默认值。
+interface CanvasContextMenuState {
+  x: number;
+  y: number;
+  nodeId: string;
+  worldX: number;
+  worldY: number;
+}
+
 function nodeHeight(node: CanvasNode, measured: Record<string, number>): number {
   return measured[node.id] || (node.kind === "picture" ? 236 : node.kind === "video" ? 232 : 176);
 }
@@ -149,15 +182,168 @@ function nodeWidth(node: CanvasNode): number {
   return node.w || (node.kind === "write" || node.kind === "video" ? 280 : 260);
 }
 
-/// 原型 typeLabel()：节点类型的展示名。
 function typeLabel(kind: string): string {
-  const labels: Record<string, string> = { write: "Draft", picture: "Image", video: "Video", audio: "Audio", music: "Music", memory: "Memory Bible", compliance: "Compliance Gate" };
+  const labels: Record<string, string> = {
+    write: "Draft",
+    picture: "Image",
+    video: "Video",
+    audio: "Audio",
+    music: "Music",
+    memory: "Memory Bible",
+    compliance: "Compliance Gate",
+  };
   return labels[kind] ?? kind;
 }
 
-const KIND_BADGE: Record<string, string> = { memory: "badge-active", picture: "badge-sky", video: "badge-amber" };
-/// 工具轨 "添加节点" 六钮（原型 data-canvas-add）。
-const ADD_TOOLS: Array<{ kind: string; icon: UiIconName }> = [
+const DEFAULT_NODE_TITLES: Record<CanvasNodeKind, string> = {
+  memory: "Memory / Character Bible",
+  write: "Draft v1",
+  picture: "Image frame",
+  video: "Video Storyboard",
+  audio: "Audio Voiceover",
+  music: "Music Underscore",
+  compliance: "Compliance & Drift Gate",
+};
+
+const DEFAULT_NODE_BODIES: Record<CanvasNodeKind, string> = {
+  memory: "Locked persona tone, wardrobe, and platform guardrails.",
+  write: "Draft hook, storyline beats, and concrete sensory details.",
+  picture: "4:5 visual framing, lighting reference, and subject consistency.",
+  video: "3-shot storyboard with outfit & face lock across cuts.",
+  audio: "Warm host narration normalized to -16 LUFS.",
+  music: "88 BPM ambient underscore with -12 dB vocal ducking.",
+  compliance: "Scans wired nodes for flagged claims & Persona drift.",
+};
+
+function buildDefaultNode(kind: CanvasNodeKind, id: string, x: number, y: number): CanvasNodeWithDraft {
+  const node: CanvasNodeWithDraft = {
+    id,
+    kind,
+    title: DEFAULT_NODE_TITLES[kind] ?? typeLabel(kind),
+    x,
+    y,
+    w: kind === "write" || kind === "video" ? 280 : 260,
+    locked: kind === "memory",
+    version: kind === "memory" ? "Bible" : "v1",
+    body: DEFAULT_NODE_BODIES[kind] ?? "",
+    locks: kind === "memory" ? ["Character Bible"] : [],
+  };
+  if (kind === "video") {
+    node.shots = [
+      { id: "s1", time: "0:00", label: "Hook", stable: true },
+      { id: "s2", time: "0:08", label: "Scene", stable: true },
+      { id: "s3", time: "0:18", label: "Close", stable: false },
+    ];
+  }
+  return node;
+}
+
+function cloneNodeWithoutDraft(
+  src: CanvasNodeWithDraft,
+  id: string,
+  dx: number,
+  dy: number,
+  overrides?: Partial<CanvasNodeWithDraft>,
+): CanvasNodeWithDraft {
+  const { draftId: _dropDraft, ...rest } = src;
+  return {
+    ...rest,
+    id,
+    x: src.x + dx,
+    y: src.y + dy,
+    locked: false,
+    version: "v1",
+    locks: [...(src.locks ?? [])],
+    ...(src.shots ? { shots: src.shots.map((sh) => ({ ...sh })) } : {}),
+    ...overrides,
+  };
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  const attr = target.getAttribute("contenteditable");
+  if (attr !== null && attr !== "false") return true;
+  const ce = target.closest?.("[contenteditable]") as HTMLElement | null;
+  if (ce) {
+    const ceAttr = ce.getAttribute("contenteditable");
+    if (ce.isContentEditable || (ceAttr !== null && ceAttr !== "false")) return true;
+  }
+  return false;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readAndResizeImageFile(
+  file: File,
+  onDone: (dataUrl: string, w: number, h: number) => void,
+): void {
+  if (typeof FileReader === "undefined") return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = String(reader.result || "");
+    if (!dataUrl) return;
+    if (!file.type.startsWith("image/") || file.size <= 240000 || typeof Image === "undefined") {
+      onDone(dataUrl, 960, 720);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const w0 = img.width || 960;
+      const h0 = img.height || 720;
+      const scale = Math.min(1, 960 / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * scale));
+      const h = Math.max(1, Math.round(h0 * scale));
+      try {
+        const cvs = document.createElement("canvas");
+        cvs.width = w;
+        cvs.height = h;
+        const ctx = cvs.getContext("2d");
+        if (!ctx) {
+          onDone(dataUrl, w0, h0);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        onDone(cvs.toDataURL("image/jpeg", 0.84), w, h);
+      } catch {
+        onDone(dataUrl, w0, h0);
+      }
+    };
+    img.onerror = () => onDone(dataUrl, 960, 720);
+    img.src = dataUrl;
+  };
+  reader.readAsDataURL(file);
+}
+
+function resolvePicturePreview(node: CanvasNodeWithDraft, library: LibraryAsset[]): string {
+  if (node.localPreviewUrl) return node.localPreviewUrl;
+  if (!node.assetId) return "";
+  const asset = library.find((a) => a.id === node.assetId);
+  const src = asset?.imageSrc ?? "";
+  if (!src || src.startsWith("assets/stock/")) return "";
+  return src;
+}
+
+function wirePillLabel(from?: CanvasNode, to?: CanvasNode): string {
+  if (from?.kind === "memory") return "Bible Lock";
+  if (from?.kind === "music" || from?.kind === "audio") return "Audio Sync";
+  if (to?.kind === "compliance") return "Gate Check";
+  return "Context";
+}
+
+const KIND_BADGE: Record<string, string> = {
+  memory: "badge-active",
+  picture: "badge-sky",
+  video: "badge-amber",
+};
+
+const ADD_TOOLS: Array<{ kind: CanvasNodeKind; icon: UiIconName }> = [
   { kind: "memory", icon: "lock" },
   { kind: "write", icon: "edit" },
   { kind: "picture", icon: "image" },
@@ -166,8 +352,16 @@ const ADD_TOOLS: Array<{ kind: string; icon: UiIconName }> = [
   { kind: "compliance", icon: "shield" },
 ];
 
-/// 原型 getUpstreamContextNodes()：沿连线向上游收集。
-function upstreamContext(board: CanvasBoard, targetIds: string[]): CanvasNode[] {
+const STARTER_ITEMS: Array<{ label: string; kind: CanvasNodeKind }> = [
+  { label: "文案与脚本", kind: "write" },
+  { label: "图片帧", kind: "picture" },
+  { label: "视频镜头", kind: "video" },
+  { label: "音频与音乐", kind: "music" },
+];
+
+const FRAME_TINTS = ["sky", "mint", "amber"] as const;
+
+function upstreamContext(board: CanvasBoard, targetIds: string[]): CanvasNodeWithDraft[] {
   const visited = new Set(targetIds);
   const queue = [...targetIds];
   while (queue.length) {
@@ -179,14 +373,13 @@ function upstreamContext(board: CanvasBoard, targetIds: string[]): CanvasNode[] 
       }
     });
   }
-  return (board.nodes ?? []).filter((n) => visited.has(n.id));
+  return ((board.nodes ?? []) as CanvasNodeWithDraft[]).filter((n) => visited.has(n.id));
 }
 
 function px(n: number): string {
   return `${Math.round(n * 10) / 10}px`;
 }
 
-/// 选中节点的浮动工具条 / 附加 composer 的元数据（原型 kindMeta）。
 const KIND_META: Record<string, { act: string; presets: string[]; ratios: string[] }> = {
   write: { act: "Check Drift", presets: ["Style & Tone", "Tighten Arc", "Safe hook"], ratios: ["Article", "Novel", "Script"] },
   picture: { act: "Relight / Reframe", presets: ["Warm Lighting", "4:5 Safe Crop", "Subject Lock"], ratios: ["1:1", "4:5", "16:9", "9:16"] },
@@ -198,13 +391,15 @@ const KIND_META: Record<string, { act: string; presets: string[]; ratios: string
 };
 const FALLBACK_META = { act: "Refine", presets: ["Style", "Structure", "Safety"], ratios: ["Auto"] };
 
-function NodeBody({ node }: { node: CanvasNode }) {
+function NodeBody({ node, previewSrc }: { node: CanvasNodeWithDraft; previewSrc?: string }) {
   if (node.kind === "picture") {
     return (
       <>
-        {/* fix1 B1-F4：原型基线里 stock 图不渲染、不占位（img 被隐藏，节点整体收在附加 composer
-            之下）。实现无图片资源，保留一个仅读屏可见的占位说明，不占布局高度。 */}
-        <span className="sr-only" role="img" aria-label={`${node.title} (stock image placeholder)`}></span>
+        {previewSrc ? (
+          <img className="canvas-node-preview" src={previewSrc} alt={node.title} data-testid={`canvas-node-preview-${node.id}`} />
+        ) : (
+          <span className="sr-only" role="img" aria-label={`${node.title} (stock image placeholder)`}></span>
+        )}
         <div className="od-clamp-2 node-body-note">{node.body}</div>
       </>
     );
@@ -273,59 +468,117 @@ function SkeletonCanvas() {
 }
 
 export function CanvasView({ state = "populated" }: { state?: ViewState }) {
-  // CV-51 裁决 2：生产路径（pageRegistry 挂载，外层 WorkbenchProvider）写共享 store；
-  // 无 Provider 的裸 render（既有 m1/pages/plugin 视觉快照测试）回退本地 state。
-  // 回退路径仅为兼容既有测试，不参与生产数据流；两种路径的手势数学完全一致。
   const sharedData = useWorkbenchDataOptional();
   const sharedUi = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const hasProvider = !!sharedData && !!dispatch;
   const wb = MOCK_WORKBENCH;
-  const mockCanvas = wb.canvas;
-  // 有 Provider 时优先读 store.canvas（CV-47 共享状态），否则读 mock。
-  const canvas = sharedData?.canvas ?? mockCanvas;
-  const wsBoards = canvas.boards.filter((b) => !b.workspaceId || b.workspaceId === wb.activeWorkspaceId);
-  const visibleBoards = wsBoards.length ? wsBoards : canvas.boards;
-  const [boardId, setBoardId] = useState(canvas.activeBoardId);
-  const storeBoard = visibleBoards.find((b) => b.id === boardId) ?? visibleBoards[0];
-  const [localBoard, setLocalBoard] = useState(storeBoard);
-  // 有 Provider 时数据源是 store board；无 Provider 时用本地 board（视觉快照测试）。
+  const canvas = sharedData?.canvas ?? wb.canvas;
+  const activeWorkspaceId = sharedData?.activeWorkspaceId ?? wb.activeWorkspaceId;
+  const activeProjectId = sharedData?.activeProjectId ?? wb.activeProjectId;
+  const projects = sharedData?.projects ?? wb.projects;
+  const library = sharedData?.library ?? wb.library;
+
+  const wsBoards = canvas.boards.filter((b) => !b.workspaceId || b.workspaceId === activeWorkspaceId);
+  const visibleBoards: CanvasBoardWithFrame[] = wsBoards.length ? wsBoards : canvas.boards;
+
+  const [localBoardId, setLocalBoardId] = useState(canvas.activeBoardId);
+  const storeBoard: CanvasBoardWithFrame =
+    visibleBoards.find((b) => b.id === (hasProvider ? canvas.activeBoardId : localBoardId)) ?? visibleBoards[0];
+  const [localBoard, setLocalBoard] = useState<CanvasBoardWithFrame>(storeBoard);
   const board = hasProvider ? storeBoard : localBoard;
-  const [selectedIds, setSelectedIds] = useState<string[]>(board.selectedNodeIds ?? []);
-  const [tool, setTool] = useState(board.tool);
-  const [snapToGrid, setSnapToGrid] = useState(board.snapToGrid);
+  const boardId = board.id;
+
+  const [localSelectedIds, setLocalSelectedIds] = useState<string[]>(storeBoard.selectedNodeIds ?? []);
+  const [localSelectedFrameId, setLocalSelectedFrameId] = useState<string>(storeBoard.selectedFrameId ?? "");
+  const [localSelectedWireId, setLocalSelectedWireId] = useState<string>("");
+  const [localTool, setLocalTool] = useState<string>(storeBoard.tool);
+  const [localSnapToGrid, setLocalSnapToGrid] = useState<boolean>(storeBoard.snapToGrid);
+
+  const selectedIds = hasProvider ? (storeBoard.selectedNodeIds ?? []) : localSelectedIds;
+  const selectedFrameId = hasProvider ? (storeBoard.selectedFrameId ?? "") : localSelectedFrameId;
+  const selectedWireId = hasProvider ? (sharedUi?.selectedWireId ?? "") : localSelectedWireId;
+  const tool = hasProvider ? storeBoard.tool : localTool;
+  const snapToGrid = hasProvider ? storeBoard.snapToGrid : localSnapToGrid;
+
   const [inspectorOpen, setInspectorOpen] = useState(canvas.inspectorOpen);
   const [sideTab, setSideTab] = useState(canvas.sideTab);
   const [zoom, setZoom] = useState(board.zoom);
   const [pan, setPan] = useState({ x: board.panX, y: board.panY });
   const [query, setQuery] = useState(canvas.searchQuery);
-  /// CV-75 V20（D-13 选项 A）：Skill 面板开合/搜索词以 store 为准（ui.canvasSkillOpen /
-  /// ui.canvasSkillQuery）；无 Provider 的视觉快照测试回落本地 state。
   const [localSkillOpen, setLocalSkillOpen] = useState(false);
   const [localSkillQuery, setLocalSkillQuery] = useState("");
   const skillOpen = sharedUi ? Boolean(sharedUi.canvasSkillOpen) : localSkillOpen;
   const skillQuery = sharedUi ? (sharedUi.canvasSkillQuery ?? "") : localSkillQuery;
-  const setSkillOpen = (open: boolean) => {
+
+  const setSkillOpen = useCallback((open: boolean) => {
     if (sharedUi && dispatch) dispatch({ type: "canvas/setSkillOpen", open });
     else setLocalSkillOpen(open);
-  };
-  const setSkillQuery = (text: string) => {
+  }, [sharedUi, dispatch]);
+  const setSkillQuery = useCallback((text: string) => {
     if (sharedUi && dispatch) dispatch({ type: "canvas/setSkillQuery", text });
     else setLocalSkillQuery(text);
-  };
-  /// CV-75 V05：框选选框可视几何（屏幕坐标，相对 stage）。
+  }, [sharedUi, dispatch]);
+
+  const setTool = useCallback((nextTool: string) => {
+    if (dispatchRef.current) dispatchRef.current({ type: "canvas/setTool", boardId: boardIdRef.current, tool: nextTool });
+    else setLocalTool(nextTool);
+  }, []);
+
+  const toggleSnap = useCallback(() => {
+    if (dispatchRef.current) dispatchRef.current({ type: "canvas/toggleSnap", boardId: boardIdRef.current });
+    else setLocalSnapToGrid((v) => !v);
+  }, []);
+
+  const setSelectedWireId = useCallback((wireId: string) => {
+    if (dispatchRef.current) dispatchRef.current({ type: "ui/selectWire", wireId });
+    else setLocalSelectedWireId(wireId);
+  }, []);
+
+  const selectFrame = useCallback((frameId: string) => {
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/selectFrame", boardId: boardIdRef.current, frameId });
+      if (frameId) dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalSelectedFrameId(frameId);
+      if (frameId) {
+        setLocalSelectedIds([]);
+        setLocalSelectedWireId("");
+      }
+    }
+  }, []);
+
+  // Local high-frequency gesture preview overlays (never dispatched per frame).
+  const [nodePreview, setNodePreview] = useState<Record<string, { x: number; y: number }> | null>(null);
+  const [frameMovePreview, setFrameMovePreview] = useState<{ frameId: string; dx: number; dy: number } | null>(null);
+  const [frameResizePreview, setFrameResizePreview] = useState<{ frameId: string; w: number; h: number } | null>(null);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [preset, setPreset] = useState(canvas.nodeComposerPreset);
-  // 阶段 B：本地节点表作为渲染源；插件产物节点直接插入这里，不回退 mock 快照。
-  const [nodes, setNodes] = useState<CanvasNodeWithDraft[]>(() => [...(board.nodes ?? [])]);
+
+  // Board rename / delete arm state.
+  const [renamingBoard, setRenamingBoard] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deleteBoardArmed, setDeleteBoardArmed] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  // Empty-board scaffold goal input.
+  const [emptyGoal, setEmptyGoal] = useState("");
+
+  // Inspector lock input.
+  const [lockInput, setLockInput] = useState("");
+
+  // Context menu & drag-and-drop state.
+  const [ctxMenu, setCtxMenu] = useState<CanvasContextMenuState | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  // Plugin runner & video engine state.
   const [pluginId, setPluginId] = useState("card-quote");
   const [pluginKey, setPluginKey] = useState("");
   const [variants, setVariants] = useState(1);
   const [pluginOutcome, setPluginOutcome] = useState<CanvasPluginOutcome | null>(null);
   const [runningPlugin, setRunningPlugin] = useState(false);
-  // CV-70 video panel state. `model_ref` is an engine_id from engine.list;
-  // the model value itself is never collected here (I2 / AC-M-2).
   const [videoEngines, setVideoEngines] = useState<EngineView[]>([]);
   const [videoModelRef, setVideoModelRef] = useState("");
   const [videoAspect, setVideoAspect] = useState<VideoGenAspect>("9:16");
@@ -333,7 +586,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [videoCostCapUsd, setVideoCostCapUsd] = useState(5);
   const [videoConfirmUnknownPrice, setVideoConfirmUnknownPrice] = useState(false);
   const [videoIdemSeq, setVideoIdemSeq] = useState(0);
-  // CV-54 X03：节点生成会话态（本地 state/ref，流式帧不进 reducer）。
+
+  // Node composer generation state.
   const [composerPrompt, setComposerPrompt] = useState("");
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
   const [genStream, setGenStream] = useState("");
@@ -343,15 +597,50 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [nodeBodyDraft, setNodeBodyDraft] = useState("");
   const [nodeUpdatedAt, setNodeUpdatedAt] = useState<string | undefined>(undefined);
   const nodeDirtyRef = useRef(false);
+  const editCheckpointRef = useRef(false);
   const pendingNodeGenRef = useRef<{ action: "generate" | "refine"; targetId: string; existingDraftId?: string; oneLiner: string } | null>(null);
   const { engines } = useAvailableEngines();
-  const eng = selectActiveEngine(engines, wb.homeEngineId);
+  const eng = selectActiveEngine(engines, sharedData?.homeEngineId ?? wb.homeEngineId);
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
+  const composerPromptRef = useRef<HTMLTextAreaElement>(null);
+  const composerFileRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
 
-  // 手势瞬态（仅存 ref，不进 React state、不进 store——规格 §6.2 / INV-9）。
+  const baseNodes = (board.nodes ?? []) as CanvasNodeWithDraft[];
+  const nodes: CanvasNodeWithDraft[] = useMemo(() => {
+    if (!nodePreview) return baseNodes;
+    return baseNodes.map((n) => {
+      const pos = nodePreview[n.id];
+      return pos ? { ...n, x: pos.x, y: pos.y } : n;
+    });
+  }, [baseNodes, nodePreview]);
+
+  const baseFrames = board.frames ?? [];
+  const frames: CanvasFrame[] = useMemo(() => {
+    if (!frameMovePreview && !frameResizePreview) return baseFrames;
+    return baseFrames.map((f) => {
+      let next = f;
+      if (frameMovePreview && f.id === frameMovePreview.frameId) {
+        next = { ...next, x: next.x + frameMovePreview.dx, y: next.y + frameMovePreview.dy };
+      }
+      if (frameResizePreview && f.id === frameResizePreview.frameId) {
+        next = { ...next, w: frameResizePreview.w, h: frameResizePreview.h };
+      }
+      return next;
+    });
+  }, [baseFrames, frameMovePreview, frameResizePreview]);
+
+  const wires = board.wires ?? [];
+  const activeWire = selectedWireId && wires.some((w) => w.id === selectedWireId) ? selectedWireId : "";
+  const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
+  const selFrame = selectedFrameId ? frames.find((f) => f.id === selectedFrameId) ?? null : null;
+  const selDraftId = selNode?.draftId;
+  const syncedSelDraft = useSyncedDraft(selDraftId);
+  const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
+
+  // Refs synced each render for event listeners and async callbacks.
   const dragOp = useRef<CanvasDragOp | null>(null);
   const spaceHeld = useRef(false);
   const viewportRef = useRef({ zoom, panX: pan.x, panY: pan.y });
@@ -362,16 +651,37 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   boardIdRef.current = boardId;
   const boardRef = useRef(board);
   boardRef.current = board;
+  const boardsRef = useRef(canvas.boards);
+  boardsRef.current = canvas.boards;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const selectedFrameIdRef = useRef(selectedFrameId);
+  selectedFrameIdRef.current = selectedFrameId;
+  const activeWireRef = useRef(activeWire);
+  activeWireRef.current = activeWire;
+  const snapToGridRef = useRef(snapToGrid);
+  snapToGridRef.current = snapToGrid;
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
-  // CV-51 fix1/F1：帧手势的最新指针增量只存 ref（生产路径 store board 是快照、
-  // onMove 从不更新它，落地不能从 boardRef.current.frames 取最终值——那恒等于起点）。
-  // frame 存「世界坐标位移 dx/dy」（reducer moveFrame 口径）；
-  // frame-resize 存「屏幕位移 dx/dy」（resizedFrameSize 内部再除 zoom）。
+  const hasProviderRef = useRef(hasProvider);
+  hasProviderRef.current = hasProvider;
+  const activeNavRef = useRef(sharedData?.activeNav);
+  activeNavRef.current = sharedData?.activeNav;
+  const openDialogRef = useRef(sharedUi?.openDialog ?? null);
+  openDialogRef.current = sharedUi?.openDialog ?? null;
+  const accountFlyoutOpenRef = useRef(Boolean(sharedUi?.accountFlyoutOpen));
+  accountFlyoutOpenRef.current = Boolean(sharedUi?.accountFlyoutOpen);
+  const skillOpenRef = useRef(skillOpen);
+  skillOpenRef.current = skillOpen;
+  const ctxMenuRef = useRef(ctxMenu);
+  ctxMenuRef.current = ctxMenu;
+  const deleteBoardArmedRef = useRef(deleteBoardArmed);
+  deleteBoardArmedRef.current = deleteBoardArmed;
   const frameDeltaRef = useRef({ dx: 0, dy: 0 });
   const frameResizeDeltaRef = useRef({ dx: 0, dy: 0 });
 
-  /** 手势落地：有 Provider 时 dispatch 写共享 store；无 Provider 只更新本地 board。 */
   const commitViewport = useCallback((vp: { zoom: number; panX: number; panY: number }) => {
     setZoom(vp.zoom);
     setPan({ x: vp.panX, y: vp.panY });
@@ -384,12 +694,17 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   }, []);
 
   useEffect(() => {
-    setNodes([...(board.nodes ?? [])]);
     setPluginOutcome(null);
+    setDeleteBoardArmed(false);
+    setRenamingBoard(false);
+    setCtxMenu(null);
+    editCheckpointRef.current = false;
   }, [boardId]);
 
-  // CV-70: read the api engines from `engine.list` — the only model/key read
-  // face for video. Zero egress, zero key material in the response.
+  useEffect(() => {
+    if (renamingBoard) renameInputRef.current?.focus();
+  }, [renamingBoard]);
+
   useEffect(() => {
     if (pluginId !== "ai-video-gen") return;
     let cancelled = false;
@@ -397,9 +712,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       .then((value) => {
         if (cancelled) return;
         const rows = (value as { engines?: EngineView[] } | undefined)?.engines ?? [];
-        const engines = rows.filter((row) => row.engine_id);
-        setVideoEngines(engines);
-        setVideoModelRef((prev) => prev || engines[0]?.engine_id || "");
+        const list = rows.filter((row) => row.engine_id);
+        setVideoEngines(list);
+        setVideoModelRef((prev) => prev || list[0]?.engine_id || "");
       })
       .catch(() => {
         if (!cancelled) setVideoEngines([]);
@@ -407,15 +722,14 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     return () => { cancelled = true; };
   }, [pluginId]);
 
-  // 有 Provider 且 store board 的 viewport 从外部变化时（如 undo/切板），同步回本地渲染态。
+  // Sync viewport whenever store board changes (undo/redo/switch board).
   useEffect(() => {
     if (!hasProvider) return;
     setZoom(storeBoard.zoom);
     setPan({ x: storeBoard.panX, y: storeBoard.panY });
     viewportRef.current = { zoom: storeBoard.zoom, panX: storeBoard.panX, panY: storeBoard.panY };
-  }, [hasProvider, storeBoard.zoom, storeBoard.panX, storeBoard.panY]);
+  }, [hasProvider, storeBoard.id, storeBoard.zoom, storeBoard.panX, storeBoard.panY]);
 
-  // 实测节点高度：连线和附加 composer 的位置依赖真实布局，而不是估算值。
   useLayoutEffect(() => {
     const root = worldRef.current;
     if (!root) return;
@@ -423,20 +737,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     root.querySelectorAll<HTMLElement>(".canvas-node[data-node-id]").forEach((el) => {
       if (el.offsetHeight) next[el.dataset.nodeId ?? ""] = el.offsetHeight;
     });
-    if (Object.keys(next).length) setMeasured((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    if (Object.keys(next).length) {
+      setMeasured((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    }
   }, [boardId, selectedIds, nodes.length]);
 
-  const wires = board.wires ?? [];
-  const frames = board.frames ?? [];
-  const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
-  const selDraftId = selNode?.draftId;
-  const syncedSelDraft = useSyncedDraft(selDraftId);
-  const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
-
-  const patchNode = useCallback((nodeId: string, patch: Partial<CanvasNodeWithDraft>) => {
-    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)));
+  const patchNode = useCallback((nodeId: string, patch: Partial<CanvasNodeWithDraft>, targetBoardId?: string) => {
+    const bid = targetBoardId ?? boardIdRef.current;
     if (dispatchRef.current) {
-      dispatchRef.current({ type: "canvas/updateNode", boardId: boardIdRef.current, nodeId, patch });
+      dispatchRef.current({ type: "canvas/updateNode", boardId: bid, nodeId, patch });
     } else {
       setLocalBoard((b) => ({
         ...b,
@@ -445,15 +754,57 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     }
   }, []);
 
+  const ensureEditCheckpoint = useCallback(() => {
+    if (editCheckpointRef.current) return;
+    editCheckpointRef.current = true;
+    dispatchRef.current?.({ type: "history/checkpoint", label: "Edit node content" });
+  }, []);
+
+  const selectNodes = useCallback((ids: string[]) => {
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: ids });
+      if (ids.length > 0) dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalSelectedIds(ids);
+      if (ids.length > 0) {
+        setLocalSelectedFrameId("");
+        setLocalSelectedWireId("");
+      }
+    }
+  }, []);
+
+  const createCanvasNode = useCallback((node: CanvasNodeWithDraft, selectAfter = true) => {
+    const d = dispatchRef.current;
+    const bid = boardIdRef.current;
+    if (d) {
+      d({ type: "canvas/createNode", boardId: bid, node });
+      if (selectAfter) {
+        d({ type: "canvas/selectNodes", boardId: bid, nodeIds: [node.id] });
+        d({ type: "ui/selectWire", wireId: "" });
+      }
+    } else {
+      setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), node] }));
+      if (selectAfter) {
+        setLocalSelectedIds([node.id]);
+        setLocalSelectedFrameId("");
+        setLocalSelectedWireId("");
+      }
+    }
+  }, []);
+
   const handleDraftDeleted = useCallback((deletedId: string) => {
     if (dispatchRef.current) {
       dispatchRef.current({ type: "draft/clearDeleted", draftId: deletedId });
+    } else {
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: ((b.nodes ?? []) as CanvasNodeWithDraft[]).map((n) => {
+          if (n.draftId !== deletedId) return n;
+          const { draftId: _drop, ...rest } = n;
+          return rest;
+        }),
+      }));
     }
-    setNodes((prev) => prev.map((n) => {
-      if (n.draftId !== deletedId) return n;
-      const { draftId: _drop, ...rest } = n;
-      return rest;
-    }));
     if (deletedId === selDraftId) {
       setNodeUpdatedAt(undefined);
       setNodeDraftConflict(false);
@@ -468,9 +819,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   useEffect(() => {
     nodeDirtyRef.current = false;
+    editCheckpointRef.current = false;
     setNodeDraftConflict(false);
     setNodeBodyDraft(selNode?.body ?? "");
     setNodeUpdatedAt(syncedSelDraft.record?.updated_at);
+    setLockInput("");
   }, [selNode?.id]);
 
   useEffect(() => {
@@ -483,10 +836,17 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     if (selNode.body !== syncedSelDraft.record.text) {
       patchNode(selNode.id, { body: syncedSelDraft.record.text });
     }
-  }, [selNode?.id, selDraftId, syncedSelDraft.record?.draft_id, syncedSelDraft.record?.status, syncedSelDraft.record?.updated_at, syncedSelDraft.record?.text, syncedSelDraft.generating, patchNode]);
+  }, [
+    selNode?.id,
+    selDraftId,
+    syncedSelDraft.record?.draft_id,
+    syncedSelDraft.record?.status,
+    syncedSelDraft.record?.updated_at,
+    syncedSelDraft.record?.text,
+    syncedSelDraft.generating,
+    patchNode,
+  ]);
 
-  // CV-54 X03（AC-CV54-3）：Generate / Refine 以选中节点为上下文调 core 草稿；
-  // Fork 只克隆节点分支，不调生成。限定在 X03 工具条，不改其它插件区块。
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const nodeReadOnly = genInFlight || syncedSelDraft.generating;
 
@@ -610,86 +970,115 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     }
   }
 
-  /// CV-75 V05：选中集单一真相 —— 本地渲染态 + 共享 store 一起写（INV-75-04）。
-  function selectNodes(ids: string[]): void {
-    setSelectedIds(ids);
-    if (dispatchRef.current) dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: ids });
-  }
-
-  /// CV-75 V27（D-14 选项 A）：Fork 真落库 —— 走既有 canvas/createNode（入栈 + dirty），
-  /// 并写回选中集（原型 forkCanvasNode / createCanvasNodeAt setCanvasBoardSelection）。
-  function forkNode(): void {
-    if (!selNode) return;
-    const copy: CanvasNode = {
-      ...selNode,
-      id: `${selNode.id}-fork-${Date.now()}`,
-      title: `${selNode.title} (fork)`,
-      x: selNode.x + 28,
-      y: selNode.y + 28,
-      version: "v1",
-      locked: false,
+  function forkNode(targetId?: string): void {
+    const id = targetId ?? selNode?.id;
+    const source = id ? nodesRef.current.find((n) => n.id === id) : undefined;
+    if (!source) return;
+    const copy = cloneNodeWithoutDraft(source, `${source.id}-fork-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, 28, 28, {
+      title: `${source.title} (fork)`,
       locks: [],
-    };
-    const d = dispatchRef.current;
-    if (d) {
-      d({ type: "canvas/createNode", boardId: boardIdRef.current, node: copy });
-      d({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: [copy.id] });
-    } else {
-      setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), copy] }));
-    }
-    setNodes((prev) => [...prev, copy]);
-    setSelectedIds([copy.id]);
-    dispatch?.({ type: "ui/toast", text: `Forked node · ${copy.id}` });
+    });
+    createCanvasNode(copy, true);
+    dispatchRef.current?.({ type: "ui/toast", text: `Forked node · ${copy.id}` });
   }
 
-  /// CV-75 V27：Lock 翻转（原型 [data-canvas-lock-node] / 浮条 Lock 按钮）。
+  const duplicateSelectedNodes = useCallback(() => {
+    const ids = selectedIdsRef.current;
+    if (!ids.length) return;
+    const curNodes = nodesRef.current;
+    const copies = ids
+      .map((id) => curNodes.find((n) => n.id === id))
+      .filter((n): n is CanvasNodeWithDraft => Boolean(n))
+      .map((n) => cloneNodeWithoutDraft(n, uid("cn-dup"), 36, 36));
+    if (!copies.length) return;
+    const d = dispatchRef.current;
+    const bid = boardIdRef.current;
+    if (d) {
+      d({ type: "canvas/duplicateNodes", boardId: bid, nodes: copies });
+      d({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), ...copies] }));
+      setLocalSelectedIds(copies.map((n) => n.id));
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
+    }
+  }, []);
+
   function toggleNodeLock(nodeId: string): void {
-    const target = nodes.find((n) => n.id === nodeId);
+    const target = nodesRef.current.find((n) => n.id === nodeId);
     if (!target) return;
     const nextLocked = !target.locked;
     if (dispatchRef.current) {
       dispatchRef.current({ type: "canvas/setNodeLocked", boardId: boardIdRef.current, nodeId, locked: nextLocked });
     } else {
-      setLocalBoard((b) => ({ ...b, nodes: (b.nodes ?? []).map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n)) }));
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: (b.nodes ?? []).map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n)),
+      }));
     }
-    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n)));
   }
 
-  /// CV-75 V27：删除选中节点 + 关联 wire（原型 #canvasFloatDeleteBtn / #canvasDeleteNodeBtn）。
-  function deleteSelectedNodes(): void {
-    const ids = [...selectedIds];
+  const deleteNodeIds = useCallback((ids: string[]) => {
     if (!ids.length) return;
+    const drop = new Set(ids);
     if (dispatchRef.current) {
       dispatchRef.current({ type: "canvas/removeNodes", boardId: boardIdRef.current, nodeIds: ids });
     } else {
-      const drop = new Set(ids);
       setLocalBoard((b) => ({
         ...b,
         nodes: (b.nodes ?? []).filter((n) => !drop.has(n.id)),
         wires: (b.wires ?? []).filter((w) => !drop.has(w.from) && !drop.has(w.to)),
       }));
+      setLocalSelectedIds((prev) => prev.filter((id) => !drop.has(id)));
     }
-    const drop = new Set(ids);
-    setNodes((prev) => prev.filter((n) => !drop.has(n.id)));
-    setSelectedIds([]);
+  }, []);
+
+  function deleteSelectedNodes(): void {
+    deleteNodeIds([...selectedIds]);
   }
 
-  /// CV-75 V27（D-14 选项 A）：Chain › —— 按原型 nextMap 建后继节点 + 连线
-  /// （createNode / addWire 各自入栈，id 由调用方生成，addWire 自带自环/重复守卫）。
+  const deleteWireById = useCallback((wireId: string) => {
+    if (!wireId) return;
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/deleteWire", boardId: boardIdRef.current, wireId });
+      dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoard((b) => ({ ...b, wires: (b.wires ?? []).filter((w) => w.id !== wireId) }));
+      setLocalSelectedWireId("");
+    }
+  }, []);
+
+  const deleteFrameById = useCallback((frameId: string) => {
+    if (!frameId) return;
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/deleteFrame", boardId: boardIdRef.current, frameId });
+    } else {
+      setLocalBoard((b) => ({ ...b, frames: (b.frames ?? []).filter((f) => f.id !== frameId) }));
+      setLocalSelectedFrameId((prev) => (prev === frameId ? "" : prev));
+    }
+  }, []);
+
   const CHAIN_NEXT: Record<string, CanvasNodeKind> = {
-    memory: "write", write: "picture", picture: "video", video: "compliance",
-    audio: "video", music: "compliance", compliance: "write",
+    memory: "write",
+    write: "picture",
+    picture: "video",
+    video: "compliance",
+    audio: "video",
+    music: "compliance",
+    compliance: "write",
   };
-  function chainNext(): void {
-    if (!selNode) return;
-    const kind = CHAIN_NEXT[selNode.kind] ?? "picture";
-    const childId = `cn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  function chainNext(targetId?: string): void {
+    const id = targetId ?? selNode?.id;
+    const source = id ? nodesRef.current.find((n) => n.id === id) : undefined;
+    if (!source) return;
+    const kind = CHAIN_NEXT[source.kind] ?? "picture";
+    const childId = uid("cn");
     const child: CanvasNode = {
       id: childId,
       kind,
       title: `${typeLabel(kind)} v1`,
-      x: selNode.x + 320,
-      y: selNode.y,
+      x: source.x + 320,
+      y: source.y,
       w: kind === "write" || kind === "video" ? 280 : 260,
       locked: kind === "memory",
       version: kind === "memory" ? "Bible" : "v1",
@@ -697,26 +1086,29 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       locks: kind === "memory" ? ["Character Bible"] : [],
     };
     const d = dispatchRef.current;
+    const bid = boardIdRef.current;
+    const wireId = uid("w");
     if (d) {
-      d({ type: "canvas/createNode", boardId: boardIdRef.current, node: child });
-      d({ type: "canvas/addWire", boardId: boardIdRef.current, wireId: `w-${Date.now()}`, from: selNode.id, to: childId });
-      d({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: [childId] });
+      d({ type: "canvas/createNode", boardId: bid, node: child });
+      d({ type: "canvas/addWire", boardId: bid, wireId, from: source.id, to: childId });
+      d({ type: "canvas/selectNodes", boardId: bid, nodeIds: [childId] });
+      d({ type: "ui/selectWire", wireId: "" });
     } else {
       setLocalBoard((b) => ({
         ...b,
         nodes: [...(b.nodes ?? []), child],
-        wires: [...(b.wires ?? []), { id: `w-${Date.now()}`, from: selNode.id, to: childId }],
+        wires: [...(b.wires ?? []), { id: wireId, from: source.id, to: childId }],
       }));
+      setLocalSelectedIds([childId]);
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
     }
-    setNodes((prev) => [...prev, child]);
-    setSelectedIds([childId]);
   }
 
-  /// CV-75 V27：Send cluster → Studio（原型 sendClusterToStudio :4263-4300；
-  /// 零网络、不改 X03 生成语义）。
-  function sendClusterToStudio(): void {
-    if (!selectedIds.length) return;
-    const cluster = upstreamContext({ ...board, nodes }, selectedIds);
+  function sendClusterToStudio(overrideIds?: string[]): void {
+    const targetIds = overrideIds && overrideIds.length ? overrideIds : selectedIds;
+    if (!targetIds.length) return;
+    const cluster = upstreamContext({ ...board, nodes }, targetIds);
     const wn = cluster.find((n) => n.kind === "write");
     const pics = cluster.filter((n) => n.kind === "picture");
     const vid = cluster.find((n) => n.kind === "video");
@@ -725,7 +1117,13 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const d = dispatchRef.current;
     if (!d) return;
     d({ type: "history/checkpoint", label: "Send Canvas Cluster to Studio" });
-    const layers = { write: Boolean(wn), picture: pics.length > 0, video: Boolean(vid), audio: Boolean(aud), music: Boolean(mus) };
+    const layers = {
+      write: Boolean(wn),
+      picture: pics.length > 0,
+      video: Boolean(vid),
+      audio: Boolean(aud),
+      music: Boolean(mus),
+    };
     if (!Object.values(layers).some(Boolean)) layers.write = true;
     (["write", "picture", "video", "audio", "music"] as const).forEach((layer) =>
       d({ type: "studio/setLayer", layer, value: layers[layer] }),
@@ -745,8 +1143,384 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     d({ type: "ui/toast", text: `Loaded ${cluster.length} wired Canvas node(s) into Studio bundle` });
   }
 
+  // Board CRUD actions.
+  function switchBoard(nextId: string): void {
+    setRenamingBoard(false);
+    setDeleteBoardArmed(false);
+    setCtxMenu(null);
+    const d = dispatchRef.current;
+    if (d) {
+      d({ type: "canvas/setActiveBoard", boardId: nextId });
+      d({ type: "canvas/selectNodes", boardId: nextId, nodeIds: [] });
+      d({ type: "canvas/selectFrame", boardId: nextId, frameId: "" });
+      d({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoardId(nextId);
+      const next = visibleBoards.find((b) => b.id === nextId);
+      if (next) setLocalBoard(next);
+      setLocalSelectedIds([]);
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
+    }
+  }
+
+  function openRenameBoard(): void {
+    setRenameDraft(board.name);
+    setRenamingBoard(true);
+    setDeleteBoardArmed(false);
+  }
+
+  function saveRenameBoard(): void {
+    const trimmed = renameDraft.trim().slice(0, 48);
+    if (trimmed) {
+      if (dispatchRef.current) {
+        dispatchRef.current({ type: "canvas/renameBoard", boardId: board.id, name: trimmed });
+      } else {
+        setLocalBoard((b) => ({ ...b, name: trimmed }));
+      }
+    }
+    setRenamingBoard(false);
+  }
+
+  function createNewBoard(): void {
+    const newBoard: CanvasBoardWithFrame = {
+      id: uid("board"),
+      workspaceId: activeWorkspaceId,
+      name: `Board ${canvas.boards.length + 1}`,
+      panX: 40,
+      panY: 40,
+      zoom: 1,
+      tool: "select",
+      snapToGrid: true,
+      nodes: [],
+      wires: [],
+      frames: [],
+      selectedNodeIds: [],
+      selectedFrameId: "",
+    };
+    setRenamingBoard(false);
+    setDeleteBoardArmed(false);
+    setCtxMenu(null);
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/createBoard", board: newBoard });
+      dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoardId(newBoard.id);
+      setLocalBoard(newBoard);
+      setLocalSelectedIds([]);
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
+    }
+  }
+
+  function handleDeleteBoard(): void {
+    if (visibleBoards.length <= 1) return;
+    if (!deleteBoardArmed) {
+      setDeleteBoardArmed(true);
+      return;
+    }
+    const sameWsOther = visibleBoards.find((b) => b.id !== board.id);
+    const anyOther = canvas.boards.find((b) => b.id !== board.id);
+    const fallback = sameWsOther ?? anyOther;
+    if (!fallback) return;
+    setDeleteBoardArmed(false);
+    setRenamingBoard(false);
+    setCtxMenu(null);
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/deleteBoard", boardId: board.id, fallbackBoardId: fallback.id });
+      dispatchRef.current({ type: "canvas/selectNodes", boardId: fallback.id, nodeIds: [] });
+      dispatchRef.current({ type: "canvas/selectFrame", boardId: fallback.id, frameId: "" });
+      dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoardId(fallback.id);
+      setLocalBoard(fallback);
+      setLocalSelectedIds([]);
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
+    }
+  }
+
+  function applyLayout(mode: "left" | "tidy"): void {
+    if (!nodesRef.current.length) return;
+    const targetIds = selectedIdsRef.current.length > 1 ? selectedIdsRef.current : undefined;
+    const d = dispatchRef.current;
+    if (d) {
+      d({ type: "canvas/layoutNodes", boardId: boardIdRef.current, mode, nodeIds: targetIds });
+      d({ type: "ui/toast", text: "Aligned Canvas layout" });
+    } else {
+      setLocalBoard((b) => {
+        const all = b.nodes ?? [];
+        const tset = targetIds ? new Set(targetIds) : new Set(all.map((n) => n.id));
+        const targets = all.filter((n) => tset.has(n.id));
+        if (!targets.length) return b;
+        const coords = new Map<string, { x: number; y: number }>();
+        if (mode === "left") {
+          const minX = Math.min(...targets.map((n) => n.x));
+          const sorted = [...targets].sort((a, b2) => a.y - b2.y);
+          let curY = sorted[0].y;
+          sorted.forEach((n, idx) => {
+            if (idx > 0) curY += 210;
+            coords.set(n.id, { x: minX, y: curY });
+          });
+        } else {
+          targets.forEach((n, idx) => {
+            coords.set(n.id, { x: 60 + (idx % 3) * 320, y: 70 + Math.floor(idx / 3) * 240 });
+          });
+        }
+        return {
+          ...b,
+          nodes: all.map((n) => {
+            const p = coords.get(n.id);
+            return p ? { ...n, x: p.x, y: p.y } : n;
+          }),
+        };
+      });
+    }
+  }
+
+  function addFrame(): void {
+    const frame: CanvasFrame = {
+      id: uid("fr"),
+      title: `Scene Section ${frames.length + 1}`,
+      x: 80,
+      y: 80,
+      w: 600,
+      h: 360,
+      tint: "sky",
+    };
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/createFrame", boardId: boardIdRef.current, frame, select: false });
+    } else {
+      setLocalBoard((b) => ({ ...b, frames: [...(b.frames ?? []), frame] }));
+    }
+  }
+
+  function wrapSelectionInFrame(): void {
+    const selSet = new Set(selectedIds);
+    const chosen = nodes.filter((n) => selSet.has(n.id));
+    if (chosen.length <= 1) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    chosen.forEach((n) => {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + nodeWidth(n));
+      maxY = Math.max(maxY, n.y + nodeHeight(n, measured));
+    });
+    const frame: CanvasFrame = {
+      id: uid("fr"),
+      title: `Group · ${chosen[0].title.slice(0, 18)}`,
+      x: minX - 24,
+      y: minY - 48,
+      w: Math.max(320, maxX - minX + 48),
+      h: Math.max(220, maxY - minY + 72),
+      tint: "sky",
+    };
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/createFrame", boardId: boardIdRef.current, frame, select: true });
+      dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoard((b) => ({ ...b, frames: [...(b.frames ?? []), frame] }));
+      setLocalSelectedFrameId(frame.id);
+      setLocalSelectedIds([]);
+      setLocalSelectedWireId("");
+    }
+  }
+
+  function updateFramePatch(frameId: string, patch: Partial<Pick<CanvasFrame, "title" | "tint">>): void {
+    if (dispatchRef.current) {
+      dispatchRef.current({ type: "canvas/updateFrame", boardId: boardIdRef.current, frameId, patch });
+    } else {
+      setLocalBoard((b) => ({
+        ...b,
+        frames: (b.frames ?? []).map((f) => (f.id === frameId ? { ...f, ...patch } : f)),
+      }));
+    }
+  }
+
+  function addNodeAtCenter(kind: CanvasNodeKind): void {
+    const stage = stageRef.current;
+    const vp = viewportRef.current;
+    const rawX = stage ? (stage.clientWidth / 2 - vp.panX) / vp.zoom - 130 : 200;
+    const rawY = stage ? (stage.clientHeight / 2 - vp.panY) / vp.zoom - 80 : 180;
+    const round = (v: number) => (snapToGridRef.current ? Math.round(v / 20) * 20 : Math.round(v));
+    const node = buildDefaultNode(kind, uid("cn"), round(rawX), round(rawY));
+    createCanvasNode(node, true);
+  }
+
+  function handleStarterNode(kind: CanvasNodeKind): void {
+    const node = buildDefaultNode(kind, uid("cn"), 160, 130);
+    createCanvasNode(node, true);
+  }
+
+  function handleScaffoldCluster(): void {
+    const goal = emptyGoal.trim() || "Multi-platform creator episode";
+    const memId = uid("cn-mem");
+    const writeId = uid("cn-write");
+    const picId = uid("cn-pic");
+    const newNodes: CanvasNodeWithDraft[] = [
+      buildDefaultNode("memory", memId, 60, 120),
+      buildDefaultNode("write", writeId, 380, 120),
+      buildDefaultNode("picture", picId, 700, 120),
+    ];
+    newNodes[0].title = "Episode Memory Bible";
+    newNodes[0].body = `Goal: ${goal}`;
+    newNodes[1].title = `${goal.slice(0, 24)} · v1`;
+    newNodes[1].body = `Opening hook & outline for "${goal}".`;
+    newNodes[2].title = "Hero Frame Visual";
+    newNodes[2].body = "Matched side lighting & 4:5 crop.";
+    const newWires: CanvasWire[] = [
+      { id: uid("w"), from: memId, to: writeId },
+      { id: uid("w"), from: writeId, to: picId },
+    ];
+    if (dispatchRef.current) {
+      dispatchRef.current({
+        type: "canvas/scaffoldCluster",
+        boardId: boardIdRef.current,
+        nodes: newNodes,
+        wires: newWires,
+        selectNodeIds: [writeId],
+      });
+      dispatchRef.current({ type: "ui/selectWire", wireId: "" });
+    } else {
+      setLocalBoard((b) => ({
+        ...b,
+        nodes: [...(b.nodes ?? []), ...newNodes],
+        wires: [...(b.wires ?? []), ...newWires],
+      }));
+      setLocalSelectedIds([writeId]);
+      setLocalSelectedFrameId("");
+      setLocalSelectedWireId("");
+    }
+    setEmptyGoal("");
+  }
+
+  function addConsistencyLock(): void {
+    if (!selNode) return;
+    const val = lockInput.trim();
+    if (!val) return;
+    if (!selNode.locks.includes(val)) {
+      patchNode(selNode.id, { locks: [...selNode.locks, val] });
+    }
+    setLockInput("");
+  }
+
+  function removeConsistencyLockAt(index: number): void {
+    if (!selNode) return;
+    const next = selNode.locks.filter((_, i) => i !== index);
+    patchNode(selNode.id, { locks: next });
+  }
+
+  function openCanvasPicker(): void {
+    dispatchRef.current?.({
+      type: "ui/openDialog",
+      id: "pickerDialog",
+      payload: { pickerTarget: "canvas" },
+    });
+  }
+
+  function handleComposerFile(e: ChangeEvent<HTMLInputElement>): void {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !selNode) return;
+    if (!file.type.startsWith("image/")) return;
+    const targetBoardId = boardIdRef.current;
+    const targetNodeId = selNode.id;
+    readAndResizeImageFile(file, (dataUrl) => {
+      const targetBoard = boardsRef.current.find((b) => b.id === targetBoardId);
+      if (!targetBoard && hasProviderRef.current) return;
+      if (hasProviderRef.current && !(targetBoard?.nodes ?? []).some((n) => n.id === targetNodeId)) return;
+      patchNode(targetNodeId, { localPreviewUrl: dataUrl }, targetBoardId);
+    });
+  }
+
+  function handleStageDragEnter(e: ReactDragEvent<HTMLDivElement>): void {
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  }
+
+  function handleStageDragOver(e: ReactDragEvent<HTMLDivElement>): void {
+    e.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  }
+
+  function handleStageDragLeave(e: ReactDragEvent<HTMLDivElement>): void {
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDragOver(false);
+  }
+
+  function handleStageDrop(e: ReactDragEvent<HTMLDivElement>): void {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (!files.length) return;
+    const stage = stageRef.current;
+    const rect = stage?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const vp = viewportRef.current;
+    const baseWx = Math.round((e.clientX - rect.left - vp.panX) / vp.zoom);
+    const baseWy = Math.round((e.clientY - rect.top - vp.panY) / vp.zoom);
+    const targetBoardId = boardIdRef.current;
+    const snap = snapToGridRef.current;
+    const round = (v: number) => (snap ? Math.round(v / 20) * 20 : Math.round(v));
+
+    files.forEach((file, idx) => {
+      const x = round(baseWx + idx * 36);
+      const y = round(baseWy + idx * 36);
+      if (file.type.startsWith("image/")) {
+        readAndResizeImageFile(file, (dataUrl, w, h) => {
+          if (hasProviderRef.current && !boardsRef.current.some((b) => b.id === targetBoardId)) return;
+          const assetId = uid("asset");
+          const title = file.name.replace(/\.[^.]+$/, "") || file.name;
+          const asset: LibraryAsset = {
+            id: assetId,
+            projectId: activeProjectId,
+            type: "picture",
+            title,
+            body: "Dropped onto Canvas",
+            tags: ["Canvas"],
+            author: "You",
+            updated: "Just now",
+            pinned: false,
+            imageSrc: dataUrl,
+            w,
+            h,
+            alt: file.name,
+            origin: "creator",
+          };
+          const node = buildDefaultNode("picture", uid("cn"), x, y);
+          node.title = title;
+          node.body = "Dropped onto Canvas";
+          node.assetId = assetId;
+          const d = dispatchRef.current;
+          if (d) {
+            d({ type: "asset/create", asset });
+            d({ type: "canvas/createNode", boardId: targetBoardId, node });
+            d({ type: "canvas/selectNodes", boardId: targetBoardId, nodeIds: [node.id] });
+          } else {
+            setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), node] }));
+            setLocalSelectedIds([node.id]);
+          }
+        });
+      } else {
+        const kind: CanvasNodeKind = file.type.startsWith("audio/") ? "audio" : "write";
+        const node = buildDefaultNode(kind, uid("cn"), x, y);
+        node.title = file.name;
+        node.body = `Local file (${formatBytes(file.size)}) dropped onto Canvas.`;
+        const d = dispatchRef.current;
+        if (d) {
+          d({ type: "canvas/createNode", boardId: targetBoardId, node });
+          d({ type: "canvas/selectNodes", boardId: targetBoardId, nodeIds: [node.id] });
+        } else {
+          setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), node] }));
+          setLocalSelectedIds([node.id]);
+        }
+      }
+    });
+  }
+
   const q = query.trim().toLowerCase();
-  /// CV-75 V20（D-13 选项 A）：Skill 面板按 name/desc 过滤（原型 :4451 列表过滤）。
   const skillQ = skillQuery.trim().toLowerCase();
   const skillList = (canvas.skills ?? []).filter(
     (sk) => !skillQ || `${sk.name} ${sk.desc}`.toLowerCase().includes(skillQ),
@@ -758,8 +1532,6 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   const runSelectedPlugin = async () => {
     if (!selNode || runningPlugin) return;
-    // Optimistic feedback synchronously on click (jsdom 口径 ≤45ms；真机
-    // 手感以 Victoria 实测为准，不写成已实测)。
     setRunningPlugin(true);
     setPluginOutcome(null);
     const options =
@@ -783,11 +1555,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     setRunningPlugin(false);
     setPluginOutcome(outcome);
     if (pluginId === "ai-video-gen") setVideoIdemSeq((seq) => seq + 1);
-    if (outcome.ok && outcome.nodes.length) setNodes((prev) => [...prev, ...outcome.nodes]);
+    if (outcome.ok && outcome.nodes.length) {
+      if (dispatchRef.current) {
+        outcome.nodes.forEach((n) => {
+          dispatchRef.current?.({ type: "canvas/createNode", boardId: boardIdRef.current, node: n });
+        });
+      } else {
+        setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), ...outcome.nodes] }));
+      }
+    }
   };
 
-  // HUD 缩放：照原型 :8413-8414，步长 0.15 / toFixed(2) / clamp[0.15,2.5] / 不补偿 pan。
   const changeZoom = (delta: number) => {
+    setCtxMenu(null);
     const vp = viewportRef.current;
     commitViewport({ ...vp, zoom: hudZoom(vp.zoom, delta) });
   };
@@ -798,33 +1578,32 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       commitViewport({ zoom: 1, panX: 40, panY: 40 });
       return;
     }
-    // CV-51 T2：Fit 公式收敛到纯函数 fitViewport（与原型逐字一致，避免公式漂移）。
     commitViewport(fitViewport(
-      nodes, stage.clientWidth, stage.clientHeight,
+      nodes,
+      stage.clientWidth,
+      stage.clientHeight,
       (n) => ({ w: nodeWidth(n as CanvasNode), h: nodeHeight(n as CanvasNode, measured) }),
     ));
   };
 
-  // ── CV-51 手势事件接入（照原型事件语义；生产写共享 store，fallback 只更新本地） ──
-  /** 落地一个 dragOp：D5 取消/中断也走这里——落地当前值，不回滚。 */
   const finishGesture = useCallback(() => {
     const op = dragOp.current;
     dragOp.current = null;
     stageRef.current?.classList.remove("panning", "wiring-active");
+    setNodePreview(null);
+    setFrameMovePreview(null);
+    setFrameResizePreview(null);
     if (!op) return;
     const d = dispatchRef.current;
     const bid = boardIdRef.current;
     if (op.type === "pan") {
-      // D5：中断/Escape/pointercancel 也落地当前 pan 值（pointermove 只改了 DOM 变量与 ref），
-      // 不回滚到手势前——这里把 viewportRef.current 的现值正式写回 state + store。
       const cur = viewportRef.current;
       setPan({ x: cur.panX, y: cur.panY });
       if (d) d({ type: "canvas/setViewport", boardId: bid, zoom: cur.zoom, panX: cur.panX, panY: cur.panY });
       return;
     }
-    if (op.type === "nodes" || op.type === "frame" || op.type === "frame-resize") {
-      // 节点/画板位移在 pointermove 里以本地 ref 预览；结束时把「总位移增量」dispatch 一次。
-      if (op.type === "nodes" && op.moved && d) {
+    if (op.type === "nodes") {
+      if (op.moved) {
         const last = nodesRef.current;
         const ids = op.ids.filter((id) => {
           const st = op.starts[id];
@@ -832,45 +1611,73 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           return st && nd && (nd.x !== st.x || nd.y !== st.y);
         });
         if (ids.length) {
-          // 用「当前最终坐标 − 起点坐标」作为 dx/dy，reducer 再按 snap 取整一次。
           const firstId = ids[0];
           const st = op.starts[firstId];
           const nd = last.find((n) => n.id === firstId)!;
-          d({ type: "canvas/moveNodes", boardId: bid, nodeIds: ids, dx: nd.x - st.x, dy: nd.y - st.y });
+          const dx = nd.x - st.x;
+          const dy = nd.y - st.y;
+          if (d) {
+            d({ type: "canvas/moveNodes", boardId: bid, nodeIds: ids, dx, dy });
+          } else {
+            const idSet = new Set(ids);
+            setLocalBoard((b) => ({
+              ...b,
+              nodes: (b.nodes ?? []).map((n) => (idSet.has(n.id) && !n.locked ? { ...n, x: n.x + dx, y: n.y + dy } : n)),
+            }));
+          }
         }
-      } else if (op.type === "frame" && d) {
-        // fix1/F1：用 onMove 记录的世界坐标总位移（不是 store 快照的 fr.x-st.x，那恒 0）。
-        const { dx, dy } = frameDeltaRef.current;
-        if (dx !== 0 || dy !== 0) d({ type: "canvas/moveFrame", boardId: bid, frameId: op.frameId, dx, dy });
-      } else if (op.type === "frame-resize" && d) {
-        // fix1/F1：用 resizedFrameSize(origW,origH,屏幕总位移,zoom) 重算（不是 store 原值 w/h）。
-        const { dx, dy } = frameResizeDeltaRef.current;
-        const vp = viewportRef.current;
-        const sz = resizedFrameSize(op.origW, op.origH, dx, dy, vp.zoom);
+      }
+      return;
+    }
+    if (op.type === "frame") {
+      const { dx, dy } = frameDeltaRef.current;
+      if (dx !== 0 || dy !== 0) {
+        if (d) {
+          d({ type: "canvas/moveFrame", boardId: bid, frameId: op.frameId, dx, dy });
+        } else {
+          const rdx = Math.round(dx);
+          const rdy = Math.round(dy);
+          const inside = new Set(op.insideIds);
+          setLocalBoard((b) => ({
+            ...b,
+            frames: (b.frames ?? []).map((f) => (f.id === op.frameId ? { ...f, x: f.x + rdx, y: f.y + rdy } : f)),
+            nodes: (b.nodes ?? []).map((n) => (inside.has(n.id) ? { ...n, x: n.x + rdx, y: n.y + rdy } : n)),
+          }));
+        }
+      }
+      return;
+    }
+    if (op.type === "frame-resize") {
+      const { dx, dy } = frameResizeDeltaRef.current;
+      const vp = viewportRef.current;
+      const sz = resizedFrameSize(op.origW, op.origH, dx, dy, vp.zoom);
+      if (d) {
         d({ type: "canvas/resizeFrame", boardId: bid, frameId: op.frameId, ...sz });
+      } else {
+        setLocalBoard((b) => ({
+          ...b,
+          frames: (b.frames ?? []).map((f) => (f.id === op.frameId ? { ...f, ...sz } : f)),
+        }));
       }
     }
-    // wire / marquee 的落地在 pointerup 里按 target 处理（需要 event 坐标），见 onPointerUp。
   }, []);
 
   const onWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     const stage = stageRef.current;
     if (!stage) return;
-    // 原型 :7532-7533：HUD / 工具轨 / skill 弹层 / 附加 composer 内滚轮不处理。
     const target = e.target as HTMLElement;
     if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")
       || target.closest(".canvas-skill-popover") || target.closest(".node-attached-composer")) return;
     e.preventDefault();
+    setCtxMenu(null);
     const vp = viewportRef.current;
     if (e.ctrlKey || e.metaKey) {
-      // 原型 :7538-7543：以光标为中心缩放（捏合 / Ctrl·Cmd+wheel）。
       const rect = stage.getBoundingClientRect();
       const mx = e.clientX - rect.left, my = e.clientY - rect.top;
       const newZ = gestureZoom(vp.zoom, e.deltaY);
       const nextPan = gestureZoomPan(mx, my, vp.panX, vp.panY, newZ, vp.zoom);
       commitViewport({ zoom: newZ, ...nextPan });
     } else {
-      // 原型 :7545-7546：裸滚轮 = 平移（双指滚动 dx/dy 原样，不缩放）。
       commitViewport({ ...vp, panX: vp.panX - e.deltaX, panY: vp.panY - e.deltaY });
     }
   };
@@ -879,32 +1686,49 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const stage = stageRef.current;
     if (!stage) return;
     const target = e.target as HTMLElement;
+    if (target.closest(".canvas-context-menu")) return;
+    if (ctxMenuRef.current) setCtxMenu(null);
     if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")
       || target.closest(".canvas-skill-popover") || target.closest(".canvas-empty-card")
       || target.closest("[data-node-float-ui]") || target.closest(".node-attached-composer")) return;
+
+    const wireHit = target.closest("[data-select-wire]") as HTMLElement | null;
+    if (wireHit) {
+      e.preventDefault();
+      e.stopPropagation();
+      const wireId = wireHit.dataset.selectWire ?? "";
+      setSelectedWireId(activeWireRef.current === wireId ? "" : wireId);
+      return;
+    }
+
     const vp = viewportRef.current;
-    // 分支顺序照原型 :7696-7749：port-out → frame-resize → frame-drag → node → pan → marquee。
     const portOut = target.closest("[data-port-out]") as HTMLElement | null;
     if (portOut) {
-      e.preventDefault(); e.stopPropagation();
+      e.preventDefault();
+      e.stopPropagation();
       stage.classList.add("wiring-active");
       dragOp.current = { type: "wire", fromId: portOut.dataset.portOut ?? "" };
       return;
     }
     const frameResize = target.closest("[data-frame-resize]") as HTMLElement | null;
     if (frameResize) {
-      e.preventDefault(); e.stopPropagation();
-      // fix1/F1：每次手势开始清零，避免上一次的 delta 被下一次「按下即松开」误用。
+      e.preventDefault();
+      e.stopPropagation();
       frameResizeDeltaRef.current = { dx: 0, dy: 0 };
-      const fr = boardRef.current.frames?.find((f) => f.id === frameResize.dataset.frameResize);
-      if (fr) dragOp.current = { type: "frame-resize", frameId: fr.id, startX: e.clientX, startY: e.clientY, origW: fr.w, origH: fr.h };
+      const fid = frameResize.dataset.frameResize ?? "";
+      const fr = boardRef.current.frames?.find((f) => f.id === fid);
+      if (fr) {
+        selectFrame(fr.id);
+        dragOp.current = { type: "frame-resize", frameId: fr.id, startX: e.clientX, startY: e.clientY, origW: fr.w, origH: fr.h };
+      }
       return;
     }
     const frameDrag = target.closest("[data-frame-drag]") as HTMLElement | null;
     if (frameDrag && !target.closest("button") && !target.closest("input")) {
-      frameDeltaRef.current = { dx: 0, dy: 0 }; // 同上：新手势不继承旧 delta。
+      frameDeltaRef.current = { dx: 0, dy: 0 };
       const fr = boardRef.current.frames?.find((f) => f.id === frameDrag.dataset.frameDrag);
       if (fr) {
+        selectFrame(fr.id);
         const starts: Record<string, { x: number; y: number }> = { [fr.id]: { x: fr.x, y: fr.y } };
         const insideIds = nodesRef.current.filter((n) => frameContainsOrigin(n, fr)).map((n) => n.id);
         insideIds.forEach((nid) => {
@@ -918,10 +1742,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const nodeEl = target.closest("[data-node-id]") as HTMLElement | null;
     if (nodeEl && !target.closest("button") && !target.closest("input") && !target.closest("textarea")) {
       const nid = nodeEl.dataset.nodeId ?? "";
-      let sel = selectedIds;
+      let sel = selectedIdsRef.current;
       if (e.shiftKey) sel = sel.includes(nid) ? sel.filter((x) => x !== nid) : [...sel, nid];
       else if (!sel.includes(nid)) sel = [nid];
-      // CV-75 V05（INV-75-04 单一真相）：节点选中同样写回 store（原型 setCanvasBoardSelection）。
       selectNodes(sel);
       const starts: Record<string, { x: number; y: number }> = {};
       sel.forEach((id) => {
@@ -931,26 +1754,24 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       dragOp.current = { type: "nodes", startX: e.clientX, startY: e.clientY, starts, ids: sel, moved: false };
       return;
     }
-    if (tool === "hand" || spaceHeld.current || e.button === 1) {
+    if (toolRef.current === "hand" || spaceHeld.current || e.button === 1) {
       stage.classList.add("panning");
       dragOp.current = { type: "pan", startX: e.clientX, startY: e.clientY, origPanX: vp.panX, origPanY: vp.panY };
     } else if (e.button === 0) {
-      // fix2/D6：仅左键在空白按下才起 marquee（AC-7）；右键 button=2（含触控板双指轻点）
-      // 不建 dragOp，专走 onContextMenu，避免「右键同时框选又弹菜单」的原型 quirk。
       const rect = stage.getBoundingClientRect();
       dragOp.current = { type: "marquee", startX: e.clientX - rect.left, startY: e.clientY - rect.top, left: rect.left, top: rect.top, moved: false };
     }
   };
 
   useEffect(() => {
-    // pointermove/up 挂 window（原型同款）：拖出 stage 仍能移动/落地。
     const onMove = (e: PointerEvent) => {
       const op = dragOp.current;
       if (!op) return;
       const vp = viewportRef.current;
+      const snap = snapToGridRef.current;
       if (op.type === "pan") {
-        // 高频只更新 DOM CSS 变量，不逐帧 dispatch（ADR-2 / p95）。
-        const nx = op.origPanX + (e.clientX - op.startX), ny = op.origPanY + (e.clientY - op.startY);
+        const nx = op.origPanX + (e.clientX - op.startX);
+        const ny = op.origPanY + (e.clientY - op.startY);
         viewportRef.current = { ...vp, panX: nx, panY: ny };
         const stage = stageRef.current;
         if (stage) {
@@ -958,38 +1779,45 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           stage.style.setProperty("--cv-pan-y", `${ny}px`);
         }
       } else if (op.type === "nodes") {
-        const dx = (e.clientX - op.startX) / vp.zoom, dy = (e.clientY - op.startY) / vp.zoom;
+        const dx = (e.clientX - op.startX) / vp.zoom;
+        const dy = (e.clientY - op.startY) / vp.zoom;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) op.moved = true;
         if (!op.moved) return;
-        setNodes((prev) => prev.map((n) => {
+        const nextPreview: Record<string, { x: number; y: number }> = {};
+        nodesRef.current.forEach((n) => {
           const st = op.starts[n.id];
-          if (!st || n.locked) return n;
-          return {
-            ...n,
-            x: snapToGrid ? Math.round((st.x + dx) / 20) * 20 : Math.round(st.x + dx),
-            y: snapToGrid ? Math.round((st.y + dy) / 20) * 20 : Math.round(st.y + dy),
+          if (!st || n.locked) return;
+          nextPreview[n.id] = {
+            x: snap ? Math.round((st.x + dx) / 20) * 20 : Math.round(st.x + dx),
+            y: snap ? Math.round((st.y + dy) / 20) * 20 : Math.round(st.y + dy),
           };
-        }));
+        });
+        setNodePreview(nextPreview);
       } else if (op.type === "frame") {
-        // fix1/F1：把「最后一次 move 的世界位移」存 ref，finishGesture 落地时读它，
-        // 而不是读 store 快照 boardRef.current.frames（onMove 从不更新该快照 → dx/dy 恒 0）。
-        const dx = (e.clientX - op.startX) / vp.zoom, dy = (e.clientY - op.startY) / vp.zoom;
+        const dx = (e.clientX - op.startX) / vp.zoom;
+        const dy = (e.clientY - op.startY) / vp.zoom;
         frameDeltaRef.current = { dx, dy };
-        // 帧内节点同步位移的视觉预览（真实写回由 finishGesture 的 moveFrame dispatch）。
-        setNodes((prev) => prev.map((n) => {
-          const st = op.starts[n.id];
-          return st ? { ...n, x: Math.round(st.x + dx), y: Math.round(st.y + dy) } : n;
-        }));
+        const nextPreview: Record<string, { x: number; y: number }> = {};
+        op.insideIds.forEach((nid) => {
+          const st = op.starts[nid];
+          if (st) nextPreview[nid] = { x: Math.round(st.x + dx), y: Math.round(st.y + dy) };
+        });
+        setNodePreview(nextPreview);
+        setFrameMovePreview({ frameId: op.frameId, dx: Math.round(dx), dy: Math.round(dy) });
       } else if (op.type === "frame-resize") {
-        // fix1/F1：把屏幕总位移存 ref；落地时用 resizedFrameSize(origW,origH,dx,dy,zoom) 重算，
-        // 不会再取 store 快照的 fr.w/fr.h 原值（那样会把尺寸还原）。
         frameResizeDeltaRef.current = { dx: e.clientX - op.startX, dy: e.clientY - op.startY };
         const sz = resizedFrameSize(op.origW, op.origH, e.clientX - op.startX, e.clientY - op.startY, vp.zoom);
-        setLocalBoard((b) => ({ ...b, frames: (b.frames ?? []).map((f) => f.id === op.frameId ? { ...f, ...sz } : f) }));
+        setFrameResizePreview({ frameId: op.frameId, ...sz });
+        if (!hasProviderRef.current) {
+          setLocalBoard((b) => ({
+            ...b,
+            frames: (b.frames ?? []).map((f) => (f.id === op.frameId ? { ...f, ...sz } : f)),
+          }));
+        }
       } else if (op.type === "marquee") {
-        const cx = e.clientX - op.left, cy = e.clientY - op.top;
+        const cx = e.clientX - op.left;
+        const cy = e.clientY - op.top;
         if (Math.abs(cx - op.startX) > 4 || Math.abs(cy - op.startY) > 4) op.moved = true;
-        // CV-75 V05（D-15 选项 A）：选框可视 —— 屏幕坐标（相对 stage）与原型 :7803-7813 同式。
         if (op.moved) {
           setMarquee({
             left: Math.min(op.startX, cx),
@@ -1000,18 +1828,23 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         }
       }
     };
+
     const onUp = (e: PointerEvent) => {
       const op = dragOp.current;
       if (!op) return;
       const vp = viewportRef.current;
       if (op.type === "pan") {
-        // 落地 pan 当前值（可能只改了 DOM 变量，未 setPan）——dispatch 一次。
         const stage = stageRef.current;
-        const nx = op.origPanX + (e.clientX - op.startX), ny = op.origPanY + (e.clientY - op.startY);
+        const nx = op.origPanX + (e.clientX - op.startX);
+        const ny = op.origPanY + (e.clientY - op.startY);
         stage?.classList.remove("panning");
         dragOp.current = null;
         if (!Number.isNaN(nx) && (nx !== op.origPanX || ny !== op.origPanY)) {
-          if (dispatchRef.current) dispatchRef.current({ type: "canvas/setViewport", boardId: boardIdRef.current, zoom: vp.zoom, panX: nx, panY: ny });
+          if (dispatchRef.current) {
+            dispatchRef.current({ type: "canvas/setViewport", boardId: boardIdRef.current, zoom: vp.zoom, panX: nx, panY: ny });
+          } else {
+            setLocalBoard((b) => ({ ...b, zoom: vp.zoom, panX: nx, panY: ny }));
+          }
           setPan({ x: nx, y: ny });
           viewportRef.current = { ...vp, panX: nx, panY: ny };
         } else {
@@ -1028,12 +1861,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         const toId = targetPort?.dataset.portIn ?? targetNode?.dataset.nodeId ?? "";
         const d = dispatchRef.current;
         if (toId && toId !== op.fromId && d) {
-          d({ type: "canvas/addWire", boardId: boardIdRef.current, wireId: `w-${Date.now()}`, from: op.fromId, to: toId });
-        }
-        if (!d && toId && toId !== op.fromId) {
+          d({ type: "canvas/addWire", boardId: boardIdRef.current, wireId: uid("w"), from: op.fromId, to: toId });
+        } else if (!d && toId && toId !== op.fromId) {
           setLocalBoard((b) => {
             if ((b.wires ?? []).some((w) => w.from === op.fromId && w.to === toId)) return b;
-            return { ...b, wires: [...(b.wires ?? []), { id: `w-${Date.now()}`, from: op.fromId, to: toId }] };
+            return { ...b, wires: [...(b.wires ?? []), { id: uid("w"), from: op.fromId, to: toId }] };
           });
         }
         return;
@@ -1042,42 +1874,138 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         dragOp.current = null;
         setMarquee(null);
         if (op.moved) {
-          const cx = e.clientX - op.left, cy = e.clientY - op.top;
-          const wx1 = (Math.min(op.startX, cx) - vp.panX) / vp.zoom, wy1 = (Math.min(op.startY, cy) - vp.panY) / vp.zoom;
-          const wx2 = (Math.max(op.startX, cx) - vp.panX) / vp.zoom, wy2 = (Math.max(op.startY, cy) - vp.panY) / vp.zoom;
+          const cx = e.clientX - op.left;
+          const cy = e.clientY - op.top;
+          const wx1 = (Math.min(op.startX, cx) - vp.panX) / vp.zoom;
+          const wy1 = (Math.min(op.startY, cy) - vp.panY) / vp.zoom;
+          const wx2 = (Math.max(op.startX, cx) - vp.panX) / vp.zoom;
+          const wy2 = (Math.max(op.startY, cy) - vp.panY) / vp.zoom;
           const hit = nodesRef.current.filter((n) => {
-            const w = nodeWidth(n), h = nodeHeight(n, measured);
+            const w = nodeWidth(n);
+            const h = nodeHeight(n, measured);
             return n.x + w >= wx1 && n.x <= wx2 && n.y + h >= wy1 && n.y <= wy2;
           }).map((n) => n.id);
-          setSelectedIds(hit);
-          if (dispatchRef.current) dispatchRef.current({ type: "canvas/selectNodes", boardId: boardIdRef.current, nodeIds: hit });
+          selectNodes(hit);
+          if (hit.length === 0) {
+            selectFrame("");
+            setSelectedWireId("");
+          }
         } else {
-          // CV-75 V05（D-15 选项 A）：未拖动也要写回空选中集（消除本地/store 双源漂移）。
           selectNodes([]);
+          selectFrame("");
+          setSelectedWireId("");
         }
         return;
       }
-      // nodes / frame / frame-resize：统一落地（D5 也走这里）。
       finishGesture();
     };
-    const onCancel = () => finishGesture(); // D5：中断 = 落地当前值，不回滚。
+
+    const onOutsidePointerDown = (e: MouseEvent) => {
+      if (!ctxMenuRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".canvas-context-menu")) return;
+      setCtxMenu(null);
+    };
+
+    const onCancel = () => finishGesture();
     const onBlur = () => { spaceHeld.current = false; finishGesture(); };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (t?.closest?.("input, textarea, select, [contenteditable='true']")) return; // P7 输入态不劫持
-      if (e.code === "Space") { spaceHeld.current = true; e.preventDefault(); return; }
+      const target = e.target;
+      const typing = isTypingTarget(target);
+
       if (e.key === "Escape") {
-        // AC-11：手势中 Escape = 落地当前值；右键菜单关闭不在此卡（归 CV-53）。
-        if (dragOp.current) { finishGesture(); e.preventDefault(); }
+        if (openDialogRef.current || accountFlyoutOpenRef.current) return;
+        if (ctxMenuRef.current) {
+          setCtxMenu(null);
+          e.preventDefault();
+          return;
+        }
+        if (dragOp.current) {
+          finishGesture();
+          e.preventDefault();
+          return;
+        }
+        if (deleteBoardArmedRef.current) {
+          setDeleteBoardArmed(false);
+          e.preventDefault();
+          return;
+        }
+        if (typing) return;
+        if (skillOpenRef.current) {
+          setSkillOpen(false);
+          e.preventDefault();
+          return;
+        }
+        if (activeWireRef.current) {
+          setSelectedWireId("");
+          e.preventDefault();
+          return;
+        }
         return;
       }
-      if (!dragOp.current && (e.key === "v" || e.key === "V")) setTool("select");
-      if (!dragOp.current && (e.key === "h" || e.key === "H")) setTool("hand");
+
+      if (typing) return;
+      if (openDialogRef.current) return;
+      if (dragOp.current) return;
+
+      if (e.code === "Space") {
+        spaceHeld.current = true;
+        e.preventDefault();
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && (e.key === "v" || e.key === "V")) {
+        setTool("select");
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && (e.key === "h" || e.key === "H")) {
+        setTool("hand");
+        return;
+      }
+
+      if (hasProviderRef.current && activeNavRef.current !== "canvas") return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const allIds = nodesRef.current.map((n) => n.id);
+        selectNodes(allIds);
+        selectFrame("");
+        setSelectedWireId("");
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        duplicateSelectedNodes();
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (activeWireRef.current) {
+          e.preventDefault();
+          deleteWireById(activeWireRef.current);
+          return;
+        }
+        if (selectedIdsRef.current.length > 0) {
+          e.preventDefault();
+          deleteNodeIds([...selectedIdsRef.current]);
+          return;
+        }
+        if (selectedFrameIdRef.current) {
+          e.preventDefault();
+          deleteFrameById(selectedFrameIdRef.current);
+          return;
+        }
+        return;
+      }
     };
-    const onKeyUp = (e: KeyboardEvent) => { if (e.code === "Space") spaceHeld.current = false; };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") spaceHeld.current = false;
+    };
+
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("mousedown", onOutsidePointerDown);
     window.addEventListener("blur", onBlur);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -1085,57 +2013,89 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("mousedown", onOutsidePointerDown);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [finishGesture, snapToGrid, measured]);
+  }, [
+    finishGesture,
+    measured,
+    selectNodes,
+    selectFrame,
+    setSelectedWireId,
+    setSkillOpen,
+    setTool,
+    duplicateSelectedNodes,
+    deleteWireById,
+    deleteNodeIds,
+    deleteFrameById,
+  ]);
 
   const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest(".canvas-hud-top") || target.closest(".canvas-tool-rail")) return;
-    // AC-4/AC-5：真弹菜单由 CV-53 负责；本卡只记录右键命中目标（世界坐标正解由 gesture math 提供）。
     e.preventDefault();
     const stage = stageRef.current;
     if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const vp = viewportRef.current;
+    const worldX = (e.clientX - rect.left - vp.panX) / vp.zoom;
+    const worldY = (e.clientY - rect.top - vp.panY) / vp.zoom;
     const nodeEl = target.closest("[data-node-id]") as HTMLElement | null;
     stage.removeAttribute("data-context-node-world");
     stage.removeAttribute("data-context-blank");
     if (nodeEl) {
-      const rect = stage.getBoundingClientRect();
-      const vp = viewportRef.current;
-      const worldX = (e.clientX - rect.left - vp.panX) / vp.zoom;
-      const worldY = (e.clientY - rect.top - vp.panY) / vp.zoom;
       stage.setAttribute("data-context-node-world", `${Math.round(worldX)},${Math.round(worldY)}`);
+      setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: nodeEl.dataset.nodeId ?? "", worldX, worldY });
     } else {
       stage.setAttribute("data-context-blank", "true");
+      setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: "", worldX, worldY });
     }
   };
 
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    // 原型 :7647-7648：不命中节点/HUD/rail/空态卡才建节点。
     if (target.closest("[data-node-id]") || target.closest(".canvas-hud-top")
       || target.closest(".canvas-tool-rail") || target.closest(".canvas-empty-card")
-      || target.closest(".node-attached-composer") || target.closest(".canvas-skill-popover")) return;
+      || target.closest(".node-attached-composer") || target.closest(".canvas-skill-popover")
+      || target.closest(".canvas-context-menu")) return;
     const stage = stageRef.current;
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
     const vp = viewportRef.current;
     const at = newNodeAt(e.clientX, e.clientY, rect.left, rect.top, vp.panX, vp.panY, vp.zoom, snapToGrid);
     const node: CanvasNode = {
-      id: `cn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      kind: "write", title: "Draft v1", x: at.x, y: at.y, w: 280,
-      locked: false, version: "v1", body: "", locks: [],
+      id: uid("cn"),
+      kind: "write",
+      title: "Draft v1",
+      x: at.x,
+      y: at.y,
+      w: 280,
+      locked: false,
+      version: "v1",
+      body: "",
+      locks: [],
     };
-    const d = dispatchRef.current;
-    if (d) d({ type: "canvas/createNode", boardId: boardIdRef.current, node });
-    else setLocalBoard((b) => ({ ...b, nodes: [...(b.nodes ?? []), node] }));
-    setNodes((prev) => [...prev, node]);
+    createCanvasNode(node, false);
   };
 
-  // 缩略图：原型 renderCanvasMinimapSvg()。
-  let mini: { rects: { x: number; y: number; w: number; h: number; mem: boolean }[]; view: { x: number; y: number; w: number; h: number }; scale: number; ox: number; oy: number } | null = null;
+  const handleCtxAddNode = (kind: CanvasNodeKind) => {
+    if (!ctxMenu) return;
+    const round = (v: number) => (snapToGridRef.current ? Math.round(v / 20) * 20 : Math.round(v));
+    const node = buildDefaultNode(kind, uid("cn"), round(ctxMenu.worldX - 130), round(ctxMenu.worldY - 70));
+    createCanvasNode(node, true);
+    setCtxMenu(null);
+  };
+
+  // Minimap geometry.
+  let mini: {
+    rects: { x: number; y: number; w: number; h: number; mem: boolean }[];
+    view: { x: number; y: number; w: number; h: number };
+    scale: number;
+    ox: number;
+    oy: number;
+  } | null = null;
   if (nodes.length) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     nodes.forEach((n) => {
@@ -1148,51 +2108,127 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const ox = 6 - minX * scale, oy = 6 - minY * scale;
     const sw = stageRef.current?.clientWidth ?? 800, sh = stageRef.current?.clientHeight ?? 600;
     mini = {
-      rects: nodes.map((n) => ({ x: n.x * scale + ox, y: n.y * scale + oy, w: Math.max(8, nodeWidth(n) * scale), h: Math.max(6, nodeHeight(n, measured) * scale), mem: n.kind === "memory" })),
+      rects: nodes.map((n) => ({
+        x: n.x * scale + ox,
+        y: n.y * scale + oy,
+        w: Math.max(8, nodeWidth(n) * scale),
+        h: Math.max(6, nodeHeight(n, measured) * scale),
+        mem: n.kind === "memory",
+      })),
       view: { x: (-pan.x / zoom) * scale + ox, y: (-pan.y / zoom) * scale + oy, w: (sw / zoom) * scale, h: (sh / zoom) * scale },
-      // AC-20：点击 minimap 反算世界点所需的线性映射参数（原型 :7685-7689）。
-      scale, ox, oy,
+      scale,
+      ox,
+      oy,
     };
   }
 
   const meta = selNode ? KIND_META[selNode.kind] ?? FALLBACK_META : null;
   const composerTop = selNode ? selNode.y + nodeHeight(selNode, measured) + 14 : 0;
+  const isBoundWriteNode = Boolean(selNode && selNode.kind === "write" && selDraftId);
+
+  const ctxLeft = ctxMenu
+    ? Math.max(0, Math.min((typeof window !== "undefined" ? window.innerWidth : 1200) - 210, ctxMenu.x))
+    : 0;
+  const ctxTop = ctxMenu
+    ? Math.max(0, Math.min((typeof window !== "undefined" ? window.innerHeight : 800) - 240, ctxMenu.y))
+    : 0;
 
   const populated = (
     <div className={`canvas-shell${inspectorOpen ? "" : " inspector-collapsed"}`}>
       <div
         ref={stageRef}
-        className={`canvas-stage${tool === "hand" ? " hand-tool" : ""}`}
+        className={`canvas-stage${tool === "hand" ? " hand-tool" : ""}${isDragOver ? " drag-over" : ""}`}
         data-testid="canvas-stage"
         style={{ "--cv-pan-x": px(pan.x), "--cv-pan-y": px(pan.y), "--cv-zoom": zoom, "--cv-grid": px(Math.max(10, 24 * zoom)) } as CSSProperties}
         onWheel={onWheel}
         onPointerDown={onPointerDown}
         onContextMenu={onContextMenu}
         onDoubleClick={onDoubleClick}
+        onDragEnter={handleStageDragEnter}
+        onDragOver={handleStageDragOver}
+        onDragLeave={handleStageDragLeave}
+        onDrop={handleStageDrop}
         onClick={(e) => {
-          // CV-75 V05（D-15 选项 A）：点 stage 空白写回空选中集（store 单一真相）。
-          if (e.target === e.currentTarget) selectNodes([]);
+          if (e.target === e.currentTarget) {
+            selectNodes([]);
+            selectFrame("");
+            setSelectedWireId("");
+          }
         }}
       >
         <div className="canvas-hud-top" data-testid="canvas-hud">
           <div className="canvas-hud-pill">
-            <DarkSelect className="select hud-board-select" aria-label="Canvas board" value={board.id} onChange={(e) => { setBoardId(e.target.value); setSelectedIds([]); }}>
+            <DarkSelect
+              className="select hud-board-select"
+              aria-label="Canvas board"
+              value={board.id}
+              onChange={(e) => switchBoard(e.target.value)}
+            >
               {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </DarkSelect>
-            <button type="button" className="pill-btn pill-light pill-sm">Rename</button>
-            <button type="button" className="pill-btn pill-light pill-sm">+ Board</button>
-            {visibleBoards.length > 1 ? <button type="button" className="pill-btn pill-danger pill-sm">Delete</button> : null}
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={openRenameBoard}>Rename</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={createNewBoard}>+ Board</button>
+            {visibleBoards.length > 1 ? (
+              <button
+                type="button"
+                className="pill-btn pill-danger pill-sm"
+                data-testid="canvasDeleteBoardBtn"
+                onClick={handleDeleteBoard}
+              >
+                {deleteBoardArmed ? "Del?" : "Delete"}
+              </button>
+            ) : null}
             <input className="input hud-search" type="search" value={query} placeholder="Filter nodes..." onChange={(e) => setQuery(e.target.value)} aria-label="Filter nodes" />
           </div>
+          {renamingBoard ? (
+            <div className="canvas-hud-pill" data-testid="canvasRenameRow">
+              <input
+                ref={renameInputRef}
+                id="canvasBoardRenameInput"
+                className="input hud-search"
+                type="text"
+                value={renameDraft}
+                aria-label="Board name"
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    saveRenameBoard();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRenamingBoard(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                id="canvasSaveBoardNameBtn"
+                className="pill-btn pill-dark pill-sm"
+                onClick={saveRenameBoard}
+              >
+                Save
+              </button>
+            </div>
+          ) : null}
           <div className="canvas-hud-pill">
-            <button type="button" className="pill-btn pill-light pill-sm">Align</button>
-            <button type="button" className="pill-btn pill-light pill-sm">Tidy</button>
-            <button type="button" className={`pill-btn ${snapToGrid ? "pill-sky" : "pill-light"} pill-sm`} onClick={() => setSnapToGrid((v) => !v)}>Snap</button>
+            {selectedIds.length > 1 ? (
+              <>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasWrapFrameBtn" onClick={wrapSelectionInFrame}>Wrap Frame</button>
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasDuplicateBtn" onClick={duplicateSelectedNodes}>Duplicate</button>
+              </>
+            ) : null}
+            {activeWire ? (
+              <button type="button" className="pill-btn pill-danger pill-sm" data-testid="canvasDisconnectWireBtn" onClick={() => deleteWireById(activeWire)}>Disconnect Wire</button>
+            ) : null}
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("left")}>Align</button>
+            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("tidy")}>Tidy</button>
+            <button type="button" className={`pill-btn ${snapToGrid ? "pill-sky" : "pill-light"} pill-sm`} onClick={toggleSnap}>Snap</button>
             <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(-0.15)} aria-label="Zoom out">-</button>
             <button type="button" className="hud-zoom-badge" title="Reset to 100%" onClick={resetZoom}>{Math.round(zoom * 100)}%</button>
             <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(0.15)} aria-label="Zoom in">+</button>
             <button type="button" className="pill-btn pill-light pill-sm" onClick={fit}>Fit</button>
-            <DialogTrigger id="pickerDialog" testid="canvasDropLibBtn" className="pill-btn pill-sky pill-sm">+ Library</DialogTrigger>
+            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasDropLibBtn" onClick={openCanvasPicker}>+ Library</button>
             <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasToggleInspBtn" onClick={() => setInspectorOpen((v) => !v)}>{inspectorOpen ? "Hide Panel" : "Inspector"}</button>
           </div>
         </div>
@@ -1201,10 +2237,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           <span className="canvas-rail-grip" title="Drag to move" aria-hidden="true"><RailGrip /></span>
           <button type="button" className={`canvas-tool-btn${tool === "select" ? " active" : ""}`} data-testid="canvas-tool-0" title="Select (V)" onClick={() => setTool("select")}><UiIcon name="cursor" size={15} /></button>
           <button type="button" className={`canvas-tool-btn${tool === "hand" ? " active" : ""}`} data-testid="canvas-tool-1" title="Hand Pan (H)" onClick={() => setTool("hand")}><UiIcon name="hand" size={15} /></button>
-          <button type="button" className="canvas-tool-btn" data-testid="canvas-tool-2" title="Add Frame"><UiIcon name="frame" size={15} /></button>
+          <button type="button" className="canvas-tool-btn" data-testid="canvas-tool-2" title="Add Frame" onClick={addFrame}><UiIcon name="frame" size={15} /></button>
           <div className="canvas-tool-sep"></div>
           {ADD_TOOLS.map((t, i) => (
-            <button type="button" key={t.kind} className="canvas-tool-btn" data-testid={`canvas-tool-${i + 3}`} title={`Add ${typeLabel(t.kind)} node`}><UiIcon name={t.icon} size={15} /></button>
+            <button
+              type="button"
+              key={t.kind}
+              className="canvas-tool-btn"
+              data-testid={`canvas-tool-${i + 3}`}
+              title={`Add ${typeLabel(t.kind)} node`}
+              onClick={() => addNodeAtCenter(t.kind)}
+            >
+              <UiIcon name={t.icon} size={15} />
+            </button>
           ))}
           <div className="canvas-tool-sep"></div>
           <button type="button" className={`canvas-tool-btn skill-accent${skillOpen ? " active" : ""}`} data-testid="canvas-tool-9" title="Skill Marketplace" onClick={() => setSkillOpen(!skillOpen)}><UiIcon name="sparkles" size={15} /></button>
@@ -1232,19 +2277,53 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         </div>
 
         <div className="canvas-world" ref={worldRef}>
-          {frames.map((f) => (
-            <div key={f.id} className={`canvas-frame frame-${f.tint}`} data-frame-id={f.id} style={{ left: px(f.x), top: px(f.y), width: px(f.w), height: px(f.h) }}>
-              <div className="canvas-frame-header" data-frame-drag={f.id}>
-                <span className="frame-title">{f.title}</span>
-                <div className="od-cluster frame-tools"><span className="frame-section-label">Section</span></div>
+          {frames.map((f) => {
+            const isFrameSel = selectedFrameId === f.id;
+            return (
+              <div
+                key={f.id}
+                className={`canvas-frame frame-${f.tint}${isFrameSel ? " selected" : ""}`}
+                data-frame-id={f.id}
+                style={{ left: px(f.x), top: px(f.y), width: px(f.w), height: px(f.h) }}
+              >
+                <div className="canvas-frame-header" data-frame-drag={f.id}>
+                  <span className="frame-title">{f.title}</span>
+                  <div className="od-cluster frame-tools">
+                    {isFrameSel ? (
+                      <>
+                        {FRAME_TINTS.map((tint) => (
+                          <button
+                            key={tint}
+                            type="button"
+                            className={`pill-btn pill-sm ${f.tint === tint ? "pill-dark" : "pill-light"}`}
+                            onClick={() => updateFramePatch(f.id, { tint })}
+                          >
+                            {tint[0].toUpperCase() + tint.slice(1)}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="pill-btn pill-danger pill-sm"
+                          aria-label="Delete frame"
+                          onClick={() => deleteFrameById(f.id)}
+                        >
+                          ×
+                        </button>
+                      </>
+                    ) : (
+                      <span className="frame-section-label">Section</span>
+                    )}
+                  </div>
+                </div>
+                <div className="canvas-frame-resize" data-frame-resize={f.id} aria-hidden="true">↘</div>
               </div>
-              <div className="canvas-frame-resize" data-frame-resize={f.id} aria-hidden="true">↘</div>
-            </div>
-          ))}
-          <svg className="canvas-wires" data-testid="canvas-wires" aria-hidden="true">
+            );
+          })}
+          <svg className="canvas-wires" data-testid="canvas-wires">
             <defs>
               <marker id="wireArrowSky" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" style={{ fill: "var(--wire-base)" }} /></marker>
               <marker id="wireArrowGreen" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" style={{ fill: "var(--wire-lock)" }} /></marker>
+              <marker id="wireArrowDark" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" style={{ fill: "var(--wire-live)" }} /></marker>
             </defs>
             {wires.map((w) => {
               const from = nodes.find((n) => n.id === w.from);
@@ -1255,9 +2334,45 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
               const dx = Math.max(55, Math.abs(x2 - x1) * 0.45);
               const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
               const isMem = from.kind === "memory";
+              const isSel = activeWire === w.id;
+              const mx = (x1 + x2) / 2;
+              const my = (y1 + y2) / 2 - 8;
+              const label = isSel ? wirePillLabel(from, to) : "";
+              const pillW = Math.max(56, label.length * 6.8 + 16);
               return (
                 <g key={w.id} data-wire-id={w.id} data-testid={`canvas-wire-${w.id}`}>
-                  <path className="wire-line" d={d} fill="none" style={{ stroke: isMem ? "var(--wire-lock)" : "var(--wire-base)", strokeWidth: isMem ? 2 : 2.2 }} strokeDasharray={isMem ? "4 5" : undefined} markerEnd={isMem ? "url(#wireArrowGreen)" : "url(#wireArrowSky)"} />
+                  <path
+                    className="wire-hit"
+                    data-select-wire={w.id}
+                    d={d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={14}
+                  />
+                  <path
+                    className="wire-line"
+                    d={d}
+                    fill="none"
+                    style={{
+                      stroke: isSel ? "var(--wire-live)" : isMem ? "var(--wire-lock)" : "var(--wire-base)",
+                      strokeWidth: isSel ? 3 : isMem ? 2 : 2.2,
+                    }}
+                    strokeDasharray={!isSel && isMem ? "4 5" : undefined}
+                    markerEnd={isSel ? "url(#wireArrowDark)" : isMem ? "url(#wireArrowGreen)" : "url(#wireArrowSky)"}
+                  />
+                  {isSel ? (
+                    <g pointerEvents="none" data-testid={`canvas-wire-label-${w.id}`}>
+                      <rect
+                        className="canvas-wire-pill"
+                        x={mx - pillW / 2}
+                        y={my - 10}
+                        width={pillW}
+                        height={18}
+                        rx={9}
+                      />
+                      <text className="canvas-wire-label" x={mx} y={my + 2.5} textAnchor="middle">{label}</text>
+                    </g>
+                  ) : null}
                 </g>
               );
             })}
@@ -1265,6 +2380,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           {nodes.map((n) => {
             const isSel = selectedIds.includes(n.id);
             const dimmed = q && !`${n.title} ${n.body} ${n.kind}`.toLowerCase().includes(q);
+            const previewSrc = n.kind === "picture" ? resolvePicturePreview(n, library) : "";
             return (
               <div
                 key={n.id}
@@ -1276,7 +2392,6 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 style={{ left: px(n.x), top: px(n.y), width: px(nodeWidth(n)), opacity: dimmed ? 0.25 : undefined }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  // Shift 多选由 pointerdown 处理（原型同款，点击不得压平多选集）。
                   if (e.shiftKey) return;
                   if (!selectedIds.includes(n.id)) selectNodes([n.id]);
                 }}
@@ -1291,10 +2406,10 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   <button type="button" className="pill-btn pill-light pill-sm node-lock-btn" aria-label={n.locked ? "Locked" : "Lock"} data-testid={`canvasNodeLock-${n.id}`} onClick={() => toggleNodeLock(n.id)}><UiIcon name={n.locked ? "lock" : "unlock"} size={11} /></button>
                 </div>
                 <div className="canvas-node-title" data-testid={`canvas-node-title-${n.id}`}>{n.title}</div>
-                <NodeBody node={n} />
+                <NodeBody node={n} previewSrc={previewSrc} />
                 {n.locks.length ? (
                   <div className="od-cluster node-locks">
-                    {n.locks.map((l) => <span key={l} className="badge-pill badge-neutral node-lock-pill">{l}</span>)}
+                    {n.locks.map((l, idx) => <span key={`${l}-${idx}`} className="badge-pill badge-neutral node-lock-pill">{l}</span>)}
                   </div>
                 ) : null}
               </div>
@@ -1304,14 +2419,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           {selNode && meta ? (
             <>
               <div className="node-float-toolbar" data-node-float-ui="1" style={{ left: px(selNode.x), top: px(Math.max(-52, selNode.y - 46)) }}>
-                {/* CV-75 V27（D-14 选项 A）：六钮全部真接线（原型 data-node-quick-act /
-                    data-canvas-chain-next / data-canvas-fork / data-canvas-lock-node /
-                    data-canvas-send-studio / #canvasFloatDeleteBtn）。 */}
                 <button type="button" className="pill-btn pill-dark pill-sm float-act" data-testid="canvasFloatAct" onClick={() => runNodeGeneration("generate")}><UiIcon name="sparkles" size={11} /> {meta.act}</button>
-                <button type="button" className="pill-btn pill-sky pill-sm float-pill" data-testid="canvasFloatChain" onClick={chainNext}>Chain ›</button>
-                <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasNodeFork" data-canvas-fork onClick={forkNode}>Fork</button>
+                <button type="button" className="pill-btn pill-sky pill-sm float-pill" data-testid="canvasFloatChain" onClick={() => chainNext()}>Chain ›</button>
+                <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasNodeFork" data-canvas-fork onClick={() => forkNode()}>Fork</button>
                 <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasFloatLock" onClick={() => toggleNodeLock(selNode.id)}>{selNode.locked ? "Locked" : "Lock"}</button>
-                <button type="button" className="pill-btn pill-outline pill-sm float-pill" data-testid="canvasFloatStudio" onClick={sendClusterToStudio}>Studio</button>
+                <button type="button" className="pill-btn pill-outline pill-sm float-pill" data-testid="canvasFloatStudio" onClick={() => sendClusterToStudio()}>Studio</button>
                 <button type="button" className="pill-btn pill-danger pill-sm float-delete" data-testid="canvasFloatDelete" aria-label="Delete node" onClick={deleteSelectedNodes}>×</button>
               </div>
               <div className="node-attached-composer" style={{ left: px(selNode.x), top: px(composerTop) }}>
@@ -1326,11 +2438,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 </div>
                 <div className="od-cluster composer-refs">
                   {nodes.filter((n) => n.id !== selNode.id).slice(0, 4).map((n) => (
-                    <button type="button" key={n.id} className="kbd-chip composer-ref">@{n.title.slice(0, 14)}</button>
+                    <button
+                      type="button"
+                      key={n.id}
+                      className="kbd-chip composer-ref"
+                      onClick={() => {
+                        setComposerPrompt((prev) => `${prev} @${n.title}`.trim() + " ");
+                        composerPromptRef.current?.focus();
+                      }}
+                    >
+                      @{n.title.slice(0, 14)}
+                    </button>
                   ))}
                 </div>
-                <textarea className="textarea composer-prompt" rows={2} data-testid="canvasComposerPrompt" value={composerPrompt} onChange={(e) => setComposerPrompt(e.target.value)} placeholder={`Describe changes for this ${selNode.kind} node (type @ or click preset above)...`}></textarea>
-                {selNode.kind === "write" && selDraftId ? (
+                <textarea ref={composerPromptRef} className="textarea composer-prompt" rows={2} data-testid="canvasComposerPrompt" value={composerPrompt} onChange={(e) => setComposerPrompt(e.target.value)} placeholder={`Describe changes for this ${selNode.kind} node (type @ or click preset above)...`}></textarea>
+                {isBoundWriteNode && selDraftId ? (
                   <div className="od-stack" style={{ gap: "4px" }}>
                     <textarea
                       className="textarea"
@@ -1415,8 +2537,16 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 </div>
                 <div className="od-row composer-actions">
                   <div className="od-cluster composer-actions-left">
-                    <button type="button" className="pill-btn pill-light pill-sm composer-small"><UiIcon name="upload" size={11} /> Upload</button>
-                    <button type="button" className="pill-btn pill-light pill-sm composer-small">+ Lib</button>
+                    <input
+                      ref={composerFileRef}
+                      type="file"
+                      accept="image/*,video/*,audio/*,.txt,.md"
+                      hidden
+                      data-testid="canvasComposerFileInput"
+                      onChange={handleComposerFile}
+                    />
+                    <button type="button" className="pill-btn pill-light pill-sm composer-small" onClick={() => composerFileRef.current?.click()}><UiIcon name="upload" size={11} /> Upload</button>
+                    <button type="button" className="pill-btn pill-light pill-sm composer-small" data-testid="canvasComposerLibBtn" onClick={openCanvasPicker}>+ Lib</button>
                     <DarkSelect
                       className="select composer-select"
                       aria-label="Node engine"
@@ -1435,7 +2565,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                   <div className="od-cluster composer-actions-right">
                     <button type="button" className="pill-btn pill-outline pill-sm composer-small" data-testid="canvasNodeGenerate" data-node-quick-act="generate" onClick={() => runNodeGeneration("generate")}>Generate</button>
-                    <button type="button" className="pill-btn pill-sky pill-sm composer-small" data-testid="canvasNodeForkComposer" data-canvas-fork onClick={forkNode}>Fork</button>
+                    <button type="button" className="pill-btn pill-sky pill-sm composer-small" data-testid="canvasNodeForkComposer" data-canvas-fork onClick={() => forkNode()}>Fork</button>
                     <button type="button" className="pill-btn pill-dark pill-sm composer-run" data-testid="canvasNodeRefine" data-node-quick-act="refine" onClick={() => runNodeGeneration("refine")}>Refine</button>
                   </div>
                 </div>
@@ -1444,7 +2574,46 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           ) : null}
         </div>
 
-        {/* CV-75 V05（D-15 选项 A）：选框可视（原型 #canvasMarqueeEl hidden + 屏幕坐标定位）。 */}
+        {nodes.length === 0 ? (
+          <div className="canvas-empty-overlay" data-testid="canvasEmptyOverlay">
+            <div className="canvas-empty-card">
+              <strong>在画布任意位置双击即可创建节点</strong>
+              <p className="section-sub">从空白卡片开始、拖入本地文件，或从下方 starter 生成一组相连节点。</p>
+              <div className="empty-starter-grid">
+                {STARTER_ITEMS.map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    className="empty-starter-card"
+                    data-testid={`canvas-starter-${item.kind}`}
+                    onClick={() => handleStarterNode(item.kind)}
+                  >
+                    <strong>{item.label}</strong>
+                    <span className="section-sub">{typeLabel(item.kind)}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="canvas-empty-prompt-row">
+                <input
+                  className="input canvas-empty-prompt-input"
+                  type="text"
+                  data-testid="canvasEmptyGoalInput"
+                  placeholder="Describe your episode goal..."
+                  value={emptyGoal}
+                  onChange={(e) => setEmptyGoal(e.target.value)}
+                  onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleScaffoldCluster();
+                    }
+                  }}
+                />
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasScaffoldBtn" onClick={handleScaffoldCluster}>Scaffold</button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div
           className="canvas-marquee"
           data-testid="canvasMarquee"
@@ -1455,7 +2624,6 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           <span className="canvas-hud-pill hud-hint">Pinch zoom · Two-finger pan · Space+drag · Double-click board · Drop files</span>
         </div>
         <div className="canvas-minimap" data-testid="canvas-minimap" onClick={(e) => {
-          // AC-20 / 原型 :7685-7689：点 minimap 某点 → 该世界点平移到 stage 中心，zoom 不变。
           if (!mini) return;
           const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
           const svgX = ((e.clientX - r.left) / r.width) * 168;
@@ -1478,6 +2646,36 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             <svg viewBox="0 0 168 112" width="168" height="112"><text x="84" y="60" textAnchor="middle" className="mini-empty-text">Empty Board</text></svg>
           )}
         </div>
+
+        {ctxMenu ? (
+          <div
+            className="canvas-context-menu"
+            role="menu"
+            data-testid="canvasContextMenu"
+            style={{ left: `${ctxLeft}px`, top: `${ctxTop}px` }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {ctxMenu.nodeId ? (
+              <>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { const nid = ctxMenu.nodeId; setCtxMenu(null); sendClusterToStudio([nid]); }}>Open in Studio</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { const nid = ctxMenu.nodeId; setCtxMenu(null); forkNode(nid); }}>Fork Variant</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { const nid = ctxMenu.nodeId; setCtxMenu(null); chainNext(nid); }}>Chain Next Node ›</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { const nid = ctxMenu.nodeId; setCtxMenu(null); toggleNodeLock(nid); }}>Toggle Lock</button>
+                <button type="button" role="menuitem" className="canvas-context-item danger" onClick={() => { const nid = ctxMenu.nodeId; setCtxMenu(null); deleteNodeIds([nid]); }}>Delete Node</button>
+              </>
+            ) : (
+              <>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => handleCtxAddNode("write")}>+ Draft node</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => handleCtxAddNode("picture")}>+ Image node</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => handleCtxAddNode("video")}>+ Video Storyboard</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => handleCtxAddNode("music")}>+ Audio / Music</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => handleCtxAddNode("memory")}>+ Memory Bible</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { setCtxMenu(null); applyLayout("tidy"); }}>Tidy Layout</button>
+                <button type="button" role="menuitem" className="canvas-context-item" onClick={() => { setCtxMenu(null); fit(); }}>Fit to Content</button>
+              </>
+            )}
+          </div>
+        ) : null}
       </div>
 
       {inspectorOpen ? (
@@ -1490,13 +2688,47 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-stack side-stack">
               <div className="card-subtle">
                 <div className="field-label">Scoped Context ({contextNodes.length} wired node(s))</div>
-                <div className="side-target" data-testid="canvas-inspector-target">{selNode ? selNode.title : `Select a node or Shift-click to scope`}</div>
+                <div className="side-target" data-testid="canvas-inspector-target">{selNode ? selNode.title : selFrame ? selFrame.title : "Select a node or Shift-click to scope"}</div>
                 <div className="od-cluster side-context">
                   {contextNodes.length
                     ? contextNodes.map((cn) => <span key={cn.id} className={`badge-pill ${cn.kind === "memory" ? "badge-active" : "badge-neutral"}`}>{cn.title}</span>)
                     : <span className="section-sub">Click a node to inspect upstream Memory &amp; wire context.</span>}
                 </div>
               </div>
+              {selFrame && !selNode ? (
+                <div className="od-stack side-stack">
+                  <div>
+                    <label className="field-label" htmlFor="canvasFrameTitleInput">Frame Name</label>
+                    <input
+                      className="input"
+                      id="canvasFrameTitleInput"
+                      type="text"
+                      value={selFrame.title}
+                      onChange={(e) => updateFramePatch(selFrame.id, { title: e.target.value })}
+                    />
+                  </div>
+                  <div className="od-cluster">
+                    {FRAME_TINTS.map((tint) => (
+                      <button
+                        key={tint}
+                        type="button"
+                        className={`pill-btn pill-sm ${selFrame.tint === tint ? "pill-dark" : "pill-light"}`}
+                        onClick={() => updateFramePatch(selFrame.id, { tint })}
+                      >
+                        {tint[0].toUpperCase() + tint.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="pill-btn pill-danger pill-sm"
+                    data-testid="canvasDeleteFrameBtn"
+                    onClick={() => deleteFrameById(selFrame.id)}
+                  >
+                    Delete Frame
+                  </button>
+                </div>
+              ) : null}
               {selNode ? (
                 <>
                   <div className="card-subtle" data-testid="canvas-plugin-runner">
@@ -1531,7 +2763,6 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                           <input type="checkbox" aria-label="Confirm unknown price" data-testid="canvas-video-confirm-unknown" checked={videoConfirmUnknownPrice} onChange={(e) => setVideoConfirmUnknownPrice(e.target.checked)} />
                           未知价按上限继续（费用自付）
                         </label>
-                        {/* Prompt 只读展示，取自 prompt_source_node_id 节点文本，供用户可见确认 */}
                         <div className="section-sub" data-testid="canvas-video-prompt-preview">Prompt（只读确认）：{selNode.body}</div>
                         <div className="badge-pill badge-neutral" data-testid="canvas-video-state">{videoState?.state ?? "unconfigured"}</div>
                       </>
@@ -1551,30 +2782,128 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                   <div>
                     <label className="field-label" htmlFor="canvasInspTitle">Node Title</label>
-                    <input className="input" id="canvasInspTitle" data-testid="canvas-inspector-title" type="text" readOnly value={selNode.title} />
+                    <input
+                      className="input"
+                      id="canvasInspTitle"
+                      data-testid="canvas-inspector-title"
+                      type="text"
+                      value={selNode.title}
+                      onChange={(e) => {
+                        ensureEditCheckpoint();
+                        patchNode(selNode.id, { title: e.target.value });
+                      }}
+                      onBlur={() => { editCheckpointRef.current = false; }}
+                    />
                   </div>
                   <div>
                     <label className="field-label" htmlFor="canvasInspBody">Content / Craft Notes</label>
-                    <textarea className="textarea" id="canvasInspBody" data-testid="canvas-inspector-body" rows={4} readOnly value={selNode.body}></textarea>
+                    <textarea
+                      className="textarea"
+                      id="canvasInspBody"
+                      data-testid="canvas-inspector-body"
+                      rows={4}
+                      readOnly={isBoundWriteNode ? nodeReadOnly : false}
+                      value={isBoundWriteNode ? nodeBodyDraft : selNode.body}
+                      onChange={(e) => {
+                        if (isBoundWriteNode) {
+                          nodeDirtyRef.current = true;
+                          setNodeBodyDraft(e.target.value);
+                        } else {
+                          ensureEditCheckpoint();
+                          patchNode(selNode.id, { body: e.target.value });
+                        }
+                      }}
+                      onBlur={() => { editCheckpointRef.current = false; }}
+                    ></textarea>
+                    {isBoundWriteNode && selDraftId ? (
+                      <div className="od-stack" style={{ gap: "4px", marginTop: "4px" }}>
+                        {nodeDraftConflict ? (
+                          <div className="od-cluster" data-testid="canvasInspDraftConflict" style={{ fontSize: "11px", gap: "6px" }}>
+                            <span>草稿已被其他修改更新</span>
+                            <button
+                              type="button"
+                              className="pill-btn pill-light pill-sm"
+                              data-testid="canvasInspConflictLoadLatest"
+                              onClick={() => {
+                                void readSyncedDraft(selDraftId).then((rec) => {
+                                  nodeDirtyRef.current = false;
+                                  setNodeBodyDraft(rec.text);
+                                  setNodeUpdatedAt(rec.updated_at);
+                                  setNodeDraftConflict(false);
+                                  patchNode(selNode.id, { body: rec.text });
+                                }).catch(() => {});
+                              }}
+                            >
+                              加载最新
+                            </button>
+                            <button
+                              type="button"
+                              className="pill-btn pill-dark pill-sm"
+                              data-testid="canvasInspConflictOverwrite"
+                              onClick={() => {
+                                void overwriteSyncedDraft(selDraftId, nodeBodyDraft).then((saved) => {
+                                  nodeDirtyRef.current = false;
+                                  setNodeUpdatedAt(saved.updated_at);
+                                  setNodeDraftConflict(false);
+                                  patchNode(selNode.id, { body: saved.text });
+                                }).catch(() => {});
+                              }}
+                            >
+                              覆盖保存
+                            </button>
+                          </div>
+                        ) : null}
+                        <div className="od-row" style={{ justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            className="pill-btn pill-light pill-sm"
+                            data-testid="canvasInspSaveDraftBtn"
+                            disabled={nodeReadOnly}
+                            onClick={() => { void saveNodeDraft(); }}
+                          >
+                            Save Draft
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                   <div>
                     <div className="field-label">Consistency Locks</div>
                     <div className="od-cluster side-locks">
-                      {/* fix1 B1-F5：原型 Consistency Locks 标签带 ×（写回属 M2，这里只还原外观）。 */}
-                      {selNode.locks.map((lk) => (
-                        <span key={lk} className="hashtag-pill" data-testid="canvas-lock-pill">
-                          {lk} <button type="button" aria-label="Remove lock">×</button>
+                      {selNode.locks.map((lk, idx) => (
+                        <span key={`${lk}-${idx}`} className="hashtag-pill" data-testid="canvas-lock-pill">
+                          {lk} <button type="button" aria-label="Remove lock" onClick={() => removeConsistencyLockAt(idx)}>×</button>
                         </span>
                       ))}
                     </div>
                     <div className="od-row side-lock-row">
-                      <input className="input side-lock-input" type="text" placeholder="Add lock (e.g. Scarf Blue)" aria-label="Add lock" />
-                      <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasInspectorLock" onClick={() => toggleNodeLock(selNode.id)}>{selNode.locked ? "Locked" : "Lock"}</button>
+                      <input
+                        className="input side-lock-input"
+                        type="text"
+                        placeholder="Add lock (e.g. Scarf Blue)"
+                        aria-label="Add lock"
+                        value={lockInput}
+                        onChange={(e) => setLockInput(e.target.value)}
+                        onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addConsistencyLock();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid="canvasInspectorLock"
+                        onClick={addConsistencyLock}
+                      >
+                        Lock
+                      </button>
                     </div>
                   </div>
                   <div className="od-cluster">
-                    <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasInspectorFork" data-canvas-fork onClick={forkNode}><UiIcon name="fork" size={12} /> Fork</button>
-                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasInspectorStudio" onClick={sendClusterToStudio}><UiIcon name="edit" size={12} /> Send Cluster → Studio</button>
+                    <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasInspectorFork" data-canvas-fork onClick={() => forkNode()}><UiIcon name="fork" size={12} /> Fork</button>
+                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasInspectorStudio" onClick={() => sendClusterToStudio()}><UiIcon name="edit" size={12} /> Send Cluster → Studio</button>
                     <button type="button" className="pill-btn pill-danger pill-sm" data-testid="canvasInspectorDelete" aria-label="Delete node" onClick={deleteSelectedNodes}><UiIcon name="trash" size={12} /></button>
                   </div>
                 </>
@@ -1605,15 +2934,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   );
 
   return (
-    <PageFrame id="canvas" title="Canvas" subtitle="Optional spatial board · sketch structure before it becomes a workflow" badge={wb.projects.find((p) => p.id === wb.activeProjectId)?.name} canvasMode>
+    <PageFrame id="canvas" title="Canvas" subtitle="Optional spatial board · sketch structure before it becomes a workflow" badge={projects.find((p) => p.id === activeProjectId)?.name} canvasMode>
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="在画布任意位置双击即可创建节点"
         emptyBody="从空白卡片开始、拖入本地文件，或从下方 starter 生成一组相连节点。"
         emptyActions={
           <>
-            {["文案与脚本", "图片帧", "视频镜头", "音频与音乐"].map((label) => (
-              <button key={label} type="button" className="pill-btn pill-light pill-sm">{label}</button>
+            {STARTER_ITEMS.map((item) => (
+              <button key={item.kind} type="button" className="pill-btn pill-light pill-sm" onClick={() => handleStarterNode(item.kind)}>{item.label}</button>
             ))}
           </>
         }

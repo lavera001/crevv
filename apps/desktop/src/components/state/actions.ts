@@ -70,6 +70,7 @@ export type WorkbenchAction =
   | { type: "ui/toast"; text: string | null }
   | { type: "ui/setAccountFlyout"; open: boolean }
   | { type: "ui/setMobileNav"; open: boolean }
+  | { type: "ui/selectWire"; wireId: string }
   // 历史
   | { type: "history/checkpoint"; label: string }
   | { type: "history/undo" }
@@ -298,6 +299,26 @@ export type WorkbenchAction =
   | { type: "canvas/toggleSkill"; skillId: string }
   | { type: "canvas/setNodeLocked"; boardId: string; nodeId: string; locked?: boolean }
   | { type: "canvas/removeNodes"; boardId: string; nodeIds: string[] }
+  | { type: "canvas/setActiveBoard"; boardId: string }
+  | { type: "canvas/renameBoard"; boardId: string; name: string }
+  | { type: "canvas/createBoard"; board: import("./types").CanvasBoardWithFrame }
+  | { type: "canvas/deleteBoard"; boardId: string; fallbackBoardId: string }
+  | { type: "canvas/setTool"; boardId: string; tool: string }
+  | { type: "canvas/toggleSnap"; boardId: string }
+  | { type: "canvas/layoutNodes"; boardId: string; mode: "left" | "tidy"; nodeIds?: string[] }
+  | { type: "canvas/createFrame"; boardId: string; frame: import("../../bridge-contract.draft").CanvasFrame; select?: boolean }
+  | { type: "canvas/updateFrame"; boardId: string; frameId: string; patch: Partial<Pick<import("../../bridge-contract.draft").CanvasFrame, "title" | "tint">> }
+  | { type: "canvas/deleteFrame"; boardId: string; frameId: string }
+  | { type: "canvas/selectFrame"; boardId: string; frameId: string }
+  | { type: "canvas/duplicateNodes"; boardId: string; nodes: import("./types").CanvasNodeWithDraft[] }
+  | { type: "canvas/deleteWire"; boardId: string; wireId: string }
+  | {
+      type: "canvas/scaffoldCluster";
+      boardId: string;
+      nodes: import("./types").CanvasNodeWithDraft[];
+      wires: import("../../bridge-contract.draft").CanvasWire[];
+      selectNodeIds: string[];
+    }
   // Studio：bundleLayers 定向置值（toggleLayer 是翻转，适配 L15/批量送 Studio 的
   // 「写回 = true」语义；原型 state.studio.bundleLayers[type] = true）。
   | { type: "studio/setLayer"; layer: "write" | "picture" | "video" | "audio" | "music"; value: boolean }

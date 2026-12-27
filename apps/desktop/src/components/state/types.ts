@@ -12,6 +12,7 @@
 import type {
   CalendarState,
   Campaign,
+  CanvasBoard,
   CanvasState,
   ChatMessage,
   ChatThread,
@@ -55,10 +56,21 @@ export interface StudioMediaState extends StudioState {
   customTitle?: string;
 }
 
-/** CanvasNode extended with optional core draftId binding. */
+/** CanvasNode extended with optional draft binding and local image preview URL. */
 export type CanvasNodeWithDraft = import("../../bridge-contract.draft").CanvasNode & {
   draftId?: string;
+  localPreviewUrl?: string;
 };
+
+/** CanvasBoard extended with optional selected frame id. */
+export interface CanvasBoardWithFrame extends CanvasBoard {
+  selectedFrameId?: string;
+}
+
+/** CanvasState whose boards carry optional frame selection state. */
+export interface CanvasStateWithFrames extends Omit<CanvasState, "boards"> {
+  boards: CanvasBoardWithFrame[];
+}
 
 /** CalendarEvent extended with optional core draftId binding. */
 export type CalendarEventWithDraft = import("../../bridge-contract.draft").CalendarEvent & {
@@ -226,7 +238,7 @@ export interface WorkbenchData {
   studio: StudioMediaState;
   studioByProject: Record<string, StudioMediaState>;
   // Canvas
-  canvas: CanvasState;
+  canvas: CanvasStateWithFrames;
   // Library
   library: LibraryAsset[];
   libraryProjectFilter: string;
@@ -294,7 +306,7 @@ export interface UndoSnapshot {
   projects: Project[];
   studio: StudioMediaState;
   studioByProject: Record<string, StudioMediaState>;
-  canvas: CanvasState;
+  canvas: CanvasStateWithFrames;
   library: LibraryAsset[];
   calendar: CalendarState;
   workflows: WorkflowWithRun[];
