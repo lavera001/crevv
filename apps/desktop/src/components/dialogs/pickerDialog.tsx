@@ -43,7 +43,7 @@ export function PickerDialog({ onClose, empty, payload }: DialogProps) {
         type: "canvas/addNodeFromAsset",
         boardId: board.id,
         assetId,
-        nodeId: `node-${Date.now()}`,
+        nodeId: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         x: 240,
         y: 180,
       });

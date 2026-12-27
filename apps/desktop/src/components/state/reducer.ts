@@ -940,13 +940,15 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           ? asset.type
           : "write";
       const node: CanvasNodeT = {
-        id: action.nodeId, kind, title: asset.title, x: action.x, y: action.y, w: 240,
+        id: action.nodeId, kind, title: asset.title, x: action.x, y: action.y,
+        w: kind === "write" || kind === "video" ? 280 : 260,
         locked: false, version: "v1", body: asset.body, locks: [], assetId: asset.id,
       };
       const boards = store.data.canvas.boards.map((b) =>
-        b.id === action.boardId ? { ...b, nodes: [...(b.nodes ?? []), node] } : b,
+        b.id === action.boardId
+          ? { ...b, nodes: [...(b.nodes ?? []), node], selectedNodeIds: [node.id], selectedFrameId: "" }
+          : b,
       );
-      // CV-75 L15（AC-75-L15-1）：对齐原型 createCanvasNodeAt —— 落节点入撤销栈 + dirty。
       return {
         ...store,
         ...pushHistory(store, "Add asset node"),
@@ -960,11 +962,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`canvas/selectNodes: unknown boardId "${action.boardId}"`);
         return store;
       }
-      if (board.selectedNodeIds?.length === action.nodeIds.length && board.selectedNodeIds.every((id, i) => id === action.nodeIds[i])) {
+      const sameNodes = board.selectedNodeIds?.length === action.nodeIds.length
+        && board.selectedNodeIds.every((id, i) => id === action.nodeIds[i]);
+      const clearFrame = action.nodeIds.length > 0 && Boolean(board.selectedFrameId);
+      if (sameNodes && !clearFrame) {
         return store;
       }
       const boards = store.data.canvas.boards.map((b) =>
-        b.id === action.boardId ? { ...b, selectedNodeIds: [...action.nodeIds] } : b,
+        b.id === action.boardId
+          ? { ...b, selectedNodeIds: [...action.nodeIds], ...(action.nodeIds.length > 0 ? { selectedFrameId: "" } : {}) }
+          : b,
       );
       return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
     }
@@ -2462,6 +2469,316 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return {
         ...store,
         ...pushHistory(store, "Remove node"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "ui/selectWire": {
+      if ((store.ui.selectedWireId ?? "") === action.wireId) return store;
+      return { ...store, ui: { ...store.ui, selectedWireId: action.wireId } };
+    }
+    case "canvas/setActiveBoard": {
+      if (!store.data.canvas.boards.some((b) => b.id === action.boardId)) {
+        warnInvalid(`canvas/setActiveBoard: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (store.data.canvas.activeBoardId === action.boardId) return store;
+      return {
+        ...store,
+        data: { ...store.data, canvas: { ...store.data.canvas, activeBoardId: action.boardId } },
+        dirty: true,
+      };
+    }
+    case "canvas/renameBoard": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/renameBoard: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const name = action.name.trim().slice(0, 48);
+      if (!name || name === board.name) return store;
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, name } : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "canvas/createBoard": {
+      const nb = action.board;
+      if (!nb?.id) {
+        warnInvalid("canvas/createBoard: missing board id");
+        return store;
+      }
+      if (store.data.canvas.boards.some((b) => b.id === nb.id)) {
+        warnInvalid(`canvas/createBoard: duplicate boardId "${nb.id}"`);
+        return store;
+      }
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          canvas: {
+            ...store.data.canvas,
+            boards: [...store.data.canvas.boards, nb],
+            activeBoardId: nb.id,
+          },
+        },
+        dirty: true,
+      };
+    }
+    case "canvas/deleteBoard": {
+      const boards = store.data.canvas.boards;
+      if (boards.length <= 1) return store;
+      if (!boards.some((b) => b.id === action.boardId)) {
+        warnInvalid(`canvas/deleteBoard: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (action.fallbackBoardId === action.boardId || !boards.some((b) => b.id === action.fallbackBoardId)) {
+        warnInvalid(`canvas/deleteBoard: invalid fallbackBoardId "${action.fallbackBoardId}"`);
+        return store;
+      }
+      const nextBoards = boards.filter((b) => b.id !== action.boardId);
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          canvas: { ...store.data.canvas, boards: nextBoards, activeBoardId: action.fallbackBoardId },
+        },
+        dirty: true,
+      };
+    }
+    case "canvas/setTool": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/setTool: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (board.tool === action.tool) return store;
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, tool: action.tool } : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "canvas/toggleSnap": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/toggleSnap: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, snapToGrid: !b.snapToGrid } : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "canvas/layoutNodes": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/layoutNodes: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const allNodes = board.nodes ?? [];
+      const targetSet = action.nodeIds && action.nodeIds.length > 0
+        ? new Set(action.nodeIds)
+        : new Set(allNodes.map((n) => n.id));
+      const targets = allNodes.filter((n) => targetSet.has(n.id));
+      if (!targets.length) return store;
+      const coords = new Map<string, { x: number; y: number }>();
+      if (action.mode === "left") {
+        const minX = Math.min(...targets.map((n) => n.x));
+        const sorted = [...targets].sort((a, b) => a.y - b.y);
+        let curY = sorted[0].y;
+        sorted.forEach((n, idx) => {
+          if (idx > 0) curY += 210;
+          coords.set(n.id, { x: minX, y: curY });
+        });
+      } else {
+        targets.forEach((n, idx) => {
+          coords.set(n.id, {
+            x: 60 + (idx % 3) * 320,
+            y: 70 + Math.floor(idx / 3) * 240,
+          });
+        });
+      }
+      const nextNodes = allNodes.map((n) => {
+        const pos = coords.get(n.id);
+        return pos ? { ...n, x: pos.x, y: pos.y } : n;
+      });
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, nodes: nextNodes } : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Align Canvas layout"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "canvas/createFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/createFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const fr = action.frame;
+      if (!fr?.id) {
+        warnInvalid("canvas/createFrame: missing frame id");
+        return store;
+      }
+      if ((board.frames ?? []).some((f) => f.id === fr.id)) {
+        warnInvalid(`canvas/createFrame: duplicate frameId "${fr.id}"`);
+        return store;
+      }
+      const frames = [...(board.frames ?? []), fr];
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId
+          ? {
+              ...b,
+              frames,
+              ...(action.select ? { selectedFrameId: fr.id, selectedNodeIds: [] } : {}),
+            }
+          : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Add Canvas frame"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "canvas/updateFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/updateFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!(board.frames ?? []).some((f) => f.id === action.frameId)) {
+        warnInvalid(`canvas/updateFrame: unknown frameId "${action.frameId}"`);
+        return store;
+      }
+      const frames = (board.frames ?? []).map((f) =>
+        f.id === action.frameId ? { ...f, ...action.patch } : f,
+      );
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, frames } : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } }, dirty: true };
+    }
+    case "canvas/deleteFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/deleteFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!(board.frames ?? []).some((f) => f.id === action.frameId)) return store;
+      const frames = (board.frames ?? []).filter((f) => f.id !== action.frameId);
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId
+          ? { ...b, frames, ...(b.selectedFrameId === action.frameId ? { selectedFrameId: "" } : {}) }
+          : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Delete Canvas frame"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "canvas/selectFrame": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/selectFrame: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (action.frameId && !(board.frames ?? []).some((f) => f.id === action.frameId)) {
+        warnInvalid(`canvas/selectFrame: unknown frameId "${action.frameId}"`);
+        return store;
+      }
+      const nextFrameId = action.frameId || "";
+      const clearNodes = nextFrameId !== "" && (board.selectedNodeIds?.length ?? 0) > 0;
+      if ((board.selectedFrameId ?? "") === nextFrameId && !clearNodes) return store;
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId
+          ? { ...b, selectedFrameId: nextFrameId, ...(nextFrameId ? { selectedNodeIds: [] } : {}) }
+          : b,
+      );
+      return { ...store, data: { ...store.data, canvas: { ...store.data.canvas, boards } } };
+    }
+    case "canvas/duplicateNodes": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/duplicateNodes: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const existingIds = new Set((board.nodes ?? []).map((n) => n.id));
+      const copies = (action.nodes ?? []).filter((n) => {
+        if (!n?.id || existingIds.has(n.id)) return false;
+        existingIds.add(n.id);
+        return true;
+      });
+      if (!copies.length) return store;
+      const nodes = [...(board.nodes ?? []), ...copies];
+      const selectedNodeIds = copies.map((n) => n.id);
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, nodes, selectedNodeIds, selectedFrameId: "" } : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Duplicate Canvas nodes"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "canvas/deleteWire": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/deleteWire: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      if (!(board.wires ?? []).some((w) => w.id === action.wireId)) return store;
+      const wires = (board.wires ?? []).filter((w) => w.id !== action.wireId);
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId ? { ...b, wires } : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Disconnect wire"),
+        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        dirty: true,
+      };
+    }
+    case "canvas/scaffoldCluster": {
+      const board = store.data.canvas.boards.find((b) => b.id === action.boardId);
+      if (!board) {
+        warnInvalid(`canvas/scaffoldCluster: unknown boardId "${action.boardId}"`);
+        return store;
+      }
+      const existingNodeIds = new Set((board.nodes ?? []).map((n) => n.id));
+      const newNodes = (action.nodes ?? []).filter((n) => {
+        if (!n?.id || existingNodeIds.has(n.id)) return false;
+        existingNodeIds.add(n.id);
+        return true;
+      });
+      if (!newNodes.length) return store;
+      const existingWireIds = new Set((board.wires ?? []).map((w) => w.id));
+      const newWires = (action.wires ?? []).filter((w) => {
+        if (!w?.id || existingWireIds.has(w.id)) return false;
+        if (!existingNodeIds.has(w.from) || !existingNodeIds.has(w.to) || w.from === w.to) return false;
+        existingWireIds.add(w.id);
+        return true;
+      });
+      const boards = store.data.canvas.boards.map((b) =>
+        b.id === action.boardId
+          ? {
+              ...b,
+              nodes: [...(b.nodes ?? []), ...newNodes],
+              wires: [...(b.wires ?? []), ...newWires],
+              selectedNodeIds: [...action.selectNodeIds],
+              selectedFrameId: "",
+            }
+          : b,
+      );
+      return {
+        ...store,
+        ...pushHistory(store, "Scaffold Canvas cluster"),
         data: { ...store.data, canvas: { ...store.data.canvas, boards } },
         dirty: true,
       };
