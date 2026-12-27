@@ -16,8 +16,11 @@
 
 import { useEffect, useRef } from "react";
 import {
+  consumeSkipNextHydrationWrite,
   isAutoSavePaused,
+  isPersistenceSuspended,
   loadWorkbench,
+  registerCancelDebounce,
   registerCloseFlush,
   saveWorkbench,
   setNoticeSink,
@@ -51,15 +54,23 @@ export function useLocalSave(): void {
 
   // 立即通道：关闭 flush 与 Save Draft 共用「最新快照 + 直接写」，不受开关控制。
   useEffect(() => {
-    const flush = () => {
+    const cancelDebounce = () => {
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+    };
+    const flush = () => {
+      cancelDebounce();
+      if (isPersistenceSuspended()) return Promise.resolve(null);
       return saveWorkbench(storeRef.current);
     };
+    registerCancelDebounce(cancelDebounce);
     registerCloseFlush(flush);
-    return () => registerCloseFlush(null);
+    return () => {
+      registerCancelDebounce(null);
+      registerCloseFlush(null);
+    };
   }, []);
 
   // 启动水合：任何坏输入都由 loadWorkbench 吸收，dispatch persist/hydrate
@@ -83,7 +94,16 @@ export function useLocalSave(): void {
   useEffect(() => {
     if (!hydratedRef.current) return;
     const autoSave = store.data.settings.general.autoSave;
-    if (skipHydrationWriteRef.current) {
+    if (isPersistenceSuspended()) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      prevAutoSaveRef.current = autoSave;
+      return;
+    }
+    const skipHydration = consumeSkipNextHydrationWrite();
+    if (skipHydrationWriteRef.current || skipHydration) {
       skipHydrationWriteRef.current = false;
       prevAutoSaveRef.current = autoSave;
       return;

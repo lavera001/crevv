@@ -24,10 +24,29 @@ const drafts = new Map<string, SyncedDraftEntry>();
 const deletedIds = new Set<string>();
 const listeners = new Set<Listener>();
 const deleteListeners = new Set<DeleteListener>();
+const resetListeners = new Set<Listener>();
 let listVersion = 0;
 
 function emit(): void {
   listeners.forEach((fn) => fn());
+}
+
+/** Production cache clear used after workspace import or reset reload. */
+export function clearDraftSyncCache(): void {
+  drafts.clear();
+  deletedIds.clear();
+  listVersion += 1;
+  resetListeners.forEach((fn) => fn());
+  emit();
+}
+
+export function useDraftSyncReset(callback: () => void): void {
+  useEffect(() => {
+    resetListeners.add(callback);
+    return () => {
+      resetListeners.delete(callback);
+    };
+  }, [callback]);
 }
 
 export function resetDraftSyncForTests(): void {

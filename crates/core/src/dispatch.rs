@@ -12,10 +12,12 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapter_config::{self as adapter_config, AdapterConfig};
+use crate::backup;
 use crate::draft::engine::{
     cli_placeholder_frame, run_cli_full_text, run_generation, EngineConfig, FrameSink,
 };
@@ -277,6 +279,7 @@ struct SocialRuntime {
     endpoint: String,
     publish_lock: Arc<Mutex<()>>,
     publish_reconciled: bool,
+    publish_in_flight: Arc<AtomicBool>,
     record_seq: u64,
 }
 
@@ -288,8 +291,24 @@ impl Default for SocialRuntime {
             endpoint: format!("https://{OFFICIAL_HOST}"),
             publish_lock: Arc::new(Mutex::new(())),
             publish_reconciled: false,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
             record_seq: 0,
         }
+    }
+}
+
+struct PublishInFlightGuard(Arc<AtomicBool>);
+
+impl PublishInFlightGuard {
+    fn enter(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(Arc::clone(flag))
+    }
+}
+
+impl Drop for PublishInFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -767,6 +786,9 @@ impl Core {
             "marketing.calendar.list" => self.marketing_calendar_list(request),
             "workbench.read" => self.workbench_read(request),
             "workbench.write" => self.workbench_write(request),
+            "backup.export" => self.backup_export(request),
+            "backup.import" => self.backup_import(request),
+            "backup.reset" => self.backup_reset(request),
             other => (
                 error(request.id, -32601, format!("method not found: {other}")),
                 AfterResponse::Continue,
@@ -830,6 +852,204 @@ impl Core {
             ),
             Err(err) => (
                 error(request.id, -32000, format!("workbench.write: {err}")),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    fn has_in_flight_operation(&self) -> bool {
+        if self.drafts.registry.has_in_flight() {
+            return true;
+        }
+        if self
+            .video
+            .calls
+            .values()
+            .any(|c| c.state == VideoGenState::Calling && !c.cancelled)
+        {
+            return true;
+        }
+        if self.social.publish_in_flight.load(Ordering::SeqCst) {
+            return true;
+        }
+        self.social.publish_lock.try_lock().is_err()
+    }
+
+    fn optional_bool_param(
+        params: &serde_json::Value,
+        field: &str,
+        method: &str,
+    ) -> Result<bool, String> {
+        match params.get(field) {
+            None | Some(serde_json::Value::Null) => Ok(false),
+            Some(serde_json::Value::Bool(flag)) => Ok(*flag),
+            Some(_) => Err(format!("{method}: {field} must be a boolean")),
+        }
+    }
+
+    fn backup_export(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        if !request.params.is_object() {
+            return (
+                error(request.id, -32602, "backup.export: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let include_publish_history = match Self::optional_bool_param(
+            &request.params,
+            "includePublishHistory",
+            "backup.export",
+        ) {
+            Ok(flag) => flag,
+            Err(msg) => return (error(request.id, -32602, msg), AfterResponse::Continue),
+        };
+        let root = self.config_root();
+        let profile = crevv_store::build_data_profile().dir_name();
+        match backup::export_backup(
+            &root,
+            profile,
+            include_publish_history,
+            &self.drafts.store_lock,
+            &self.social.publish_lock,
+        ) {
+            Ok(result) => (
+                ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                error(request.id, -32000, err.message),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    fn backup_import(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params = &request.params;
+        if !params.is_object() {
+            return (
+                error(request.id, -32602, "backup.import: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        let Some(payload) = params.get("payload").and_then(|v| v.as_str()) else {
+            return (
+                error(request.id, -32602, "backup.import: payload must be a string"),
+                AfterResponse::Continue,
+            );
+        };
+        let dry_run = match Self::optional_bool_param(params, "dryRun", "backup.import") {
+            Ok(flag) => flag,
+            Err(msg) => return (error(request.id, -32602, msg), AfterResponse::Continue),
+        };
+        let import_publish_history =
+            match Self::optional_bool_param(params, "importPublishHistory", "backup.import") {
+                Ok(flag) => flag,
+                Err(msg) => return (error(request.id, -32602, msg), AfterResponse::Continue),
+            };
+        let root = self.config_root();
+        let current_profile = crevv_store::build_data_profile().dir_name();
+        if dry_run {
+            return match backup::dry_run_import(&root, current_profile, payload) {
+                Ok(result) => (
+                    ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                    AfterResponse::Continue,
+                ),
+                Err(err) => (
+                    error(request.id, -32000, err.message),
+                    AfterResponse::Continue,
+                ),
+            };
+        }
+        if self.has_in_flight_operation() {
+            return (
+                error(
+                    request.id,
+                    -32000,
+                    "当前有草稿生成、视频生成或发布正在进行，请完成后再导入备份",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        match backup::execute_import(
+            &root,
+            payload,
+            import_publish_history,
+            &self.drafts.store_lock,
+            &self.social.publish_lock,
+        ) {
+            Ok(outcome) => {
+                // Only clear unlocked keys after a successful write that replaced engines.json.
+                if outcome.engines_replaced {
+                    self.unlocked_keys.clear();
+                }
+                (
+                    ok(request.id, serde_json::json!({ "imported": true })),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (
+                error(request.id, -32000, err.message),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    fn backup_reset(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params = &request.params;
+        if !params.is_object() {
+            return (
+                error(request.id, -32602, "backup.reset: params must be an object"),
+                AfterResponse::Continue,
+            );
+        }
+        if params.get("confirm").and_then(|v| v.as_bool()) != Some(true) {
+            return (
+                error(request.id, -32602, "backup.reset: confirm must be true"),
+                AfterResponse::Continue,
+            );
+        }
+        let clear_publish_history =
+            match Self::optional_bool_param(params, "clearPublishHistory", "backup.reset") {
+                Ok(flag) => flag,
+                Err(msg) => return (error(request.id, -32602, msg), AfterResponse::Continue),
+            };
+        let workbench_payload = match params.get("workbenchPayload") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "backup.reset: workbenchPayload must be a string",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if self.has_in_flight_operation() {
+            return (
+                error(
+                    request.id,
+                    -32000,
+                    "当前有草稿生成、视频生成或发布正在进行，请完成后再重置数据",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        match backup::execute_reset(
+            &root,
+            clear_publish_history,
+            workbench_payload,
+            &self.drafts.store_lock,
+            &self.social.publish_lock,
+        ) {
+            Ok(()) => (
+                ok(request.id, serde_json::json!({ "reset": true })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                error(request.id, -32000, err.message),
                 AfterResponse::Continue,
             ),
         }
@@ -3137,6 +3357,7 @@ impl Core {
     /// protection, atomic history tracking, and `getRecord` reconciliation on
     /// uncertain outcomes.
     fn publish_post(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let _publish_guard = PublishInFlightGuard::enter(&self.social.publish_in_flight);
         let Some(map) = request.params.as_object() else {
             return (
                 error(request.id, -32602, "publish.post: params must be an object"),
@@ -10042,6 +10263,7 @@ for raw in sys.stdin:
             endpoint: format!("https://{OFFICIAL_HOST}"),
             publish_lock: Arc::new(Mutex::new(())),
             publish_reconciled: false,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
             record_seq: 0,
         };
 
@@ -10475,6 +10697,7 @@ for raw in sys.stdin:
             endpoint: format!("https://{OFFICIAL_HOST}"),
             publish_lock: Arc::new(Mutex::new(())),
             publish_reconciled: false,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
             record_seq: 0,
         };
         core
@@ -11023,6 +11246,7 @@ for raw in sys.stdin:
                 endpoint: format!("https://{OFFICIAL_HOST}"),
                 publish_lock: lock1,
                 publish_reconciled: true,
+                publish_in_flight: Arc::new(AtomicBool::new(false)),
                 record_seq: 0,
             };
             core.dispatch(&cv70_request(
@@ -11055,6 +11279,7 @@ for raw in sys.stdin:
             endpoint: format!("https://{OFFICIAL_HOST}"),
             publish_lock: shared_lock,
             publish_reconciled: true,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
             record_seq: 100,
         };
         let (resp2, _) = core2.dispatch(&cv70_request(
@@ -11073,5 +11298,167 @@ for raw in sys.stdin:
         let resp1 = t1.join().unwrap();
         assert_eq!(resp1.result.unwrap()["status"], "published");
         assert_eq!(create_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn backup_dispatch_validates_params_clears_unlocked_keys_and_blocks_inflight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        let root = tmp.path().join("crevv");
+        let sibling = tmp.path().join("crevv-dev");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("keep.txt"), b"sibling-untouched").unwrap();
+        core.config_dir = Some(root.clone());
+
+        // Seed workbench + engine + sending publish history record.
+        let wb = serde_json::json!({
+            "schemaVersion": 1,
+            "savedAt": "2026-12-27T00:00:00Z",
+            "data": {
+                "activeNav": "home",
+                "activeProjectId": "p1",
+                "activePersonaId": "per1",
+                "projects": [],
+                "personas": [],
+                "studio": {},
+                "canvas": { "boards": [] },
+                "library": [],
+                "calendar": { "events": [] },
+                "workflows": [],
+                "settings": {}
+            }
+        });
+        workbench_store::write_archive(&root, &serde_json::to_vec(&wb).unwrap(), false).unwrap();
+        let eng = crate::engine::EngineConfig {
+            version: 1,
+            engines: vec![crate::engine::EngineEntry {
+                kind: EngineKind::Api,
+                engine_id: "byok-openai".into(),
+                command: None,
+                args: Vec::new(),
+                base_url: Some("https://api.openai.com/v1".into()),
+                model: Some("gpt-test".into()),
+                price_per_call_usd: None,
+                key_ref: None,
+                allow_private: false,
+                created_at: None,
+                updated_at: None,
+            }],
+        };
+        crate::engine::save_engine_config(&root, &eng).unwrap();
+        let hist_store = PublishHistoryStore::open(&root);
+        hist_store
+            .upsert(PublishHistoryRecord {
+                record_id: "pub_send".into(),
+                platform: "bluesky".into(),
+                draft_id: "d1".into(),
+                did: "did:plc:alice".into(),
+                rkey: "3l1234567890a".into(),
+                idempotency_key: "k-send".into(),
+                text_sha256: "sha".into(),
+                status: PublishRecordStatus::Sending,
+                uri: None,
+                cid: None,
+                url: None,
+                handle: None,
+                failure_kind: None,
+                message: None,
+                created_at: "2026-12-27T00:00:00Z".into(),
+                updated_at: "2026-12-27T00:00:00Z".into(),
+                duplicate_of: None,
+            })
+            .unwrap();
+        let hist_before = std::fs::read(hist_store.path()).unwrap();
+
+        // Non-boolean params & missing confirm => -32602.
+        let (r, _) = core.dispatch(&cv70_request(1, "backup.export", serde_json::json!({ "includePublishHistory": "yes" })));
+        assert_eq!(r.error.unwrap().code, -32602);
+        let (r, _) = core.dispatch(&cv70_request(2, "backup.import", serde_json::json!({ "payload": "{}", "dryRun": 1 })));
+        assert_eq!(r.error.unwrap().code, -32602);
+        let (r, _) = core.dispatch(&cv70_request(3, "backup.import", serde_json::json!({ "payload": "{}", "importPublishHistory": "no" })));
+        assert_eq!(r.error.unwrap().code, -32602);
+        let (r, _) = core.dispatch(&cv70_request(4, "backup.reset", serde_json::json!({ "confirm": false })));
+        assert_eq!(r.error.unwrap().code, -32602);
+        let (r, _) = core.dispatch(&cv70_request(5, "backup.reset", serde_json::json!({ "confirm": true, "clearPublishHistory": 1 })));
+        assert_eq!(r.error.unwrap().code, -32602);
+
+        // Export including history does NOT reconcile leftover sending record.
+        let (exp, _) = core.dispatch(&cv70_request(6, "backup.export", serde_json::json!({ "includePublishHistory": true })));
+        let exp_res = exp.result.unwrap();
+        assert_eq!(std::fs::read(hist_store.path()).unwrap(), hist_before);
+        assert!(!core.social.publish_reconciled);
+
+        // Export without history -> import with importPublishHistory=true succeeds & leaves history unchanged.
+        let (exp_no_hist, _) = core.dispatch(&cv70_request(7, "backup.export", serde_json::json!({})));
+        let mut backup_no_hist = exp_no_hist.result.unwrap()["backup"].clone();
+        assert!(backup_no_hist.get("publishHistory").is_none());
+        // Change base_url so enginesRequiringUnlock flags byok-openai.
+        backup_no_hist["config"]["engines"]["engines"][0]["base_url"] =
+            serde_json::json!("https://proxy.example.com/v1");
+        let payload_no_hist = serde_json::to_string(&backup_no_hist).unwrap();
+
+        let (dry, _) = core.dispatch(&cv70_request(8, "backup.import", serde_json::json!({
+            "payload": payload_no_hist,
+            "dryRun": true,
+        })));
+        let dry_res = dry.result.unwrap();
+        assert_eq!(dry_res["summary"]["hasPublishHistory"], false);
+        assert_eq!(
+            dry_res["summary"]["enginesRequiringUnlock"],
+            serde_json::json!(["byok-openai"])
+        );
+
+        // Unlocked keys retained when in-flight operation blocks import or reset.
+        core.unlocked_keys.insert("byok-openai".into(), b"secret-bytes".to_vec());
+        core.social.publish_in_flight.store(true, Ordering::SeqCst);
+        let (r, _) = core.dispatch(&cv70_request(9, "backup.import", serde_json::json!({ "payload": payload_no_hist })));
+        assert_eq!(r.error.unwrap().code, -32000);
+        let (r, _) = core.dispatch(&cv70_request(10, "backup.reset", serde_json::json!({ "confirm": true })));
+        assert_eq!(r.error.unwrap().code, -32000);
+        assert!(core.unlocked_keys.contains_key("byok-openai"));
+        core.social.publish_in_flight.store(false, Ordering::SeqCst);
+
+        // Draft in-flight also blocks import/reset.
+        core.drafts.registry.begin_attempt(999).unwrap();
+        let (r, _) = core.dispatch(&cv70_request(11, "backup.reset", serde_json::json!({ "confirm": true })));
+        assert_eq!(r.error.unwrap().code, -32000);
+        core.drafts.registry.finish_attempt(999);
+
+        // Video calling in-flight also blocks import/reset.
+        core.video.calls.insert(
+            "vc1".into(),
+            VideoCallRecord {
+                call_id: "vc1".into(),
+                engine_id: "byok-openai".into(),
+                model_id: "m1".into(),
+                idempotency_key: "ik1".into(),
+                state: VideoGenState::Calling,
+                cost_visible: "$0".into(),
+                cancelled: false,
+            },
+        );
+        let (r, _) = core.dispatch(&cv70_request(12, "backup.import", serde_json::json!({ "payload": payload_no_hist })));
+        assert_eq!(r.error.unwrap().code, -32000);
+        core.video.calls.clear();
+
+        // Failing import (bad JSON) keeps unlocked_keys intact.
+        let (r, _) = core.dispatch(&cv70_request(13, "backup.import", serde_json::json!({ "payload": "{bad" })));
+        assert_eq!(r.error.unwrap().code, -32000);
+        assert!(core.unlocked_keys.contains_key("byok-openai"));
+
+        // Valid import with importPublishHistory=true on backup without publishHistory succeeds,
+        // clears unlocked_keys (engines replaced), keeps local history, ignores sibling root.
+        let (imp, _) = core.dispatch(&cv70_request(14, "backup.import", serde_json::json!({
+            "payload": payload_no_hist,
+            "importPublishHistory": true,
+        })));
+        assert_eq!(imp.result.unwrap()["imported"], true);
+        assert!(core.unlocked_keys.is_empty());
+        assert_eq!(std::fs::read(hist_store.path()).unwrap(), hist_before);
+        assert_eq!(std::fs::read(sibling.join("keep.txt")).unwrap(), b"sibling-untouched");
+
+        // Also ensure exp_res backup had the sending record intact.
+        assert_eq!(exp_res["backup"]["publishHistory"][0]["status"], "sending");
     }
 }

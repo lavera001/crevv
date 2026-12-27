@@ -56,7 +56,7 @@ const KEY_SHAPE_VALUE = /^(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,})/;
 export interface SaveResult {
   ok: boolean;
   bytes: number;
-  reason?: "too-large" | "write-failed";
+  reason?: "too-large" | "write-failed" | "suspended";
   savedAt?: string;
   /** 给 UI 的可见提示文案（由 hook dispatch ui/toast）；成功写入时为 null。 */
   message: string | null;
@@ -90,7 +90,10 @@ export type LocalSaveFlush = () => Promise<SaveResult | null>;
 
 let noticeSink: NoticeSink | null = null;
 let closeFlush: LocalSaveFlush | null = null;
+let cancelPendingSave: (() => void) | null = null;
 let autoSavePaused = false;
+let persistenceSuspended = false;
+let skipNextHydrationWrite = false;
 
 /** UI 提示出口由 hook 注入（dispatch ui/toast），核心逻辑只发文案。 */
 export function setNoticeSink(fn: NoticeSink | null): void {
@@ -102,9 +105,35 @@ export function registerCloseFlush(fn: LocalSaveFlush | null): void {
   closeFlush = fn;
 }
 
+/** Register debounce timer cancel callback (used during import/reset reload). */
+export function registerCancelDebounce(fn: (() => void) | null): void {
+  cancelPendingSave = fn;
+}
+
+/** Suspend autosave, toggle-off save, and close flush during import/reset reload. */
+export function setPersistenceSuspended(suspended: boolean): void {
+  persistenceSuspended = suspended;
+  if (suspended) cancelPendingSave?.();
+}
+
+export function isPersistenceSuspended(): boolean {
+  return persistenceSuspended;
+}
+
+/** Mark the next `persist/hydrate` dispatch as disk-reload so it will not write back. */
+export function requestSkipNextHydrationWrite(): void {
+  skipNextHydrationWrite = true;
+}
+
+export function consumeSkipNextHydrationWrite(): boolean {
+  if (!skipNextHydrationWrite) return false;
+  skipNextHydrationWrite = false;
+  return true;
+}
+
 /** 窗口关闭调用：无注册则 no-op；任何异常被吞掉，绝不阻塞退出。 */
 export async function flushOnClose(): Promise<SaveResult | null> {
-  if (!closeFlush) return null;
+  if (persistenceSuspended || !closeFlush) return null;
   try {
     return await closeFlush();
   } catch {
@@ -126,7 +155,10 @@ export function isAutoSavePaused(): boolean {
 export function resetLocalSaveForTests(): void {
   noticeSink = null;
   closeFlush = null;
+  cancelPendingSave = null;
   autoSavePaused = false;
+  persistenceSuspended = false;
+  skipNextHydrationWrite = false;
 }
 
 function emitNotice(text: string): void {
@@ -411,6 +443,9 @@ export async function saveWorkbench(
   store: WorkbenchStore,
   options: SaveOptions = {},
 ): Promise<SaveResult> {
+  if (persistenceSuspended) {
+    return { ok: false, reason: "suspended", bytes: 0, message: null };
+  }
   const envelope = buildEnvelope(store, options.savedAtIso);
   const payload = stringifyEnvelope(envelope);
   const size = checkArchiveSize(payload);

@@ -320,6 +320,11 @@ impl DraftRegistry {
             .expect("registry poisoned")
             .remove(&request_id)
     }
+
+    /// Whether any draft generation attempt is currently registered in flight.
+    pub fn has_in_flight(&self) -> bool {
+        !self.inner.lock().expect("registry poisoned").is_empty()
+    }
 }
 
 /// Build the user prompt from the one-liner and optional persona. The

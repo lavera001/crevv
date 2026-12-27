@@ -229,7 +229,7 @@ pub(crate) fn validate_price_per_call(price: Option<f64>) -> Result<(), String> 
 
 /// Validate the full config: unique ids, non-empty required fields, and
 /// kind-appropriate fields.
-fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
+pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
     if config.version != ENGINE_CONFIG_VERSION {
         return Err(EngineConfigError::new(format!(
             "引擎配置版本不支持：当前版本 {}，支持版本 {ENGINE_CONFIG_VERSION}",

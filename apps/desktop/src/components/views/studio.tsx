@@ -34,8 +34,10 @@ import {
   setDraftGenerating,
   useDraftDeletion,
   useDraftList,
+  useDraftSyncReset,
   useSyncedDraft,
 } from "../../lib/draftSync";
+import { subscribePublishHistoryChanged } from "../../lib/publishHistory";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -221,6 +223,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     }
   }, [dispatch, boundDraftId]);
   useDraftDeletion(handleDraftDeleted);
+  const handleDraftSyncReset = useCallback(() => {
+    setExpectedUpdatedAt(undefined);
+    setSaveConflict(false);
+    localDirtyRef.current = false;
+  }, []);
+  useDraftSyncReset(handleDraftSyncReset);
   useEffect(() => {
     if (eng) setNoEngineNotice(false);
   }, [eng]);
@@ -310,6 +318,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
 
   useEffect(() => {
     void refreshPublishHistory(boundDraftId);
+  }, [boundDraftId, refreshPublishHistory]);
+
+  useEffect(() => {
+    return subscribePublishHistoryChanged(() => {
+      void refreshPublishHistory(boundDraftId);
+    });
   }, [boundDraftId, refreshPublishHistory]);
 
   /// Published status comes strictly from core publish.history by draft_id.
