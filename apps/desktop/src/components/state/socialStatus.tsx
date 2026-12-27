@@ -32,6 +32,8 @@ export interface BlueskyConnectionState {
 export interface SocialStatusContextValue {
   bluesky: BlueskyConnectionState;
   loading: boolean;
+  error: string | null;
+  probeFailed: boolean;
   refresh: () => Promise<BlueskyConnectionState>;
   connectBluesky: (identifier: string, password: string) => Promise<BlueskyConnectionState>;
   disconnectBluesky: () => Promise<void>;
@@ -106,6 +108,8 @@ export function SocialStatusProvider({
 }) {
   const [bluesky, setBluesky] = useState<BlueskyConnectionState>(DEFAULT_BLUESKY);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [probeFailed, setProbeFailed] = useState(false);
 
   const refresh = useCallback(async (): Promise<BlueskyConnectionState> => {
     setLoading(true);
@@ -113,9 +117,13 @@ export function SocialStatusProvider({
       const res = await socialStatus();
       const next = parseBlueskyResponse(res);
       setBluesky(next);
+      setError(null);
+      setProbeFailed(false);
       return next;
-    } catch {
+    } catch (err) {
       setBluesky(DEFAULT_BLUESKY);
+      setError(err instanceof Error && err.message.trim() ? err.message : "连接状态暂时无法确认");
+      setProbeFailed(true);
       return DEFAULT_BLUESKY;
     } finally {
       setLoading(false);
@@ -131,6 +139,8 @@ export function SocialStatusProvider({
       });
       const next = parseBlueskyResponse(res);
       setBluesky(next);
+      setError(null);
+      setProbeFailed(false);
       return next;
     },
     [],
@@ -139,6 +149,8 @@ export function SocialStatusProvider({
   const disconnectBluesky = useCallback(async (): Promise<void> => {
     await socialDisconnect({ platform: "bluesky" });
     setBluesky(DEFAULT_BLUESKY);
+    setError(null);
+    setProbeFailed(false);
   }, []);
 
   useEffect(() => {
@@ -147,8 +159,8 @@ export function SocialStatusProvider({
   }, [autoLoad, refresh]);
 
   const value = useMemo(
-    () => ({ bluesky, loading, refresh, connectBluesky, disconnectBluesky }),
-    [bluesky, loading, refresh, connectBluesky, disconnectBluesky],
+    () => ({ bluesky, loading, error, probeFailed, refresh, connectBluesky, disconnectBluesky }),
+    [bluesky, loading, error, probeFailed, refresh, connectBluesky, disconnectBluesky],
   );
 
   return (

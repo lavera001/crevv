@@ -8,6 +8,8 @@
 import { useState } from "react";
 import { spacing } from "../../tokens";
 import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
+import { useAvailableEngines } from "../../lib/engines";
+import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
@@ -24,6 +26,7 @@ export function compileCanvasPreview(nodes: Array<{ id: string; title: string; k
 export function PromoteWorkflowDialog({ onClose }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
+  const { engines } = useAvailableEngines();
   const board = data.canvas.boards.find((b) => b.id === data.canvas.activeBoardId) ?? data.canvas.boards[0];
   const selectedIds = board?.selectedNodeIds ?? [];
   // H10-1（原型 :4706）：默认名 `${board.name.replace(" Board","")} · Closed Loop`。
@@ -41,31 +44,35 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
       return;
     }
     const finalName = name.trim() || `${board.name.replace(" Board", "")} · Closed Loop`;
+    const defaultCraftProvider = findFirstRunnableEngine(engines)?.engine_id ?? "";
     const steps: WorkflowStep[] = [
-      { id: "cs-1", kind: "collect", title: "Collect Fresh Persona Signals", tool: "News Signal MCP", provider: "mcp-2", detail: "Inject next topic into dynamic input slots", enabled: true },
-      ...scopedNodes.map((node, idx) => ({
-        id: `cs-n-${idx}`,
-        kind: node.kind === "compliance" ? "check" : "craft",
-        title: `${node.title} (${node.version || "v1"})`,
-        tool: node.kind === "memory" ? "Memory Lock" : "cli-crevv",
-        provider: "cli-crevv",
-        detail: (node.locks ?? []).join(", ") || node.body.slice(0, 64),
-        enabled: true,
-      })),
-      { id: "cs-pub", kind: "publish", title: "Adapt & Dispatch Multi-Platform", tool: "Social Publisher", provider: "pcli-x", detail: "Auto-split X threads & safe crop carousels", enabled: true },
-      { id: "cs-ev", kind: "evolve", title: "Collect 48h Saves & Update Memory", tool: "Analytics Evolve", provider: "key-3", detail: "Write winning patterns back to Memory Bible", enabled: true },
+      { id: "cs-1", kind: "collect", title: "Collect topic", tool: "Local step", provider: "", detail: "Use selected topic or step detail", enabled: true },
+      ...scopedNodes.map((node, idx) => {
+        const isCheck = node.kind === "compliance";
+        return {
+          id: `cs-n-${idx}`,
+          kind: isCheck ? "check" : "craft",
+          title: `${node.title} (${node.version || "v1"})`,
+          tool: isCheck ? "Local step" : "Draft engine",
+          provider: isCheck ? "" : defaultCraftProvider,
+          detail: (node.locks ?? []).join(", ") || node.body.slice(0, 64),
+          enabled: true,
+        };
+      }),
+      { id: "cs-pub", kind: "publish", title: "Distribute", tool: "Bluesky confirmation", provider: "", detail: "Creates a pending confirmation before publishing", enabled: true },
+      { id: "cs-ev", kind: "evolve", title: "Record run summary", tool: "Local step", provider: "", detail: "Record draft reference and publish status", enabled: true },
     ];
     const workflow: Workflow = {
       id: `wf-${Date.now()}`,
       name: finalName,
-      schedule: "Weekly · Auto Cadence",
+      schedule: "Manual",
       paused: false,
       autoApprove: false,
       platforms: [...data.studio.selectedPlatforms],
       sourceBoardId: board.id,
       frozenRules: preview.frozenLocks.length ? preview.frozenLocks : ["Canvas Craft Baseline"],
       awaitingApproval: false,
-      lastRun: "Promoted from Canvas",
+      lastRun: "Never",
       steps,
     };
     dispatch({ type: "workflow/promoteCanvas", workflow, sourceBoardId: board.id, scope });

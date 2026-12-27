@@ -104,7 +104,7 @@ export type WorkbenchAction =
   | { type: "chat/attachDraftId"; messageId: string; draftId: string }
   | { type: "draft/clearDeleted"; draftId: string }
   | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
-  | { type: "workflow/create"; workflow: Workflow }
+  | { type: "workflow/create"; workflow: import("./types").WorkflowWithRun }
   /// CV-76 M04（D-3 A）：remix 建真实副本；newId 由调用方生成（reducer 纯函数不造 id）。
   | { type: "community/remix"; communityId: string; newId?: string }
   | { type: "plugin/updateConfig"; pluginId: string; keyId: string; modeRule: string }
@@ -241,6 +241,7 @@ export type WorkbenchAction =
   | { type: "workflow/toggleMoreMenu" }
   | { type: "workflow/setMoreMenu"; open: boolean }
   | { type: "workflow/restoreGate"; workflowId: string }
+  | { type: "workflow/setRunRecord"; workflowId: string; record: import("./types").WorkflowRunRecord | null; markDirty?: boolean }
   // Community（复用 community/remix、community/toggleSaved、ui/openDialog）
   | { type: "community/toggleSaved"; communityId: string }
   | { type: "community/setFilter"; filter: string }

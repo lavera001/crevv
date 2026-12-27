@@ -65,16 +65,18 @@ export interface SaveResult {
 export interface DiskSlots {
   main: string | null;
   backup: string | null;
+  error?: string | null;
 }
 
 export interface LoadResult {
   data: WorkbenchData;
   /** true = 走了 .bak/初始值回落或字段修复，需要立即写回（幂等）。 */
   recovered: boolean;
-  source: "archive" | "backup" | "initial";
+  source: "archive" | "backup" | "initial" | "error";
   migrated: boolean;
   repaired: string[];
   notice: string | null;
+  readError?: string | null;
 }
 
 interface HydratedData {
@@ -464,7 +466,7 @@ export async function saveWorkbench(
   }
 }
 
-/** 从 core 读回主档与 .bak 两个槽；传输失败视为两槽皆空（走初始值）。 */
+/** 从 core 读回主档与 .bak 两个槽；传输/核心错误带 error 返回，不得冒充为空盘。 */
 export async function readDiskSlots(): Promise<DiskSlots> {
   try {
     const raw = await workbenchRead();
@@ -474,8 +476,12 @@ export async function readDiskSlots(): Promise<DiskSlots> {
       main: typeof slots.main === "string" ? slots.main : null,
       backup: typeof slots.backup === "string" ? slots.backup : null,
     };
-  } catch {
-    return { main: null, backup: null };
+  } catch (err) {
+    return {
+      main: null,
+      backup: null,
+      error: err instanceof Error && err.message.trim() ? err.message : "无法读取本地工作台存档",
+    };
   }
 }
 
@@ -504,6 +510,19 @@ function syncCalendarToToday(data: WorkbenchData): WorkbenchData {
 
 export async function loadWorkbench(): Promise<LoadResult> {
   const slots = await readDiskSlots();
+
+  if (slots.error) {
+    // Transport/core failure: do NOT treat as empty disk and do NOT overwrite disk with mock data.
+    return {
+      data: createInitialWorkbenchData(),
+      recovered: false,
+      source: "error",
+      migrated: false,
+      repaired: [],
+      notice: null,
+      readError: slots.error,
+    };
+  }
 
   const fromMain = hydrateFromEnvelope(slots.main);
   if (fromMain) {
@@ -536,6 +555,18 @@ export async function loadWorkbench(): Promise<LoadResult> {
       migrated: fromBackup.migrated,
       repaired: fromBackup.repaired,
       notice: CORRUPTION_NOTICE,
+    };
+  }
+
+  // Confirmed first-use (both slots empty, read succeeded): use initial data without corruption notice.
+  if (slots.main === null && slots.backup === null) {
+    return {
+      data: createInitialWorkbenchData(),
+      recovered: false,
+      source: "initial",
+      migrated: false,
+      repaired: [],
+      notice: null,
     };
   }
 

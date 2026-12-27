@@ -515,10 +515,13 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn" data-testid="campDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no schedule written)" })}>Dry run</button>
             <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn" data-testid="campPrepareBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Prepare schedule (demo only — no drafts written)" })}><UiIcon name="calendar" size={12} /> Prepare schedule</button>
             <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn" data-testid="campSaveWorkflowBtn" onClick={() => {
+              const baseId = `wf-plan-${plan.id}`;
+              const exists = (wb.workflows ?? []).some((w) => w.id === baseId);
+              const wfId = exists ? `${baseId}-${Date.now()}` : baseId;
               const wf: import("../../bridge-contract.draft").Workflow = {
-                id: `wf-plan-${plan.id}`, name: plan.name, schedule: `${plan.perDay}/day × ${plan.days}d`,
+                id: wfId, name: plan.name, schedule: `${plan.perDay}/day × ${plan.days}d`,
                 platforms: [...(plan.platforms || [])], autoApprove: plan.autoApprove, paused: false,
-                steps: [], lastRun: "", frozenRules: [], sourceBoardId: "", awaitingApproval: false,
+                steps: [], lastRun: "Never", frozenRules: [], sourceBoardId: "", awaitingApproval: false,
               } as import("../../bridge-contract.draft").Workflow;
               act({ type: "workflow/create", workflow: wf });
               go("workflows");

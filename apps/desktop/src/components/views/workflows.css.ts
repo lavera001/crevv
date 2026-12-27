@@ -55,6 +55,29 @@ export const workflowsCss = `
 .wf-more-menu .popover-option { justify-content: flex-start; gap: 9px; font-size: 12.5px; }
 .wf-more-sep { height: 1px; background: var(--rule-soft); margin: 6px 4px; }
 .wf-run-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-step-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--rule-soft);
+}
+.wf-alert-card {
+  background: var(--ground-subtle);
+  border: 1px solid var(--amber-accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-ui);
+}
+.wf-error-text { color: var(--danger, #c62828); }
+.wf-warn-text { color: var(--amber, #9a6700); }
 
 @media (max-width: 1120px) {
   .wf-stepper { grid-template-columns: 1fr; }

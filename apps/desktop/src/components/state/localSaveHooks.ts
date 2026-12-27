@@ -14,7 +14,7 @@
  * 承载 hook（照 WorkbenchHotkeys 范式），既拿到 store 又不改冻结的 Provider。
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   consumeSkipNextHydrationWrite,
   isAutoSavePaused,
@@ -26,10 +26,87 @@ import {
   setNoticeSink,
 } from "./localSave";
 import { useWorkbenchDispatch, useWorkbenchStore } from "./WorkbenchProvider";
+import type { WorkbenchAction } from "./actions";
 import type { WorkbenchStore } from "./types";
 
 /** 250ms trailing 防抖，锁死不开放配置（规格 §10 P2）。 */
 export const LOCAL_SAVE_DEBOUNCE_MS = 250;
+
+// Shared hydration & read-error state so views show loading while workbench.read is in flight
+// and distinguish read failure from empty/initial state (without stalling standalone test renders).
+export type WorkbenchHydrationStatus = "idle" | "loading" | "hydrated" | "error";
+
+type ReadErrorListener = (error: string | null) => void;
+type HydrationListener = (status: WorkbenchHydrationStatus) => void;
+
+let currentReadError: string | null = null;
+let currentHydrationStatus: WorkbenchHydrationStatus = "idle";
+const readErrorListeners = new Set<ReadErrorListener>();
+const hydrationListeners = new Set<HydrationListener>();
+
+function setWorkbenchReadError(err: string | null): void {
+  if (currentReadError === err) return;
+  currentReadError = err;
+  readErrorListeners.forEach((fn) => fn(err));
+}
+
+function setWorkbenchHydrationStatus(status: WorkbenchHydrationStatus): void {
+  if (currentHydrationStatus === status) return;
+  currentHydrationStatus = status;
+  hydrationListeners.forEach((fn) => fn(status));
+}
+
+export function getWorkbenchReadError(): string | null {
+  return currentReadError;
+}
+
+export function getWorkbenchHydrationStatus(): WorkbenchHydrationStatus {
+  return currentHydrationStatus;
+}
+
+export function resetWorkbenchReadErrorForTests(): void {
+  setWorkbenchReadError(null);
+  setWorkbenchHydrationStatus("idle");
+}
+
+export function useWorkbenchReadError(): string | null {
+  const [error, setError] = useState<string | null>(() => currentReadError);
+  useEffect(() => {
+    setError(currentReadError);
+    readErrorListeners.add(setError);
+    return () => {
+      readErrorListeners.delete(setError);
+    };
+  }, []);
+  return error;
+}
+
+export function useWorkbenchHydrationStatus(): WorkbenchHydrationStatus {
+  const [status, setStatus] = useState<WorkbenchHydrationStatus>(() => currentHydrationStatus);
+  useEffect(() => {
+    setStatus(currentHydrationStatus);
+    hydrationListeners.add(setStatus);
+    return () => {
+      hydrationListeners.delete(setStatus);
+    };
+  }, []);
+  return status;
+}
+
+export async function retryWorkbenchLoad(dispatch: React.Dispatch<WorkbenchAction>): Promise<boolean> {
+  setWorkbenchHydrationStatus("loading");
+  const result = await loadWorkbench();
+  if (result.source === "error") {
+    setWorkbenchReadError(result.readError ?? "无法读取本地工作台存档");
+    setWorkbenchHydrationStatus("error");
+    return false;
+  }
+  setWorkbenchReadError(null);
+  setWorkbenchHydrationStatus("hydrated");
+  dispatch({ type: "persist/hydrate", data: result.data });
+  if (result.notice) dispatch({ type: "ui/toast", text: result.notice });
+  return true;
+}
 
 /**
  * 在 <WorkbenchProvider> 内调用一次。返回 void；副作用全部在 effect 内。
@@ -62,7 +139,7 @@ export function useLocalSave(): void {
     };
     const flush = () => {
       cancelDebounce();
-      if (isPersistenceSuspended()) return Promise.resolve(null);
+      if (isPersistenceSuspended() || currentReadError !== null) return Promise.resolve(null);
       return saveWorkbench(storeRef.current);
     };
     registerCancelDebounce(cancelDebounce);
@@ -74,11 +151,19 @@ export function useLocalSave(): void {
   }, []);
 
   // 启动水合：任何坏输入都由 loadWorkbench 吸收，dispatch persist/hydrate
-  // 会清空 past/future（undo 不持久化，规格 §2.4）。
+  // 会清空 past/future（undo 不持久化，规格 §2.4）。读取失败不得用 mock 覆盖磁盘。
   useEffect(() => {
     let cancelled = false;
+    setWorkbenchHydrationStatus("loading");
     void loadWorkbench().then((result) => {
       if (cancelled) return;
+      if (result.source === "error") {
+        setWorkbenchReadError(result.readError ?? "无法读取本地工作台存档");
+        setWorkbenchHydrationStatus("error");
+        return;
+      }
+      setWorkbenchReadError(null);
+      setWorkbenchHydrationStatus("hydrated");
       skipHydrationWriteRef.current = true;
       hydratedRef.current = true;
       prevAutoSaveRef.current = result.data.settings.general.autoSave;
@@ -92,7 +177,7 @@ export function useLocalSave(): void {
 
   // 自动保存通道：只在 data 引用变化时排程；ui/dirty 变化不触发写盘。
   useEffect(() => {
-    if (!hydratedRef.current) return;
+    if (!hydratedRef.current || currentReadError !== null) return;
     const autoSave = store.data.settings.general.autoSave;
     if (isPersistenceSuspended()) {
       if (timerRef.current !== null) {

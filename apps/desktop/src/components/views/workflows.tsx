@@ -1,118 +1,65 @@
 /**
- * workflows.tsx — 闭环工作流页（原型 renderWorkflows() 默认态的原样移植）
+ * workflows.tsx — Workflows view wired to real sequential execution and core RPCs.
  *
- * 负责：工作流切换 pill 行（name 冒号前段 + New Closed-Loop Workflow）、
- * cards-2col 双卡（01–02 Topic Signals & Value Score：3 条信号卡 + 添加行；
- * 05 Post Data & Memory Evolution：2 条分析卡）、主卡（名称/排期 input、审批
- * 徽章 + Auto-approve + Pause + ⋯ 菜单锚点、Targets 前 7 平台 pills、locked
- * rules + Step n/m + Run Full Loop、gate 提示行、wf-stepper 5 段、seg-tabs 6
- * tab 过滤、步骤行编辑列表、Add Step 行），以及三态。
- * 不负责：样式（workflows.css.ts）；真实运行/approval 流转、bridge、路由与
- * 三态机制。
- * 存在理由：闭环页把信号→草稿→分发→复盘串成一条链，DOM 与类名照搬原型
- * （L6443-6618），皮肤级联才一致；receipt-strip / awaitingApproval dry-run-card /
- * wfDryRunReport 三块默认态无值不渲染（原型条件分支照搬）。
- * 测试契约保留：workflow-chips / workflow-cards-2col / wf-stepper / wf-steps /
- * workflows-skeleton / 空态文案。
- * 注：TriggerBar（骨架页 affordance）随 b3 原型化移除——原型入口按钮
- * 'New Closed-Loop Workflow'（L6455）已在正文 verbatim 落地。
- * 数据全部来自 bridge-contract.draft.ts 的 mock（workflows、closedLoop、settings、
- * MOCK_DESTINATIONS），provider 派生逐字照原型（L2777-2832）。
+ * Uses engine.list for craft step engines, social.status for Bluesky connection
+ * state, draft.generate/progress/status/cancel/read for text drafting, and
+ * PublishConfirmModal (with fail-closed publish.history reconciliation) for
+ * explicit user-confirmed publishing. No background scheduling, no unattended
+ * auto-publish, and no media generation.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MOCK_DESTINATIONS,
   MOCK_WORKBENCH,
   type ClosedLoopSignal,
-  type Workflow,
   type WorkflowStep,
 } from "../../bridge-contract.draft";
+import { draftRead, type EngineListRow, type PublishHistoryRecordWire } from "../../bridge";
+import { useAvailableEngines } from "../../lib/engines";
+import {
+  applyPublishErrorToRun,
+  applyPublishSuccessToRun,
+  approveWorkflowStep,
+  cancelActiveWorkflowRun,
+  cancelPendingPublishInRun,
+  canDeleteWorkflow,
+  clearStaleUnknownInRun,
+  getActiveWorkflowRunId,
+  isEngineRunnable,
+  keepWorkflowDrafts,
+  reconcilePublishHistory,
+  retryWorkflowFromStep,
+  sanitizeWorkflowText,
+  startWorkflowRun,
+  subscribeActiveWorkflowRun,
+} from "../../lib/workflowRunner";
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
-import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchUiOptional } from "../state/WorkbenchProvider";
+import { PublishConfirmModal, type PublishErrorInfo } from "../ui/PublishConfirmModal";
+import { SecretUnlockModal } from "../ui/SecretUnlockModal";
+import {
+  useWorkbenchDataOptional,
+  useWorkbenchDispatchOptional,
+  useWorkbenchStoreOptional,
+  useWorkbenchUiOptional,
+} from "../state/WorkbenchProvider";
+import { retryWorkbenchLoad, useWorkbenchReadError } from "../state/localSaveHooks";
+import { useSocialStatusOptional } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
+import type {
+  StudioMediaState,
+  WorkflowRunRecord,
+  WorkflowStepRunRecord,
+  WorkflowStepStatus,
+  WorkflowWithRun,
+} from "../state/types";
 import { navigateTo } from "../navigate";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "工作流数据加载失败：请重试或重启核心";
 
-/// 原型 BASE_ENGINES（L1935）：步骤 provider 回退标签用。
-const BASE_ENGINES: Array<{ id: string; name: string }> = [
-  { id: "cli-crevv", name: "Crevv CLI" },
-  { id: "cli-claude", name: "Claude Code CLI" },
-  { id: "llm-sonnet", name: "Claude Sonnet 4.6" },
-  { id: "llm-gpt", name: "GPT-5.2" },
-  { id: "llm-gemini", name: "Gemini 4 Hydrogen" },
-];
-
-/// 原型 plainToolName()（L2777）：工具名去掉 MCP/CLI 后缀。
-function plainToolName(n: string): string {
-  const s = String(n || "");
-  return s.replace(/[\s-]*(MCP|CLI)$/i, "").trim() || s;
-}
-
-/// 原型 providerLabelFor()（L2781）。
-function providerLabelFor(id: string): string {
-  if (!id) return "No provider";
-  if (id === "you") return "You (approval)";
-  const key = (MOCK_WORKBENCH.settings.apiKeys ?? []).find((k) => k.id === id);
-  if (key) return key.name;
-  const pc = (MOCK_WORKBENCH.settings.platformClis ?? []).find((p) => p.id === id);
-  if (pc) {
-    const dest = PLATFORM_NAME[pc.destination];
-    return `${dest ?? pc.name} account`;
-  }
-  const mcp = (MOCK_WORKBENCH.settings.mcpServers ?? []).find((m) => m.id === id);
-  if (mcp) return plainToolName(mcp.name);
-  const cli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === id);
-  if (cli) return plainToolName(cli.name);
-  const eng = BASE_ENGINES.find((e) => e.id === id);
-  if (eng) return plainToolName(eng.name);
-  const friendly: Record<string, string> = { "cli-xhs-lint": "Claim & continuity check" };
-  if (friendly[id]) return friendly[id];
-  if (/^cli-/.test(id)) return "Built-in check";
-  return id;
-}
-
-/// 原型 getProviderOptions()（L2805）。
-function getProviderOptions(): Array<{ id: string; kind: string; label: string }> {
-  const out = [{ id: "you", kind: "", label: "You (approval gate)" }];
-  (MOCK_WORKBENCH.settings.installedClis ?? []).forEach((c) => out.push({ id: c.id, kind: "on this device", label: c.name }));
-  (MOCK_WORKBENCH.settings.platformClis ?? []).forEach((p) => {
-    const dest = PLATFORM_NAME[p.destination];
-    out.push({ id: p.id, kind: "", label: `${dest ?? p.name} account` });
-  });
-  (MOCK_WORKBENCH.settings.apiKeys ?? []).forEach((k) => out.push({ id: k.id, kind: "your API key", label: k.name }));
-  (MOCK_WORKBENCH.settings.mcpServers ?? []).forEach((m) => out.push({ id: m.id, kind: "tool", label: m.name }));
-  return out;
-}
-
-/// 原型 runWithLabel()（L2817）。
-function runWithLabel(o: { kind: string; label: string }): string {
-  const name = plainToolName(o.label) || o.label;
-  return o.kind ? `${name} · ${o.kind}` : name;
-}
-
-/// 原型 approvalBadgeLabel()（L2977）。
-function approvalBadgeLabel(auto: boolean): string {
-  return auto ? "Auto-approve on" : "Manual approval";
-}
-
-/// 原型 workflowGateStep()（L6363）。
-function workflowGateStep(wf: Workflow): WorkflowStep | null {
-  return wf.steps.find((s) => s.kind === "approval" && s.enabled) ?? null;
-}
-
-/// 原型 workflowReceiptLabel()（L6402）。
-function workflowReceiptLabel(receipt: NonNullable<Workflow["lastRunReceipt"]>): string {
-  return receipt.live
-    ? `Scheduled · ${receipt.date}${receipt.time ? `, ${receipt.time}` : ""}`
-    : `Draft slot · ${receipt.date}${receipt.time ? `, ${receipt.time}` : ""}`;
-}
-
-/// 原型 stageKindBadge（L6445）。
 const STAGE_KIND_BADGE: Record<string, { label: string; cls: string }> = {
   collect: { label: "01 Collect", cls: "badge-sky" },
   analyze: { label: "02 Analyze", cls: "badge-violet" },
@@ -123,14 +70,66 @@ const STAGE_KIND_BADGE: Record<string, { label: string; cls: string }> = {
   evolve: { label: "05 Evolve", cls: "badge-active" },
 };
 
-/// 原型 wf-stepper 段定义（L6540 附近）。
 const STAGE_GROUPS = [
-  { id: "collect", label: "01 Collect", sub: "Signals" },
-  { id: "analyze", label: "02 Analyze", sub: "Value & Angle" },
-  { id: "craft", label: "03 Draft", sub: "Optional stage" },
+  { id: "collect", label: "01 Collect", sub: "Topic" },
+  { id: "analyze", label: "02 Analyze", sub: "Prompt" },
+  { id: "craft", label: "03 Draft", sub: "Text only" },
   { id: "publish", label: "04 Distribute", sub: "" },
-  { id: "evolve", label: "05 Evolve", sub: "Data → Memory" },
+  { id: "evolve", label: "05 Evolve", sub: "Run summary" },
 ];
+
+const STEP_STATUS_META: Record<WorkflowStepStatus, { label: string; cls: string }> = {
+  waiting: { label: "等待", cls: "badge-neutral" },
+  running: { label: "运行中", cls: "badge-sky" },
+  succeeded: { label: "成功", cls: "badge-active" },
+  failed: { label: "失败", cls: "badge-amber" },
+  cancelled: { label: "已取消", cls: "badge-neutral" },
+};
+
+const RUN_STATUS_LABEL: Record<WorkflowRunRecord["status"], string> = {
+  running: "运行中",
+  waiting_confirmation: "等待确认",
+  failed: "失败",
+  cancelled: "已取消",
+  succeeded: "成功",
+};
+
+function isLocalStepKind(kind: string): boolean {
+  return kind === "collect" || kind === "analyze" || kind === "check" || kind === "evolve";
+}
+
+function approvalBadgeLabel(auto: boolean): string {
+  return auto ? "Auto-approve on (confirm still required)" : "Manual approval";
+}
+
+function workflowGateStep(wf: WorkflowWithRun): WorkflowStep | null {
+  return wf.steps.find((s) => s.kind === "approval" && s.enabled) ?? null;
+}
+
+function formatRunTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toISOString().slice(0, 19).replace("T", " ");
+}
+
+function formatLastRunHeader(record?: WorkflowRunRecord | null): string {
+  if (!record) return "Never";
+  const ts = formatRunTime(record.finishedAt ?? record.startedAt);
+  const statusLabel = RUN_STATUS_LABEL[record.status] ?? record.status;
+  return `${statusLabel} · ${ts}`;
+}
+
+function engineOptionLabel(engine: EngineListRow): string {
+  const kindLabel = engine.kind === "api" ? "API" : "CLI";
+  if (engine.kind === "cli" && engine.installed !== true) {
+    return `${engine.name} · ${kindLabel}（未安装）`;
+  }
+  if (engine.kind === "api" && engine.key_configured !== true) {
+    return `${engine.name} · ${kindLabel}（未配置密钥）`;
+  }
+  return `${engine.name} · ${kindLabel}`;
+}
 
 function SkeletonWorkflows() {
   return (
@@ -145,24 +144,59 @@ function SkeletonWorkflows() {
   );
 }
 
+type PublishGateNotice = {
+  kind: "error" | "sending" | "unknown_info" | "older_unknown" | "missing_unknown" | "conflict";
+  message: string;
+  record?: PublishHistoryRecordWire;
+  reconcileKey?: string;
+  unknownCount?: number;
+};
+
+type PublishModalState = {
+  stepId: string;
+  draftId: string;
+  idempotencyKey?: string;
+  platforms: string[];
+  previewText?: string;
+  postTitle: string;
+};
+
 export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
-  // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
+  const wbStore = useWorkbenchStoreOptional();
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const ui = useWorkbenchUiOptional();
+  const social = useSocialStatusOptional();
+  const readError = useWorkbenchReadError();
+  const { engines, loading: enginesLoading, error: enginesError } = useAvailableEngines();
+
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const go = (nav: Parameters<typeof navigateTo>[0]) => {
     act({ type: "nav/set", nav });
     navigateTo(nav);
   };
-  const workflows = store?.workflows ?? MOCK_WORKBENCH.workflows;
+
+  const workflows = (store?.workflows ?? MOCK_WORKBENCH.workflows) as WorkflowWithRun[];
   const wf = workflows.find((w) => w.id === (store?.activeWorkflowId ?? "wf-1")) ?? workflows[0];
   const cl = store?.closedLoop ?? MOCK_WORKBENCH.closedLoop;
-  const runStep = store?.workflowRunStep ?? MOCK_WORKBENCH.workflowRunStep ?? 0;
-  const ui = useWorkbenchUiOptional();
   const moreOpen = ui?.workflowMoreOpen ?? false;
+
   const [signalDraft, setSignalDraft] = useState("");
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
+  const [activeRunWfId, setActiveRunWfId] = useState<string | null>(() => getActiveWorkflowRunId());
+  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [publishChecking, setPublishChecking] = useState(false);
+  const [publishNotice, setPublishNotice] = useState<PublishGateNotice | null>(null);
+  const [publishModal, setPublishModal] = useState<PublishModalState | null>(null);
+  const [pendingDraftPreview, setPendingDraftPreview] = useState<{
+    draftId: string;
+    text: string;
+    deleted: boolean;
+    loading: boolean;
+  } | null>(null);
+
+  useEffect(() => subscribeActiveWorkflowRun(setActiveRunWfId), []);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -182,32 +216,380 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     };
   }, [moreOpen]);
 
+  const runRecord = wf?.lastRunRecord ?? null;
+  const runRecordRef = useRef<WorkflowRunRecord | null>(runRecord);
+  runRecordRef.current = runRecord;
+  const pendingPublish = runRecord?.pendingPublish ?? null;
+  const publishStepRec =
+    runRecord?.steps.find(
+      (s) =>
+        s.kind === "publish" &&
+        (s.status === "waiting" || (s.status === "failed" && s.failureKind === "unknown_outcome")),
+    ) ?? null;
+  const activePendingDraftId = pendingPublish?.draftId ?? (publishStepRec?.draftId || undefined);
+
+  // Refresh live draft summary when pending publish is visible (e.g. after restart).
+  useEffect(() => {
+    if (!activePendingDraftId) {
+      setPendingDraftPreview(null);
+      return;
+    }
+    let cancelled = false;
+    setPendingDraftPreview({ draftId: activePendingDraftId, text: "", deleted: false, loading: true });
+    void draftRead({ draft_id: activePendingDraftId })
+      .then((rec) => {
+        if (cancelled) return;
+        setPendingDraftPreview({
+          draftId: activePendingDraftId,
+          text: rec.text ?? "",
+          deleted: false,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPendingDraftPreview({
+          draftId: activePendingDraftId,
+          text: "",
+          deleted: true,
+          loading: false,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePendingDraftId, wf?.id]);
+
+  // Reset publish notices when switching active workflow.
+  useEffect(() => {
+    setPublishNotice(null);
+    setPublishModal(null);
+  }, [wf?.id]);
+
   const closeMoreMenu = () => act({ type: "workflow/setMoreMenu", open: false });
 
-  /// W14 / 原型 L6375-6380：approve 生成运行回执，使 receipt-strip 与两个落点按钮可达。
-  /// id 由本调用方生成（reducer 纯函数不造 id）；CV-50 不做真实运行，title 取名称冒号前段。
-  const approveWithReceipt = (workflowId: string) => {
-    if (!wf) return;
-    const stamp = Date.now();
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    act({
-      type: "workflow/approve",
-      workflowId,
-      receipt: {
-        assetId: `asset-run-${stamp}`,
-        eventId: `ev-run-${stamp}`,
-        title: (wf.name || "Workflow run").split(":")[0].trim() || "Workflow run",
-        live: true,
-        date: tomorrow.toISOString().slice(0, 10),
-        time: "09:00",
+  // Show loading skeleton whenever a provider store exists and has not hydrated yet
+  // (including the initial "idle" frame before the startup read effect runs).
+  if (state === "populated" && wbStore && !wbStore.hydrated) {
+    return (
+      <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
+        {readError ? (
+          <div className="card od-stack" data-testid="workflows-read-error" style={{ gap: "10px", padding: "24px" }}>
+            <strong style={{ fontSize: "15px" }}>无法读取本地工作台存档</strong>
+            <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{sanitizeWorkflowText(readError) || ERROR}</div>
+            <div>
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                data-testid="wfRetryReadBtn"
+                onClick={() => { if (dispatch) void retryWorkbenchLoad(dispatch); }}
+              >
+                重试读取
+              </button>
+            </div>
+          </div>
+        ) : (
+          <SkeletonWorkflows />
+        )}
+      </PageFrame>
+    );
+  }
+
+  if (state === "populated" && readError) {
+    return (
+      <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
+        <div className="card od-stack" data-testid="workflows-read-error" style={{ gap: "10px", padding: "24px" }}>
+          <strong style={{ fontSize: "15px" }}>无法读取本地工作台存档</strong>
+          <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{sanitizeWorkflowText(readError) || ERROR}</div>
+          <div>
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              data-testid="wfRetryReadBtn"
+              onClick={() => { if (dispatch) void retryWorkbenchLoad(dispatch); }}
+            >
+              重试读取
+            </button>
+          </div>
+        </div>
+      </PageFrame>
+    );
+  }
+
+  if (!wf) {
+    return (
+      <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
+        <div className="card od-stack" data-testid="workflows-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+          <strong style={{ fontSize: "16px" }}>No workflows yet</strong>
+          <p className="section-sub" style={{ margin: 0 }}>Create a closed-loop workflow to connect drafting, approval, and confirmed publishing.</p>
+          <button type="button" className="pill-btn pill-dark pill-sm" id="openNewWfDialogBtn" data-testid="wfNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workflowDialog", payload: {} })}>
+            <UiIcon name="plus" size={13} /> New Closed-Loop Workflow
+          </button>
+        </div>
+      </PageFrame>
+    );
+  }
+
+  const blueskyProbeFailed = Boolean(social?.probeFailed);
+  const blueskyStatusLabel = blueskyProbeFailed
+    ? "连接状态暂时无法确认"
+    : social?.bluesky.status === "connected"
+      ? `Bluesky 已连接${social.bluesky.handle ? ` (@${social.bluesky.handle})` : ""}`
+      : social?.bluesky.status === "unreachable"
+        ? "Bluesky 无法连接"
+        : "Bluesky 未连接";
+
+  const activePersona = store?.personas.find((p) => p.id === store.activePersonaId);
+  const activeProjectId = store?.activeProjectId || undefined;
+  const projectStudio = (
+    activeProjectId && store
+      ? (store.studioByProject?.[activeProjectId] ?? store.studio)
+      : store?.studio
+  ) as StudioMediaState | undefined;
+  const currentProjectHasBoundDraft = Boolean(projectStudio?.draftId);
+
+  const buildRunnerDeps = () => {
+    if (!dispatch) return null;
+    return {
+      workflow: wf,
+      engines,
+      signals: cl.signals,
+      selectedSignalId: cl.selectedSignalId,
+      personaName: activePersona?.name || undefined,
+      activeProjectId,
+      currentProjectHasBoundDraft,
+      dispatch,
+      onSecretLocked: (engineId: string) => {
+        setUnlockEngineId(engineId);
       },
-    });
+    };
   };
+
+  const handleRunFullLoop = async () => {
+    const deps = buildRunnerDeps();
+    if (!deps) return;
+    setPublishNotice(null);
+    const res = await startWorkflowRun(deps);
+    if (!res.ok) {
+      act({ type: "ui/toast", text: res.reason });
+    }
+  };
+
+  const handleRetryStep = async (stepDef: WorkflowStep) => {
+    if (stepDef.kind === "publish") {
+      await openPublishConfirm(stepDef.id);
+      return;
+    }
+    const deps = buildRunnerDeps();
+    if (!deps) return;
+    setPublishNotice(null);
+    const res = await retryWorkflowFromStep(deps, stepDef.id);
+    if (!res.ok) {
+      act({ type: "ui/toast", text: res.reason });
+    }
+  };
+
+  const handleApproveStep = async (stepId: string) => {
+    const deps = buildRunnerDeps();
+    if (!deps) return;
+    const res = await approveWorkflowStep(deps, stepId);
+    if (!res.ok) {
+      act({ type: "ui/toast", text: res.reason });
+    }
+  };
+
+  const handleKeepDrafts = () => {
+    if (!dispatch) return;
+    keepWorkflowDrafts(wf, dispatch);
+    setPublishNotice(null);
+    setPublishModal(null);
+    act({ type: "ui/toast", text: "已保留为草稿，未发布" });
+  };
+
+  const openDraftIn = async (draftId: string, target: "studio" | "project") => {
+    try {
+      const rec = await draftRead({ draft_id: draftId });
+      act({
+        type: "studio/bindDraft",
+        draftId,
+        body: rec.text ?? "",
+        ...(target === "project" && activeProjectId ? { projectId: activeProjectId } : {}),
+      });
+      go(target);
+    } catch {
+      act({ type: "ui/toast", text: "草稿已删除" });
+    }
+  };
+
+  const openPublishConfirm = async (stepIdOverride?: string, explicitReconcileKey?: string) => {
+    const rec = wf.lastRunRecord;
+    const targetStep =
+      (stepIdOverride ? rec?.steps.find((s) => s.stepId === stepIdOverride) : undefined) ??
+      rec?.steps.find((s) => s.kind === "publish" && (s.status === "waiting" || s.status === "failed"));
+    if (!rec || !targetStep) return;
+
+    // Ensure no enabled approval step is still pending.
+    const enabledIds = new Set(wf.steps.filter((s) => s.enabled).map((s) => s.id));
+    if (rec.steps.some((s) => s.kind === "approval" && enabledIds.has(s.stepId) && s.status !== "succeeded")) {
+      act({ type: "ui/toast", text: "请先完成审批步骤" });
+      return;
+    }
+
+    const draftId = rec.pendingPublish?.draftId ?? targetStep.draftId;
+    if (!draftId) {
+      act({ type: "ui/toast", text: "还没有可发布的草稿" });
+      return;
+    }
+
+    // Check draft exists before reconciling / opening modal.
+    let previewText = "";
+    try {
+      const draft = await draftRead({ draft_id: draftId });
+      previewText = draft.text ?? "";
+    } catch {
+      setPublishNotice({ kind: "error", message: "草稿已删除，无法打开确认发布" });
+      act({ type: "ui/toast", text: "草稿已删除" });
+      return;
+    }
+
+    const localKey = targetStep.idempotencyKey ?? rec.pendingPublish?.idempotencyKey;
+    const localRecordId = targetStep.recordId ?? rec.pendingPublish?.recordId;
+    const localFailureKind = targetStep.failureKind ?? rec.pendingPublish?.failureKind;
+    const windowStartIso = rec.pendingPublish?.createdAt ?? rec.startedAt;
+
+    setPublishChecking(true);
+    try {
+      const check = await reconcilePublishHistory({
+        draftId,
+        localKey,
+        localRecordId,
+        localFailureKind,
+        windowStartIso,
+        expectedUnknownKey: explicitReconcileKey,
+      });
+
+      if (check.action === "error") {
+        setPublishNotice({ kind: "error", message: check.message });
+        return;
+      }
+      if (check.action === "sending") {
+        setPublishNotice({ kind: "sending", message: check.message, record: check.record });
+        return;
+      }
+
+      if (explicitReconcileKey) {
+        if (check.action === "published") {
+          setPublishNotice({
+            kind: "error",
+            message: `原未知结果记录（${check.record.record_id}）当前已发布成功，已保留当前待确认发布状态；请重新核查状态`,
+            record: check.record,
+          });
+          return;
+        }
+        if (
+          check.action !== "reconcile_unknown" ||
+          check.missingFromHistory ||
+          check.idempotencyKey !== explicitReconcileKey
+        ) {
+          setPublishNotice({
+            kind: "error",
+            message: "原尝试键已不再对应当前未解决的未知结果记录，已保留当前待确认发布状态；请重新核查状态",
+            record: check.action === "reconcile_unknown" ? check.record : undefined,
+          });
+          return;
+        }
+        setPublishNotice({
+          kind: "unknown_info",
+          message: check.message ?? "上次发布结果不确定，将沿用原幂等键对账",
+          record: check.record,
+          reconcileKey: explicitReconcileKey,
+          unknownCount: check.unknownCount,
+        });
+        const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+        setPublishModal({
+          stepId: targetStep.stepId,
+          draftId,
+          idempotencyKey: explicitReconcileKey,
+          platforms,
+          previewText,
+          postTitle: wf.name.split(":")[0].trim() || wf.name,
+        });
+        return;
+      }
+      if (check.action === "published") {
+        if (dispatch) {
+          const next = applyPublishSuccessToRun(rec, targetStep.stepId, {
+            record_id: check.record.record_id,
+            url: check.record.url,
+            uri: check.record.uri ?? "",
+            draft_id: draftId,
+          });
+          dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+        }
+        setPublishNotice(null);
+        act({ type: "ui/toast", text: "检测到本次发布已成功，已同步状态" });
+        return;
+      }
+      if (check.action === "reconcile_unknown") {
+        if (check.missingFromHistory) {
+          setPublishNotice({
+            kind: "missing_unknown",
+            message: check.message ?? "发布历史中未找到原未知结果记录，已保留原尝试键",
+            reconcileKey: check.idempotencyKey,
+            unknownCount: check.unknownCount,
+          });
+          return;
+        }
+        if (check.olderOnly) {
+          setPublishNotice({
+            kind: "older_unknown",
+            message: check.message ?? "检测到更早的未知结果记录，请先核对 Bluesky",
+            record: check.record,
+            reconcileKey: check.idempotencyKey,
+            unknownCount: check.unknownCount,
+          });
+          return;
+        }
+        setPublishNotice({
+          kind: "unknown_info",
+          message: check.message ?? "上次发布结果不确定，将沿用原幂等键对账",
+          record: check.record,
+          reconcileKey: check.idempotencyKey,
+          unknownCount: check.unknownCount,
+        });
+        const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+        setPublishModal({
+          stepId: targetStep.stepId,
+          draftId,
+          idempotencyKey: check.idempotencyKey,
+          platforms,
+          previewText,
+          postTitle: wf.name.split(":")[0].trim() || wf.name,
+        });
+        return;
+      }
+
+      if (check.clearedStaleUnknown && dispatch) {
+        const cleared = clearStaleUnknownInRun(rec, targetStep.stepId);
+        dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: cleared });
+      }
+      setPublishNotice(null);
+      const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+      setPublishModal({
+        stepId: targetStep.stepId,
+        draftId,
+        platforms,
+        previewText,
+        postTitle: wf.name.split(":")[0].trim() || wf.name,
+      });
+    } finally {
+      setPublishChecking(false);
+    }
+  };
+
   const addSignal = () => {
     const title = signalDraft.trim();
     if (!title) return;
-    // CV-76 W03：空/纯空白/重复标题不新增（AC-76-W03-2）；重复以标题去重。
     if (cl.signals.some((s) => s.title.trim() === title)) return;
     act({
       type: "closedLoop/addSignal",
@@ -216,52 +598,103 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     setSignalDraft("");
     act({ type: "ui/toast", text: `Added signal "${title}"` });
   };
+
   const pullSignals = () => {
-    act({
-      type: "closedLoop/pullSignals",
-      signals: [{ id: `sig-pull-${Date.now()}`, score: 88, source: "Live scan", title: "Fresh audience signal", angle: "Turn a fresh trend into a post" }],
-    });
+    act({ type: "ui/toast", text: "不会自动抓取话题，请手动添加" });
   };
-  const providerOpts = getProviderOptions();
-  if (!wf) {
-    return (
-      <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
-        <div className="card od-stack" data-testid="workflows-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
-          <strong style={{ fontSize: "16px" }}>No workflows yet</strong>
-          <p className="section-sub" style={{ margin: 0 }}>Create a closed-loop workflow to connect signals, drafting, approval, and distribution.</p>
-          <button type="button" className="pill-btn pill-dark pill-sm" id="openNewWfDialogBtn" data-testid="wfNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workflowDialog", payload: {} })}>
-            <UiIcon name="plus" size={13} /> New Closed-Loop Workflow
-          </button>
-        </div>
-      </PageFrame>
-    );
-  }
+
   const gateStep = workflowGateStep(wf);
-  const filteredSteps = cl.activeStageTab === "all" ? wf.steps : wf.steps.filter((st) => st.kind === cl.activeStageTab || (cl.activeStageTab === "craft" && st.kind === "check") || (cl.activeStageTab === "publish" && st.kind === "approval"));
-  const curStepObj = wf.steps[runStep] ?? wf.steps[0];
-  const curKind = curStepObj ? (curStepObj.kind === "check" ? "craft" : curStepObj.kind === "approval" ? "publish" : curStepObj.kind) : "collect";
-  const activeIdx = ["collect", "analyze", "craft", "publish", "evolve"].indexOf(curKind);
+  const filteredSteps =
+    cl.activeStageTab === "all"
+      ? wf.steps
+      : wf.steps.filter(
+          (st) =>
+            st.kind === cl.activeStageTab ||
+            (cl.activeStageTab === "craft" && st.kind === "check") ||
+            (cl.activeStageTab === "publish" && st.kind === "approval"),
+        );
+
+  const stepRecordById = new Map<string, WorkflowStepRunRecord>(
+    (runRecord?.steps ?? []).map((sr) => [sr.stepId, sr]),
+  );
+
+  const curRunningIdx = runRecord ? runRecord.steps.findIndex((s) => s.status === "running" || s.status === "waiting") : -1;
+  const stepButtonLabel = runRecord
+    ? curRunningIdx >= 0
+      ? `Step ${curRunningIdx + 1}/${wf.steps.length}`
+      : `${runRecord.steps.filter((s) => s.status === "succeeded").length}/${wf.steps.length} done`
+    : `${wf.steps.length} steps`;
+
+  const curStepObj = curRunningIdx >= 0 ? wf.steps[curRunningIdx] : undefined;
+  const curKind = curStepObj
+    ? curStepObj.kind === "check"
+      ? "craft"
+      : curStepObj.kind === "approval"
+        ? "publish"
+        : curStepObj.kind
+    : "";
+  const activeIdx = curKind ? ["collect", "analyze", "craft", "publish", "evolve"].indexOf(curKind) : -1;
+
+  const isThisWorkflowRunning = activeRunWfId === wf.id;
+  const approvalWaitingStep =
+    runRecord?.steps.find((s) => s.kind === "approval" && s.status === "waiting") ?? null;
+  const enabledApprovalPending = Boolean(
+    approvalWaitingStep &&
+      wf.steps.some((s) => s.id === approvalWaitingStep.stepId && s.enabled),
+  );
+  const showPendingPublishCard = Boolean(
+    runRecord && !enabledApprovalPending && (runRecord.pendingPublish || publishStepRec),
+  );
+  const nonBlueskyPlatforms = (wf.platforms ?? []).filter((p) => p !== "bluesky");
+
+  // Always include bluesky in Targets row (never truncated at 7 items).
+  const targetPlatformIds = Array.from(
+    new Set([
+      ...MOCK_DESTINATIONS.slice(0, 8).map((d) => d.id),
+      "bluesky",
+      ...(wf.platforms ?? []),
+    ]),
+  );
 
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="workflow-chips">
         <div className="od-cluster">
           {workflows.map((w) => (
-            <button type="button" key={w.id} className={`pill-btn pill-sm ${w.id === wf.id ? "pill-dark" : "pill-outline"}`} aria-pressed={w.id === wf.id} data-active={w.id === wf.id ? "true" : "false"} data-testid={`wfChip-${w.id}`} onClick={() => { if (w.id !== wf.id) act({ type: "workflow/setActive", workflowId: w.id }); }}>
+            <button
+              type="button"
+              key={w.id}
+              className={`pill-btn pill-sm ${w.id === wf.id ? "pill-dark" : "pill-outline"}`}
+              aria-pressed={w.id === wf.id}
+              data-active={w.id === wf.id ? "true" : "false"}
+              data-testid={`wfChip-${w.id}`}
+              onClick={() => { if (w.id !== wf.id) act({ type: "workflow/setActive", workflowId: w.id }); }}
+            >
               {w.name.split(":")[0]}
             </button>
           ))}
         </div>
-        <button type="button" className="pill-btn pill-sky pill-sm" id="openNewWfDialogBtn" data-testid="wfNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workflowDialog", payload: {} })}>
+        <button
+          type="button"
+          className="pill-btn pill-sky pill-sm"
+          id="openNewWfDialogBtn"
+          data-testid="wfNewBtn"
+          onClick={() => act({ type: "ui/openDialog", id: "workflowDialog", payload: {} })}
+        >
           <UiIcon name="plus" size={13} /> New Closed-Loop Workflow
         </button>
       </div>
 
       <div className="cards-2col" data-testid="workflow-cards-2col">
         <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
-          <div className="od-row" style={{ justifyContent: "space-between" }}>
-            <strong>01–02 · Topic Signals &amp; Value Score</strong>
-            <button type="button" className="pill-btn pill-light pill-sm" id="wfPullSignalsBtn" data-testid="wfPullSignalsBtn" onClick={pullSignals}><UiIcon name="refresh" size={12} /> Pull Signals</button>
+          <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
+            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+              <strong>01–02 · Topic Signals &amp; Value Score</strong>
+              <span className="badge-pill badge-neutral" data-testid="wfSignalsSampleBadge">示例数据</span>
+            </div>
+            <button type="button" className="pill-btn pill-light pill-sm" id="wfPullSignalsBtn" data-testid="wfPullSignalsBtn" onClick={pullSignals}>
+              <UiIcon name="refresh" size={12} /> Pull Signals
+            </button>
           </div>
           {cl.signals.map((sig: ClosedLoopSignal) => {
             const picked = cl.selectedSignalId === sig.id;
@@ -289,8 +722,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
         <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
-          <div className="od-row" style={{ justifyContent: "space-between" }}>
-            <strong>05 · Post Data &amp; Memory Evolution</strong>
+          <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
+            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+              <strong>05 · Post Data &amp; Memory Evolution</strong>
+              <span className="badge-pill badge-neutral" data-testid="wfAnalyticsSampleBadge">示例数据</span>
+            </div>
             <span className="badge-pill badge-active">Feedback Loop</span>
           </div>
           {cl.analytics.map((an) => (
@@ -301,11 +737,15 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>{an.insight}</div>
               <div className="od-row" style={{ justifyContent: "flex-end" }}>
-                <button type="button" className={`pill-btn ${an.applied ? "pill-light" : "pill-sky"} pill-sm`} disabled={an.applied} data-nav="settings" data-testid={`wfApplyInsight-${an.id}`} onClick={() => {
-                  act({ type: "closedLoop/applyInsight", insightId: an.id });
-                  act({ type: "ui/toast", text: `Applied insight "${an.id}" to Memory` });
-                  go("settings");
-                }}>
+                <button
+                  type="button"
+                  className={`pill-btn ${an.applied ? "pill-light" : "pill-sky"} pill-sm`}
+                  disabled={an.applied}
+                  data-testid={`wfApplyInsight-${an.id}`}
+                  onClick={() => {
+                    act({ type: "ui/toast", text: "本卡不写入 Memory" });
+                  }}
+                >
                   {an.applied ? "Applied to Memory" : "Apply Insight to Memory"}
                 </button>
               </div>
@@ -325,11 +765,30 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>
                 <UiIcon name={wf.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(wf.autoApprove)}
               </span>
-              <label className="pill-btn pill-light pill-sm wf-auto-approve-label" title="Per-workflow approval mode">
+              <label className="pill-btn pill-light pill-sm wf-auto-approve-label" title="发布仍需确认">
                 <span>Auto-approve</span>
-                <input type="checkbox" data-testid="wfAutoApprove" checked={wf.autoApprove} onChange={(e) => { act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked }); act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on" : "Auto-approve off" }); }} />
+                <input
+                  type="checkbox"
+                  data-testid="wfAutoApprove"
+                  checked={wf.autoApprove}
+                  onChange={(e) => {
+                    act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked });
+                    act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on（发布仍需确认）" : "Auto-approve off" });
+                  }}
+                />
               </label>
-              <button type="button" className="pill-btn pill-light pill-sm" id="wfTogglePausedBtn" data-testid="wfPauseBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Pause schedule (demo mode — scheduling preview only)" })}>{wf.paused ? "Resume schedule" : "Pause schedule"}</button>
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                id="wfTogglePausedBtn"
+                data-testid="wfPauseBtn"
+                onClick={() => {
+                  act({ type: "workflow/togglePause", workflowId: wf.id });
+                  act({ type: "ui/toast", text: wf.paused ? "已恢复工作流" : "工作流已暂停" });
+                }}
+              >
+                {wf.paused ? "Resume schedule" : "Pause schedule"}
+              </button>
               <span className="wf-more-anchor">
                 <button type="button" className="pill-btn pill-light pill-sm" id="wfMoreBtn" data-testid="wfMoreBtn" aria-haspopup="true" aria-expanded={moreOpen} aria-label="More workflow actions" title="More actions" onClick={() => act({ type: "workflow/toggleMoreMenu" })}>
                   <UiIcon name="more" size={14} />
@@ -338,30 +797,76 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   {wf.sourceBoardId ? (
                     <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={() => { closeMoreMenu(); go("canvas"); }}><UiIcon name="canvas" size={13} /> Source Canvas</button>
                   ) : null}
-                  <button type="button" className="popover-option" role="menuitem" id="wfDryRunBtn" data-testid="wfDryRunBtn" data-demo="true" onClick={() => { closeMoreMenu(); act({ type: "ui/toast", text: "Dry run (demo only — no workflow state written)" }); }}><UiIcon name="eye" size={13} /> Dry Run</button>
+                  <button
+                    type="button"
+                    className="popover-option"
+                    role="menuitem"
+                    id="wfDryRunBtn"
+                    data-testid="wfDryRunBtn"
+                    onClick={() => {
+                      closeMoreMenu();
+                      act({ type: "ui/toast", text: "请直接运行，发布仍需确认" });
+                    }}
+                  >
+                    <UiIcon name="eye" size={13} /> Dry Run
+                  </button>
                   <button type="button" className="popover-option" role="menuitem" id="wfOpenInStudioBtn" data-testid="wfOpenStudioBtn" onClick={() => { closeMoreMenu(); go("studio"); }}><UiIcon name="sparkles" size={13} /> Open in Studio</button>
                   <div className="wf-more-sep"></div>
-                  <button type="button" className="popover-option" role="menuitem" id="wfDeleteBtn" data-testid="wfDeleteBtn" style={{ color: "#f87171" }} onClick={() => {
-                    closeMoreMenu();
-                    act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
-                  }}><UiIcon name="trash" size={13} /> Delete workflow</button>
+                  <button
+                    type="button"
+                    className="popover-option"
+                    role="menuitem"
+                    id="wfDeleteBtn"
+                    data-testid="wfDeleteBtn"
+                    style={{ color: "#f87171" }}
+                    onClick={() => {
+                      closeMoreMenu();
+                      if (!canDeleteWorkflow(wf.id)) {
+                        act({ type: "ui/toast", text: "请先取消正在进行的运行" });
+                        return;
+                      }
+                      act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
+                    }}
+                  >
+                    <UiIcon name="trash" size={13} /> Delete workflow
+                  </button>
                 </div>
               </span>
             </div>
           </div>
-          <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>Last run · {wf.lastRun}</div>
+          <div style={{ fontSize: "12px", color: "var(--ink-muted)" }} data-testid="wfLastRunLine">
+            Last run · {formatLastRunHeader(runRecord)}
+            {wf.paused ? <span className="badge-pill badge-amber" style={{ marginLeft: "8px" }}>已暂停</span> : null}
+            <span style={{ marginLeft: "10px", fontSize: "11px" }}>发布仍需确认</span>
+          </div>
         </div>
+
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
-          <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
+          <div className="od-cluster" style={{ "--od-gap": "5px", flexWrap: "wrap" } as React.CSSProperties} data-testid="wfTargetsRow">
             <span style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--ink-muted)" }}>Targets:</span>
-            {MOCK_DESTINATIONS.slice(0, 7).map((p) => {
-              const on = (wf.platforms || []).includes(p.id);
+            {targetPlatformIds.map((pid) => {
+              const on = (wf.platforms || []).includes(pid);
+              const isBluesky = pid === "bluesky";
+              const title = isBluesky
+                ? `${PLATFORM_NAME[pid] ?? pid} · ${blueskyStatusLabel}`
+                : `${PLATFORM_NAME[pid] ?? pid} · 仅本地记录，未验证`;
               return (
-                <button type="button" key={p.id} className={`pill-btn pill-sm ${on ? "pill-dark" : "pill-light"}`} style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id} aria-label={PLATFORM_NAME[p.id] ?? p.id}>
-                  <PlatformMark id={p.id} size={10} /> {PLATFORM_SHORT[p.id] ?? p.id}
-                </button>
+                <span
+                  key={pid}
+                  className={`pill-btn pill-sm ${on ? "pill-dark" : "pill-light"}`}
+                  style={{ padding: "3px 8px", fontSize: "11px" }}
+                  title={title}
+                  aria-label={title}
+                  data-testid={`wfTarget-${pid}`}
+                >
+                  <PlatformMark id={pid} size={10} /> {PLATFORM_SHORT[pid] ?? pid}
+                  {isBluesky && social?.bluesky.status === "connected" && !blueskyProbeFailed ? " · 已连接" : ""}
+                </span>
               );
             })}
+            <span className="badge-pill badge-neutral" data-testid="wfBlueskyStatusBadge">
+              {blueskyStatusLabel}
+            </span>
           </div>
           <div className="wf-run-row">
             {wf.frozenRules?.length ? (
@@ -369,134 +874,332 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <UiIcon name="lock" size={10} /> {wf.frozenRules.length} locked rule{wf.frozenRules.length === 1 ? "" : "s"}
               </span>
             ) : null}
-            <button type="button" className="pill-btn pill-light pill-sm" id="wfRunNextBtn" data-testid="wfRunNextBtn" onClick={() => {
-              const next = (runStep + 1) % Math.max(1, wf.steps.length);
-              act({ type: "workflow/setRunStep", step: next });
-              act({ type: "ui/toast", text: `Step ${next + 1}/${wf.steps.length}` });
-            }}>Step {runStep + 1}/{wf.steps.length}</button>
-            <button type="button" className="pill-btn pill-dark pill-sm" id="wfRunFullLoopBtn" data-testid="wfRunFullLoopBtn" onClick={() => {
-              act({ type: "workflow/setRunStep", step: wf.steps.length - 1 });
-              approveWithReceipt(wf.id);
-              act({ type: "ui/toast", text: `Full loop complete · ${wf.steps.length} steps` });
-            }}><UiIcon name="play" size={12} /> Run Full Loop</button>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              id="wfRunNextBtn"
+              data-testid="wfRunNextBtn"
+              disabled
+              aria-label={stepButtonLabel}
+            >
+              {stepButtonLabel}
+            </button>
+            {isThisWorkflowRunning ? (
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="wfCancelRunBtn"
+                onClick={() => { void cancelActiveWorkflowRun(); }}
+              >
+                取消运行
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              id="wfRunFullLoopBtn"
+              data-testid="wfRunFullLoopBtn"
+              disabled={isThisWorkflowRunning}
+              onClick={() => { void handleRunFullLoop(); }}
+            >
+              <UiIcon name="play" size={12} /> Run Full Loop
+            </button>
           </div>
         </div>
-        {wf.lastRunReceipt ? (
-          <div className="receipt-strip">
-            <div className="od-stack" style={{ "--od-gap": "3px", minWidth: 0, flex: "1 1 320px" } as React.CSSProperties}>
-              <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-                <span className="badge-pill badge-neutral" style={{ fontSize: "10px" }}><UiIcon name="workflow" size={10} /> Automated</span>
-                <span className={`badge-pill ${wf.lastRunReceipt.live ? "badge-sky" : "badge-amber"}`}>{workflowReceiptLabel(wf.lastRunReceipt)}</span>
-                <strong className="od-truncate" style={{ fontSize: "12.5px" }}>{wf.lastRunReceipt.title}</strong>
-              </div>
-              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Saved from the last run.</span>
-            </div>
-            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="wfViewLibraryBtn" onClick={() => act({ type: "workflow/openReceiptAsset", assetTitle: wf.lastRunReceipt!.title })}>View in Library</button>
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="wfOpenSlotBtn" onClick={() => act({ type: "workflow/openReceiptEvent", eventId: wf.lastRunReceipt!.eventId })}><UiIcon name="calendar" size={12} /> Open slot</button>
-            </div>
-          </div>
-        ) : null}
-        {wf.awaitingApproval ? (
-          <div className="dry-run-card" style={{ borderColor: wf.blockedNoGate ? "var(--amber-accent)" : "var(--sky-accent)", background: wf.blockedNoGate ? "var(--amber-bg)" : "var(--sky-soft)" }}>
+
+        {enabledApprovalPending && approvalWaitingStep ? (
+          <div className="dry-run-card" data-testid="wfApprovalCard" style={{ borderColor: "var(--sky-accent)", background: "var(--sky-soft)" }}>
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
               <div className="od-stack" style={{ "--od-gap": "3px" } as React.CSSProperties}>
-                {wf.blockedNoGate ? (
-                  <>
-                    <div className="od-cluster"><span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> 04a is off</span><strong style={{ fontSize: "13.5px" }}>This run can only leave drafts</strong></div>
-                    <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>Without an enabled 04a approval step, Crevv will not add scheduled or published items. Re-enable the step to schedule live.</span>
-                  </>
-                ) : (
-                  <>
-                    <div className="od-cluster"><span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Approval required</span><strong style={{ fontSize: "13.5px" }}>Loop stopped before Distribute</strong></div>
-                    <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>Drafts and previews are ready. Nothing is scheduled or sent until you approve.</span>
-                  </>
-                )}
-                <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                  <span className="badge-pill badge-neutral" style={{ fontSize: "10px" }}>{(wf.platforms || []).length} destinations</span>
-                  {(wf.platforms || []).slice(0, 8).map((pid) => (
-                    <PlatformMark key={pid} id={pid} size={11} />
-                  ))}
-                  <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Distribution plan · {wf.name.split(":")[0]}</span>
+                <div className="od-cluster">
+                  <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Approval required</span>
+                  <strong style={{ fontSize: "13.5px" }}>已暂停在审批步骤，尚未发布</strong>
                 </div>
+                <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>
+                  批准仅允许继续后续步骤，不会直接调用发布接口。发布仍需在确认界面批准。
+                </span>
               </div>
               <div className="od-cluster">
-                <button type="button" className="pill-btn pill-light pill-sm" id="wfRejectDistributeBtn" data-testid="wfKeepDraftsBtn" onClick={() => act({ type: "workflow/keepDrafts", workflowId: wf.id })}>Keep as drafts</button>
-                {wf.blockedNoGate ? (
-                  <button type="button" className="pill-btn pill-dark pill-sm" id="wfRestoreGateBtn" data-testid="wfRestoreGateBtn" onClick={() => act({ type: "workflow/restoreGate", workflowId: wf.id })}><UiIcon name="plus" size={12} /> Re-enable 04a</button>
-                ) : (
-                  <button type="button" className="pill-btn pill-dark pill-sm" id="wfApproveDistributeBtn" data-testid="wfApproveBtn" onClick={() => approveWithReceipt(wf.id)}><UiIcon name="play" size={12} /> Approve &amp; continue</button>
-                )}
+                <button type="button" className="pill-btn pill-light pill-sm" data-testid="wfKeepDraftsBtn" onClick={handleKeepDrafts}>
+                  Keep as drafts
+                </button>
+                <button type="button" className="pill-btn pill-dark pill-sm" data-testid="wfApproveBtn" onClick={() => { void handleApproveStep(approvalWaitingStep.stepId); }}>
+                  <UiIcon name="play" size={12} /> Approve &amp; continue
+                </button>
               </div>
             </div>
           </div>
         ) : null}
+
+        {showPendingPublishCard ? (
+          <div className="dry-run-card" data-testid="wfPendingPublishCard" style={{ borderColor: "var(--sky-accent)", background: "var(--sky-soft)" }}>
+            <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <div className="od-cluster">
+                  <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> 待确认发布</span>
+                  <strong style={{ fontSize: "13.5px" }}>本次确认后发布到 Bluesky</strong>
+                </div>
+                <span className="badge-pill badge-neutral">{blueskyStatusLabel}</span>
+              </div>
+              <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>
+                草稿 ID：<code>{activePendingDraftId ?? "无"}</code>
+                {pendingDraftPreview?.loading ? " · 正在读取草稿…" : ""}
+                {pendingDraftPreview?.deleted ? <span className="wf-error-text"> · 草稿已删除</span> : ""}
+              </div>
+              {pendingDraftPreview && !pendingDraftPreview.loading && !pendingDraftPreview.deleted && pendingDraftPreview.text ? (
+                <div className="card-subtle" style={{ fontSize: "12px", whiteSpace: "pre-wrap", maxHeight: "120px", overflowY: "auto" }} data-testid="wfPendingDraftSummary">
+                  {pendingDraftPreview.text.slice(0, 280)}
+                </div>
+              ) : null}
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                确认后才会发布；本步骤不会自动调用发布。
+                {nonBlueskyPlatforms.length > 0
+                  ? ` 已保存的其他平台暂不支持真实发布：${nonBlueskyPlatforms.map((p) => PLATFORM_NAME[p] ?? p).join("、")}。`
+                  : ""}
+              </div>
+
+              {publishNotice ? (
+                <div className="wf-alert-card" data-testid={`wfPublishNotice-${publishNotice.kind}`}>
+                  <div>{publishNotice.message}</div>
+                  {publishNotice.record ? (
+                    <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
+                      record_id: <code>{publishNotice.record.record_id}</code>
+                      {publishNotice.record.rkey ? <> · rkey: <code>{publishNotice.record.rkey}</code></> : null}
+                      {publishNotice.record.did ? <> · did: <code>{publishNotice.record.did}</code></> : null}
+                      {publishNotice.record.created_at ? <> · created_at: <code>{publishNotice.record.created_at}</code></> : null}
+                    </div>
+                  ) : null}
+                  {publishNotice.kind === "older_unknown" && publishNotice.reconcileKey ? (
+                    <div className="od-cluster">
+                      <button
+                        type="button"
+                        className="pill-btn pill-outline pill-sm"
+                        disabled={publishChecking || pendingDraftPreview?.deleted}
+                        data-testid="wfReconcileOlderUnknownBtn"
+                        onClick={() => { void openPublishConfirm(publishStepRec?.stepId, publishNotice.reconcileKey); }}
+                      >
+                        沿用原键对账
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="od-cluster">
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="wfCancelPendingPublishBtn"
+                  onClick={() => {
+                    if (!dispatch || !publishStepRec) return;
+                    const next = cancelPendingPublishInRun(wf.lastRunRecord!, publishStepRec.stepId);
+                    dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+                    setPublishNotice(null);
+                    setPublishModal(null);
+                  }}
+                >
+                  保留为草稿
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn pill-dark pill-sm"
+                  disabled={publishChecking || pendingDraftPreview?.deleted}
+                  data-testid="wfOpenPublishConfirmBtn"
+                  onClick={() => { void openPublishConfirm(publishStepRec?.stepId); }}
+                >
+                  <UiIcon name="bolt" size={12} />{" "}
+                  {publishChecking
+                    ? "正在核查发布历史…"
+                    : publishNotice?.kind === "error" || publishNotice?.kind === "sending"
+                      ? "重新核查状态"
+                      : "打开确认发布"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div className="wf-stepper" data-testid="wf-stepper">
           {STAGE_GROUPS.map((sg, sIdx) => (
-            <button type="button" key={sg.id} className={`wf-stage-pill ${sIdx < activeIdx ? "done" : sIdx === activeIdx ? "active" : ""}`} style={{ textAlign: "left" }}>
+            <button
+              type="button"
+              key={sg.id}
+              className={`wf-stage-pill ${activeIdx >= 0 && sIdx < activeIdx ? "done" : sIdx === activeIdx ? "active" : ""}`}
+              style={{ textAlign: "left" }}
+            >
               <strong style={{ fontSize: "12px" }}>{sg.label}</strong>
-              <span style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{sg.id === "publish" ? (gateStep ? "You approve first" : "Drafts only") : sg.sub}</span>
+              <span style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
+                {sg.id === "publish" ? (gateStep ? "You approve first" : "Confirmation required") : sg.sub}
+              </span>
             </button>
           ))}
         </div>
+
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px", padding: "8px 10px", background: "var(--ground-subtle)", borderRadius: "10px" }}>
           <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
             <UiIcon name="lock" size={11} />{" "}
             {gateStep ? (
               <>This loop stops at <strong>04a User approval</strong> before Distribute — publishing always requires confirmation.</>
             ) : (
-              <><strong>04a User approval is switched off.</strong> A run may only leave drafts; re-enable the step to schedule live.</>
+              <><strong>04a User approval is switched off.</strong> Distribute still creates a pending confirmation and never auto-publishes.</>
             )}
           </span>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
             {!gateStep ? (
-              <button type="button" className="pill-btn pill-dark pill-sm" id="wfRestoreGateInlineBtn" data-testid="wfRestoreGateInlineBtn" onClick={() => act({ type: "workflow/restoreGate", workflowId: wf.id })}><UiIcon name="plus" size={11} /> Re-enable 04a</button>
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                id="wfRestoreGateInlineBtn"
+                data-testid="wfRestoreGateInlineBtn"
+                onClick={() => act({ type: "workflow/restoreGate", workflowId: wf.id })}
+              >
+                <UiIcon name="plus" size={11} /> Re-enable 04a
+              </button>
             ) : null}
-            {wf.approvedAt ? <span className="badge-pill badge-active">Approved {wf.approvedAt}</span> : <span className="badge-pill badge-neutral">Not yet approved</span>}
+            {runRecord?.approvedAt ? (
+              <span className="badge-pill badge-active">Approved {formatRunTime(runRecord.approvedAt)}</span>
+            ) : (
+              <span className="badge-pill badge-neutral">Not yet approved</span>
+            )}
           </div>
         </div>
+
         <div className="seg-tabs">
           {["all", "collect", "analyze", "craft", "publish", "evolve"].map((tab) => (
-            <button type="button" key={tab} className={`seg-tab ${cl.activeStageTab === tab ? "active" : ""}`} data-testid={`wfStage-${tab}`} onClick={() => act({ type: "closedLoop/setStage", tab })}>
+            <button
+              type="button"
+              key={tab}
+              className={`seg-tab ${cl.activeStageTab === tab ? "active" : ""}`}
+              data-testid={`wfStage-${tab}`}
+              onClick={() => act({ type: "closedLoop/setStage", tab })}
+            >
               {tab === "all" ? "All Stages" : tab === "craft" ? "Draft (optional)" : tab === "publish" ? "Distribute" : tab[0].toUpperCase() + tab.slice(1)}
             </button>
           ))}
         </div>
+
         <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="wf-steps">
           {filteredSteps.map((st) => {
             const kb = STAGE_KIND_BADGE[st.kind] ?? STAGE_KIND_BADGE.craft;
-            const isCur = st.id === curStepObj?.id;
+            const sr = stepRecordById.get(st.id);
+            const isCur = sr?.status === "running" || (sr?.status === "waiting" && (st.kind === "approval" || st.kind === "publish"));
+            const savedEngineKnown = st.kind === "craft" && Boolean(st.provider) && engines.some((e) => e.engine_id === st.provider);
+            const savedEngineRow = savedEngineKnown ? engines.find((e) => e.engine_id === st.provider) : undefined;
+            const statusMeta = sr ? STEP_STATUS_META[sr.status] : null;
+            const canRetry =
+              Boolean(sr) &&
+              st.enabled &&
+              (sr!.status === "failed" || (sr!.status === "cancelled" && sr!.error !== "步骤已暂停"));
+
             return (
-              <div key={st.id} className="card-subtle od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px", borderColor: isCur ? "var(--sky-accent)" : "var(--rule-light)" }}>
-                <div className="od-stack" style={{ "--od-gap": "4px", flex: "1 1 280px" } as React.CSSProperties}>
-                  <div className="od-cluster">
-                    <span className={`badge-pill ${kb.cls}`}>{kb.label}</span>
-                    <input type="text" className="input" data-testid={`wfStepTitle-${st.id}`} value={st.title} aria-label="Step title" onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { title: e.target.value } })} style={{ width: "auto", minWidth: "200px", flex: "1", padding: "4px 8px", fontWeight: 700, fontSize: "13px", ...(st.enabled ? {} : { textDecoration: "line-through", opacity: 0.7 }) }} />
-                    {st.kind === "craft" ? <span className="badge-pill badge-neutral">Optional</span> : null}
-                  </div>
-                  <input type="text" className="input" data-testid={`wfStepDetail-${st.id}`} value={st.detail ?? ""} aria-label="Step detail" onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { detail: e.target.value } })} style={{ padding: "4px 8px", fontSize: "12px", color: "var(--ink-muted)", background: "transparent", borderColor: "transparent" }} />
-                </div>
-                <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
-                    Runs on
-                    <DarkSelect className="select" data-testid={`wfStepProvider-${st.id}`} aria-label={`Runs with, for ${st.title}`} style={{ width: "auto", maxWidth: "200px", padding: "3px 8px", fontSize: "11px" }} value={st.provider ?? ""} onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}>
-                      {providerOpts.map((o) => (
-                        <option key={o.id} value={o.id}>{runWithLabel(o)}</option>
-                      ))}
-                      {st.provider && !providerOpts.some((o) => o.id === st.provider) ? (
-                        <option value={st.provider}>{providerLabelFor(st.provider)}</option>
+              <div
+                key={st.id}
+                className="card-subtle od-stack"
+                style={{ gap: "6px", borderColor: isCur ? "var(--sky-accent)" : "var(--rule-light)" }}
+              >
+                <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+                  <div className="od-stack" style={{ "--od-gap": "4px", flex: "1 1 280px" } as React.CSSProperties}>
+                    <div className="od-cluster">
+                      <span className={`badge-pill ${kb.cls}`}>{kb.label}</span>
+                      <input
+                        type="text"
+                        className="input"
+                        data-testid={`wfStepTitle-${st.id}`}
+                        value={st.title}
+                        aria-label="Step title"
+                        onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { title: e.target.value } })}
+                        style={{ width: "auto", minWidth: "200px", flex: "1", padding: "4px 8px", fontWeight: 700, fontSize: "13px", ...(st.enabled ? {} : { textDecoration: "line-through", opacity: 0.7 }) }}
+                      />
+                      {st.kind === "craft" ? <span className="badge-pill badge-neutral">Optional</span> : null}
+                      {statusMeta ? (
+                        <span className={`badge-pill ${statusMeta.cls}`} data-testid={`wfStepStatus-${st.id}`}>
+                          {statusMeta.label}
+                        </span>
                       ) : null}
-                    </DarkSelect>
-                  </label>
-                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepUp-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "up" })}>↑</button>
-                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepDown-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "down" })}>↓</button>
-                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepToggle-${st.id}`} onClick={() => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { enabled: !st.enabled } })}>{st.enabled ? "Enabled" : "Paused"}</button>
-                  <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove step" data-testid={`wfStepRemove-${st.id}`} onClick={() => act({ type: "workflow/removeStep", workflowId: wf.id, stepId: st.id })}><UiIcon name="trash" size={12} /></button>
+                    </div>
+                    <input
+                      type="text"
+                      className="input"
+                      data-testid={`wfStepDetail-${st.id}`}
+                      value={st.detail ?? ""}
+                      aria-label="Step detail"
+                      onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { detail: e.target.value } })}
+                      style={{ padding: "4px 8px", fontSize: "12px", color: "var(--ink-muted)", background: "transparent", borderColor: "transparent" }}
+                    />
+                  </div>
+                  <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
+                      Runs on
+                      {isLocalStepKind(st.kind) ? (
+                        <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>本机步骤</span>
+                      ) : st.kind === "approval" ? (
+                        <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>You (approval)</span>
+                      ) : st.kind === "publish" ? (
+                        <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>{blueskyStatusLabel}</span>
+                      ) : (
+                        <DarkSelect
+                          className="select"
+                          data-testid={`wfStepProvider-${st.id}`}
+                          aria-label={`Runs with, for ${st.title}`}
+                          style={{ width: "auto", maxWidth: "220px", padding: "3px 8px", fontSize: "11px" }}
+                          value={st.provider ?? ""}
+                          onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}
+                        >
+                          <option value="">{enginesLoading ? "正在读取引擎…" : enginesError ? "无法读取引擎" : "请选择引擎"}</option>
+                          {engines.map((eng) => (
+                            <option
+                              key={eng.engine_id}
+                              value={eng.engine_id}
+                              disabled={eng.kind === "cli" && !isEngineRunnable(eng)}
+                            >
+                              {engineOptionLabel(eng)}
+                            </option>
+                          ))}
+                          {st.provider && !savedEngineKnown ? (
+                            <option value={st.provider}>{st.provider}（已不可用）</option>
+                          ) : null}
+                        </DarkSelect>
+                      )}
+                    </label>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepUp-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "up" })}>↑</button>
+                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfStepDown-${st.id}`} onClick={() => act({ type: "workflow/moveStep", workflowId: wf.id, stepId: st.id, direction: "down" })}>↓</button>
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepToggle-${st.id}`} onClick={() => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { enabled: !st.enabled } })}>{st.enabled ? "Enabled" : "Paused"}</button>
+                    <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove step" data-testid={`wfStepRemove-${st.id}`} onClick={() => act({ type: "workflow/removeStep", workflowId: wf.id, stepId: st.id })}><UiIcon name="trash" size={12} /></button>
+                  </div>
                 </div>
+
+                {sr && (sr.error || sr.warning || sr.output || sr.draftId || sr.publishedUrl || canRetry || sr.failureKind === "secret_locked") ? (
+                  <div className="wf-step-status-row" data-testid={`wfStepResult-${st.id}`}>
+                    {sr.error ? <span className="wf-error-text" data-testid={`wfStepError-${st.id}`}>{sr.error}</span> : null}
+                    {sr.warning ? <span className="wf-warn-text" data-testid={`wfStepWarning-${st.id}`}>{sr.warning}</span> : null}
+                    {sr.output && !sr.error ? <span>{sr.output}</span> : null}
+                    {sr.draftId && st.kind === "craft" ? (
+                      <>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftStudio-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "studio"); }}>
+                          在 Studio 打开
+                        </button>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftProject-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "project"); }}>
+                          在 Project 打开
+                        </button>
+                      </>
+                    ) : null}
+                    {sr.failureKind === "secret_locked" && savedEngineRow ? (
+                      <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockEngineId(savedEngineRow.engine_id)}>
+                        解锁密钥
+                      </button>
+                    ) : null}
+                    {canRetry ? (
+                      <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepRetry-${st.id}`} disabled={isThisWorkflowRunning} onClick={() => { void handleRetryStep(st); }}>
+                        重试
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             );
           })}
         </div>
+
         <div className="card-subtle od-row" style={{ flexWrap: "wrap", gap: "8px" } as React.CSSProperties}>
           <DarkSelect className="select" id="wfAddStepKind" data-testid="wfAddStepKind" value={newStepKind} onChange={(e) => setNewStepKind(e.target.value)} style={{ width: "auto", padding: "6px 10px", fontSize: "12.5px" }}>
             <option value="collect">01 Collect</option>
@@ -508,21 +1211,82 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             <option value="evolve">05 Evolve</option>
           </DarkSelect>
           <input className="input" id="wfAddStepTitle" data-testid="wfAddStepTitle" type="text" placeholder="New step title..." style={{ flex: "1", minWidth: "170px", padding: "6px 10px" }} value={newStepTitle} onChange={(e) => setNewStepTitle(e.target.value)} />
-          <button type="button" className="pill-btn pill-dark pill-sm" id="wfAddStepBtn" data-testid="wfAddStepBtn" onClick={() => {
-            const title = newStepTitle.trim();
-            if (!title) return;
-            // CV-76 W13：新 step id 不与现有重复（AC-76-W13-3 无重复 step id）。
-            let id = `step-${Date.now()}`;
-            if (wf.steps.some((s) => s.id === id)) id = `step-${Date.now()}-${wf.steps.length}`;
-            act({
-              type: "workflow/addStep",
-              workflowId: wf.id,
-              step: { id, kind: newStepKind as WorkflowStep["kind"], title, detail: "", provider: "", tool: "", enabled: true },
-            });
-            setNewStepTitle("");
-          }}>+ Add Step</button>
+          <button
+            type="button"
+            className="pill-btn pill-dark pill-sm"
+            id="wfAddStepBtn"
+            data-testid="wfAddStepBtn"
+            onClick={() => {
+              const title = newStepTitle.trim();
+              if (!title) return;
+              let id = `step-${Date.now()}`;
+              if (wf.steps.some((s) => s.id === id)) id = `step-${Date.now()}-${wf.steps.length}`;
+              act({
+                type: "workflow/addStep",
+                workflowId: wf.id,
+                step: { id, kind: newStepKind as WorkflowStep["kind"], title, detail: "", provider: newStepKind === "approval" ? "you" : "", tool: "", enabled: true },
+              });
+              setNewStepTitle("");
+            }}
+          >
+            + Add Step
+          </button>
         </div>
       </div>
+
+      {publishModal ? (
+        <PublishConfirmModal
+          key={publishModal.idempotencyKey ?? `fresh-${publishModal.stepId}`}
+          id="workflowPublishConfirm"
+          title={`Confirm & Publish · ${publishModal.postTitle}`}
+          platforms={publishModal.platforms}
+          draftId={publishModal.draftId}
+          postTitle={publishModal.postTitle}
+          previewText={publishModal.previewText}
+          idempotencyKey={publishModal.idempotencyKey}
+          onClose={() => setPublishModal(null)}
+          onPublished={(res) => {
+            const latest = runRecordRef.current;
+            if (!dispatch || !latest) return;
+            const next = applyPublishSuccessToRun(latest, publishModal.stepId, {
+              record_id: res.record_id,
+              url: res.url,
+              uri: res.uri,
+              draft_id: publishModal.draftId,
+            });
+            runRecordRef.current = next;
+            dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+            setPublishNotice(null);
+          }}
+          onError={(errInfo: PublishErrorInfo) => {
+            const latest = runRecordRef.current;
+            if (!dispatch || !latest) return;
+            const next = applyPublishErrorToRun(latest, publishModal.stepId, errInfo);
+            runRecordRef.current = next;
+            dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+            if (errInfo.isConflict) {
+              const savedStep = next.steps.find((s) => s.stepId === publishModal.stepId);
+              const savedKey = savedStep?.idempotencyKey ?? errInfo.idempotencyKey;
+              const savedRecId = savedStep?.recordId ?? next.pendingPublish?.recordId;
+              setPublishNotice((prev) => ({
+                kind: "conflict",
+                message: `检测到幂等键冲突（草稿正文或 Bluesky 账号已变更），原未知结果记录${savedRecId ? `（${savedRecId}）` : ""}尚未对账完成。为避免重复发帖，已阻止换新键发送；请先核对 Bluesky 或切回原账号/原文后重试对账。`,
+                record: prev?.record,
+                reconcileKey: savedKey,
+              }));
+            }
+          }}
+        />
+      ) : null}
+
+      <SecretUnlockModal
+        engineId={unlockEngineId}
+        onCancel={() => setUnlockEngineId(null)}
+        onUnlocked={() => {
+          setUnlockEngineId(null);
+          act({ type: "ui/toast", text: "密钥已解锁，请点击步骤重试" });
+        }}
+      />
     </div>
   );
 
@@ -531,8 +1295,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="还没有闭环工作流：新建一条，或把画布节点锁定后提升为工作流。"
-        emptyBody="还没有话题信号，点击 Pull Signals 或手动添加。该阶段没有步骤，切换其他阶段或新增一步。"
-        emptyActions={<><ActionButton id="workflow-empty-new">新建工作流</ActionButton><ActionButton id="workflow-empty-signals">Pull Signals</ActionButton></>}
+        emptyBody="还没有话题信号，请手动添加。该阶段没有步骤，切换其他阶段或新增一步。"
+        emptyActions={<><ActionButton id="workflow-empty-new">新建工作流</ActionButton></>}
         skeleton={<SkeletonWorkflows />}
       >
         {populated}

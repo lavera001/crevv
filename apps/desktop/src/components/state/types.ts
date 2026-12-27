@@ -149,6 +149,57 @@ export interface PersonaWithWorkspace extends Persona {
   workspaceId?: string;
 }
 
+export type WorkflowStepStatus = "waiting" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type WorkflowRunStatus =
+  | "running"
+  | "waiting_confirmation"
+  | "failed"
+  | "cancelled"
+  | "succeeded";
+
+export interface WorkflowStepRunRecord {
+  stepId: string;
+  kind: string;
+  title: string;
+  status: WorkflowStepStatus;
+  error?: string;
+  draftId?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  output?: string;
+  warning?: string;
+  recordId?: string;
+  publishedUrl?: string;
+  failureKind?: string;
+  idempotencyKey?: string;
+}
+
+export interface WorkflowPendingPublish {
+  draftId: string;
+  platform: "bluesky";
+  createdAt: string;
+  recordId?: string;
+  publishedUrl?: string;
+  failureKind?: string;
+  idempotencyKey?: string;
+}
+
+export interface WorkflowRunRecord {
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  status: WorkflowRunStatus;
+  steps: WorkflowStepRunRecord[];
+  pendingPublish?: WorkflowPendingPublish | null;
+  approvedAt?: string;
+}
+
+/** Workflow extended with optional lastRunRecord (never modifies frozen contract). */
+export interface WorkflowWithRun extends Workflow {
+  lastRunRecord?: WorkflowRunRecord | null;
+}
+
 /** 持久化部分：CV-52 负责写入与恢复。字段名与参考总状态一致。 */
 export interface WorkbenchData {
   // 导航与外壳
@@ -195,7 +246,7 @@ export interface WorkbenchData {
   calendar: CalendarState;
   plans: Campaign[];
   activePlanId: string;
-  workflows: Workflow[];
+  workflows: WorkflowWithRun[];
   activeWorkflowId: string;
   workflowRunStep: number;
   closedLoop: ClosedLoopStateExtra;
@@ -246,7 +297,7 @@ export interface UndoSnapshot {
   canvas: CanvasState;
   library: LibraryAsset[];
   calendar: CalendarState;
-  workflows: Workflow[];
+  workflows: WorkflowWithRun[];
 }
 
 export interface WorkbenchStore {
