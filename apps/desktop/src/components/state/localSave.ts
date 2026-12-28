@@ -467,6 +467,26 @@ export async function saveWorkbench(
   }
 }
 
+/**
+ * Safety-critical immediate write bypassing the 250ms debounce and autoSave flag.
+ * Enforces the 5 MB archive cap and fails closed on any persistence error.
+ */
+export async function persistWorkbenchNow(
+  data: WorkbenchData,
+  options: SaveOptions = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  cancelPendingSave?.();
+  const res = await saveWorkbench(storeOf(data), options);
+  if (res.ok) return { ok: true };
+  const fallback =
+    res.reason === "too-large"
+      ? OVERSIZE_NOTICE
+      : res.reason === "suspended"
+        ? "Persistence is temporarily suspended during backup restore."
+        : WRITE_FAILED_NOTICE;
+  return { ok: false, error: res.message ?? fallback };
+}
+
 /** 从 core 读回主档与 .bak 两个槽；传输/核心错误带 error 返回，不得冒充为空盘。 */
 export async function readDiskSlots(): Promise<DiskSlots> {
   try {

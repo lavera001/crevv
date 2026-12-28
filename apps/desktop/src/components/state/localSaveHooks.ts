@@ -20,11 +20,20 @@ import {
   isAutoSavePaused,
   isPersistenceSuspended,
   loadWorkbench,
+  persistWorkbenchNow,
   registerCancelDebounce,
   registerCloseFlush,
   saveWorkbench,
   setNoticeSink,
 } from "./localSave";
+import {
+  SCHEDULE_SCAN_INTERVAL_MS,
+  SCHEDULE_WALL_CLOCK_JUMP_MS,
+  consumePostImportScanPending,
+  createDefaultSchedulerClock,
+  scanDueCalendarEvents,
+} from "../../lib/calendarScheduler";
+import { workbenchReducer } from "./reducer";
 import { useWorkbenchDispatch, useWorkbenchStore } from "./WorkbenchProvider";
 import type { WorkbenchAction } from "./actions";
 import type { WorkbenchStore } from "./types";
@@ -169,9 +178,95 @@ export function useLocalSave(): void {
       prevAutoSaveRef.current = result.data.settings.general.autoSave;
       dispatch({ type: "persist/hydrate", data: result.data });
       if (result.notice) dispatch({ type: "ui/toast", text: result.notice });
+      // Recover residual transient calendar schedule runs immediately and persist (fail-closed).
+      const recoveryNow = new Date().toISOString();
+      const recovered = workbenchReducer(
+        {
+          data: result.data,
+          ui: storeRef.current.ui,
+          past: [],
+          future: [],
+          dirty: false,
+          hydrated: true,
+        },
+        { type: "calendar/scheduleRecoverStartup", nowIso: recoveryNow },
+      );
+      if (recovered.data !== result.data) {
+        dispatch({ type: "calendar/scheduleRecoverStartup", nowIso: recoveryNow });
+        void persistWorkbenchNow(recovered.data);
+      }
     });
     return () => {
       cancelled = true;
+    };
+  }, [dispatch]);
+
+  // Calendar scheduled-execution scanner: starts strictly after loadWorkbench hydration.
+  const scanLockRef = useRef(false);
+  const lastScanWallMsRef = useRef<number | null>(null);
+  useEffect(() => {
+    const clock = createDefaultSchedulerClock();
+    const runScan = async (requestedTrigger: "on_time" | "startup_catch_up") => {
+      if (!hydratedRef.current || currentReadError !== null || isPersistenceSuspended()) return;
+      if (scanLockRef.current) return;
+      const nowMs = clock.nowMs();
+      const jumped =
+        lastScanWallMsRef.current !== null &&
+        nowMs - lastScanWallMsRef.current > SCHEDULE_WALL_CLOCK_JUMP_MS;
+      lastScanWallMsRef.current = nowMs;
+      const trigger: "on_time" | "startup_catch_up" = jumped ? "startup_catch_up" : requestedTrigger;
+      const postImportOnly = consumePostImportScanPending();
+      scanLockRef.current = true;
+      try {
+        const snapshot = storeRef.current.data;
+        await scanDueCalendarEvents({
+          events: snapshot.calendar.events,
+          scheduleRuns: snapshot.calendar.scheduleRuns,
+          clock,
+          trigger,
+          postImportOnly,
+          dispatch,
+          getLatestEvent: (eventId) =>
+            storeRef.current.data.calendar.events.find((ev) => ev.id === eventId),
+        });
+      } finally {
+        scanLockRef.current = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      void runScan("on_time");
+    }, SCHEDULE_SCAN_INTERVAL_MS);
+
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void runScan("startup_catch_up");
+      }
+    };
+    const onFocus = () => {
+      void runScan("startup_catch_up");
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onFocus);
+    }
+
+    const startupTimer = setTimeout(() => {
+      void runScan("startup_catch_up");
+    }, 0);
+
+    return () => {
+      clearInterval(timer);
+      clearTimeout(startupTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onFocus);
+      }
     };
   }, [dispatch]);
 

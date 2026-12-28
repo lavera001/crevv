@@ -179,6 +179,15 @@ export function isLegacyFactorySample(
   const savedToday = candidate.calendar?.todayIso;
   if (typeof savedToday !== "string" || parseLocalIsoDayMs(savedToday) === null) return false;
 
+  // Any calendar schedule execution state or run log indicates user activity.
+  const calExt = candidate.calendar as typeof candidate.calendar & {
+    scheduleRuns?: unknown;
+    events?: Array<{ scheduleRun?: unknown }>;
+  };
+  if (Array.isArray(calExt?.scheduleRuns) && calExt.scheduleRuns.length > 0) {
+    return false;
+  }
+
   // Verify calendar events count and day offsets relative to saved todayIso.
   const candEvents = candidate.calendar?.events;
   const baseEvents = baseline.calendar?.events;
@@ -186,6 +195,7 @@ export function isLegacyFactorySample(
     return false;
   }
   for (let i = 0; i < candEvents.length; i += 1) {
+    if ((candEvents[i] as { scheduleRun?: unknown }).scheduleRun !== undefined) return false;
     const expectedOffset = i < SAMPLE_EVENT_OFFSETS.length ? SAMPLE_EVENT_OFFSETS[i] : dayOffset(baseline.calendar.todayIso, baseEvents[i].date);
     if (dayOffset(savedToday, candEvents[i].date) !== expectedOffset) return false;
     const { date: _cd, ...candRest } = candEvents[i];
