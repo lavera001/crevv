@@ -56,12 +56,14 @@ impl AttemptSink {
 
 impl FrameSink for AttemptSink {
     fn frame(&mut self, frame: DraftFrame) {
-        if let Some(text) = &frame.text {
-            self.shared
-                .text
-                .lock()
-                .expect("text poisoned")
-                .push_str(text);
+        if frame.kind == FrameKind::Token {
+            if let Some(text) = &frame.text {
+                self.shared
+                    .text
+                    .lock()
+                    .expect("text poisoned")
+                    .push_str(text);
+            }
         }
         self.shared.queue.push(frame);
     }

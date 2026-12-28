@@ -62,7 +62,7 @@ export type WorkbenchAction =
   | { type: "plan/rename"; planId: string; name: string }
   | { type: "workflow/update"; workflowId: string; patch: Partial<Pick<Workflow, "name" | "schedule">> }
   | { type: "workflow/setAutoApprove"; workflowId: string; value: boolean }
-  | { type: "workflow/updateStep"; workflowId: string; stepId: string; patch: Partial<Workflow["steps"][number]> }
+  | { type: "workflow/updateStep"; workflowId: string; stepId: string; patch: Partial<import("./types").WorkflowStepWithMedia> }
   | { type: "settings/updateProviderDraft"; providerId: string; patch: Record<string, string> }
   // UI 临时态
   | { type: "ui/openDialog"; id: DialogId; payload?: Record<string, unknown> }
@@ -104,7 +104,7 @@ export type WorkbenchAction =
   | { type: "canvas/updateNode"; boardId: string; nodeId: string; patch: Partial<import("./types").CanvasNodeWithDraft> }
   | { type: "chat/attachDraftId"; messageId: string; draftId: string }
   | { type: "draft/clearDeleted"; draftId: string }
-  | { type: "workflow/promoteCanvas"; workflow: Workflow; sourceBoardId: string; scope: "board" | "selection" }
+  | { type: "workflow/promoteCanvas"; workflow: import("./types").WorkflowWithRun; sourceBoardId: string; scope: "board" | "selection" }
   | { type: "workflow/create"; workflow: import("./types").WorkflowWithRun }
   /// CV-76 M04（D-3 A）：remix 建真实副本；newId 由调用方生成（reducer 纯函数不造 id）。
   | { type: "community/remix"; communityId: string; newId?: string }
@@ -145,8 +145,15 @@ export type WorkbenchAction =
       thread: import("./types").ChatThreadWithExtra;
     }
   | { type: "reply/toStudio"; messageId: string }
-  // H28-4：id 由调用方生成；reducer 纯函数复用 createNode 语义建 write 节点。
-  | { type: "reply/toCanvas"; messageId: string; nodeId: string }
+  // Send reply to Canvas: caller supplies unique opaque nodeId and resolved form/artifacts.
+  | {
+      type: "reply/toCanvas";
+      messageId: string;
+      nodeId: string;
+      form?: import("../../lib/draftMedia").DraftForm;
+      artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
+      targetBoardId?: string;
+    }
   // Project（复用 project/rename(name)、project/switch）
   | { type: "project/setBrief"; projectId: string; brief: string }
   // Studio（复用 studio/setMode、studio/setRightTab、studio/setContent）
@@ -265,7 +272,7 @@ export type WorkbenchAction =
   | { type: "settings/togglePlatformCli"; cliId: string }
   | { type: "settings/toggleKeyReveal"; providerId: string }
   | { type: "settings/removeApiKey"; providerId: string }
-  | { type: "settings/setMediaProvider"; patch: Record<string, string | boolean> }
+  | { type: "settings/setMediaProvider"; patch: Record<string, unknown> }
   /// CV-76 M05/E12/E18：本地可断言 marker / 地区写回（容器扩展字段，零真实外部 API）。
   | { type: "settings/setLocalMeta"; patch: Partial<import("./types").SettingsStateExtra> }
   | { type: "settings/setMemory"; key: "enabled" | "search"; value: string | boolean }
@@ -302,6 +309,7 @@ export type WorkbenchAction =
   | { type: "canvas/setActiveBoard"; boardId: string }
   | { type: "canvas/renameBoard"; boardId: string; name: string }
   | { type: "canvas/createBoard"; board: import("./types").CanvasBoardWithFrame }
+  | { type: "chat/updateMessage"; messageId: string; patch: Partial<import("./types").ChatMessageExtra> }
   | { type: "canvas/deleteBoard"; boardId: string; fallbackBoardId: string }
   | { type: "canvas/setTool"; boardId: string; tool: string }
   | { type: "canvas/toggleSnap"; boardId: string }

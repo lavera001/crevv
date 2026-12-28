@@ -505,6 +505,193 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
     forward("marketing.calendar.list", params)
 }
 
+// --- Media provider, secret, artifact & host-script forwards --------------
+// Kept outside the fixed 28-method BRIDGE_METHODS contract (same as workbench.*
+// / social.* / backup.*).
+
+pub fn media_provider_list() -> BridgeResponse {
+    forward("media.provider.list", serde_json::json!({}))
+}
+
+pub fn media_provider_save(params: serde_json::Value) -> BridgeResponse {
+    forward("media.provider.save", params)
+}
+
+pub fn media_provider_delete(params: serde_json::Value) -> BridgeResponse {
+    forward("media.provider.delete", params)
+}
+
+pub fn media_secret_set(params: serde_json::Value) -> BridgeResponse {
+    forward("media.secret.set", params)
+}
+
+pub fn media_secret_unlock(params: serde_json::Value) -> BridgeResponse {
+    forward("media.secret.unlock", params)
+}
+
+pub fn artifact_read(params: serde_json::Value) -> BridgeResponse {
+    forward("artifact.read", params)
+}
+
+pub fn plugin_host_script_run(params: serde_json::Value) -> BridgeResponse {
+    forward("plugin.host_script.run", params)
+}
+
+/// Response returned by the restricted `crevv-artifact://` protocol handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactHttpResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub content_range: Option<String>,
+    pub accept_ranges: bool,
+    pub body: Vec<u8>,
+}
+
+/// Data root directory for this build (used by the custom artifact protocol).
+pub fn bridge_data_root() -> PathBuf {
+    crevv_core::open_layout(&data_roots()).root().to_path_buf()
+}
+
+/// Serve a registered local media artifact with strict containment and HTTP
+/// Range (`206 Partial Content`) support.
+/// Rejects unknown ids, `..`, path separators, and symlinks outside the
+/// artifacts root.
+pub fn serve_artifact_request(
+    data_root: &std::path::Path,
+    artifact_id: &str,
+    range_header: Option<&str>,
+) -> ArtifactHttpResponse {
+    use std::io::{Read, Seek, SeekFrom};
+    let clean = artifact_id.trim().trim_start_matches('/');
+    let (entry, path) = match crevv_core::draft::media::resolve_artifact_path(data_root, clean) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            let status = if msg.contains("非法") || msg.contains("越界") {
+                403
+            } else {
+                404
+            };
+            return ArtifactHttpResponse {
+                status,
+                content_type: "text/plain; charset=utf-8".into(),
+                content_range: None,
+                accept_ranges: false,
+                body: msg.into_bytes(),
+            };
+        }
+    };
+    let mut file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(_) => {
+            return ArtifactHttpResponse {
+                status: 404,
+                content_type: "text/plain; charset=utf-8".into(),
+                content_range: None,
+                accept_ranges: false,
+                body: b"artifact missing".to_vec(),
+            };
+        }
+    };
+    let total_len = match file.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => {
+            return ArtifactHttpResponse {
+                status: 500,
+                content_type: "text/plain; charset=utf-8".into(),
+                content_range: None,
+                accept_ranges: false,
+                body: b"metadata error".to_vec(),
+            };
+        }
+    };
+    if let Some(range) = range_header.and_then(|r| parse_byte_range(r, total_len)) {
+        let (start, end) = range;
+        let len = (end - start + 1) as usize;
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return ArtifactHttpResponse {
+                status: 416,
+                content_type: "text/plain; charset=utf-8".into(),
+                content_range: Some(format!("bytes */{total_len}")),
+                accept_ranges: true,
+                body: Vec::new(),
+            };
+        }
+        let mut buf = vec![0u8; len];
+        if file.read_exact(&mut buf).is_err() {
+            return ArtifactHttpResponse {
+                status: 500,
+                content_type: "text/plain; charset=utf-8".into(),
+                content_range: None,
+                accept_ranges: true,
+                body: Vec::new(),
+            };
+        }
+        return ArtifactHttpResponse {
+            status: 206,
+            content_type: entry.mime,
+            content_range: Some(format!("bytes {start}-{end}/{total_len}")),
+            accept_ranges: true,
+            body: buf,
+        };
+    }
+    if range_header.is_some() {
+        return ArtifactHttpResponse {
+            status: 416,
+            content_type: "text/plain; charset=utf-8".into(),
+            content_range: Some(format!("bytes */{total_len}")),
+            accept_ranges: true,
+            body: Vec::new(),
+        };
+    }
+    let mut buf = Vec::with_capacity(total_len.min(16 * 1024 * 1024) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return ArtifactHttpResponse {
+            status: 500,
+            content_type: "text/plain; charset=utf-8".into(),
+            content_range: None,
+            accept_ranges: false,
+            body: b"read error".to_vec(),
+        };
+    }
+    ArtifactHttpResponse {
+        status: 200,
+        content_type: entry.mime,
+        content_range: None,
+        accept_ranges: true,
+        body: buf,
+    }
+}
+
+fn parse_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        end_s.parse::<u64>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +937,45 @@ mod tests {
         // draft.list has no -32001 semantics, but if one ever surfaces the
         // generic draft wording is still safer than the MCP face.
         assert_eq!(error_hint(-32001, Some("draft.list")), Some("CLI 未就绪：请先在工具页完成接入"));
+    }
+
+    #[test]
+    fn serve_artifact_request_supports_range_and_blocks_traversal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path();
+        let payload = b"0123456789abcdef";
+        crevv_core::draft::media::store_verified_artifact(
+            data_root,
+            "art-range-1",
+            crevv_store::DraftForm::Video,
+            "video/mp4",
+            payload,
+            "vid-prov",
+            "vid-m",
+            None,
+            None,
+            Some(1000),
+        )
+        .unwrap();
+
+        let full = serve_artifact_request(data_root, "art-range-1", None);
+        assert_eq!(full.status, 200);
+        assert_eq!(full.content_type, "video/mp4");
+        assert!(full.accept_ranges);
+        assert_eq!(full.body, payload);
+
+        let partial = serve_artifact_request(data_root, "art-range-1", Some("bytes=2-5"));
+        assert_eq!(partial.status, 206);
+        assert_eq!(partial.content_range.as_deref(), Some("bytes 2-5/16"));
+        assert_eq!(partial.body, b"2345");
+
+        let bad_range = serve_artifact_request(data_root, "art-range-1", Some("bytes=99-120"));
+        assert_eq!(bad_range.status, 416);
+
+        let trav = serve_artifact_request(data_root, "../etc/passwd", None);
+        assert_eq!(trav.status, 403);
+
+        let missing = serve_artifact_request(data_root, "unknown-id", None);
+        assert_eq!(missing.status, 404);
     }
 }

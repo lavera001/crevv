@@ -184,7 +184,9 @@ describe("AC-CV54-15 流式首进度与占位", () => {
     await settle(20);
     session.dispose();
     expect(firstSeen).toBe(true);
-    expect(session.snapshot().text).toBe("生成中");
+    // Progress frames update stage display only and must not enter result text.
+    expect(session.snapshot().text).toBe("");
+    expect(session.snapshot().progressHint).toBe("生成中");
   });
 
   it(">3s 无进度触发一次事故告警，不静默转圈", async () => {

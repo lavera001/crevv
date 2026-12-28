@@ -57,6 +57,21 @@ import type { CanvasBoardWithFrame, CanvasNodeWithDraft } from "../state/types";
 import { PLUGIN_DEFINITIONS } from "../../lib/plugins";
 import { runCanvasPlugin, type CanvasPluginOutcome } from "../../lib/pluginCanvas";
 import { evaluateVideoGenState, type EngineView, type VideoGenAspect } from "../../lib/videoGen";
+import {
+  ALL_DRAFT_FORMS,
+  canSwitchNodeForm,
+  consumePendingFocusNode,
+  effectiveNodeForm,
+  formLabelZh,
+  isMediaForm,
+  resolveArtifactUrl,
+  sharedNodeHeight,
+  sharedNodeWidth,
+  unconfiguredMediaMessage,
+  type DraftArtifactWire,
+  type DraftForm,
+  type UpstreamRefWire,
+} from "../../lib/draftMedia";
 import { PageStates } from "../ui/PageStates";
 import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DarkSelect } from "../ui/DarkSelect";
@@ -176,10 +191,10 @@ interface CanvasContextMenuState {
 }
 
 function nodeHeight(node: CanvasNode, measured: Record<string, number>): number {
-  return measured[node.id] || (node.kind === "picture" ? 236 : node.kind === "video" ? 232 : 176);
+  return sharedNodeHeight(node, measured);
 }
 function nodeWidth(node: CanvasNode): number {
-  return node.w || (node.kind === "write" || node.kind === "video" ? 280 : 260);
+  return sharedNodeWidth(node);
 }
 
 function typeLabel(kind: string): string {
@@ -391,7 +406,79 @@ const KIND_META: Record<string, { act: string; presets: string[]; ratios: string
 };
 const FALLBACK_META = { act: "Refine", presets: ["Style", "Structure", "Safety"], ratios: ["Auto"] };
 
+function NodeAudioPlayer({ node, artifact }: { node: CanvasNodeWithDraft; artifact?: DraftArtifactWire }) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const src = resolveArtifactUrl(artifact);
+  return (
+    <>
+      <div className="od-row node-audio-row">
+        <button
+          type="button"
+          className="pill-btn pill-dark pill-sm node-audio-play"
+          aria-label="Play"
+          data-testid={`node-audio-play-${node.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const el = audioRef.current;
+            if (!el || !src) return;
+            if (el.paused) {
+              void el.play().catch(() => {});
+            } else {
+              el.pause();
+            }
+          }}
+        >
+          <UiIcon name="play" size={11} />
+        </button>
+        <div className="node-waveform">
+          {[28, 48, 72, 42, 86, 64, 52, 90, 62, 48, 76, 40].map((v, i) => (
+            <span key={i} className="node-wave-bar" style={{ height: `${v}%` }}></span>
+          ))}
+        </div>
+        <span className="node-wave-label">{artifact?.form === "music" ? "音乐" : artifact?.form === "audio" ? "语音" : "-16 LUFS"}</span>
+      </div>
+      {src ? (
+        <audio ref={audioRef} src={src} preload="metadata" data-testid={`canvas-node-audio-${node.id}`} />
+      ) : null}
+      {node.body ? <div className="od-clamp-2 node-body-note">{node.body}</div> : null}
+    </>
+  );
+}
+
 function NodeBody({ node, previewSrc }: { node: CanvasNodeWithDraft; previewSrc?: string }) {
+  const primaryArtifact = node.artifacts?.[0];
+  const artifactUrl = resolveArtifactUrl(primaryArtifact);
+  const artifactForm = primaryArtifact?.form;
+
+  // Adaptive display: actual artifact wins over initial node kind.
+  if (primaryArtifact && artifactForm === "image") {
+    return (
+      <>
+        {artifactUrl ? (
+          <img className="canvas-node-preview" src={artifactUrl} alt={node.title} data-testid={`canvas-node-preview-${node.id}`} />
+        ) : (
+          <span className="badge-pill badge-neutral">产物文件已丢失</span>
+        )}
+        {node.body ? <div className="od-clamp-2 node-body-note">{node.body}</div> : null}
+      </>
+    );
+  }
+  if (primaryArtifact && artifactForm === "video") {
+    return (
+      <>
+        {artifactUrl ? (
+          <video className="canvas-node-preview" src={artifactUrl} controls preload="metadata" data-testid={`canvas-node-video-${node.id}`} />
+        ) : (
+          <span className="badge-pill badge-neutral">产物文件已丢失</span>
+        )}
+        {node.body ? <div className="od-clamp-2 node-body-note">{node.body}</div> : null}
+      </>
+    );
+  }
+  if (primaryArtifact && (artifactForm === "audio" || artifactForm === "music")) {
+    return <NodeAudioPlayer node={node} artifact={primaryArtifact} />;
+  }
+
   if (node.kind === "picture") {
     return (
       <>
@@ -421,22 +508,7 @@ function NodeBody({ node, previewSrc }: { node: CanvasNodeWithDraft; previewSrc?
     );
   }
   if (node.kind === "audio" || node.kind === "music") {
-    return (
-      <>
-        <div className="od-row node-audio-row">
-          <button type="button" className="pill-btn pill-dark pill-sm node-audio-play" aria-label="Play">
-            <UiIcon name="play" size={11} />
-          </button>
-          <div className="node-waveform">
-            {[28, 48, 72, 42, 86, 64, 52, 90, 62, 48, 76, 40].map((v, i) => (
-              <span key={i} className="node-wave-bar" style={{ height: `${v}%` }}></span>
-            ))}
-          </div>
-          <span className="node-wave-label">-16 LUFS</span>
-        </div>
-        <div className="od-clamp-2 node-body-note">{node.body}</div>
-      </>
-    );
+    return <NodeAudioPlayer node={node} artifact={primaryArtifact} />;
   }
   if (node.kind === "compliance") {
     return (
@@ -592,13 +664,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
   const [genStream, setGenStream] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
-  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const [nodeDraftConflict, setNodeDraftConflict] = useState(false);
   const [nodeBodyDraft, setNodeBodyDraft] = useState("");
   const [nodeUpdatedAt, setNodeUpdatedAt] = useState<string | undefined>(undefined);
   const nodeDirtyRef = useRef(false);
   const editCheckpointRef = useRef(false);
-  const pendingNodeGenRef = useRef<{ action: "generate" | "refine"; targetId: string; existingDraftId?: string; oneLiner: string } | null>(null);
+  const pendingNodeGenRef = useRef<{
+    action: "generate" | "refine";
+    targetId: string;
+    existingDraftId?: string;
+    oneLiner: string;
+    form: DraftForm;
+    mediaParams?: Record<string, unknown>;
+    upstreamRefs?: UpstreamRefWire[];
+  } | null>(null);
   const { engines } = useAvailableEngines();
   const eng = selectActiveEngine(engines, sharedData?.homeEngineId ?? wb.homeEngineId);
   const genStreamRef = useRef("");
@@ -830,6 +910,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     if (!selNode || !selDraftId || !syncedSelDraft.record || syncedSelDraft.generating) return;
     if (syncedSelDraft.record.draft_id !== selDraftId || typeof syncedSelDraft.record.text !== "string") return;
     if (syncedSelDraft.record.status === "running" || syncedSelDraft.record.status === "queued") return;
+    // Never overwrite node body with a media draft's prompt text.
+    const recForm = syncedSelDraft.record.form ?? effectiveNodeForm(selNode);
+    if (isMediaForm(recForm) || isMediaForm(effectiveNodeForm(selNode))) return;
     if (nodeDirtyRef.current) return;
     setNodeBodyDraft(syncedSelDraft.record.text);
     setNodeUpdatedAt(syncedSelDraft.record.updated_at);
@@ -847,6 +930,24 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     patchNode,
   ]);
 
+  // Consume session-only pending focus node (from Home Send to Canvas or Workflow Source Canvas).
+  useEffect(() => {
+    if (!board?.id || !stageRef.current) return;
+    const focusNodeId = consumePendingFocusNode(board.id);
+    if (!focusNodeId) return;
+    const target = (board.nodes ?? []).find((n) => n.id === focusNodeId);
+    if (!target) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    const viewW = rect.width || 960;
+    const viewH = rect.height || 640;
+    const z = board.zoom || 1;
+    const cx = target.x + nodeWidth(target) / 2;
+    const cy = target.y + nodeHeight(target, measured) / 2;
+    const nextPanX = Math.round(viewW / 2 - cx * z);
+    const nextPanY = Math.round(viewH / 2 - cy * z);
+    dispatchRef.current?.({ type: "canvas/setViewport", boardId: board.id, zoom: z, panX: nextPanX, panY: nextPanY });
+  }, [board?.id, board?.nodes?.length]);
+
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const nodeReadOnly = genInFlight || syncedSelDraft.generating;
 
@@ -857,14 +958,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     engineId: string,
     oneLiner: string,
     existingDraftId?: string,
+    form: DraftForm = "text",
+    mediaParams?: Record<string, unknown>,
+    upstreamRefs?: UpstreamRefWire[],
   ): void {
-    pendingNodeGenRef.current = { action, targetId, existingDraftId, oneLiner };
+    pendingNodeGenRef.current = { action, targetId, existingDraftId, oneLiner, form, mediaParams, upstreamRefs };
     genStreamRef.current = "";
     setGenStream("");
     const session = createDraftSession({
       engine,
       engineId,
       oneLiner,
+      form,
+      sourceNodeId: targetId,
+      mediaParams,
+      upstreamRefs,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setGenPhase(p);
@@ -872,26 +980,44 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
       },
       onFrame: (frame) => {
-        if (typeof frame.text === "string" && frame.text.length) {
+        if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current);
         }
       },
-      onSecretLocked: (lockedId) => {
-        setUnlockEngineId(lockedId || engineId);
+      onSecretLocked: (lockedId, info) => {
+        setUnlockTarget({
+          id: lockedId || engineId,
+          kind: info?.isMedia || isMediaForm(form) ? "media" : "engine",
+        });
       },
       onTerminal: (snap) => {
         const lockId = existingDraftId || snap.draftId;
         if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
+          setGenStream("");
+          genStreamRef.current = "";
+          if (isMediaForm(form)) {
+            const arts = snap.artifacts ?? [];
+            if (arts.length === 0) {
+              dispatch?.({ type: "ui/toast", text: "媒体生成未产出有效文件（原内容已保留）" });
+              return;
+            }
+            // Media success: attach artifact & draftId only; never overwrite node title or body.
+            patchNode(targetId, {
+              ...(snap.draftId ? { draftId: snap.draftId } : {}),
+              form: snap.form ?? form,
+              artifacts: arts,
+            });
+            dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} ${formLabelZh(form)} artifact` });
+            return;
+          }
           const nextText = snap.text || "";
           const targetNode = nodesRef.current.find((n) => n.id === targetId);
           const nextTitle = action === "generate"
             ? defaultTitleFromText(nextText, targetNode?.title ?? "Draft")
             : targetNode?.title;
-          setGenStream("");
-          genStreamRef.current = "";
-          if (existingDraftId) {
+          if (existingDraftId && !isMediaForm(targetNode?.form)) {
             void overwriteSyncedDraft(existingDraftId, nextText)
               .then((saved) => {
                 nodeDirtyRef.current = false;
@@ -925,7 +1051,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         } else if (snap.phase === "cancelled") {
           dispatch?.({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字前缀` });
         } else if (snap.phase === "failed") {
-          dispatch?.({ type: "ui/toast", text: `${snap.error ?? "生成失败：请重试或检查引擎配置"}（节点草稿已保留）` });
+          dispatch?.({ type: "ui/toast", text: `${snap.error ?? "生成失败：请重试或检查引擎配置"}（原内容已保留）` });
         }
       },
     });
@@ -935,7 +1061,93 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   function runNodeGeneration(action: "generate" | "refine"): void {
     if (!selNode || genInFlight) return;
-    if (!eng || !eng.engine_id) {
+    if (!canSwitchNodeForm(selNode.kind)) return;
+
+    const form = effectiveNodeForm(selNode);
+    const mediaConfigs = sharedData?.settings.mediaConfigs ?? {};
+
+    // Check direct upstreams (from wires and @ references); compliance excluded, memory read-only.
+    const upIds = new Set<string>();
+    for (const w of wires) {
+      if (w.to === selNode.id) upIds.add(w.from);
+    }
+    for (const rid of selNode.referencedNodeIds ?? []) {
+      if (rid !== selNode.id) upIds.add(rid);
+    }
+    const upstreamRefs: UpstreamRefWire[] = [];
+    for (const uid of upIds) {
+      const up = nodes.find((n) => n.id === uid);
+      if (!up || up.kind === "compliance") continue;
+      if (up.kind === "memory") {
+        if (up.body?.trim()) {
+          upstreamRefs.push({ source_type: "text", source_node_id: up.id, text: up.body.trim(), form: "text" });
+        }
+        continue;
+      }
+      const upForm = effectiveNodeForm(up);
+      if (isMediaForm(upForm)) {
+        const art = up.artifacts?.[0];
+        if (!art) {
+          dispatch?.({ type: "ui/toast", text: `上游节点「${up.title}」尚未生成产物，请先生成上游` });
+          return;
+        }
+        upstreamRefs.push({
+          source_type: "artifact",
+          source_node_id: up.id,
+          artifact_id: art.artifact_id,
+          form: art.form,
+          mime: art.mime,
+        });
+      } else {
+        if (!up.body?.trim() && !up.draftId) {
+          dispatch?.({ type: "ui/toast", text: `上游节点「${up.title}」尚未就绪，请先生成上游` });
+          return;
+        }
+        if (up.body?.trim()) {
+          upstreamRefs.push({ source_type: "text", source_node_id: up.id, text: up.body.trim(), form: "text" });
+        }
+      }
+    }
+
+    if (isMediaForm(form)) {
+      const nodeProv = selNode.engineId ? mediaConfigs[selNode.engineId] : undefined;
+      const match =
+        nodeProv && nodeProv.form === form && nodeProv.configured && Boolean(nodeProv.key_mask)
+          ? nodeProv
+          : Object.values(mediaConfigs).find((c) => c.form === form && c.configured && Boolean(c.key_mask));
+      if (!match) {
+        const hint = unconfiguredMediaMessage(form);
+        dispatch?.({ type: "ui/toast", text: hint });
+        setNoEngineNotice(false);
+        return;
+      }
+      setNoEngineNotice(false);
+      // Media prompt priority: composer input -> node body -> title.
+      const basePrompt = composerPrompt.trim() || selNode.body.trim() || selNode.title;
+      const refId = selNode.artifacts?.[0]?.artifact_id;
+      const oneLiner =
+        action === "refine"
+          ? `${basePrompt}${refId ? `\n\nRefine from existing artifact: ${refId}` : ""}`
+          : basePrompt;
+      startNodeGeneration(
+        action,
+        selNode.id,
+        "api",
+        match.provider_id,
+        oneLiner,
+        undefined, // Media regeneration always mints a new draft id.
+        form,
+        selNode.aspectRatio ? { aspect: selNode.aspectRatio } : undefined,
+        upstreamRefs.length > 0 ? upstreamRefs : undefined,
+      );
+      return;
+    }
+
+    const nodeEng = selNode.engineId
+      ? engines.find((e) => e.engine_id === selNode.engineId)
+      : undefined;
+    const chosenEng = nodeEng ?? eng;
+    if (!chosenEng || !chosenEng.engine_id) {
       setNoEngineNotice(true);
       return;
     }
@@ -945,7 +1157,17 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const oneLiner = action === "refine"
       ? `Refine ${selNode.kind} node "${selNode.title}" (${preset}): ${prompt}${baseText ? `\n\nCurrent draft:\n${baseText}` : ""}`
       : `Generate ${selNode.kind} node from "${selNode.title}": ${prompt}`;
-    startNodeGeneration(action, selNode.id, eng.kind, eng.engine_id, oneLiner, selNode.draftId);
+    startNodeGeneration(
+      action,
+      selNode.id,
+      chosenEng.kind,
+      chosenEng.engine_id,
+      oneLiner,
+      isMediaForm(selNode.form) ? undefined : selNode.draftId,
+      "text",
+      undefined,
+      upstreamRefs.length > 0 ? upstreamRefs : undefined,
+    );
   }
 
   async function saveNodeDraft(): Promise<void> {
@@ -2124,7 +2346,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
 
   const meta = selNode ? KIND_META[selNode.kind] ?? FALLBACK_META : null;
   const composerTop = selNode ? selNode.y + nodeHeight(selNode, measured) + 14 : 0;
-  const isBoundWriteNode = Boolean(selNode && selNode.kind === "write" && selDraftId);
+  const isBoundWriteNode = Boolean(
+    selNode && effectiveNodeForm(selNode) === "text" && !isMediaForm(selNode.form) && selDraftId,
+  );
 
   const ctxLeft = ctxMenu
     ? Math.max(0, Math.min((typeof window !== "undefined" ? window.innerWidth : 1200) - 210, ctxMenu.x))
@@ -2437,13 +2661,27 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   ))}
                 </div>
                 <div className="od-cluster composer-refs">
-                  {nodes.filter((n) => n.id !== selNode.id).slice(0, 4).map((n) => (
+                  {nodes.filter((n) => n.id !== selNode.id && n.kind !== "compliance").slice(0, 4).map((n) => (
                     <button
                       type="button"
                       key={n.id}
                       className="kbd-chip composer-ref"
+                      data-testid={`composer-ref-${n.id}`}
                       onClick={() => {
                         setComposerPrompt((prev) => `${prev} @${n.title}`.trim() + " ");
+                        const prevRefs = selNode.referencedNodeIds ?? [];
+                        if (!prevRefs.includes(n.id)) {
+                          patchNode(selNode.id, { referencedNodeIds: [...prevRefs, n.id] });
+                        }
+                        if (board?.id) {
+                          dispatchRef.current?.({
+                            type: "canvas/addWire",
+                            boardId: board.id,
+                            wireId: uid("w"),
+                            from: n.id,
+                            to: selNode.id,
+                          });
+                        }
                         composerPromptRef.current?.focus();
                       }}
                     >
@@ -2533,7 +2771,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 ) : null}
                 <div className="od-row" data-testid="canvasGenStatus" style={{ fontSize: "11px", color: "var(--ink-muted)", minHeight: "14px" }}>
                   {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
-                  {genInFlight ? <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+                  {genInFlight ? (
+                    <>
+                      <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span>
+                      <button
+                        type="button"
+                        className="pill-btn pill-outline pill-sm composer-small"
+                        data-testid="canvasNodeCancel"
+                        onClick={() => { void genSessionRef.current?.cancel(); }}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : null}
                 </div>
                 <div className="od-row composer-actions">
                   <div className="od-cluster composer-actions-left">
@@ -2547,18 +2797,61 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     />
                     <button type="button" className="pill-btn pill-light pill-sm composer-small" onClick={() => composerFileRef.current?.click()}><UiIcon name="upload" size={11} /> Upload</button>
                     <button type="button" className="pill-btn pill-light pill-sm composer-small" data-testid="canvasComposerLibBtn" onClick={openCanvasPicker}>+ Lib</button>
-                    <DarkSelect
-                      className="select composer-select"
-                      aria-label="Node engine"
-                      value={eng?.engine_id ?? ""}
-                      onChange={(e) => {
-                        if (e.target.value) dispatch?.({ type: "home/setEngine", engineId: e.target.value });
-                      }}
-                    >
-                      {engines.length ? engines.map((e) => (
-                        <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {e.name}</option>
-                      )) : <option value="">未配置引擎</option>}
-                    </DarkSelect>
+                    {canSwitchNodeForm(selNode.kind) ? (
+                      <>
+                        <DarkSelect
+                          className="select composer-select"
+                          aria-label="Target form"
+                          data-testid="canvasNodeTargetForm"
+                          value={effectiveNodeForm(selNode)}
+                          onChange={(e) => {
+                            const nextForm = e.target.value as DraftForm;
+                            const mediaConfigs = sharedData?.settings.mediaConfigs ?? {};
+                            const currentEngId = selNode.engineId ?? "";
+                            const keepEngine = isMediaForm(nextForm)
+                              ? Boolean(currentEngId && mediaConfigs[currentEngId]?.form === nextForm)
+                              : Boolean(currentEngId && engines.some((x) => x.engine_id === currentEngId));
+                            patchNode(selNode.id, {
+                              targetForm: nextForm,
+                              engineId: keepEngine ? currentEngId : undefined,
+                            });
+                          }}
+                        >
+                          {ALL_DRAFT_FORMS.map((f) => (
+                            <option key={f} value={f}>{formLabelZh(f)}</option>
+                          ))}
+                        </DarkSelect>
+                        <DarkSelect
+                          className="select composer-select"
+                          aria-label="Node engine"
+                          data-testid="canvasNodeEngine"
+                          value={
+                            isMediaForm(effectiveNodeForm(selNode))
+                              ? (selNode.engineId ?? "")
+                              : (selNode.engineId ?? eng?.engine_id ?? "")
+                          }
+                          onChange={(e) => {
+                            // Node engine selection stays local to this node; never mutates global home/setEngine.
+                            patchNode(selNode.id, { engineId: e.target.value || undefined });
+                          }}
+                        >
+                          {isMediaForm(effectiveNodeForm(selNode)) ? (
+                            <>
+                              <option value="">自动选择{formLabelZh(effectiveNodeForm(selNode))}供应商</option>
+                              {Object.values(sharedData?.settings.mediaConfigs ?? {})
+                                .filter((c) => c.form === effectiveNodeForm(selNode))
+                                .map((c) => (
+                                  <option key={c.provider_id} value={c.provider_id}>
+                                    {c.name || c.provider_id} ({c.model || "未设模型"})
+                                  </option>
+                                ))}
+                            </>
+                          ) : engines.length ? engines.map((e) => (
+                            <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {e.name}</option>
+                          )) : <option value="">未配置引擎</option>}
+                        </DarkSelect>
+                      </>
+                    ) : null}
                     <DarkSelect className="select composer-select" aria-label="Node ratio" defaultValue={selNode.aspectRatio ?? meta.ratios[0]}>
                       {meta.ratios.map((r) => <option key={r} value={r}>{r}</option>)}
                     </DarkSelect>
@@ -2780,6 +3073,34 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                       )
                     ) : null}
                   </div>
+                  {selNode.artifacts && selNode.artifacts.length > 0 ? (
+                    <div className="od-stack" data-testid="canvas-inspector-artifacts" style={{ gap: "6px" }}>
+                      <div className="field-label">Generated Artifact</div>
+                      {selNode.artifacts.map((art) => {
+                        const url = resolveArtifactUrl(art);
+                        return (
+                          <div key={art.artifact_id} className="od-stack" style={{ gap: "4px" }}>
+                            <div className="od-cluster" style={{ gap: "6px", fontSize: "11px", color: "var(--ink-muted)" }}>
+                              <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : art.form === "audio" ? "语音" : formLabelZh(art.form)}</span>
+                              <span>{art.mime}</span>
+                              <span>{formatBytes(art.bytes)}</span>
+                            </div>
+                            {url ? (
+                              art.form === "image" ? (
+                                <img src={url} alt={selNode.title} style={{ maxWidth: "100%", borderRadius: "6px" }} />
+                              ) : art.form === "video" ? (
+                                <video src={url} controls style={{ maxWidth: "100%", borderRadius: "6px" }} />
+                              ) : (
+                                <audio src={url} controls style={{ width: "100%" }} />
+                              )
+                            ) : (
+                              <span className="badge-pill badge-neutral">产物文件已丢失</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                   <div>
                     <label className="field-label" htmlFor="canvasInspTitle">Node Title</label>
                     <input
@@ -2919,14 +3240,25 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         </aside>
       ) : null}
       <SecretUnlockModal
-        engineId={unlockEngineId}
-        onCancel={() => setUnlockEngineId(null)}
+        engineId={unlockTarget?.id ?? null}
+        targetKind={unlockTarget?.kind ?? "engine"}
+        onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
-          const targetId = unlockEngineId;
-          setUnlockEngineId(null);
+          const targetId = unlockTarget?.id;
+          setUnlockTarget(null);
           const pending = pendingNodeGenRef.current;
           if (targetId && pending) {
-            startNodeGeneration(pending.action, pending.targetId, "api", targetId, pending.oneLiner, pending.existingDraftId);
+            startNodeGeneration(
+              pending.action,
+              pending.targetId,
+              "api",
+              targetId,
+              pending.oneLiner,
+              pending.existingDraftId,
+              pending.form,
+              pending.mediaParams,
+              pending.upstreamRefs,
+            );
           }
         }}
       />

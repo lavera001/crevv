@@ -75,7 +75,14 @@ export type CrevvMethod =
   | "plugin.video_gen.cancel"
   | "backup.export"
   | "backup.import"
-  | "backup.reset";
+  | "backup.reset"
+  | "media.provider.list"
+  | "media.provider.save"
+  | "media.provider.delete"
+  | "media.secret.set"
+  | "media.secret.unlock"
+  | "artifact.read"
+  | "plugin.host_script.run";
 
 /// Readable Chinese hint for a JSON-RPC error code. Mirrors the Rust
 /// `error_hint` mapping; unknown codes fall back to the raw message.
@@ -232,13 +239,17 @@ export function callShutdown(): Promise<unknown> {
 // camelCase aliases accepted by the core; see bridge-contract.draft.ts.
 
 /// Start one generation; resolves with the ack { request_id, draft_id,
-/// attempt_id } as soon as the worker is registered.
+/// attempt_id, form? } as soon as the worker is registered.
 export function draftGenerate(params: {
   engine: string;
   engine_id: string;
   one_liner: string;
   persona?: string;
   request_id: number;
+  form?: import("./lib/draftMedia").DraftForm;
+  source_node_id?: string;
+  media_params?: Record<string, unknown>;
+  upstream_refs?: import("./lib/draftMedia").UpstreamRefWire[];
 }): Promise<unknown> {
   return callBridge("bridge_draft_generate", { params }, "draft.generate");
 }
@@ -275,6 +286,8 @@ export type DraftRecordWire = {
   updated_at: string;
   error?: string;
   interrupted?: boolean;
+  form?: import("./lib/draftMedia").DraftForm;
+  artifacts?: import("./lib/draftMedia").DraftArtifactWire[];
 };
 
 export type DraftListResult = {
@@ -405,6 +418,95 @@ export function engineSecretUnlock(params: {
     { params },
     "engine.secret.unlock",
   ) as Promise<{ unlocked: boolean }>;
+}
+
+// --- Media provider, secret, artifact & host-script wrappers --------------
+
+export type MediaProviderViewWire = {
+  provider_id: string;
+  form: import("./lib/draftMedia").MediaForm;
+  name: string;
+  base_url: string;
+  model: string;
+  key_mask: string;
+  key_configured: boolean;
+  allow_private: boolean;
+  price_per_call_usd?: number;
+};
+
+export function mediaProviderList(): Promise<{ providers: MediaProviderViewWire[] }> {
+  return callBridge("bridge_media_provider_list", undefined, "media.provider.list") as Promise<{
+    providers: MediaProviderViewWire[];
+  }>;
+}
+
+export function mediaProviderSave(params: {
+  provider_id: string;
+  form: import("./lib/draftMedia").MediaForm;
+  name?: string;
+  base_url?: string;
+  model?: string;
+  key_mask?: string;
+  allow_private?: boolean;
+  price_per_call_usd?: number;
+}): Promise<{ saved: boolean; provider: MediaProviderViewWire }> {
+  return callBridge("bridge_media_provider_save", { params }, "media.provider.save") as Promise<{
+    saved: boolean;
+    provider: MediaProviderViewWire;
+  }>;
+}
+
+export function mediaProviderDelete(params: {
+  provider_id: string;
+}): Promise<{ deleted: boolean; secret_deleted: boolean }> {
+  return callBridge("bridge_media_provider_delete", { params }, "media.provider.delete") as Promise<{
+    deleted: boolean;
+    secret_deleted: boolean;
+  }>;
+}
+
+export function mediaSecretSet(params: {
+  provider_id: string;
+  key: string;
+  passphrase: string;
+}): Promise<{ stored: boolean; key_mask: string }> {
+  return callBridge("bridge_media_secret_set", { params }, "media.secret.set") as Promise<{
+    stored: boolean;
+    key_mask: string;
+  }>;
+}
+
+export function mediaSecretUnlock(params: {
+  provider_id: string;
+  passphrase: string;
+}): Promise<{ unlocked: boolean }> {
+  return callBridge("bridge_media_secret_unlock", { params }, "media.secret.unlock") as Promise<{
+    unlocked: boolean;
+  }>;
+}
+
+export function artifactRead(params: {
+  artifact_id: string;
+}): Promise<import("./lib/draftMedia").DraftArtifactWire> {
+  return callBridge("bridge_artifact_read", { params }, "artifact.read") as Promise<
+    import("./lib/draftMedia").DraftArtifactWire
+  >;
+}
+
+export function pluginHostScriptRun(params: {
+  script: string;
+  input: string;
+  output: string;
+  params?: Array<[string, string]>;
+  timeout_ms?: number;
+}): Promise<{ ok: boolean; script: string; script_version: string; artifact_path: string; stdout: string }> {
+  return callBridge("bridge_plugin_host_script_run", { params }, "plugin.host_script.run") as Promise<{
+    ok: boolean;
+    script: string;
+    script_version: string;
+    artifact_path: string;
+    stdout: string;
+  }>;
 }
 
 // --- M4 social/publish surface (CV-68, plan §6.3(b)) -----------------------

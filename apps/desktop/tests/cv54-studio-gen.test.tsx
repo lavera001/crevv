@@ -186,15 +186,33 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
     expect((view.getByTestId("studioWriteGenPrompt") as HTMLInputElement).value).toBe("");
   });
 
-  it("非 write 四模式渲染正式媒体舞台且不露内部卡号、不误触 generate", async () => {
+  it("非 write 四模式渲染正式媒体舞台，四个媒体生成按钮已移除，且不误触 generate", async () => {
     const captured = mockBridge();
-    const view = mount("picture");
-    await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
-    expect(document.querySelector('[data-testid="studioModeNotWired"]')).toBeNull();
-    expect(view.getByTestId("studioPicGenBtn")).toBeTruthy();
-    expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(0);
-
-    await act(async () => { view.getByTestId("studioPicGenBtn").click(); });
-    expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(0);
+    const removedIds = [
+      "studioPicGenBtn",
+      "studioVidGenBtn",
+      "studioAudGenBtn",
+      "studioMusGenBtn",
+    ];
+    for (const [mode, btnId] of [
+      ["picture", "studioPicGenBtn"],
+      ["video", "studioVidGenBtn"],
+      ["audio", "studioAudGenBtn"],
+      ["music", "studioMusGenBtn"],
+    ] as const) {
+      cleanup();
+      const view = mount(mode);
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+      expect(document.querySelector('[data-testid="studioModeNotWired"]')).toBeNull();
+      expect(document.querySelector(`[data-testid="${btnId}"]`)).toBeNull();
+      for (const id of removedIds) {
+        expect(document.querySelector(`[data-testid="${id}"]`)).toBeNull();
+      }
+      expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(0);
+      if (mode === "picture") {
+        expect(view.getByTestId("studioPicReplaceGenBtn")).toBeTruthy();
+        expect(view.getByTestId("studioPicGenPrompt")).toBeTruthy();
+      }
+    }
   });
 });

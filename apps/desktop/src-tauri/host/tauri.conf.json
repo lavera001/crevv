@@ -25,7 +25,8 @@
         "default-src": "'self'",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' data:",
+        "img-src": "'self' data: crevv-artifact: http://crevv-artifact.localhost",
+        "media-src": "'self' crevv-artifact: http://crevv-artifact.localhost",
         "font-src": "'self' data:",
         "connect-src": "'self' ipc: http://ipc.localhost"
       }

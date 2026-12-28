@@ -20,6 +20,7 @@ import {
   errorHint,
   type CrevvMethod,
 } from "../bridge";
+import type { DraftArtifactWire, DraftForm, UpstreamRefWire } from "./draftMedia";
 
 export type DraftFrameKind = "token" | "thinking" | "progress";
 
@@ -34,6 +35,7 @@ export type DraftAck = {
   request_id: number;
   draft_id: string;
   attempt_id: number;
+  form?: DraftForm;
 };
 
 export type DraftStatusWire = {
@@ -46,6 +48,8 @@ export type DraftStatusWire = {
   queued_frames: number;
   done: boolean;
   error?: string;
+  form?: DraftForm;
+  artifacts?: DraftArtifactWire[];
 };
 
 export type DraftProgressWire = {
@@ -68,6 +72,10 @@ export type DraftTransport = {
     one_liner: string;
     persona?: string;
     request_id: number;
+    form?: DraftForm;
+    source_node_id?: string;
+    media_params?: Record<string, unknown>;
+    upstream_refs?: UpstreamRefWire[];
   }) => Promise<unknown>;
   progress: (params: { request_id: number }) => Promise<unknown>;
   status: (params: { request_id: number; attempt_id?: number }) => Promise<unknown>;
@@ -103,6 +111,15 @@ export type DraftSnapshot = {
   stalled: boolean;
   terminal?: string;
   error?: string;
+  form?: DraftForm;
+  artifacts?: DraftArtifactWire[];
+  progressHint?: string;
+};
+
+export type SecretLockedInfo = {
+  engineId: string;
+  isMedia: boolean;
+  form?: DraftForm;
 };
 
 export type DraftSessionOptions = {
@@ -111,6 +128,10 @@ export type DraftSessionOptions = {
   engineId: string;
   oneLiner: string;
   persona?: string;
+  form?: DraftForm;
+  sourceNodeId?: string;
+  mediaParams?: Record<string, unknown>;
+  upstreamRefs?: UpstreamRefWire[];
   transport?: DraftTransport;
   /** 默认 120ms；仅影响轮询频率，不是首字预算。 */
   pollIntervalMs?: number;
@@ -127,7 +148,7 @@ export type DraftSessionOptions = {
   onStall?: (snapshot: DraftSnapshot) => void;
   onTerminal?: (snapshot: DraftSnapshot) => void;
   onError?: (hint: string, snapshot: DraftSnapshot) => void;
-  onSecretLocked?: (engineId: string) => void;
+  onSecretLocked?: (engineId: string, info?: SecretLockedInfo) => void;
   timeoutMs?: number;
 };
 
@@ -164,23 +185,43 @@ const KNOWN_HINTS: ReadonlySet<string> = new Set(
 
 function sanitizeHint(value: unknown): string {
   if (typeof value !== "string") return GENERIC_HINT;
-  if (KNOWN_HINTS.has(value)) return value;
-  // core 自产中文提示可放行（不含 key/URL/Bearer），其余一律折叠为通用文案。
-  const looksLikeSafeChinese = /^(?:[\u4e00-\u9fff]|[：:，,。！! \-\d]){2,60}$/.test(value);
-  return looksLikeSafeChinese && !/sk-|AIza|Bearer|https?:/i.test(value) ? value : GENERIC_HINT;
+  const trimmed = value.trim();
+  if (!trimmed) return GENERIC_HINT;
+  if (KNOWN_HINTS.has(trimmed)) return trimmed;
+  // 含凭据形态或 URL 的内容一律折叠为通用错误。
+  if (/sk-|AIza|Bearer\s+|https?:\/\/|authorization|api_key/i.test(trimmed)) {
+    return GENERIC_HINT;
+  }
+  // 放行 core 自产中文提示以及包含 Settings / MIME 等可读说明的媒体提示。
+  const looksLikeSafeChinese = /^(?:[\u4e00-\u9fff]|[A-Za-z0-9_/*\-()（）【】[\]：:，,。！!；;.\s]){2,160}$/.test(trimmed);
+  const hasCjk = /[\u4e00-\u9fff]/.test(trimmed);
+  return looksLikeSafeChinese && (hasCjk || /\b(Settings|MIME|timeout|cancelled)\b/i.test(trimmed))
+    ? trimmed
+    : GENERIC_HINT;
 }
 
-export function isSecretLockedError(err: unknown): string | null {
+export function parseSecretLockedError(err: unknown): SecretLockedInfo | null {
   if (err instanceof BridgeCallError) {
-    const data = err.data as { kind?: unknown; engine_id?: unknown } | undefined;
-    if (data?.kind === "secret_locked") {
-      return typeof data.engine_id === "string" ? data.engine_id : "";
-    }
-    if (err.rawMessage?.includes("已锁定") || err.rawMessage?.includes("secret_locked")) {
-      return typeof data?.engine_id === "string" ? data.engine_id : "";
+    const data = err.data as { kind?: unknown; engine_id?: unknown; form?: unknown } | undefined;
+    const locked =
+      data?.kind === "secret_locked" ||
+      err.rawMessage?.includes("已锁定") ||
+      err.rawMessage?.includes("secret_locked");
+    if (locked) {
+      const form = typeof data?.form === "string" ? (data.form as DraftForm) : undefined;
+      return {
+        engineId: typeof data?.engine_id === "string" ? data.engine_id : "",
+        isMedia: Boolean(form && form !== "text") || Boolean(err.rawMessage?.includes("媒体供应商")),
+        ...(form ? { form } : {}),
+      };
     }
   }
   return null;
+}
+
+export function isSecretLockedError(err: unknown): string | null {
+  const parsed = parseSecretLockedError(err);
+  return parsed ? parsed.engineId : null;
 }
 
 function safeHintFrom(err: unknown): string {
@@ -206,11 +247,26 @@ function defaultNextRequestId(): number {
 
 const TERMINAL_PHASES: ReadonlySet<DraftPhase> = new Set(["succeeded", "cancelled", "failed"]);
 
+function defaultTimeoutForForm(form?: DraftForm): number {
+  switch (form) {
+    case "image":
+      return 300_000;
+    case "video":
+      return 1_800_000;
+    case "audio":
+    case "music":
+      return 600_000;
+    default:
+      return 125_000;
+  }
+}
+
 export function createDraftSession(options: DraftSessionOptions): DraftSessionController {
   const transport = options.transport ?? defaultDraftTransport;
   const pollIntervalMs = options.pollIntervalMs ?? 120;
   const stallMs = options.stallMs ?? 3000;
-  const timeoutMs = options.timeoutMs ?? 125_000;
+  const form: DraftForm = options.form ?? "text";
+  const timeoutMs = options.timeoutMs ?? defaultTimeoutForForm(form);
   const now = options.now ?? (() => Date.now());
   const nextRequestId = options.nextRequestId ?? defaultNextRequestId;
 
@@ -226,6 +282,9 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
   let stalled = false;
   let terminalWire: string | undefined;
   let errorHintText: string | undefined;
+  let artifacts: DraftArtifactWire[] = [];
+  let progressHint: string | undefined;
+  let currentForm: DraftForm = form;
   let startedAt = 0;
   let lastFrameAt = 0;
   let generation = 0;
@@ -245,6 +304,9 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     frameCount,
     firstProgressMs: firstProgressMsSeen,
     stalled,
+    form: currentForm,
+    ...(artifacts.length > 0 ? { artifacts: [...artifacts] } : {}),
+    ...(progressHint ? { progressHint } : {}),
     ...(terminalWire ? { terminal: terminalWire } : {}),
     ...(errorHintText ? { error: errorHintText } : {}),
   });
@@ -281,6 +343,12 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       if (wire && typeof wire.kept_chars === "number") keptChars = wire.kept_chars;
       if (wire && typeof wire.attempt_id === "number") attemptId = wire.attempt_id;
       if (wire && typeof wire.draft_id === "string") draftId = wire.draft_id;
+      if (wire && typeof wire.form === "string") currentForm = wire.form;
+      if (wire && Array.isArray(wire.artifacts) && terminal === "succeeded") {
+        artifacts = wire.artifacts;
+      } else if (terminal !== "succeeded") {
+        artifacts = [];
+      }
       if (terminal === "failed" && wire?.error) errorHintText = sanitizeHint(wire.error);
     } catch {
       // status 不可达时保留本地已累积前缀，不误报 key/raw。
@@ -308,7 +376,13 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       const frames = Array.isArray(wire?.frames) ? wire.frames : [];
       for (const frame of frames) {
         if (typeof frame?.text === "string" && frame.text.length) {
-          text += frame.text;
+          // Only token frames accumulate into generated text; progress frames
+          // update stage display only so prompts/output stay clean.
+          if (frame.kind === "token") {
+            text += frame.text;
+          } else if (frame.kind === "progress") {
+            progressHint = frame.text;
+          }
           frameCount += 1;
           lastFrameAt = now();
           if (firstProgressMsSeen === null) {
@@ -344,12 +418,18 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       }
       schedule(myGeneration);
     } catch (err) {
-      const lockedEngineId = isSecretLockedError(err);
-      if (lockedEngineId !== null && options.onSecretLocked) {
+      const locked = parseSecretLockedError(err);
+      if (locked !== null && options.onSecretLocked) {
         if (disposed || myGeneration !== generation) return;
         clearTimer();
         emitPhase("idle");
-        options.onSecretLocked(lockedEngineId || options.engineId);
+        const resolvedId = locked.engineId || options.engineId;
+        const resolvedForm = locked.form ?? form;
+        options.onSecretLocked(resolvedId, {
+          engineId: resolvedId,
+          isMedia: locked.isMedia || (resolvedForm !== "text"),
+          form: resolvedForm,
+        });
         return;
       }
       fail(err, myGeneration);
@@ -369,6 +449,9 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     stalled = false;
     terminalWire = undefined;
     errorHintText = undefined;
+    artifacts = [];
+    progressHint = undefined;
+    currentForm = form;
     firstProgressNotified = false;
     stallNotified = false;
     lastCancel = null;
@@ -383,23 +466,34 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         engine: options.engine,
         engine_id: options.engineId,
         one_liner: options.oneLiner,
-        ...(options.persona ? { persona: options.persona } : {}),
+        ...(options.persona && form === "text" ? { persona: options.persona } : {}),
+        ...(form !== "text" ? { form } : {}),
+        ...(options.sourceNodeId ? { source_node_id: options.sourceNodeId } : {}),
+        ...(options.mediaParams ? { media_params: options.mediaParams } : {}),
+        ...(options.upstreamRefs?.length ? { upstream_refs: options.upstreamRefs } : {}),
         request_id: requestId,
       })) as DraftAck | undefined;
       if (disposed || myGeneration !== generation) return;
       if (ack && typeof ack.request_id === "number") requestId = ack.request_id;
       if (ack && typeof ack.attempt_id === "number") attemptId = ack.attempt_id;
       if (ack && typeof ack.draft_id === "string") draftId = ack.draft_id;
+      if (ack && typeof ack.form === "string") currentForm = ack.form;
       lastFrameAt = now();
       emitPhase("waiting");
       void poll(myGeneration);
     } catch (err) {
-      const lockedEngineId = isSecretLockedError(err);
-      if (lockedEngineId !== null && options.onSecretLocked) {
+      const locked = parseSecretLockedError(err);
+      if (locked !== null && options.onSecretLocked) {
         if (disposed || myGeneration !== generation) return;
         clearTimer();
         emitPhase("idle");
-        options.onSecretLocked(lockedEngineId || options.engineId);
+        const resolvedId = locked.engineId || options.engineId;
+        const resolvedForm = locked.form ?? form;
+        options.onSecretLocked(resolvedId, {
+          engineId: resolvedId,
+          isMedia: locked.isMedia || (resolvedForm !== "text"),
+          form: resolvedForm,
+        });
         return;
       }
       fail(err, myGeneration);

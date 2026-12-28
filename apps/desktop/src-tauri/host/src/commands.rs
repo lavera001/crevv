@@ -6,14 +6,15 @@
 
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
-    adapter_mcp_tools, adapter_probe, adapter_status, backup_export, backup_import, backup_reset,
-    bridge_socket_path, draft_cancel,
-    draft_create, draft_delete, draft_generate, draft_list, draft_progress, draft_read, draft_save,
-    draft_status, engine_cli_scan, engine_config_delete, engine_config_save, engine_list,
-    engine_secret_set, engine_secret_unlock, marketing_calendar_list, ping,
-    plugin_video_gen, plugin_video_gen_cancel, plugin_video_gen_status, publish_history,
-    publish_post, publish_preflight, publish_test_post, shutdown, social_connect,
-    social_disconnect, social_status, BridgeClient, BridgeError, BridgeResponse,
+    adapter_mcp_tools, adapter_probe, adapter_status, artifact_read, backup_export, backup_import,
+    backup_reset, bridge_socket_path, draft_cancel, draft_create, draft_delete, draft_generate,
+    draft_list, draft_progress, draft_read, draft_save, draft_status, engine_cli_scan,
+    engine_config_delete, engine_config_save, engine_list, engine_secret_set, engine_secret_unlock,
+    marketing_calendar_list, media_provider_delete, media_provider_list, media_provider_save,
+    media_secret_set, media_secret_unlock, ping, plugin_host_script_run, plugin_video_gen,
+    plugin_video_gen_cancel, plugin_video_gen_status, publish_history, publish_post,
+    publish_preflight, publish_test_post, shutdown, social_connect, social_disconnect,
+    social_status, BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -277,6 +278,41 @@ pub fn bridge_backup_import(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_backup_reset(params: serde_json::Value) -> BridgeResponse {
     backup_reset(params)
+}
+
+#[tauri::command]
+pub fn bridge_media_provider_list() -> BridgeResponse {
+    media_provider_list()
+}
+
+#[tauri::command]
+pub fn bridge_media_provider_save(params: serde_json::Value) -> BridgeResponse {
+    media_provider_save(params)
+}
+
+#[tauri::command]
+pub fn bridge_media_provider_delete(params: serde_json::Value) -> BridgeResponse {
+    media_provider_delete(params)
+}
+
+#[tauri::command]
+pub fn bridge_media_secret_set(params: serde_json::Value) -> BridgeResponse {
+    media_secret_set(params)
+}
+
+#[tauri::command]
+pub fn bridge_media_secret_unlock(params: serde_json::Value) -> BridgeResponse {
+    media_secret_unlock(params)
+}
+
+#[tauri::command]
+pub fn bridge_artifact_read(params: serde_json::Value) -> BridgeResponse {
+    artifact_read(params)
+}
+
+#[tauri::command]
+pub fn bridge_plugin_host_script_run(params: serde_json::Value) -> BridgeResponse {
+    plugin_host_script_run(params)
 }
 
 #[cfg(test)]

@@ -21,13 +21,25 @@ import {
   type PublishPostResult,
 } from "../bridge";
 import { createDraftSession, type DraftSessionController, type DraftTransport } from "./draftSession";
+import {
+  effectiveStepForm,
+  isMediaForm,
+  topoSortSteps,
+  unconfiguredMediaMessage,
+  type DraftArtifactWire,
+  type DraftForm,
+  type MediaProviderConfigEntry,
+  type UpstreamRefWire,
+} from "./draftMedia";
 import type { PublishErrorInfo } from "../components/ui/PublishConfirmModal";
 import type { WorkbenchAction } from "../components/state/actions";
 import type {
+  CanvasBoardWithFrame,
   WorkflowPendingPublish,
   WorkflowRunRecord,
   WorkflowRunStatus,
   WorkflowStepRunRecord,
+  WorkflowStepWithMedia,
   WorkflowWithRun,
 } from "../components/state/types";
 
@@ -187,13 +199,26 @@ export function pickTopicForCollect(
   return (workflowName ?? "").trim();
 }
 
+/** Only returns the latest succeeded text/default-form craft draft id. */
 export function pickLatestCraftDraftId(steps: WorkflowStepRunRecord[]): string | undefined {
   for (let i = steps.length - 1; i >= 0; i -= 1) {
-    if (steps[i].kind === "craft" && steps[i].status === "succeeded" && steps[i].draftId) {
-      return steps[i].draftId;
+    const s = steps[i];
+    if (s.kind === "craft" && s.status === "succeeded" && s.draftId && !isMediaForm(s.form)) {
+      return s.draftId;
     }
   }
   return undefined;
+}
+
+/** Returns all succeeded media artifacts in execution order. */
+export function pickAllSucceededMediaArtifacts(steps: WorkflowStepRunRecord[]): DraftArtifactWire[] {
+  const out: DraftArtifactWire[] = [];
+  for (const s of steps) {
+    if (s.kind === "craft" && s.status === "succeeded" && isMediaForm(s.form) && s.artifacts?.length) {
+      out.push(...s.artifacts);
+    }
+  }
+  return out;
 }
 
 export type PublishHistoryCheckResult =
@@ -567,6 +592,9 @@ export function cancelPendingPublishInRun(
 export interface RunWorkflowDeps {
   workflow: WorkflowWithRun;
   engines: EngineListRow[];
+  mediaConfigs?: Record<string, MediaProviderConfigEntry>;
+  /** Optional getter returning the latest canvas boards so post-run attachment skips deleted nodes. */
+  getLatestBoards?: () => CanvasBoardWithFrame[];
   signals: ClosedLoopSignal[];
   selectedSignalId?: string;
   personaName?: string;
@@ -574,8 +602,12 @@ export interface RunWorkflowDeps {
   currentProjectHasBoundDraft: boolean;
   dispatch: React.Dispatch<WorkbenchAction>;
   draftTransport?: DraftTransport;
-  draftReadFn?: (params: { draft_id: string }) => Promise<{ text: string; updated_at: string }>;
-  onSecretLocked?: (engineId: string, stepId: string) => void;
+  draftReadFn?: (params: { draft_id: string }) => Promise<{ text: string; updated_at: string; form?: DraftForm; artifacts?: DraftArtifactWire[] }>;
+  onSecretLocked?: (
+    engineId: string,
+    stepId: string,
+    info?: { isMedia: boolean; form?: DraftForm },
+  ) => void;
   now?: () => string;
 }
 
@@ -583,12 +615,14 @@ function makeRunId(): string {
   return `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function buildInitialSteps(steps: WorkflowStep[]): WorkflowStepRunRecord[] {
+function buildInitialSteps(steps: WorkflowStepWithMedia[]): WorkflowStepRunRecord[] {
   return steps.map((st) => ({
     stepId: st.id,
     kind: st.kind,
     title: st.title,
     status: st.enabled ? "waiting" : "cancelled",
+    ...(st.kind === "craft" ? { form: effectiveStepForm(st) } : {}),
+    ...(st.sourceNodeId ? { sourceNodeId: st.sourceNodeId } : {}),
     ...(st.enabled ? {} : { error: "步骤已暂停" }),
   }));
 }
@@ -601,33 +635,54 @@ function hasPendingEnabledApproval(steps: WorkflowStepRunRecord[], rawSteps: Wor
 }
 
 async function runCraftStep(params: {
-  stepDef: WorkflowStep;
+  stepDef: WorkflowStepWithMedia;
   prompt: string;
+  upstreamRefs: UpstreamRefWire[];
   deps: RunWorkflowDeps;
   handle: ActiveRunHandle;
 }): Promise<
-  | { ok: true; draftId: string }
+  | { ok: true; draftId: string; form: DraftForm; artifacts: DraftArtifactWire[]; text: string }
   | { ok: false; cancelled?: boolean; error: string; secretLockedEngineId?: string }
 > {
-  const { stepDef, prompt, deps, handle } = params;
+  const { stepDef, prompt, upstreamRefs, deps, handle } = params;
+  const form = effectiveStepForm(stepDef);
   const savedProvider = (stepDef.provider ?? "").trim();
-  const engineRow = deps.engines.find((e) => e.engine_id === savedProvider);
 
-  if (!savedProvider || !engineRow) {
-    return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
-  }
-  if (engineRow.kind === "cli" && engineRow.installed !== true) {
-    return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
-  }
-  if (engineRow.kind === "api" && engineRow.key_configured !== true) {
-    return { ok: false, error: "请去 Settings 配置密钥" };
+  let engineKind: "cli" | "api" = "api";
+  let engineId = savedProvider;
+
+  if (isMediaForm(form)) {
+    const configs = deps.mediaConfigs ?? {};
+    const selected = savedProvider ? configs[savedProvider] : undefined;
+    const match =
+      selected && selected.form === form && selected.configured && Boolean(selected.key_mask)
+        ? selected
+        : Object.values(configs).find((c) => c.form === form && c.configured && Boolean(c.key_mask));
+    if (!match) {
+      return { ok: false, error: unconfiguredMediaMessage(form) };
+    }
+    engineKind = "api";
+    engineId = match.provider_id;
+  } else {
+    const engineRow = deps.engines.find((e) => e.engine_id === savedProvider);
+    if (!savedProvider || !engineRow) {
+      return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
+    }
+    if (engineRow.kind === "cli" && engineRow.installed !== true) {
+      return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
+    }
+    if (engineRow.kind === "api" && engineRow.key_configured !== true) {
+      return { ok: false, error: "请去 Settings 配置密钥" };
+    }
+    engineKind = engineRow.kind === "api" ? "api" : "cli";
+    engineId = engineRow.engine_id;
   }
 
   return await new Promise((resolve) => {
     let settled = false;
     const finish = (
       res:
-        | { ok: true; draftId: string }
+        | { ok: true; draftId: string; form: DraftForm; artifacts: DraftArtifactWire[]; text: string }
         | { ok: false; cancelled?: boolean; error: string; secretLockedEngineId?: string },
     ) => {
       if (settled) return;
@@ -638,35 +693,45 @@ async function runCraftStep(params: {
     };
 
     const session = createDraftSession({
-      engine: engineRow.kind === "api" ? "api" : "cli",
-      engineId: engineRow.engine_id,
+      engine: engineKind,
+      engineId,
       oneLiner: prompt,
-      persona: deps.personaName || undefined,
+      // Never prepend persona to media prompts (avoids TTS reading persona).
+      persona: isMediaForm(form) ? undefined : (deps.personaName || undefined),
+      form,
+      sourceNodeId: stepDef.sourceNodeId,
+      upstreamRefs: upstreamRefs.length > 0 ? upstreamRefs : undefined,
       transport: deps.draftTransport,
-      onSecretLocked: (lockedEngineId) => {
-        const id = lockedEngineId || engineRow.engine_id;
-        deps.onSecretLocked?.(id, stepDef.id);
+      onSecretLocked: (lockedEngineId, info) => {
+        const id = lockedEngineId || engineId;
+        const isMedia = info?.isMedia ?? isMediaForm(form);
+        deps.onSecretLocked?.(id, stepDef.id, { isMedia, form: info?.form ?? form });
         finish({
           ok: false,
-          error: "API 密钥已锁定，请解锁后重试",
+          error: isMedia ? "媒体供应商密钥已锁定，请解锁后重试" : "API 密钥已锁定，请解锁后重试",
           secretLockedEngineId: id,
         });
       },
       onError: (hint) => {
         finish({
           ok: false,
-          error: sanitizeWorkflowText(hint) || "写作步骤失败，请检查引擎配置后重试",
+          error: sanitizeWorkflowText(hint) || "生成步骤失败，请检查配置后重试",
         });
       },
       onTerminal: (snap) => {
         if (snap.phase === "succeeded" && snap.draftId) {
-          finish({ ok: true, draftId: snap.draftId });
+          const arts = snap.artifacts ?? [];
+          if (isMediaForm(form) && arts.length === 0) {
+            finish({ ok: false, error: "未产出有效的媒体文件" });
+            return;
+          }
+          finish({ ok: true, draftId: snap.draftId, form: snap.form ?? form, artifacts: arts, text: snap.text });
         } else if (snap.phase === "cancelled") {
           finish({ ok: false, cancelled: true, error: "已取消" });
         } else {
           finish({
             ok: false,
-            error: sanitizeWorkflowText(snap.error) || "写作步骤失败，请检查引擎配置后重试",
+            error: sanitizeWorkflowText(snap.error) || "生成步骤失败，请检查配置后重试",
           });
         }
       },
@@ -707,7 +772,14 @@ async function runStepsLoop(params: {
     if (prev?.status === "succeeded" && prev.kind === "analyze" && prev.output) analyzedPrompt = prev.output;
   }
 
-  for (let i = params.startIndex; i < rawSteps.length; i += 1) {
+  const topo = topoSortSteps(rawSteps);
+  const orderedIds = topo.ok ? topo.ordered.map((s) => s.id) : rawSteps.map((s) => s.id);
+  const indexById = new Map(rawSteps.map((s, idx) => [s.id, idx]));
+  const execIndices = orderedIds
+    .map((id) => indexById.get(id)!)
+    .filter((idx) => idx >= params.startIndex);
+
+  for (const i of execIndices) {
     const stepDef = rawSteps[i];
     const stepRec = record.steps[i];
     if (!stepDef || !stepRec) continue;
@@ -779,17 +851,72 @@ async function runStepsLoop(params: {
 
     if (stepDef.kind === "craft") {
       const started = nowFn();
-      record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined };
+      const stepForm = effectiveStepForm(stepDef);
+      const stepById = new Map(rawSteps.map((st) => [st.id, st]));
+      const recByStepId = new Map(record.steps.map((r) => [r.stepId, r]));
+
+      // Validate direct enabled upstreams before running this step.
+      const upstreamRefs: UpstreamRefWire[] = [];
+      let upstreamMissing = false;
+      for (const upId of stepDef.upstreamStepIds ?? []) {
+        const upDef = stepById.get(upId);
+        if (!upDef || !upDef.enabled || upDef.kind === "check") continue;
+        const upRec = recByStepId.get(upId);
+        if (!upRec || upRec.status !== "succeeded") {
+          record.steps[i] = {
+            ...record.steps[i],
+            status: "failed",
+            error: `上游步骤「${upDef.title}」未成功或已取消，无法继续`,
+            finishedAt: nowFn(),
+          };
+          upstreamMissing = true;
+          commit();
+          break;
+        }
+        if (isMediaForm(upRec.form)) {
+          const art = upRec.artifacts?.[0];
+          if (!art) {
+            record.steps[i] = {
+              ...record.steps[i],
+              status: "failed",
+              error: `上游步骤「${upDef.title}」缺少产物文件`,
+              finishedAt: nowFn(),
+            };
+            upstreamMissing = true;
+            commit();
+            break;
+          }
+          upstreamRefs.push({
+            source_type: "artifact",
+            source_node_id: upDef.sourceNodeId,
+            artifact_id: art.artifact_id,
+            form: art.form,
+            mime: art.mime,
+          });
+        } else if (upRec.output) {
+          upstreamRefs.push({
+            source_type: "text",
+            source_node_id: upDef.sourceNodeId,
+            text: upRec.output,
+            form: "text",
+          });
+        }
+      }
+      if (upstreamMissing) {
+        continue;
+      }
+
+      record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined, form: stepForm };
       record.status = "running";
       commit();
 
       const promptParts = [
-        analyzedPrompt || collectedTopic || deps.workflow.name,
         (stepDef.detail ?? "").trim(),
+        analyzedPrompt || collectedTopic || (isMediaForm(stepForm) ? "" : deps.workflow.name),
       ].filter(Boolean);
       const prompt = promptParts.join("\n").trim() || deps.workflow.name;
 
-      const res = await runCraftStep({ stepDef, prompt, deps, handle });
+      const res = await runCraftStep({ stepDef, prompt, upstreamRefs, deps, handle });
       if (!res.ok) {
         if (res.cancelled || handle.cancelled) {
           record.steps[i] = { ...record.steps[i], status: "cancelled", error: "已取消", finishedAt: nowFn() };
@@ -806,27 +933,51 @@ async function runStepsLoop(params: {
         record.steps[i] = {
           ...record.steps[i],
           status: "failed",
-          error: sanitizeWorkflowText(res.error) || "写作步骤失败",
+          error: sanitizeWorkflowText(res.error) || "生成步骤失败",
           failureKind: res.secretLockedEngineId ? "secret_locked" : undefined,
           finishedAt: nowFn(),
         };
-        record.status = computeRunStatus(record.steps, false);
-        record.finishedAt = nowFn();
         commit();
-        return record;
+        // Sibling branches that do not depend on this failed step continue.
+        continue;
       }
 
       record.steps[i] = {
         ...record.steps[i],
         status: "succeeded",
         draftId: res.draftId,
-        output: sanitizeWorkflowText(`已生成草稿：${res.draftId}`),
+        form: res.form,
+        ...(res.artifacts.length > 0 ? { artifacts: res.artifacts } : {}),
+        ...(stepDef.sourceNodeId ? { sourceNodeId: stepDef.sourceNodeId } : {}),
+        output: sanitizeWorkflowText(
+          isMediaForm(res.form)
+            ? `已生成${res.form}产物：${res.artifacts[0]?.artifact_id ?? res.draftId}`
+            : (res.text || `已生成草稿：${res.draftId}`),
+        ),
         finishedAt: nowFn(),
       };
       commit();
 
-      // Auto-bind only if active project exists and has no bound draft (§4.4 / §10.5).
-      if (deps.activeProjectId && !deps.currentProjectHasBoundDraft) {
+      // Attach artifact back to source node if it still exists on the LATEST board snapshot.
+      if (isMediaForm(res.form) && stepDef.sourceNodeId && stepDef.sourceBoardId && deps.getLatestBoards) {
+        const latestBoard = deps.getLatestBoards().find((b) => b.id === stepDef.sourceBoardId);
+        const stillExists = latestBoard?.nodes?.some((n) => n.id === stepDef.sourceNodeId);
+        if (stillExists) {
+          deps.dispatch({
+            type: "canvas/updateNode",
+            boardId: stepDef.sourceBoardId,
+            nodeId: stepDef.sourceNodeId,
+            patch: {
+              draftId: res.draftId,
+              form: res.form,
+              artifacts: res.artifacts,
+            },
+          });
+        }
+      }
+
+      // Only text/default craft steps bind to the active project as its writing draft.
+      if (!isMediaForm(res.form) && deps.activeProjectId && !deps.currentProjectHasBoundDraft) {
         deps.dispatch({
           type: "studio/bindDraft",
           draftId: res.draftId,
@@ -840,8 +991,11 @@ async function runStepsLoop(params: {
       const started = nowFn();
       record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined, warning: undefined };
       commit();
-      const draftId = pickLatestCraftDraftId(record.steps);
-      if (!draftId) {
+      // Check all succeeded craft steps prior to this check (both text & media).
+      const priorSucceeded = record.steps
+        .slice(0, i)
+        .filter((s) => s.kind === "craft" && s.status === "succeeded" && s.draftId);
+      if (priorSucceeded.length === 0) {
         record.steps[i] = { ...record.steps[i], status: "failed", error: "还没有可检查的草稿", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
@@ -850,21 +1004,37 @@ async function runStepsLoop(params: {
       }
       try {
         const readFn = deps.draftReadFn ?? draftRead;
-        const draft = await readFn({ draft_id: draftId });
-        const checked = checkDraftLocally(draft.text ?? "");
-        if (!checked.ok) {
-          record.steps[i] = { ...record.steps[i], status: "failed", error: checked.error ?? "草稿为空", finishedAt: nowFn() };
-          record.status = computeRunStatus(record.steps, false);
-          record.finishedAt = nowFn();
-          commit();
-          return record;
+        const warnings: string[] = [];
+        let lastDraftId = "";
+        for (const s of priorSucceeded) {
+          lastDraftId = s.draftId!;
+          if (isMediaForm(s.form)) {
+            if (!s.artifacts || s.artifacts.length === 0) {
+              record.steps[i] = { ...record.steps[i], status: "failed", error: `媒体步骤「${s.title}」缺少产物文件`, finishedAt: nowFn() };
+              record.status = computeRunStatus(record.steps, false);
+              record.finishedAt = nowFn();
+              commit();
+              return record;
+            }
+          } else {
+            const draft = await readFn({ draft_id: s.draftId! });
+            const checked = checkDraftLocally(draft.text ?? "");
+            if (!checked.ok) {
+              record.steps[i] = { ...record.steps[i], status: "failed", error: checked.error ?? "草稿为空", finishedAt: nowFn() };
+              record.status = computeRunStatus(record.steps, false);
+              record.finishedAt = nowFn();
+              commit();
+              return record;
+            }
+            if (checked.warning) warnings.push(checked.warning);
+          }
         }
         record.steps[i] = {
           ...record.steps[i],
           status: "succeeded",
-          draftId,
-          ...(checked.warning ? { warning: sanitizeWorkflowText(checked.warning) } : {}),
-          output: checked.warning ? "草稿非空（含长度提醒）" : "草稿检查通过",
+          draftId: lastDraftId,
+          ...(warnings.length > 0 ? { warning: sanitizeWorkflowText(warnings.join("；")) } : {}),
+          output: warnings.length > 0 ? "草稿与产物检查通过（含长度提醒）" : "草稿与产物检查通过",
           finishedAt: nowFn(),
         };
         commit();
@@ -908,19 +1078,29 @@ async function runStepsLoop(params: {
         commit();
         return record;
       }
-      const draftId = pickLatestCraftDraftId(record.steps);
-      if (!draftId) {
+      const textDraftId = pickLatestCraftDraftId(record.steps);
+      const mediaArtifacts = pickAllSucceededMediaArtifacts(record.steps);
+      if (!textDraftId && mediaArtifacts.length === 0) {
         record.steps[i] = { ...stepRec, status: "failed", error: "还没有可发布的草稿", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
         commit();
         return record;
       }
-      record.steps[i] = { ...stepRec, status: "waiting", error: undefined, draftId };
+      const pureMedia = !textDraftId && mediaArtifacts.length > 0;
+      record.steps[i] = {
+        ...record.steps[i],
+        status: "waiting",
+        error: undefined,
+        ...(textDraftId ? { draftId: textDraftId } : {}),
+        ...(mediaArtifacts.length > 0 ? { artifacts: mediaArtifacts } : {}),
+      };
       record.pendingPublish = {
-        draftId,
+        draftId: textDraftId ?? "",
         platform: "bluesky",
         createdAt: nowFn(),
+        ...(mediaArtifacts.length > 0 ? { artifacts: mediaArtifacts } : {}),
+        ...(pureMedia ? { pureMedia: true } : {}),
       };
       record.status = "waiting_confirmation";
       record.finishedAt = undefined;
@@ -983,6 +1163,13 @@ export async function startWorkflowRun(deps: RunWorkflowDeps): Promise<RunStartR
     deps.dispatch({ type: "workflow/setRunRecord", workflowId: deps.workflow.id, record: emptyRecord });
     return { ok: false, reason: "这个工作流没有可执行的步骤" };
   }
+  const topo = topoSortSteps(deps.workflow.steps);
+  if (!topo.ok) {
+    const names = topo.cycleStepIds
+      .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
+      .join("、");
+    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
+  }
 
   const nowIso = (deps.now ?? (() => new Date().toISOString()))();
   const initialRecord: WorkflowRunRecord = {
@@ -1025,6 +1212,14 @@ export async function retryWorkflowFromStep(
   const existing = deps.workflow.lastRunRecord;
   if (!existing) {
     return startWorkflowRun(deps);
+  }
+  // Also guard retry against cycles.
+  const retryTopo = topoSortSteps(deps.workflow.steps);
+  if (!retryTopo.ok) {
+    const names = retryTopo.cycleStepIds
+      .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
+      .join("、");
+    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
   }
   const idx = deps.workflow.steps.findIndex((s) => s.id === stepId);
   if (idx < 0) {
@@ -1083,6 +1278,14 @@ export async function approveWorkflowStep(
   }
   const existing = deps.workflow.lastRunRecord;
   if (!existing) return { ok: false, reason: "没有正在等待审批的运行记录" };
+  // Also guard retry against cycles.
+  const retryTopo = topoSortSteps(deps.workflow.steps);
+  if (!retryTopo.ok) {
+    const names = retryTopo.cycleStepIds
+      .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
+      .join("、");
+    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
+  }
   const idx = deps.workflow.steps.findIndex((s) => s.id === stepId);
   if (idx < 0) return { ok: false, reason: "未找到审批步骤" };
   const nowIso = (deps.now ?? (() => new Date().toISOString()))();

@@ -21,6 +21,9 @@ use crate::backup;
 use crate::draft::engine::{
     cli_placeholder_frame, run_cli_full_text, run_generation, EngineConfig, FrameSink,
 };
+use crate::draft::media::{
+    self, MediaJobSpec, MediaProviderConfig, UpstreamRef,
+};
 use crate::draft::{
     build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
     DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, FrameKind, TerminalSlot,
@@ -60,8 +63,8 @@ use crevv_ipc::{AfterResponse, JsonRpcErrorObject, JsonRpcRequest, JsonRpcRespon
 use crevv_store::marketing_calendar::{CalendarSelection, Region};
 use crevv_store::workbench as workbench_store;
 use crevv_store::{
-    DraftListCursor, DraftRecord, DraftStatus, DraftStore, PublishHistoryRecord,
-    PublishHistoryStore, PublishRecordStatus, StoreError,
+    DraftArtifact, DraftForm, DraftListCursor, DraftRecord, DraftStatus, DraftStore,
+    PublishHistoryRecord, PublishHistoryStore, PublishRecordStatus, StoreError,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -356,6 +359,14 @@ struct DraftGenerateParams {
     persona: Option<String>,
     #[serde(alias = "requestId")]
     request_id: u64,
+    #[serde(default)]
+    form: Option<DraftForm>,
+    #[serde(default, alias = "sourceNodeId")]
+    source_node_id: Option<String>,
+    #[serde(default, alias = "mediaParams")]
+    media_params: Option<serde_json::Value>,
+    #[serde(default, alias = "upstreamRefs")]
+    upstream_refs: Vec<UpstreamRef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -429,6 +440,7 @@ struct EngineSecretUnlockParams {
 enum DraftJob {
     Api(EngineConfig),
     Cli { program: String, args: Vec<String> },
+    Media(MediaJobSpec),
 }
 
 /// Marker substituted for any occurrence of the api key (SPEC §3.7).
@@ -783,6 +795,13 @@ impl Core {
             "plugin.video_gen" => self.plugin_video_gen(request),
             "plugin.video_gen.status" => self.plugin_video_gen_status(request),
             "plugin.video_gen.cancel" => self.plugin_video_gen_cancel(request),
+            "media.provider.list" => self.media_provider_list(request),
+            "media.provider.save" => self.media_provider_save(request),
+            "media.provider.delete" => self.media_provider_delete(request),
+            "media.secret.set" => self.media_secret_set(request),
+            "media.secret.unlock" => self.media_secret_unlock(request),
+            "artifact.read" => self.artifact_read(request),
+            "plugin.host_script.run" => self.plugin_host_script_run(request),
             "marketing.calendar.list" => self.marketing_calendar_list(request),
             "workbench.read" => self.workbench_read(request),
             "workbench.write" => self.workbench_write(request),
@@ -1971,9 +1990,26 @@ impl Core {
     /// return ack immediately; generation runs on a bounded worker thread.
     fn draft_generate(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         self.ensure_drafts_recovered();
+        if let Err(err) = media::validate_draft_generate_raw_json(&request.params) {
+            return (
+                draft_error_response(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
         let params: DraftGenerateParams = match parse_params(request, "draft.generate") {
             Ok(params) => params,
             Err(response) => return (*response, AfterResponse::Continue),
+        };
+        let form = params.form.unwrap_or(DraftForm::Text);
+        let root = self.config_root();
+        let validated_upstream = match media::validate_upstream_refs(&root, &params.upstream_refs, "") {
+            Ok(refs) => refs,
+            Err(err) => {
+                return (
+                    draft_error_response(request.id, err),
+                    AfterResponse::Continue,
+                )
+            }
         };
         let draft_request = DraftRequest {
             request_id: params.request_id,
@@ -1981,6 +2017,9 @@ impl Core {
             engine_id: params.engine_id.clone(),
             one_liner: params.one_liner.clone(),
             persona: params.persona.clone(),
+            form,
+            source_node_id: params.source_node_id.clone(),
+            upstream_refs: validated_upstream.clone(),
         };
         if let Err(err) = validate_request(&draft_request) {
             return (
@@ -1988,88 +2027,167 @@ impl Core {
                 AfterResponse::Continue,
             );
         }
-        let root = self.config_root();
-        let entry = match find_engine(&root, &params.engine_id) {
-            Ok(Some(entry)) => entry,
-            Ok(None) => {
+        let key_root = self.key_root();
+        let (job, redact_secret, effective_engine_id) = if form.is_media() {
+            let preferred = Some(params.engine_id.as_str()).filter(|s| !s.trim().is_empty());
+            let found = match media::find_media_provider_for_form(&root, &key_root, form, preferred) {
+                Ok(found) => found,
+                Err(err) => {
+                    return (
+                        draft_error_response(request.id, err),
+                        AfterResponse::Continue,
+                    )
+                }
+            };
+            let Some((provider, has_key)) = found else {
                 return (
-                    error(request.id, -32001, "引擎未配置或请求无效"),
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        media::unconfigured_media_hint(form),
+                        serde_json::json!({
+                            "kind": "media_unconfigured",
+                            "form": form.as_str(),
+                        }),
+                    ),
                     AfterResponse::Continue,
-                )
-            }
-            Err(err) => {
+                );
+            };
+            if !has_key {
                 return (
-                    engine_error_response(request.id, "draft.generate", err),
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        media::unconfigured_media_hint(form),
+                        serde_json::json!({
+                            "kind": "secret_missing",
+                            "form": form.as_str(),
+                            "engine_id": provider.provider_id,
+                        }),
+                    ),
                     AfterResponse::Continue,
-                )
+                );
             }
-        };
-        let expected_kind = if params.engine == "cli" {
-            EngineKind::Cli
+            let unlock_key = format!("media:{}", provider.provider_id);
+            let Some(key) = self.unlocked_keys.get(&unlock_key).cloned() else {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "媒体供应商密钥已锁定，请输入本地口令解锁",
+                        serde_json::json!({
+                            "kind": "secret_locked",
+                            "form": form.as_str(),
+                            "engine_id": provider.provider_id,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            };
+            let secret = String::from_utf8_lossy(&key).to_string();
+            let provider_id = provider.provider_id.clone();
+            let now_ms_art = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let artifact_id = format!("art-{now_ms_art}-{}", params.request_id);
+            (
+                DraftJob::Media(MediaJobSpec {
+                    data_root: root.clone(),
+                    artifact_id,
+                    form,
+                    prompt: params.one_liner.clone(),
+                    provider,
+                    api_key: key,
+                    media_params: params.media_params.clone().unwrap_or_else(|| serde_json::json!({})),
+                    upstream_refs: validated_upstream.clone(),
+                }),
+                secret,
+                provider_id,
+            )
         } else {
-            EngineKind::Api
-        };
-        if entry.kind != expected_kind {
-            return (
-                error(request.id, -32602, "engine 与已配置引擎的类型不符"),
-                AfterResponse::Continue,
-            );
-        }
-        let (job, redact_secret) = match entry.kind {
-            EngineKind::Api => {
-                let key = match self.unlocked_keys.get(&entry.engine_id) {
-                    Some(key) => key.clone(),
-                    None => {
-                        let key_root = self.key_root();
-                        if crate::engine::secret::has_key(&key_root, &entry.engine_id) {
+            let entry = match find_engine(&root, &params.engine_id) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => {
+                    return (
+                        error(request.id, -32001, "引擎未配置或请求无效"),
+                        AfterResponse::Continue,
+                    )
+                }
+                Err(err) => {
+                    return (
+                        engine_error_response(request.id, "draft.generate", err),
+                        AfterResponse::Continue,
+                    )
+                }
+            };
+            let expected_kind = if params.engine == "cli" {
+                EngineKind::Cli
+            } else {
+                EngineKind::Api
+            };
+            if entry.kind != expected_kind {
+                return (
+                    error(request.id, -32602, "engine 与已配置引擎的类型不符"),
+                    AfterResponse::Continue,
+                );
+            }
+            let (j, s) = match entry.kind {
+                EngineKind::Api => {
+                    let key = match self.unlocked_keys.get(&entry.engine_id) {
+                        Some(key) => key.clone(),
+                        None => {
+                            if crate::engine::secret::has_key(&key_root, &entry.engine_id) {
+                                return (
+                                    error_with_data(
+                                        request.id,
+                                        -32000,
+                                        "引擎密钥已锁定，请输入本地口令解锁",
+                                        serde_json::json!({
+                                            "kind": "secret_locked",
+                                            "engine_id": entry.engine_id,
+                                        }),
+                                    ),
+                                    AfterResponse::Continue,
+                                );
+                            }
                             return (
                                 error_with_data(
                                     request.id,
                                     -32000,
-                                    "引擎密钥已锁定，请输入本地口令解锁",
+                                    "引擎密钥未设置，请前往 Settings 配置密钥",
                                     serde_json::json!({
-                                        "kind": "secret_locked",
+                                        "kind": "secret_missing",
                                         "engine_id": entry.engine_id,
                                     }),
                                 ),
                                 AfterResponse::Continue,
                             );
                         }
-                        return (
-                            error_with_data(
-                                request.id,
-                                -32000,
-                                "引擎密钥未设置，请前往 Settings 配置密钥",
-                                serde_json::json!({
-                                    "kind": "secret_missing",
-                                    "engine_id": entry.engine_id,
-                                }),
-                            ),
-                            AfterResponse::Continue,
-                        );
-                    }
-                };
-                let secret = String::from_utf8_lossy(&key).to_string();
-                (
-                    DraftJob::Api(EngineConfig::Api {
-                        base_url: entry.base_url.clone().unwrap_or_default(),
-                        model: entry.model.clone().unwrap_or_default(),
-                        key,
-                        allow_private: entry.allow_private,
-                    }),
-                    secret,
-                )
-            }
-            EngineKind::Cli => (
-                DraftJob::Cli {
-                    program: entry.command.clone().unwrap_or_default(),
-                    args: entry.args.clone(),
-                },
-                String::new(),
-            ),
+                    };
+                    let secret = String::from_utf8_lossy(&key).to_string();
+                    (
+                        DraftJob::Api(EngineConfig::Api {
+                            base_url: entry.base_url.clone().unwrap_or_default(),
+                            model: entry.model.clone().unwrap_or_default(),
+                            key,
+                            allow_private: entry.allow_private,
+                        }),
+                        secret,
+                    )
+                }
+                EngineKind::Cli => (
+                    DraftJob::Cli {
+                        program: entry.command.clone().unwrap_or_default(),
+                        args: entry.args.clone(),
+                    },
+                    String::new(),
+                ),
+            };
+            (j, s, entry.engine_id)
         };
 
-        let attempt_id = match self.drafts.registry.begin_attempt(params.request_id) {
+        let attempt_id = match self.drafts.registry.begin_attempt_with_form(params.request_id, form) {
             Ok(attempt_id) => attempt_id,
             Err(err) => {
                 return (
@@ -2106,14 +2224,16 @@ impl Core {
                     draft_id: draft_id.clone(),
                     one_liner: params.one_liner.clone(),
                     engine: params.engine.clone(),
-                    engine_id: params.engine_id.clone(),
-                    persona: params.persona.clone(),
+                    engine_id: effective_engine_id.clone(),
+                    persona: if form.is_media() { None } else { params.persona.clone() },
                     status: DraftStatus::Running,
-                    text: String::new(),
+                    text: if form.is_media() { params.one_liner.clone() } else { String::new() },
                     created_at: now_rfc.clone(),
                     updated_at: now_rfc.clone(),
                     error: None,
                     interrupted: None,
+                    form: Some(form),
+                    artifacts: Vec::new(),
                 })?;
                 Ok(draft_id)
             })();
@@ -2135,11 +2255,22 @@ impl Core {
             shared.push_queue_frame(cli_placeholder_frame());
         }
 
-        let prompt = build_prompt(&params.one_liner, params.persona.as_deref());
+        // Never prepend persona to media prompts (avoids TTS reading persona).
+        let prompt = if form.is_media() {
+            params.one_liner.clone()
+        } else {
+            let base = media::compose_media_prompt(&params.one_liner, &validated_upstream);
+            build_prompt(&base, params.persona.as_deref())
+        };
         let settle_root = root.clone();
         let settle_draft_id = draft_id.clone();
         let settle_lock = Arc::clone(&self.drafts.store_lock);
         let settle_secret = redact_secret.clone();
+        let settle_media_text = if form.is_media() {
+            Some(sanitize_secret(&params.one_liner, &settle_secret))
+        } else {
+            None
+        };
         let on_settle = move |terminal: &AttemptTerminal| {
             let status = match terminal.state {
                 DraftState::Queued => DraftStatus::Queued,
@@ -2148,22 +2279,62 @@ impl Core {
                 DraftState::Failed => DraftStatus::Failed,
                 DraftState::Cancelled => DraftStatus::Cancelled,
             };
-            let text = sanitize_secret(&terminal.text, &settle_secret);
+            let text = settle_media_text
+                .clone()
+                .unwrap_or_else(|| sanitize_secret(&terminal.text, &settle_secret));
+            let err_sanitized = terminal
+                .error
+                .as_deref()
+                .map(|e| sanitize_secret(e, &settle_secret));
+            let artifacts_sanitized: Vec<DraftArtifact> = if status == DraftStatus::Succeeded {
+                terminal
+                    .artifacts
+                    .iter()
+                    .map(|a| media::redact_artifact(a, &settle_secret))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let _guard = settle_lock.lock().expect("draft store lock poisoned");
             if let Ok(store) = DraftStore::open(&settle_root) {
-                let _ = store.finalize(
+                let _ = store.finalize_with_outcome(
                     &settle_draft_id,
                     status,
                     &text,
                     &adapter_config::rfc3339_now(),
+                    err_sanitized.as_deref(),
+                    Some(&artifacts_sanitized),
                 );
             }
         };
 
         let registry = Arc::clone(&self.drafts.registry);
         let job_secret = redact_secret.clone();
+        let job_shared = Arc::clone(&shared);
         let job = move |sink: &mut dyn FrameSink| -> Result<(), DraftError> {
             match job {
+                DraftJob::Media(spec) => {
+                    let cancel_shared = Arc::clone(&job_shared);
+                    let mut emit_frame = |frame: DraftFrame| {
+                        let mut redacting = RedactingSink {
+                            inner: sink,
+                            secret: job_secret.clone(),
+                            pending: String::new(),
+                            pending_kind: FrameKind::Progress,
+                        };
+                        redacting.frame(frame);
+                    };
+                    let artifact = media::execute_media_job(
+                        &spec,
+                        &mut emit_frame,
+                        &|| cancel_shared.is_cancelled(),
+                    )?;
+                    if cancel_shared.is_cancelled() {
+                        return Err(DraftError::Cancelled);
+                    }
+                    job_shared.set_artifacts(vec![artifact]);
+                    Ok(())
+                }
                 DraftJob::Api(config) => {
                     let mut redacting = RedactingSink {
                         inner: sink,
@@ -2250,6 +2421,7 @@ impl Core {
                     "request_id": params.request_id,
                     "draft_id": draft_id,
                     "attempt_id": attempt_id,
+                    "form": form.as_str(),
                 }),
             ),
             AfterResponse::Continue,
@@ -2331,13 +2503,19 @@ impl Core {
         // here so no read path can bypass the streaming sink, including any
         // key a shard split reassembled across frames.
         let secret = record.secret.as_str();
-        let (state, text, kept_chars, error_text, done) = match terminal {
+        let (state, text, kept_chars, error_text, done, form, artifacts) = match terminal {
             Some(terminal) => (
                 terminal.state,
                 sanitize_secret(&terminal.text, secret),
                 terminal.kept_chars,
                 terminal.error.map(|err| sanitize_secret(&err, secret)),
                 true,
+                terminal.form,
+                terminal
+                    .artifacts
+                    .iter()
+                    .map(|a| media::redact_artifact(a, secret))
+                    .collect::<Vec<_>>(),
             ),
             None => {
                 let text = sanitize_secret(&record.shared.text_snapshot(), secret);
@@ -2347,7 +2525,15 @@ impl Core {
                 } else {
                     DraftState::Running
                 };
-                (state, text, kept_chars, None, cancelled)
+                (
+                    state,
+                    text,
+                    kept_chars,
+                    None,
+                    cancelled,
+                    record.shared.form(),
+                    Vec::new(),
+                )
             }
         };
         let mut body = serde_json::json!({
@@ -2359,7 +2545,11 @@ impl Core {
             "kept_chars": kept_chars,
             "queued_frames": record.shared.queue().len(),
             "done": done,
+            "form": form.as_str(),
         });
+        if !artifacts.is_empty() {
+            body["artifacts"] = serde_json::to_value(artifacts).unwrap_or_default();
+        }
         if let Some(error_text) = error_text {
             body["error"] = serde_json::json!(error_text);
         }
@@ -2546,6 +2736,8 @@ impl Core {
                 updated_at: now_rfc,
                 error: None,
                 interrupted: None,
+                form: None,
+                artifacts: Vec::new(),
             };
             store.insert(record.clone())?;
             Ok(record)
@@ -2612,6 +2804,255 @@ impl Core {
                 engine_error_response(request.id, "engine.list", err),
                 AfterResponse::Continue,
             ),
+        }
+    }
+
+    /// `media.provider.list`: list configured media providers (zero plaintext keys).
+    fn media_provider_list(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match media::list_media_providers(&root, &key_root) {
+            Ok(providers) => (
+                ok(request.id, serde_json::json!({ "providers": providers })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (draft_error_response(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `media.provider.save`: save non-sensitive config for one media provider.
+    fn media_provider_save(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let cfg: MediaProviderConfig = match serde_json::from_value(request.params.clone()) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return (
+                    error(request.id, -32602, format!("media.provider.save 参数错误：{err}")),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match media::upsert_media_provider(&root, &key_root, cfg) {
+            Ok(view) => (
+                ok(request.id, serde_json::json!({ "saved": true, "provider": view })),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (draft_error_response(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `media.provider.delete`: remove one media provider and its encrypted key file.
+    fn media_provider_delete(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "providerId")]
+            provider_id: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "media.provider.delete 参数错误（需要 provider_id）"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match media::delete_media_provider(&root, &key_root, &params.provider_id) {
+            Ok((deleted, secret_deleted)) => {
+                self.unlocked_keys.remove(&format!("media:{}", params.provider_id));
+                (
+                    ok(
+                        request.id,
+                        serde_json::json!({ "deleted": deleted, "secret_deleted": secret_deleted }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (draft_error_response(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `media.secret.set`: write-only encrypted media provider API key.
+    fn media_secret_set(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "providerId")]
+            provider_id: String,
+            key: String,
+            passphrase: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "media.secret.set 参数格式错误（需要 provider_id、key、passphrase）"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match media::store_media_secret(
+            &root,
+            &key_root,
+            &params.provider_id,
+            &params.passphrase,
+            params.key.as_bytes(),
+        ) {
+            Ok(mask) => {
+                self.unlocked_keys
+                    .insert(format!("media:{}", params.provider_id), params.key.as_bytes().to_vec());
+                (
+                    ok(request.id, serde_json::json!({ "stored": true, "key_mask": mask })),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (draft_error_response(request.id, err), AfterResponse::Continue),
+        }
+    }
+
+    /// `media.secret.unlock`: decrypt a media provider key into core memory.
+    fn media_secret_unlock(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "providerId")]
+            provider_id: String,
+            passphrase: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "media.secret.unlock 参数格式错误（需要 provider_id、passphrase）"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let key_root = self.key_root();
+        match media::unlock_media_secret(&key_root, &params.provider_id, &params.passphrase) {
+            Ok(key) => {
+                self.unlocked_keys
+                    .insert(format!("media:{}", params.provider_id), key);
+                (
+                    ok(request.id, serde_json::json!({ "unlocked": true })),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(crate::engine::secret::SecretError::CorruptedOrWrongPassphrase) => (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "本地口令不正确或密钥文件已损坏，请重试",
+                    serde_json::json!({ "kind": "wrong_passphrase" }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (error(request.id, -32000, err.to_string()), AfterResponse::Continue),
+        }
+    }
+
+    /// `artifact.read`: resolve metadata for a registered artifact (rejects traversal).
+    fn artifact_read(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "artifactId")]
+            artifact_id: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    error(request.id, -32602, "artifact.read 参数错误（需要 artifact_id）"),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        match media::resolve_artifact_path(&root, &params.artifact_id) {
+            Ok((entry, _path)) => (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "artifact_id": entry.artifact_id,
+                        "form": entry.form.as_str(),
+                        "mime": entry.mime,
+                        "bytes": entry.bytes,
+                        "file_ref": format!("crevv-artifact://localhost/{}", entry.artifact_id),
+                        "provider": entry.provider,
+                        "model": entry.model,
+                        "created_at": entry.created_at,
+                    }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(msg) => (error(request.id, -32001, msg), AfterResponse::Continue),
+        }
+    }
+
+    /// `plugin.host_script.run`: execute a deterministic host script using `crevv_plugins::exec`.
+    fn plugin_host_script_run(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            script: String,
+            input: String,
+            output: String,
+            #[serde(default)]
+            params: Vec<(String, String)>,
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+        }
+        let parsed: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(err) => {
+                return (
+                    error(request.id, -32602, format!("plugin.host_script.run 参数错误：{err}")),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if !media::is_safe_identifier(&parsed.script) {
+            return (
+                error(request.id, -32602, "script 名称非法"),
+                AfterResponse::Continue,
+            );
+        }
+        let root = self.config_root();
+        let script_dir = root.join("scripts");
+        let input_path = PathBuf::from(&parsed.input);
+        let output_path = PathBuf::from(&parsed.output);
+        let borrowed: Vec<(&str, &str)> = parsed
+            .params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let mut cmd = crevv_plugins::exec::build_command(
+            &parsed.script,
+            &script_dir,
+            &input_path,
+            &output_path,
+            &borrowed,
+        );
+        if let Some(ms) = parsed.timeout_ms {
+            cmd = cmd.with_timeout(std::time::Duration::from_millis(ms.clamp(100, 600_000)));
+        }
+        match crevv_plugins::exec::execute_with(&crevv_plugins::exec::StdioScriptRunner, &cmd) {
+            Ok(out) => (
+                ok(
+                    request.id,
+                    serde_json::json!({
+                        "ok": true,
+                        "script": out.script,
+                        "script_version": out.script_version,
+                        "artifact_path": out.artifact.display().to_string(),
+                        "stdout": out.stdout,
+                    }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (error(request.id, -32000, err.to_string()), AfterResponse::Continue),
         }
     }
 
@@ -10596,6 +11037,8 @@ for raw in sys.stdin:
                 updated_at: "2026-12-26T00:00:00Z".into(),
                 error: None,
                 interrupted: None,
+                form: None,
+                artifacts: Vec::new(),
             })
             .unwrap();
 
@@ -10725,6 +11168,8 @@ for raw in sys.stdin:
                 updated_at: updated_at.to_string(),
                 error: None,
                 interrupted: None,
+                form: None,
+                artifacts: Vec::new(),
             })
             .unwrap();
     }

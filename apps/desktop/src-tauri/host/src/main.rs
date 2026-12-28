@@ -21,6 +21,38 @@ fn main() {
         let _ = crevv_desktop_bridge::ensure_core_responding();
     });
     tauri::Builder::default()
+        .register_uri_scheme_protocol("crevv-artifact", |_ctx, request| {
+            let uri = request.uri();
+            let raw_path = uri.path().trim_start_matches('/');
+            let artifact_id = if raw_path.is_empty() {
+                uri.host().unwrap_or("")
+            } else {
+                raw_path
+            };
+            let range = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok());
+            let data_root = crevv_desktop_bridge::bridge_data_root();
+            let res = crevv_desktop_bridge::serve_artifact_request(&data_root, artifact_id, range);
+            let mut builder = tauri::http::Response::builder()
+                .status(res.status)
+                .header("Content-Type", res.content_type)
+                .header("Content-Length", res.body.len().to_string())
+                .header("X-Content-Type-Options", "nosniff");
+            if res.accept_ranges {
+                builder = builder.header("Accept-Ranges", "bytes");
+            }
+            if let Some(cr) = res.content_range {
+                builder = builder.header("Content-Range", cr);
+            }
+            builder.body(res.body).unwrap_or_else(|_| {
+                tauri::http::Response::builder()
+                    .status(500)
+                    .body(Vec::new())
+                    .expect("fallback response")
+            })
+        })
         .invoke_handler(tauri::generate_handler![
             commands::bridge_ping,
             commands::bridge_adapter_status,
@@ -62,6 +94,13 @@ fn main() {
             commands::bridge_backup_export,
             commands::bridge_backup_import,
             commands::bridge_backup_reset,
+            commands::bridge_media_provider_list,
+            commands::bridge_media_provider_save,
+            commands::bridge_media_provider_delete,
+            commands::bridge_media_secret_set,
+            commands::bridge_media_secret_unlock,
+            commands::bridge_artifact_read,
+            commands::bridge_plugin_host_script_run,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

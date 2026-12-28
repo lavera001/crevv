@@ -36,6 +36,17 @@ import {
 } from "../../lib/workflowRunner";
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
+import {
+  ALL_DRAFT_FORMS,
+  effectiveStepForm,
+  formatBytes,
+  formLabelZh,
+  isMediaForm,
+  resolveArtifactUrl,
+  setPendingFocusNode,
+  type DraftArtifactWire,
+  type DraftForm,
+} from "../../lib/draftMedia";
 import { PublishConfirmModal, type PublishErrorInfo } from "../ui/PublishConfirmModal";
 import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import {
@@ -73,7 +84,7 @@ const STAGE_KIND_BADGE: Record<string, { label: string; cls: string }> = {
 const STAGE_GROUPS = [
   { id: "collect", label: "01 Collect", sub: "Topic" },
   { id: "analyze", label: "02 Analyze", sub: "Prompt" },
-  { id: "craft", label: "03 Draft", sub: "Text only" },
+  { id: "craft", label: "03 Draft", sub: "Text & Media" },
   { id: "publish", label: "04 Distribute", sub: "" },
   { id: "evolve", label: "05 Evolve", sub: "Run summary" },
 ];
@@ -185,7 +196,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
   const [activeRunWfId, setActiveRunWfId] = useState<string | null>(() => getActiveWorkflowRunId());
-  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const [publishChecking, setPublishChecking] = useState(false);
   const [publishNotice, setPublishNotice] = useState<PublishGateNotice | null>(null);
   const [publishModal, setPublishModal] = useState<PublishModalState | null>(null);
@@ -265,6 +276,10 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     setPublishNotice(null);
     setPublishModal(null);
   }, [wf?.id]);
+
+  const boardsRef = useRef(store?.canvas.boards ?? []);
+  boardsRef.current = store?.canvas.boards ?? [];
+  const mediaConfigs = store?.settings.mediaConfigs ?? {};
 
   const closeMoreMenu = () => act({ type: "workflow/setMoreMenu", open: false });
 
@@ -353,16 +368,57 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     return {
       workflow: wf,
       engines,
+      mediaConfigs,
+      getLatestBoards: () => boardsRef.current,
       signals: cl.signals,
       selectedSignalId: cl.selectedSignalId,
       personaName: activePersona?.name || undefined,
       activeProjectId,
       currentProjectHasBoundDraft,
       dispatch,
-      onSecretLocked: (engineId: string) => {
-        setUnlockEngineId(engineId);
+      onSecretLocked: (engineId: string, _stepId: string, info?: { isMedia: boolean; form?: DraftForm }) => {
+        setUnlockTarget({ id: engineId, kind: info?.isMedia ? "media" : "engine" });
       },
     };
+  };
+
+  const handleSourceCanvas = () => {
+    closeMoreMenu();
+    const targetBoardId = wf.sourceBoardId;
+    if (!targetBoardId || !store) {
+      act({ type: "ui/toast", text: "来源画板已不存在" });
+      return;
+    }
+    const board = (store.canvas.boards ?? []).find((b) => b.id === targetBoardId);
+    if (!board) {
+      act({ type: "ui/toast", text: "来源画板已不存在" });
+      return;
+    }
+    // Switch workspace first when source board lives in another workspace.
+    if (board.workspaceId && board.workspaceId !== store.activeWorkspaceId) {
+      act({ type: "workspace/switch", workspaceId: board.workspaceId });
+    }
+    act({ type: "canvas/setActiveBoard", boardId: board.id });
+    const existingNodeIds = new Set((board.nodes ?? []).map((n) => n.id));
+    // Prefer the most recently run step whose source node still exists.
+    let targetNodeId: string | null = null;
+    const runSteps = wf.lastRunRecord?.steps ?? [];
+    for (let i = runSteps.length - 1; i >= 0; i -= 1) {
+      const candidate = runSteps[i].sourceNodeId;
+      if (candidate && existingNodeIds.has(candidate)) {
+        targetNodeId = candidate;
+        break;
+      }
+    }
+    if (!targetNodeId) {
+      const firstDef = wf.steps.find((s) => s.sourceNodeId && existingNodeIds.has(s.sourceNodeId));
+      targetNodeId = firstDef?.sourceNodeId ?? null;
+    }
+    if (targetNodeId) {
+      act({ type: "canvas/selectNodes", boardId: board.id, nodeIds: [targetNodeId] });
+      setPendingFocusNode(board.id, targetNodeId);
+    }
+    go("canvas");
   };
 
   const handleRunFullLoop = async () => {
@@ -795,7 +851,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 </button>
                 <div className="composer-popover drop-down align-right wf-more-menu" id="wfMorePopover" role="menu" hidden={!moreOpen}>
                   {wf.sourceBoardId ? (
-                    <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={() => { closeMoreMenu(); go("canvas"); }}><UiIcon name="canvas" size={13} /> Source Canvas</button>
+                    <button type="button" className="popover-option" role="menuitem" data-testid="wfSourceCanvasBtn" onClick={handleSourceCanvas}><UiIcon name="canvas" size={13} /> Source Canvas</button>
                   ) : null}
                   <button
                     type="button"
@@ -1128,6 +1184,34 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     />
                   </div>
                   <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
+                    {st.kind === "craft" ? (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--ink-muted)" }}>
+                        Form
+                        <DarkSelect
+                          className="select"
+                          data-testid={`wfStepForm-${st.id}`}
+                          aria-label={`Target form for ${st.title}`}
+                          style={{ width: "auto", padding: "3px 8px", fontSize: "11px" }}
+                          value={effectiveStepForm(st)}
+                          onChange={(e) => {
+                            const nextForm = e.target.value as DraftForm;
+                            const nextProvider = isMediaForm(nextForm)
+                              ? (Object.values(mediaConfigs).find((c) => c.form === nextForm && c.configured)?.provider_id ?? "")
+                              : (engines[0]?.engine_id ?? "");
+                            act({
+                              type: "workflow/updateStep",
+                              workflowId: wf.id,
+                              stepId: st.id,
+                              patch: { form: nextForm, provider: nextProvider },
+                            });
+                          }}
+                        >
+                          {ALL_DRAFT_FORMS.map((f) => (
+                            <option key={f} value={f}>{formLabelZh(f)}</option>
+                          ))}
+                        </DarkSelect>
+                      </label>
+                    ) : null}
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
                       Runs on
                       {isLocalStepKind(st.kind) ? (
@@ -1136,6 +1220,24 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>You (approval)</span>
                       ) : st.kind === "publish" ? (
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>{blueskyStatusLabel}</span>
+                      ) : isMediaForm(effectiveStepForm(st)) ? (
+                        <DarkSelect
+                          className="select"
+                          data-testid={`wfStepProvider-${st.id}`}
+                          aria-label={`Runs with, for ${st.title}`}
+                          style={{ width: "auto", maxWidth: "220px", padding: "3px 8px", fontSize: "11px" }}
+                          value={st.provider ?? ""}
+                          onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}
+                        >
+                          <option value="">请选择{formLabelZh(effectiveStepForm(st))}供应商</option>
+                          {Object.values(mediaConfigs)
+                            .filter((c) => c.form === effectiveStepForm(st))
+                            .map((c) => (
+                              <option key={c.provider_id} value={c.provider_id}>
+                                {c.name || c.provider_id} ({c.model || "未设模型"})
+                              </option>
+                            ))}
+                        </DarkSelect>
                       ) : (
                         <DarkSelect
                           className="select"
@@ -1168,12 +1270,36 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                 </div>
 
-                {sr && (sr.error || sr.warning || sr.output || sr.draftId || sr.publishedUrl || canRetry || sr.failureKind === "secret_locked") ? (
+                {sr && (sr.error || sr.warning || sr.output || sr.draftId || (sr.artifacts && sr.artifacts.length > 0) || sr.publishedUrl || canRetry || sr.failureKind === "secret_locked") ? (
                   <div className="wf-step-status-row" data-testid={`wfStepResult-${st.id}`}>
                     {sr.error ? <span className="wf-error-text" data-testid={`wfStepError-${st.id}`}>{sr.error}</span> : null}
                     {sr.warning ? <span className="wf-warn-text" data-testid={`wfStepWarning-${st.id}`}>{sr.warning}</span> : null}
                     {sr.output && !sr.error ? <span>{sr.output}</span> : null}
-                    {sr.draftId && st.kind === "craft" ? (
+                    {(sr.artifacts ?? []).map((art: DraftArtifactWire) => {
+                      const url = resolveArtifactUrl(art);
+                      return (
+                        <div key={art.artifact_id} className="od-stack" data-testid={`wfStepArtifact-${st.id}-${art.artifact_id}`} style={{ "--od-gap": "4px" } as React.CSSProperties}>
+                          <div className="od-cluster" style={{ "--od-gap": "6px", fontSize: "11px", color: "var(--ink-muted)" } as React.CSSProperties}>
+                            <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : art.form === "audio" ? "语音" : formLabelZh(art.form)}</span>
+                            <span>{art.mime}</span>
+                            <span>{formatBytes(art.bytes)}</span>
+                            <span>{art.provider}</span>
+                          </div>
+                          {url ? (
+                            art.form === "image" ? (
+                              <img src={url} alt={st.title} style={{ maxWidth: "200px", borderRadius: "6px" }} />
+                            ) : art.form === "video" ? (
+                              <video src={url} controls style={{ maxWidth: "260px", borderRadius: "6px" }} />
+                            ) : (
+                              <audio src={url} controls />
+                            )
+                          ) : (
+                            <span className="badge-pill badge-neutral">产物文件已丢失</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {sr.draftId && st.kind === "craft" && !isMediaForm(sr.form ?? effectiveStepForm(st)) ? (
                       <>
                         <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftStudio-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "studio"); }}>
                           在 Studio 打开
@@ -1183,11 +1309,24 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         </button>
                       </>
                     ) : null}
-                    {sr.failureKind === "secret_locked" && savedEngineRow ? (
-                      <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockEngineId(savedEngineRow.engine_id)}>
-                        解锁密钥
-                      </button>
-                    ) : null}
+                    {sr.failureKind === "secret_locked" && (() => {
+                      const isMediaStep = isMediaForm(sr.form ?? effectiveStepForm(st));
+                      if (isMediaStep && st.provider) {
+                        return (
+                          <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: st.provider!, kind: "media" })}>
+                            解锁密钥
+                          </button>
+                        );
+                      }
+                      if (!isMediaStep && savedEngineRow) {
+                        return (
+                          <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: savedEngineRow.engine_id, kind: "engine" })}>
+                            解锁密钥
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
                     {canRetry ? (
                       <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepRetry-${st.id}`} disabled={isThisWorkflowRunning} onClick={() => { void handleRetryStep(st); }}>
                         重试
@@ -1244,6 +1383,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           postTitle={publishModal.postTitle}
           previewText={publishModal.previewText}
           idempotencyKey={publishModal.idempotencyKey}
+          mediaArtifacts={wf.lastRunRecord?.pendingPublish?.artifacts ?? []}
+          pureMedia={Boolean(wf.lastRunRecord?.pendingPublish?.pureMedia)}
           onClose={() => setPublishModal(null)}
           onPublished={(res) => {
             const latest = runRecordRef.current;
@@ -1280,10 +1421,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       ) : null}
 
       <SecretUnlockModal
-        engineId={unlockEngineId}
-        onCancel={() => setUnlockEngineId(null)}
+        engineId={unlockTarget?.id ?? null}
+        targetKind={unlockTarget?.kind ?? "engine"}
+        onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
-          setUnlockEngineId(null);
+          setUnlockTarget(null);
           act({ type: "ui/toast", text: "密钥已解锁，请点击步骤重试" });
         }}
       />

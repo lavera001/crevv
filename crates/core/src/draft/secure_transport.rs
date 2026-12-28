@@ -48,7 +48,7 @@ pub(crate) trait DnsLookup: Debug + Send + Sync + 'static {
 }
 
 #[derive(Debug, Default)]
-struct SystemDnsLookup;
+pub(crate) struct SystemDnsLookup;
 
 impl DnsLookup for SystemDnsLookup {
     fn resolve_addrs(
@@ -64,11 +64,11 @@ impl DnsLookup for SystemDnsLookup {
 
 /// Resolver validating every candidate IP pre-dial and pinning the results.
 #[derive(Debug)]
-struct PinnedDnsResolver {
-    allow_private: bool,
-    is_loopback_literal: bool,
-    literal_ip: Option<IpAddr>,
-    lookup: Arc<dyn DnsLookup>,
+pub(crate) struct PinnedDnsResolver {
+    pub(crate) allow_private: bool,
+    pub(crate) is_loopback_literal: bool,
+    pub(crate) literal_ip: Option<IpAddr>,
+    pub(crate) lookup: Arc<dyn DnsLookup>,
 }
 
 impl Resolver for PinnedDnsResolver {

@@ -1078,11 +1078,15 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(ui.state().history).toBe(before);
   });
 
-  it("W08 Source Canvas 导航到 canvas", async () => {
+  it("W08 Source Canvas 打开来源画板并导航到 canvas", async () => {
     const ui = mountView("workflows");
+    const wf = ui.state().workflows.find((w: any) => w.id === ui.state().activeWorkflowId);
     await click(ui.getByTestId("wfMoreBtn"));
     await click(ui.getByTestId("wfSourceCanvasBtn"));
     expect(ui.state().activeNav).toBe("canvas");
+    if (wf?.sourceBoardId) {
+      expect(ui.state().canvas.activeBoardId).toBe(wf.sourceBoardId);
+    }
   });
 
   it("W10 Step readout 不再假推进 workflowRunStep", async () => {

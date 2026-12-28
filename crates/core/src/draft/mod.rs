@@ -16,8 +16,11 @@
 //! persistence (the store crate owns the table; callers wire records in).
 
 pub mod engine;
+pub mod media;
 pub mod secure_transport;
 pub mod sse;
+
+use crevv_store::{DraftArtifact, DraftForm};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -113,6 +116,9 @@ pub struct DraftRequest {
     pub engine_id: String,
     pub one_liner: String,
     pub persona: Option<String>,
+    pub form: DraftForm,
+    pub source_node_id: Option<String>,
+    pub upstream_refs: Vec<media::UpstreamRef>,
 }
 
 /// Terminal result of one attempt.
@@ -125,6 +131,8 @@ pub struct DraftOutcome {
     pub kept_chars: usize,
     /// On failure: the Chinese UI hint (zero credentials).
     pub error: Option<String>,
+    pub form: DraftForm,
+    pub artifacts: Vec<DraftArtifact>,
 }
 
 /// The bounded FIFO: 256 cap, drop-oldest with an `excess` counter (CV-16).
@@ -195,15 +203,31 @@ pub(crate) struct AttemptShared {
     cancel: AtomicBool,
     queue: Arc<BoundedFrameQueue>,
     text: Mutex<String>,
+    form: DraftForm,
+    artifacts: Mutex<Vec<DraftArtifact>>,
 }
 
 impl AttemptShared {
-    fn new() -> Self {
+    pub(crate) fn with_form(form: DraftForm) -> Self {
         Self {
             cancel: AtomicBool::new(false),
             queue: Arc::new(BoundedFrameQueue::default()),
             text: Mutex::new(String::new()),
+            form,
+            artifacts: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn form(&self) -> DraftForm {
+        self.form
+    }
+
+    pub(crate) fn set_artifacts(&self, items: Vec<DraftArtifact>) {
+        *self.artifacts.lock().expect("artifacts poisoned") = items;
+    }
+
+    pub(crate) fn artifacts_snapshot(&self) -> Vec<DraftArtifact> {
+        self.artifacts.lock().expect("artifacts poisoned").clone()
     }
 
     /// The bounded frame queue arc, kept by the dispatch layer so progress
@@ -263,6 +287,14 @@ impl DraftRegistry {
     /// Register a new attempt for `request_id`. Errors `-32602` when the same
     /// `requestId` is already running (concurrent duplicate).
     pub fn begin_attempt(&self, request_id: u64) -> Result<u64, DraftError> {
+        self.begin_attempt_with_form(request_id, DraftForm::Text)
+    }
+
+    pub fn begin_attempt_with_form(
+        &self,
+        request_id: u64,
+        form: DraftForm,
+    ) -> Result<u64, DraftError> {
         let mut inner = self.inner.lock().expect("registry poisoned");
         if inner.contains_key(&request_id) {
             return Err(DraftError::InvalidParam(format!(
@@ -270,7 +302,7 @@ impl DraftRegistry {
             )));
         }
         let attempt_id = self.next_attempt.fetch_add(1, Ordering::SeqCst) + 1;
-        inner.insert(request_id, Arc::new(AttemptShared::new()));
+        inner.insert(request_id, Arc::new(AttemptShared::with_form(form)));
         Ok(attempt_id)
     }
 
@@ -364,6 +396,8 @@ pub struct AttemptTerminal {
     pub text: String,
     pub kept_chars: usize,
     pub error: Option<String>,
+    pub form: DraftForm,
+    pub artifacts: Vec<DraftArtifact>,
 }
 
 /// Spawn the worker thread for one attempt (§3.2: one bounded `std::thread`
@@ -423,6 +457,14 @@ pub(crate) fn spawn_worker_with_settle(
                 Err(_err) if cancelled => (DraftState::Cancelled, None),
                 Err(err) => (DraftState::Failed, Some(err.to_string())),
             };
+            // Re-check cancellation right before committing terminal artifacts:
+            // cancelled or failed attempts never carry persisted artifacts.
+            let artifacts = if state == DraftState::Succeeded && !shared.is_cancelled() {
+                shared.artifacts_snapshot()
+            } else {
+                shared.set_artifacts(Vec::new());
+                Vec::new()
+            };
             let terminal = AttemptTerminal {
                 request_id,
                 attempt_id,
@@ -430,6 +472,8 @@ pub(crate) fn spawn_worker_with_settle(
                 text,
                 kept_chars,
                 error,
+                form: shared.form(),
+                artifacts,
             };
             // Persist the draft row before any reader can observe settle.
             on_settle(&terminal);

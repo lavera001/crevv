@@ -1047,7 +1047,6 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                       {grades.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
                     </DarkSelect>
                     <button type="button" className="pill-btn pill-sky pill-sm" data-testid="studioPicReplaceGenBtn" onClick={() => act({ type: "studio/setTitle", title: (genPrompts.picture ?? "").slice(0, 60) || s.title })}>Replace Active</button>
-                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioPicGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure an image provider in Settings → Models to generate new visuals." })}>+ Generate New</button>
                   </div>
                 </div>
                 <div className="pic-gallery-strip">
@@ -1155,9 +1154,6 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                   <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
                     <input className="input" data-testid="studioVidGenPrompt" value={genPrompts.video ?? ""} placeholder="Describe cuts &amp; character outfit continuity..." style={{ flex: 1, minWidth: 200 }} onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "video", text: e.target.value })} />
-                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioVidGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure a video provider in Settings → Models to generate storyboards." })}>
-                      <UiIcon name="bolt" size={12} /> Generate Storyboard
-                    </button>
                   </div>
                 </div>
                 <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
@@ -1228,9 +1224,6 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     <DarkSelect className="select" aria-label="Playback pace" style={{ width: "auto", padding: "7px 10px", fontSize: "12.5px" }} value={audSpeed} onChange={(e) => setAudSpeed(e.target.value)}>
                       {["0.9x", "1.0x", "1.15x"].map((sp) => <option key={sp} value={sp}>{sp}</option>)}
                     </DarkSelect>
-                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioAudGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure an audio provider in Settings → Models to generate voiceovers." })}>
-                      <UiIcon name="bolt" size={12} /> Generate
-                    </button>
                   </div>
                 </div>
                 <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
@@ -1278,9 +1271,6 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer" }}>
                       <input type="checkbox" checked={musDuck} onChange={(e) => setMusDuck(e.target.checked)} /> Duck -12 dB
                     </label>
-                    <button type="button" className="pill-btn pill-dark pill-sm" data-testid="studioMusGenBtn" onClick={() => act({ type: "ui/toast", text: "Configure a music provider in Settings → Models to compose scores." })}>
-                      <UiIcon name="bolt" size={12} /> Compose
-                    </button>
                   </div>
                 </div>
                 <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
