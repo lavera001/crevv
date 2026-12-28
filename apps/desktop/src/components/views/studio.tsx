@@ -45,8 +45,7 @@ import {
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import {
-  LOCAL_NOTE_BADGE,
-  isLocalNoteSaved,
+  isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
 } from "../state/socialStatus";
@@ -253,7 +252,6 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       });
     }
   }, [boundDraftId, syncedDraft.record?.draft_id, syncedDraft.record?.status, syncedDraft.record?.updated_at, syncedDraft.record?.text, syncedDraft.generating]);
-  const personaAccounts = per?.accounts ?? {};
   const layers: Record<string, boolean> = s.bundleLayers;
   const activeLayerCount = Object.values(layers).filter(Boolean).length;
   const gallery = s.pictureGallery;
@@ -271,24 +269,13 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       ? "Pinned to this format. Switch back to Auto to follow your posts again."
       : "Matches this project's usual format.";
 
-  // 原型 buildDistributePanelHtml() 的目的地数据。
-  const readyClis = new Set(wb.settings.platformClis.filter((c) => c.status === "Ready").map((c) => c.destination));
-  const hasAdapter = (id: string) => {
-    const d = MOCK_DESTINATIONS.find((x) => x.id === id);
-    return Boolean(d?.adapter || d?.byo || readyClis.has(id));
-  };
+  // Destination summary: only Bluesky is live-connectable; all others are Coming soon.
   const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky));
-  const localNoteChannels = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id]));
   const destinationChoices = MOCK_DESTINATIONS.filter(
-    (d) => d.id === "bluesky" || isPlatformLiveConnected(d.id, bluesky) || s.selectedPlatforms.includes(d.id),
+    (d) => isPlatformLiveConnectable(d.id) || isPlatformLiveConnected(d.id, bluesky) || s.selectedPlatforms.includes(d.id),
   );
   const selected = s.selectedPlatforms;
-  const reachable = MOCK_DESTINATIONS.filter(
-    (d) => !isPlatformLiveConnected(d.id, bluesky) && !isLocalNoteSaved(d.id, personaAccounts[d.id]) && hasAdapter(d.id),
-  );
-  const soon = MOCK_DESTINATIONS.filter(
-    (d) => !isPlatformLiveConnected(d.id, bluesky) && !isLocalNoteSaved(d.id, personaAccounts[d.id]) && !hasAdapter(d.id),
-  );
+  const soon = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnectable(d.id));
 
   const planName = (s as StudioState & { planName?: string }).planName || `${(s.title || "Untitled post").slice(0, 34)} · distribution`;
   const auto = Boolean((s as StudioState & { autoApprove?: boolean }).autoApprove); // 原型默认 autoApprove: false
@@ -598,7 +585,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         } else if (snap.phase === "cancelled") {
           act({ type: "ui/toast", text: `Stopped; kept ${snap.keptChars} characters` });
         } else if (snap.phase === "failed") {
-          act({ type: "ui/toast", text: `${snap.error ?? "Generation failed. Retry or check engine settings."} (previous draft kept)` });
+          const msg = snap.error ?? "Generation failed. Retry or check engine settings.";
+          setDraftError(msg);
+          act({ type: "ui/toast", text: `${msg} (previous draft kept)` });
         }
       },
     });
@@ -613,7 +602,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       return;
     }
     setNoEngineNotice(false);
-    const prompt = (genPrompts.write ?? "").trim() || `A ${scenarioLabel.label.toLowerCase()} about morning light`;
+    const prompt = (genPrompts.write ?? "").trim();
+    if (!prompt) {
+      setDraftError("Enter a topic first");
+      return;
+    }
+    setDraftError(null);
     startStudioGeneration(prompt, eng.kind, eng.engine_id, boundDraftId);
   }
 
@@ -824,6 +818,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     {engines.length ? engines.map((row) => (
                       <option key={row.engine_id} value={row.engine_id}>
                         {engineKindLabel(row)} · {row.name}
+                        {row.kind === "cli"
+                          ? row.installed === false ? " — CLI not detected" : ""
+                          : row.key_configured ? "" : " — No key configured"}
                       </option>
                     )) : <option value="">No engine configured</option>}
                   </DarkSelect>
@@ -836,7 +833,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   type="text"
                   value={genPrompts.write}
                   data-testid="studioWriteGenPrompt"
-                  onChange={(e: ChangeEvent<HTMLInputElement>) => act({ type: "studio/setGenPrompt", mode: "write", text: e.target.value })}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                    act({ type: "studio/setGenPrompt", mode: "write", text: e.target.value });
+                    if (draftError === "Enter a topic first" && e.target.value.trim()) {
+                      setDraftError(null);
+                    }
+                  }}
                   onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
                     if (e.key === "Enter") { e.preventDefault(); generateDraft(); }
                   }}
@@ -867,9 +869,27 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </button>
                 </div>
               ) : null}
-              <div className="od-row" data-testid="studioDraftStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", minHeight: "16px", gap: "8px" }}>
+              <div className="od-row" data-testid="studioDraftStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", minHeight: "16px", gap: "8px", flexWrap: "wrap" }}>
                 {streamText ? <span data-testid="studioDraftStream">{streamText.slice(-120)}</span> : null}
                 {draftError ? <span data-testid="studioDraftError">{draftError}</span> : null}
+                {draftError && draftError !== "Enter a topic first" ? (
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="studioDraftErrorSettingsBtn"
+                    onClick={() => {
+                      act({
+                        type: "settings/setSection",
+                        section: "models",
+                        providerTab: eng?.kind === "api" ? "api-providers" : "local-cli",
+                      });
+                      act({ type: "nav/set", nav: "settings" });
+                      navigateTo("settings");
+                    }}
+                  >
+                    Open Settings
+                  </button>
+                ) : null}
                 {inFlight ? <span data-testid="studioDraftPhase">{draftPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
               </div>
             </div>
@@ -1452,7 +1472,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     : "No destinations picked yet"}
                 </span>
                 <span>
-                  <UiIcon name="plug" size={11} /> {connectedChannels.length} connected · {reachable.length} ready to connect · {soon.length} coming soon
+                  <UiIcon name="plug" size={11} /> {connectedChannels.length} connected · {soon.length} coming soon
                 </span>
               </div>
             </div>
@@ -1477,7 +1497,16 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     </button>
                   );
                 })}
-                <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "4px 9px", fontSize: "11.5px" }}>
+                <button
+                  type="button"
+                  className="pill-btn pill-outline pill-sm"
+                  data-testid="studioAddPlatformBtn"
+                  style={{ padding: "4px 9px", fontSize: "11.5px" }}
+                  onClick={() => {
+                    act({ type: "nav/set", nav: "persona" });
+                    navigateTo("persona");
+                  }}
+                >
                   <UiIcon name="plus" size={11} /> Add platform
                 </button>
               </div>
@@ -1508,9 +1537,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-stack" style={{ "--od-gap": "7px" } as React.CSSProperties}>
               {selected.length ? (
                 selected.map((id) => {
-                  const acc = personaAccounts[id] ?? {};
                   const st = distributeStatusFor(id);
-                  const isBsky = id === "bluesky";
+                  const isBsky = isPlatformLiveConnectable(id);
                   const isConnected = isPlatformLiveConnected(id, bluesky);
                   const handleText = isBsky
                     ? bluesky.handle
@@ -1518,7 +1546,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                       : bluesky.status === "unreachable"
                         ? "Bluesky unreachable"
                         : "Not connected"
-                    : acc.handle || "no handle";
+                    : "Coming soon";
                   const badgeCls = st.state === "published" ? "badge-active" : st.state === "scheduled" ? "badge-sky" : "badge-neutral";
                   return (
                     <div className="card-subtle od-stack" style={{ "--od-gap": "4px" } as React.CSSProperties} key={id}>
@@ -1531,14 +1559,14 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                           </div>
                         </div>
                         <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                          <span className={`badge-pill ${isConnected ? "badge-active" : "badge-neutral"}`}>
+                          <span className={`badge-pill ${isConnected ? "badge-active" : isBsky ? "badge-neutral" : "badge-soon"}`}>
                             {isConnected
                               ? "Connected"
                               : isBsky
                                 ? bluesky.status === "unreachable"
                                   ? "Unreachable"
                                   : "Disconnected"
-                                : LOCAL_NOTE_BADGE}
+                                : "Coming soon"}
                           </span>
                           <span className={`badge-pill ${badgeCls}`} data-testid={`studio-dest-status-${id}`}>{st.label}</span>
                         </div>
@@ -1555,29 +1583,22 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               ) : (
                 <div className="card-subtle section-sub" style={{ fontSize: "12px" }}>Pick at least one destination above.</div>
               )}
-              {localNoteChannels.length ? (
-                <div className="od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties} data-testid="studio-local-notes">
-                  {localNoteChannels.map((d) => (
-                    <div className="card-subtle od-row" style={{ justifyContent: "space-between", gap: "8px" }} key={d.id}>
-                      <div className="od-row" style={{ "--od-gap": "8px", minWidth: 0 } as React.CSSProperties}>
-                        <PlatformMark id={d.id} size={12} />
-                        <div style={{ minWidth: 0 }}>
-                          <div className="od-truncate" style={{ fontSize: "12px", fontWeight: 600 }}>{PLATFORM_TITLE[d.id] ?? d.id}</div>
-                          <div className="od-truncate" style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{personaAccounts[d.id]?.handle || "local note"}</div>
-                        </div>
-                      </div>
-                      <span className="badge-pill badge-neutral">{LOCAL_NOTE_BADGE}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
             </div>
 
             {soon.length ? (
               <div className="od-stack" style={{ "--od-gap": "5px" } as React.CSSProperties}>
                 <div className="od-row" style={{ justifyContent: "space-between" }}>
                   <span className="field-label" style={{ margin: 0 }}>Coming soon ({soon.length})</span>
-                  <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 8px", fontSize: "11px" }}>
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="studioSeeAllPlatformsBtn"
+                    style={{ padding: "2px 8px", fontSize: "11px" }}
+                    onClick={() => {
+                      act({ type: "nav/set", nav: "persona" });
+                      navigateTo("persona");
+                    }}
+                  >
                     See all platforms
                   </button>
                 </div>
@@ -1592,7 +1613,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   ) : null}
                 </div>
                 <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-                  No adapter connected yet — connect a platform CLI in Settings, or add your own webhook, and the channel moves up into Ready.
+                  These channels are coming soon. Only Bluesky supports live connection right now.
                 </span>
               </div>
             ) : null}

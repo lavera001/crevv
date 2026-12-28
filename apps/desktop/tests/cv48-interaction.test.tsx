@@ -110,17 +110,10 @@ describe("CV-48 account flyout preferences (F05–F08)", () => {
     expect(() => getByTestId("flyoutPersonaSelect")).toThrow();
   });
 
-  it("F08 Switch user Maya->Alex persists auth, closes the flyout and toasts", async () => {
+  it("F08 Demo user switcher is removed from AccountFlyout", async () => {
     const { getByTestId } = await renderShell();
     await openFlyout(getByTestId);
-    expect(getByTestId("flyoutSwitchUserBtn").textContent).toContain("Switch to Alex Chen (Editor)");
-    await click(getByTestId("flyoutSwitchUserBtn"));
-    expect(storedUser().name).toBe("Alex Chen");
-    expect(storedUser().email).toBe("alex@crevv.studio");
-    expect(storedUser().initial).toBe("A");
-    expect(() => getByTestId("accountFlyout")).toThrow();
-    expect(getByTestId("workbench-toast").textContent).toBe("Switched account to Alex Chen");
-    expect(getByTestId("personalAccountBtn").querySelector(".user-avatar-badge")?.textContent).toBe("A");
+    expect(document.querySelector('[data-testid="flyoutSwitchUserBtn"]')).toBeNull();
   });
 });
 

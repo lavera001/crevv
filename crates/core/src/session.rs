@@ -41,6 +41,8 @@ pub enum SessionError {
     AuthRejected,
     /// `refreshSession` failed; the only safe next step is a manual re-auth.
     ManualReauth,
+    /// Remote endpoint could not be reached due to a network or server fault.
+    Unreachable,
     /// The credential store was unavailable; never fall back to a file.
     StoreUnavailable,
 }
@@ -52,6 +54,7 @@ impl fmt::Display for SessionError {
             SessionError::NoSession => "No saved sign-in session",
             SessionError::AuthRejected => "Invalid sign-in credentials",
             SessionError::ManualReauth => "Session expired. Please reconnect",
+            SessionError::Unreachable => "Cannot reach Bluesky right now. Check your connection and try again.",
             SessionError::StoreUnavailable => "Credential store unavailable. Please try again later",
         };
         f.write_str(msg)
@@ -273,7 +276,15 @@ fn classify_auth_error(err: XrpcFailure) -> SessionError {
         "InvalidRequest" | "AuthenticationRequired" | "AccountTakenDown" => {
             SessionError::AuthRejected
         }
-        _ => SessionError::ManualReauth,
+        _ => match err.fault {
+            crate::publish::TransportFault::Dial
+            | crate::publish::TransportFault::Timeout
+            | crate::publish::TransportFault::Disconnect
+            | crate::publish::TransportFault::BodyRead
+            | crate::publish::TransportFault::Server
+            | crate::publish::TransportFault::Rejected => SessionError::Unreachable,
+            crate::publish::TransportFault::Protocol => SessionError::ManualReauth,
+        },
     }
 }
 

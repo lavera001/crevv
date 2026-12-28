@@ -20,6 +20,12 @@ import { socialConnect, socialDisconnect, socialStatus } from "../../bridge";
 export const LOCAL_NOTE_BADGE = "Local note only · unverified";
 export const LOCAL_NOTE_BADGE_ZH = "Local record only · unverified";
 
+export const LIVE_CONNECTABLE_PLATFORMS = new Set(["bluesky"]);
+
+export function isPlatformLiveConnectable(platformId: string): boolean {
+  return LIVE_CONNECTABLE_PLATFORMS.has(platformId);
+}
+
 export type BlueskyLiveStatus = "connected" | "disconnected" | "unreachable";
 
 export interface BlueskyConnectionState {

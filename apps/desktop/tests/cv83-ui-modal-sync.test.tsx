@@ -208,7 +208,7 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
     expect(view.getByTestId("persona-info-blocks").textContent).toContain("Measured and crisp");
   });
 
-  it("Add note button opens Social dialog with neutral Local note only badge", async () => {
+  it("Non-Bluesky platforms render as Coming soon with no Add note button", async () => {
     const view = render(
       <SampleWorkbenchProvider>
         <DialogHost>
@@ -216,11 +216,10 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
         </DialogHost>
       </SampleWorkbenchProvider>,
     );
-    await click(view.getByTestId("personaNote-instagram"));
-    expect(view.getByTestId("modal-title").textContent).toBe("Connect Social Account");
-    expect(view.getByTestId("social-platform").querySelector(".plat-mark")).toBeTruthy();
-    expect(view.getByTestId("social-platform").textContent).toContain("Instagram for Maya Creates");
-    expect(view.getByTestId("social-local-note-badge").textContent).toContain("Local note only · unverified");
+    expect(document.querySelector('[data-testid="personaNote-instagram"]')).toBeNull();
+    expect(view.getByTestId("persona-group-2").textContent).toContain("Coming soon");
+    expect(view.getByTestId("persona-group-2").textContent).not.toContain("Add note");
+    expect(view.getByTestId("persona-group-2").textContent).not.toContain("Local note only");
   });
 
   it("Spaces & Projects highlights active space and updates project list on creating a new space", async () => {

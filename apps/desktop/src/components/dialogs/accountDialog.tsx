@@ -3,7 +3,7 @@
  *
  * 负责：F26–F27 + F28。Plan/Quota 卡（plan 名、月度配额或本地说明、Active/Local
  * 徽标、quota 进度条）、Display Name / Email 可编辑输入、Sign Out + Save Profile
- * （trim 后写回 auth：空名回落 "Maya Lin"、空邮箱保留旧值、initial 取首字母大写；
+ * （trim 后写回 auth：空名回落 "Local user"、initial 取首字母大写；
  * 写 localStorage 并经 authBus 通知侧栏 / 外壳重读，随后关弹窗）。
  * 不负责：浮层本体（AccountFlyout.tsx）；真实账户接口；外壳与关闭路径（Modal）。
  * 存在理由：CV-46 盘点时四行只读、无 Save 按钮（F26/F27「静态/缺失」）；本版
@@ -29,13 +29,13 @@ export function AccountDialog({ onClose, onSignOut }: DialogProps) {
   const pct = hasQuota ? Math.min(100, Math.round((used / limit) * 100)) : 0;
 
   const handleSave = () => {
-    const nextName = name.trim() || "Maya Lin";
+    const nextName = name.trim() || "Local user";
     persistAuth({
       ...auth,
       user: {
         ...user,
         name: nextName,
-        email: email.trim() || user.email,
+        email: email.trim(),
         initial: nextName[0].toUpperCase(),
       },
     });

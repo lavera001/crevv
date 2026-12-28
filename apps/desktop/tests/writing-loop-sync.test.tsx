@@ -241,6 +241,9 @@ describe("writing main loop & cross-page sync", () => {
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 20)); });
     await act(async () => {
+      setInputValue(ui.getByTestId("studioWriteGenPrompt") as HTMLInputElement, "Morning coffee essay");
+    });
+    await act(async () => {
       ui.getByTestId("studioGenerateDraftBtn").click();
       await new Promise<void>((r) => setTimeout(r, 30));
     });

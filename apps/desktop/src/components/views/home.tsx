@@ -23,8 +23,7 @@ import {
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import {
-  LOCAL_NOTE_BADGE,
-  isLocalNoteSaved,
+  isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
 } from "../state/socialStatus";
@@ -530,12 +529,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const studio = wb.studio;
   const personaAccounts = per?.accounts ?? {};
   const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky)).map((d) => d.id);
-  const localNotePlats = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id])).map((d) => d.id);
   const homeTargets = studio.selectedPlatforms.filter((id) => isPlatformLiveConnected(id, bluesky));
-  const readyAdapterIds = new Set(wb.settings.platformClis.filter((c) => c.status === "Ready").map((c) => c.destination));
-  const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnected(d.id, bluesky) && !d.adapter && !d.byo && !readyAdapterIds.has(d.id)).length;
+  const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnectable(d.id)).length;
   const homeAdapters = connectedPlats.length;
-  const connectedClis = (wb.settings.installedClis ?? []).filter((c) => c.status);
+  const savedCliCount = engines.filter((e) => e.kind === "cli").length;
+  const savedApiCount = engines.filter((e) => e.kind === "api").length;
+  const blueskyConnected = isPlatformLiveConnected("bluesky", bluesky);
   const homeLayerCount = Object.values(studio.bundleLayers).filter(Boolean).length;
   const gated = wb.workflows.filter((w) => w.steps.some((s) => s.kind === "approval" && s.enabled)).length;
   const mcpServers = wb.settings.mcpServers;
@@ -675,7 +674,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
             <strong className="home-path-value od-truncate">{eng?.name ?? "No engine"}</strong>
             <span className="home-path-sub">
-              {connectedClis.length} CLI{connectedClis.length === 1 ? "" : "s"} · {homeAdapters} account{homeAdapters === 1 ? "" : "s"}
+              {savedCliCount} CLI{savedCliCount === 1 ? "" : "s"} · {savedApiCount} API · {homeAdapters} account{homeAdapters === 1 ? "" : "s"}
             </span>
           </button>
           <span className="home-path-link" aria-hidden="true"></span>
@@ -699,39 +698,45 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </button>
           <span className="home-path-link" aria-hidden="true"></span>
-          <button
-            type="button"
-            className="home-path-node"
-            data-testid="home-step-destinations"
-            data-home-step="distribute"
-            onClick={() => {
-              // H07-3：Step3 逐字 toast（原型 :8042-8050）。
-              act({ type: "studio/setRightTab", tab: "distribute" });
-              go("studio");
-              act({ type: "ui/toast", text: "Pick your destinations, then Confirm & Publish" });
-            }}
-          >
-            <span className="home-path-head">
-              <span className="home-path-num">3</span>
-              <span className="home-path-label">Destinations</span>
-            </span>
-            <span className="home-path-chips">
-              {homeTargets.length ? homeTargets.slice(0, 6).map((id) => <PlatformMark key={id} id={id} size={14} />) : <UiIcon name="plus" size={14} />}
-            </span>
-            <span className="home-path-sub">
-              {homeTargets.length} chosen · {connectedPlats.length} connected
-              <br />
-              <span className="home-path-subtle">{homeSoonCount} more coming soon</span>
-              {localNotePlats.length ? (
-                <>
-                  <br />
-                  <span className="badge-pill badge-neutral" data-testid="home-local-notes">
-                    {localNotePlats.length} · {LOCAL_NOTE_BADGE}
-                  </span>
-                </>
-              ) : null}
-            </span>
-          </button>
+          <div className="home-path-node home-path-final" data-home-step="distribute">
+            <button
+              type="button"
+              className="home-path-node home-path-final"
+              data-testid="home-step-destinations"
+              style={{ display: "grid", gap: "4px", textAlign: "inherit", background: "transparent", border: 0, padding: 0, cursor: "pointer", width: "100%", color: "inherit", minHeight: 0, borderRadius: 0 }}
+              onClick={() => {
+                // H07-3：Step3 逐字 toast（原型 :8042-8050）。
+                act({ type: "studio/setRightTab", tab: "distribute" });
+                go("studio");
+                act({ type: "ui/toast", text: "Pick your destinations, then Confirm & Publish" });
+              }}
+            >
+              <span className="home-path-head">
+                <span className="home-path-num">3</span>
+                <span className="home-path-label">Destinations</span>
+              </span>
+              <span className="home-path-chips">
+                {homeTargets.length ? homeTargets.slice(0, 6).map((id) => <PlatformMark key={id} id={id} size={14} />) : <UiIcon name="plus" size={14} />}
+              </span>
+              <span className="home-path-sub">
+                {homeTargets.length} chosen · {connectedPlats.length} connected
+                <br />
+                <span className="home-path-subtle">{homeSoonCount} more coming soon</span>
+              </span>
+            </button>
+            {!blueskyConnected ? (
+              <span className="home-path-foot">
+                <button
+                  type="button"
+                  className="home-path-linkbtn"
+                  data-testid="homeStepConnectBlueskyBtn"
+                  onClick={() => go("persona")}
+                >
+                  Connect Bluesky in Persona ›
+                </button>
+              </span>
+            ) : null}
+          </div>
           <span className="home-path-link" aria-hidden="true"></span>
           <div className="home-path-node home-path-final" data-testid="home-step-finalise">
             <span className="home-path-head">
@@ -751,9 +756,25 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 setHomePlanArmed(true);
               }}
             >
-              <UiIcon name="bolt" size={12} /> {homePlanArmed ? "Confirm below ↓" : "Confirm & Publish"}
+              <UiIcon name="bolt" size={12} /> {homePlanArmed ? "Confirm below ↓" : "Save Draft Plan"}
             </button>
+            {!homeTargets.length ? (
+              <span className="home-path-sub" data-testid="homePublishDisabledHint">
+                Connect and select Bluesky first
+              </span>
+            ) : null}
             <span className="home-path-foot">
+              <button
+                type="button"
+                className="home-path-linkbtn"
+                data-testid="homeOpenStudioPublishBtn"
+                onClick={() => {
+                  act({ type: "studio/setRightTab", tab: "distribute" });
+                  go("studio");
+                }}
+              >
+                Open in Studio to publish ›
+              </button>
               <DialogTrigger id="promoteWorkflowDialog" testid="homePathWorkflowBtn" className="home-path-linkbtn">
                 <UiIcon name="workflow" size={11} /> Save as Workflow
               </DialogTrigger>
@@ -834,7 +855,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               </button>
             </div>
             <span style={{ fontSize: 11, color: "var(--ink-subtle)" }}>
-              Nothing has been sent yet. Confirm sends to the destinations above.
+              Nothing has been sent yet. This saves a local draft plan — open in Studio to publish live.
             </span>
           </div>
         ) : null}
@@ -987,7 +1008,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                         data-testid={`qp-swap-pic-${msg.id}`}
                         onClick={() => {
                           if (!picAssets.length) {
-                            patchQp({ mediaId: "lib-2" });
+                            act({ type: "ui/toast", text: "No images in Library yet — add a picture first." });
                             return;
                           }
                           const curIdx = picAssets.findIndex((a) => a.id === qp.mediaId);
@@ -1042,6 +1063,22 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       >
                         {isQpArmed ? "Confirm & publish?" : qp.published ? "Publish again" : "Confirm & Publish"}
                       </button>
+                      {(!msg.draftId || !qp.platforms.includes("bluesky")) ? (
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`qp-open-studio-${msg.id}`}
+                          onClick={() => {
+                            act({ type: "studio/setTitle", title: qp.title });
+                            act({ type: "studio/setBody", body: qp.body });
+                            act({ type: "studio/setHashtags", hashtags: [...qp.hashtags] });
+                            act({ type: "studio/setRightTab", tab: "distribute" });
+                            go("studio");
+                          }}
+                        >
+                          Open in Studio
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="pill-btn pill-sky pill-sm"
@@ -1083,7 +1120,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           body: draft?.body ?? ang.body,
                           hashtags: draft?.hashtags ? [...draft.hashtags] : [],
                           mediaId: draft?.mediaId ?? "",
-                          platforms: draft?.platforms ? [...draft.platforms] : ["instagram", "x"],
+                          platforms: draft?.platforms ? [...draft.platforms] : [],
                           published: false,
                         },
                       });
@@ -1386,6 +1423,23 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             ) : null}
             {genError ? <span data-testid="homeGenError">{genError}</span> : null}
             {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>Retry</button> : null}
+            {genError ? (
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="homeGenOpenSettingsBtn"
+                onClick={() => {
+                  act({
+                    type: "settings/setSection",
+                    section: "models",
+                    providerTab: eng?.kind === "api" ? "api-providers" : "local-cli",
+                  });
+                  go("settings");
+                }}
+              >
+                Open Settings
+              </button>
+            ) : null}
           </div>
         ) : null}
 

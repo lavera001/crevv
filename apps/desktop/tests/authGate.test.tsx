@@ -53,20 +53,20 @@ async function completeSignIn() {
   });
 }
 
-describe("authGate visual and fake sign-in (§4)", () => {
-  it("renders the gate with prototype fields and hides the shell", () => {
+describe("authGate visual and local sign-in (§4)", () => {
+  it("renders the gate with empty inputs and no demo identity button", () => {
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     expect(getByTestId("auth-gate")).toBeTruthy();
     expect(getByTestId("auth-card")).toBeTruthy();
     expect(getByTestId("auth-badge").textContent).toBe("Creator Studio");
-    expect((getByTestId("auth-email-input") as HTMLInputElement).value).toBe("maya@crevv.studio");
-    expect((getByTestId("auth-name-input") as HTMLInputElement).value).toBe("Maya Lin");
+    expect((getByTestId("auth-email-input") as HTMLInputElement).value).toBe("");
+    expect((getByTestId("auth-name-input") as HTMLInputElement).value).toBe("");
     expect(getByTestId("auth-sign-in").textContent).toBe("Enter Crevv Studio");
-    expect(getByTestId("auth-demo-alex")).toBeTruthy();
+    expect(document.querySelector('[data-testid="auth-demo-alex"]')).toBeNull();
     expect(() => getByTestId("app")).toThrow();
   });
 
-  it("entry A falls back to Maya Lin when both fields are empty", async () => {
+  it("entry A falls back to neutral Local user with empty email when fields are blank", async () => {
     vi.useFakeTimers();
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await setInput(getByTestId("auth-email-input") as HTMLInputElement, "");
@@ -74,8 +74,9 @@ describe("authGate visual and fake sign-in (§4)", () => {
     await submitForm(getByTestId("auth-form"));
     await completeSignIn();
     expect(storedAuth()?.signedIn).toBe(true);
-    expect(storedAuth()?.user.name).toBe("Maya Lin");
-    expect(storedAuth()?.user.email).toBe("maya@crevv.studio");
+    expect(storedAuth()?.user.name).toBe("Local user");
+    expect(storedAuth()?.user.email).toBe("");
+    expect(storedAuth()?.user.initial).toBe("L");
     expect(getByTestId("app")).toBeTruthy();
     expect(() => getByTestId("auth-gate")).toThrow();
   });
@@ -83,25 +84,13 @@ describe("authGate visual and fake sign-in (§4)", () => {
   it("entry A keeps a custom identity", async () => {
     vi.useFakeTimers();
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
-    await setInput(getByTestId("auth-email-input") as HTMLInputElement, " Custom Lin ");
-    await setInput(getByTestId("auth-name-input") as HTMLInputElement, "Custom Lin");
+    await setInput(getByTestId("auth-email-input") as HTMLInputElement, " custom@example.invalid ");
+    await setInput(getByTestId("auth-name-input") as HTMLInputElement, "Custom User");
     await submitForm(getByTestId("auth-form"));
     await completeSignIn();
-    expect(storedAuth()?.user.name).toBe("Custom Lin");
-    expect(storedAuth()?.user.email).toBe("Custom Lin");
+    expect(storedAuth()?.user.name).toBe("Custom User");
+    expect(storedAuth()?.user.email).toBe("custom@example.invalid");
     expect(storedAuth()?.user.initial).toBe("C");
-  });
-
-  it("entry B signs in as Demo Alex with no network", async () => {
-    vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
-    await clickEl(getByTestId("auth-demo-alex"));
-    await completeSignIn();
-    expect(storedAuth()?.user.name).toBe("Alex Chen");
-    expect(storedAuth()?.user.email).toBe("alex@crevv.studio");
-    expect(storedAuth()?.user.plan).toBe("Editorial Team");
-    expect(storedAuth()?.user.initial).toBe("A");
-    expect(getByTestId("app")).toBeTruthy();
   });
 
   it("enters the session with a toast when storage is unavailable", async () => {
@@ -110,7 +99,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
       throw new Error("storage denied");
     });
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
-    await clickEl(getByTestId("auth-demo-alex"));
+    await clickEl(getByTestId("auth-sign-in"));
     await completeSignIn();
     expect(getByTestId("auth-storage-toast").textContent).toContain(STORAGE_TOAST);
     expect(getByTestId("app")).toBeTruthy();
@@ -120,10 +109,8 @@ describe("authGate visual and fake sign-in (§4)", () => {
   it("signs out from the account dialog back to the gate and persists it", async () => {
     vi.useFakeTimers();
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
-    await clickEl(getByTestId("auth-demo-alex"));
+    await clickEl(getByTestId("auth-sign-in"));
     await completeSignIn();
-    // CV-48: the login chip opens the account flyout; "Profile & Plan Details"
-    // opens the account dialog (prototype openAccountModal path).
     await clickEl(getByTestId("personalAccountBtn"));
     expect(getByTestId("accountFlyout")).toBeTruthy();
     await clickEl(getByTestId("flyoutProfileBtn"));
@@ -136,7 +123,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
   it("restores a persisted signed-in session on mount and focuses the shell", async () => {
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ auth: { signedIn: true, user: { name: "Alex Chen", email: "alex@crevv.studio", initial: "A" } } }),
+      JSON.stringify({ auth: { signedIn: true, user: { name: "Returning User", email: "user@example.invalid", initial: "R" } } }),
     );
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await act(async () => {
@@ -148,15 +135,14 @@ describe("authGate visual and fake sign-in (§4)", () => {
   });
 });
 
-describe("authGate three-state fake sign-in (batch4)", () => {
-  it("signing-in state disables both entries, shows Entering… and stays on the gate", async () => {
+describe("authGate three-state local sign-in (batch4)", () => {
+  it("signing-in state disables submit, shows Entering… and stays on the gate", async () => {
     vi.useFakeTimers();
     const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-sign-in"));
     const submitBtn = getByTestId("auth-sign-in") as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);
     expect(submitBtn.textContent).toBe("Entering…");
-    expect((getByTestId("auth-demo-alex") as HTMLButtonElement).disabled).toBe(true);
     expect(getByTestId("auth-gate")).toBeTruthy();
     expect(() => getByTestId("app")).toThrow();
     expect(storedAuth()?.signedIn).toBeUndefined();
@@ -170,20 +156,6 @@ describe("authGate three-state fake sign-in (batch4)", () => {
     expect(() => getByTestId("auth-gate")).toThrow();
     expect(getByTestId("app")).toBeTruthy();
     expect(storedAuth()?.signedIn).toBe(true);
-    expect(storedAuth()?.user.name).toBe("Maya Lin");
-  });
-
-  it("demo entry follows the same signing-in path (disabled then Alex session)", async () => {
-    vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
-    await clickEl(getByTestId("auth-demo-alex"));
-    const submitBtn = getByTestId("auth-sign-in") as HTMLButtonElement;
-    expect(submitBtn.disabled).toBe(true);
-    expect(submitBtn.textContent).toBe("Entering…");
-    expect((getByTestId("auth-demo-alex") as HTMLButtonElement).disabled).toBe(true);
-    await completeSignIn();
-    expect(() => getByTestId("auth-gate")).toThrow();
-    expect(getByTestId("app")).toBeTruthy();
-    expect(storedAuth()?.user.name).toBe("Alex Chen");
+    expect(storedAuth()?.user.name).toBe("Local user");
   });
 });

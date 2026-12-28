@@ -229,7 +229,7 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
     expect(created.status).toBe("draft");
     expect(ui.store().dirty).toBe(true);
     expect(ui.getByTestId("homePublishBtn").getAttribute("data-armed")).toBe("false");
-    expect(ui.getByTestId("homePublishBtn").textContent).toContain("Confirm & Publish");
+    expect(ui.getByTestId("homePublishBtn").textContent).toContain("Save Draft Plan");
     expect(document.querySelector('[data-testid="homePlanSummary"]')).toBeNull();
     expect(ui.store().ui.toast?.text).toContain("not yet published");
   });
@@ -271,7 +271,7 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
       document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     });
     expect(btn.getAttribute("data-armed")).toBe("false");
-    expect(btn.textContent).toContain("Confirm & Publish");
+    expect(btn.textContent).toContain("Save Draft Plan");
   });
 
   it("AC-71-H08-5 零已连接目标时 homePublishBtn 保持 disabled", async () => {

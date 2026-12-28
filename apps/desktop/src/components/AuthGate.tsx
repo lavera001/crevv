@@ -47,10 +47,10 @@ export interface AuthSnapshot {
 }
 
 const DEFAULT_USER: AuthUser = {
-  name: "Maya Lin",
-  email: "maya@crevv.studio",
+  name: "Local user",
+  email: "",
   plan: "Local workspace",
-  initial: "M",
+  initial: "L",
   quotaUsed: 0,
   quotaLimit: 0,
 };
@@ -124,8 +124,8 @@ const focusCss = `
 
 export function AuthGate({ initial, onSignIn }: AuthGateProps) {
   const user = initial?.user ?? DEFAULT_USER;
-  const [email, setEmail] = useState(user.email);
-  const [name, setName] = useState(user.name);
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
   const [signingIn, setSigningIn] = useState(false);
   const pendingRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -150,24 +150,15 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
     event.preventDefault();
     if (pendingRef.current) return;
     const resolvedName = name.trim() || DEFAULT_USER.name;
-    const resolvedEmail = email.trim() || DEFAULT_USER.email;
+    const resolvedEmail = email.trim();
     const next: AuthSnapshot = {
       signedIn: true,
       user: {
         ...user,
         name: resolvedName,
         email: resolvedEmail,
-        initial: resolvedName.charAt(0).toUpperCase(),
+        initial: resolvedName.charAt(0).toUpperCase() || "L",
       },
-    };
-    beginSignIn(next);
-  };
-
-  const demoAlex = () => {
-    if (pendingRef.current) return;
-    const next: AuthSnapshot = {
-      signedIn: true,
-      user: { ...user, name: "Alex Chen", email: "alex@crevv.studio", plan: "Editorial Team", initial: "A" },
     };
     beginSignIn(next);
   };
@@ -200,6 +191,7 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
               id="authEmailInput"
               data-testid="auth-email-input"
               type="email"
+              placeholder="Optional email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
             />
@@ -211,6 +203,7 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
               id="authNameInput"
               data-testid="auth-name-input"
               type="text"
+              placeholder="Local user"
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
@@ -231,16 +224,6 @@ export function AuthGate({ initial, onSignIn }: AuthGateProps) {
           style={{ justifyContent: "space-between", fontSize: "12px", color: "var(--ink-muted)" }}
         >
           <span>Local-first storage active</span>
-          <button
-            type="button"
-            id="authDemoAlexBtn"
-            data-testid="auth-demo-alex"
-            onClick={demoAlex}
-            disabled={signingIn}
-            style={{ textDecoration: "underline", color: "var(--sky-ink)" }}
-          >
-            Continue as Alex Chen (Editor)
-          </button>
         </div>
       </div>
     </div>

@@ -301,8 +301,8 @@ describe("CV-49 D08–D12 · 排期与发布", () => {
     expect(channels).toEqual([]);
   });
 
-  it("D10 非 Bluesky 本地记录仅展示中性徽章，不作为已连接渠道开关", async () => {
-    const g = await openDialog("calendarDialog", {
+  it("D10 非 Bluesky 本地记录不在 Calendar 对话框展示模拟徽章", async () => {
+    await openDialog("calendarDialog", {
       payload: { editingId: "ev-1" },
       patch: (d) => {
         const per = d.personas.find((p) => p.id === d.activePersonaId)!;
@@ -312,7 +312,8 @@ describe("CV-49 D08–D12 · 排期与发布", () => {
         };
       },
     });
-    expect(g.getByTestId("calendar-local-note-instagram").textContent).toContain("Local note only · unverified");
+    expect(document.querySelector('[data-testid="calendar-local-note-instagram"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Local note only · unverified");
   });
 
   it("D11 Save 空标题拒绝；hashtag 归一；新建回填 Library asset", async () => {
@@ -574,51 +575,45 @@ describe("CV-49 D24–D25 · 插件配置", () => {
 
 // ---------------------------------------------------------------------------
 describe("CV-49 D26–D27 · 社媒连接", () => {
-  it("D27 普通平台仅保存本地记录（connected 保持 false）", async () => {
+  it("D27 非 Bluesky 平台对话框只读显示 Coming soon，无输入框与本地备注按钮", async () => {
     const g = await openDialog("socialAuthDialog", {
       payload: { platformId: "tiktok" },
-      patch: (d) => { d.studio.selectedPlatforms = ["instagram", "tiktok"]; },
-    });
-    await setInput(g.getByTestId("social-handle"), "@novatok");
-    await click(g.getByTestId("social-connect"));
-    const per = data().personas.find((p) => p.id === data().activePersonaId)!;
-    expect(per.accounts!.tiktok.connected).toBe(false);
-    expect(per.accounts!.tiktok.handle).toBe("@novatok");
-    expect(g.getByTestId("workbench-toast").textContent).toContain("unverified");
-  });
-
-  it("D27 BYO 平台 Endpoint 保存为本地记录、不存明文 token、connected 为 false", async () => {
-    const g = await openDialog("socialAuthDialog", { payload: { platformId: "telegram" } });
-    await setInput(g.getByTestId("social-endpoint"), "local-webhook");
-    await setInput(g.getByTestId("social-token"), "demo-token");
-    await click(g.getByTestId("social-connect"));
-    const acc = data().personas.find((p) => p.id === data().activePersonaId)!.accounts!.telegram as Record<string, unknown>;
-    expect(acc.byo).toBe(true);
-    expect(acc.connected).toBe(false);
-    expect(acc.endpoint).toBe("local-webhook");
-    expect(acc.channel).toBeUndefined();
-    expect(g.getByTestId("workbench-toast").textContent).toContain("unverified");
-  });
-
-  it("D27 BYO Endpoint 空拒绝；Remove note 清除本地记录", async () => {
-    const g = await openDialog("socialAuthDialog", { payload: { platformId: "telegram" } });
-    await click(g.getByTestId("social-connect"));
-    expect(g.getByTestId("workbench-toast").textContent).toContain("Paste the endpoint first");
-    await reopen(g.getByTestId, "socialAuthDialog", {
-      platformId: "instagram",
-      patch: (d: import("../src/components/state/types").WorkbenchData) => {
+      patch: (d) => {
         const per = d.personas.find((p) => p.id === d.activePersonaId)!;
-        per.accounts = { instagram: { connected: false, handle: "@ig_note", followers: "", isDefault: false } };
+        per.accounts = {
+          ...(per.accounts ?? {}),
+          tiktok: { connected: false, handle: "@kept_note", followers: "", isDefault: false },
+        };
       },
     });
-    // Ensure a local note exists via saving first.
-    await setInput(g.getByTestId("social-handle"), "@ig_note");
-    await click(g.getByTestId("social-connect"));
-    await reopen(g.getByTestId, "socialAuthDialog", { platformId: "instagram" });
-    await click(g.getByTestId("social-disconnect"));
-    const acc = data().personas.find((p) => p.id === data().activePersonaId)!.accounts!.instagram;
-    expect(acc.connected).toBe(false);
-    expect(acc.handle).toBe("");
+    expect(g.getByTestId("social-coming-soon-badge").textContent).toBe("Coming soon");
+    expect(document.querySelector("#social-handle")).toBeNull();
+    expect(document.querySelector("#social-endpoint")).toBeNull();
+    expect(document.querySelector("#social-token")).toBeNull();
+    expect(document.querySelector('[data-testid="social-connect"]')).toBeNull();
+    expect(document.querySelector('[data-testid="social-disconnect"]')).toBeNull();
+    expect(g.getByTestId("social-close-btn")).toBeTruthy();
+    await click(g.getByTestId("social-close-btn"));
+    // Existing saved local note data is preserved untouched.
+    const per = data().personas.find((p) => p.id === data().activePersonaId)!;
+    expect(per.accounts!.tiktok.handle).toBe("@kept_note");
+  });
+
+  it("D27 BYO 平台对话框同样只读显示 Coming soon", async () => {
+    const g = await openDialog("socialAuthDialog", { payload: { platformId: "telegram" } });
+    expect(g.getByTestId("social-coming-soon-badge").textContent).toBe("Coming soon");
+    expect(document.querySelector("#social-endpoint")).toBeNull();
+    expect(document.querySelector("#social-token")).toBeNull();
+    expect(document.querySelector('[data-testid="social-connect"]')).toBeNull();
+    expect(g.getByTestId("social-close-btn")).toBeTruthy();
+  });
+
+  it("D27 缺省 platformId（instagram）同样只读显示 Coming soon", async () => {
+    const g = await openDialog("socialAuthDialog", { payload: {} });
+    expect(g.getByTestId("social-coming-soon-badge").textContent).toBe("Coming soon");
+    expect(document.querySelector("#social-handle")).toBeNull();
+    expect(document.querySelector('[data-testid="social-connect"]')).toBeNull();
+    expect(g.getByTestId("social-close-btn")).toBeTruthy();
   });
 });
 

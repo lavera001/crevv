@@ -333,12 +333,25 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         inviteCode: `crevv.studio/invite/${wsId.slice(-5)}`,
         members: [{ name: action.ownerName, email: action.ownerEmail, role: "Owner" }],
       };
+      const adoptOrphans = store.data.workspaces.length === 0;
+      const projects = adoptOrphans
+        ? store.data.projects.map((p) => (p.workspaceId ? p : { ...p, workspaceId: wsId }))
+        : store.data.projects;
+      const chatThreads = adoptOrphans
+        ? store.data.chatThreads.map((t) => (t.workspaceId ? t : { ...t, workspaceId: wsId }))
+        : store.data.chatThreads;
+      const boards = adoptOrphans
+        ? store.data.canvas.boards.map((b) => (b.workspaceId ? b : { ...b, workspaceId: wsId }))
+        : store.data.canvas.boards;
       return {
         ...store,
         data: {
           ...store.data,
           workspaces: [...store.data.workspaces, workspace],
           activeWorkspaceId: wsId,
+          projects,
+          chatThreads,
+          canvas: adoptOrphans ? { ...store.data.canvas, boards } : store.data.canvas,
         },
       };
     }
@@ -796,7 +809,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         // 新建：补建素材并回填到本次事件（不得写 events[0]，编辑时索引 0 未必是目标事件）。
         const asset: LibraryAssetT = {
           id: action.newAssetId ?? `lib-${ev.id}`, projectId: ev.projectId, type: "write", title: ev.title,
-          body: ev.body, tags: writeTags, author: "Maya Lin",
+          body: ev.body, tags: writeTags, author: "Local user",
           updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
         };
         library = [asset, ...library];
@@ -813,7 +826,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         } else if (action.newAssetId) {
           const asset: LibraryAssetT = {
             id: action.newAssetId, projectId: ev.projectId, type: "write", title: ev.title,
-            body: ev.body, tags: writeTags, author: "Maya Lin",
+            body: ev.body, tags: writeTags, author: "Local user",
             updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
           };
           library = [asset, ...library];
@@ -1375,6 +1388,31 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "social/setAccount": {
       const persona = store.data.personas.find((p) => p.id === action.personaId);
       if (!persona) {
+        if (action.syncStudio && action.platformId === "bluesky") {
+          const cur = store.data.studio.selectedPlatforms;
+          if (action.account.connected && !cur.includes("bluesky")) {
+            return {
+              ...store,
+              data: {
+                ...store.data,
+                studio: { ...store.data.studio, selectedPlatforms: [...cur, "bluesky"] },
+              },
+            };
+          }
+          if (!action.account.connected && cur.includes("bluesky")) {
+            return {
+              ...store,
+              data: {
+                ...store.data,
+                studio: {
+                  ...store.data.studio,
+                  selectedPlatforms: cur.filter((pid) => pid !== "bluesky"),
+                },
+              },
+            };
+          }
+          return store;
+        }
         warnInvalid(`social/setAccount: unknown personaId "${action.personaId}"`);
         return store;
       }

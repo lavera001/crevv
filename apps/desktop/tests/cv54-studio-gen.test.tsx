@@ -100,11 +100,21 @@ function mockBridge(opts: { terminal?: string; gateTerminal?: Promise<void>; fai
   return captured;
 }
 
+function setPrompt(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
   it("点击 Generate Draft 走 bridge 包装，顶层键恰 {params}，乐观切 Stop", async () => {
     const captured = mockBridge();
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+    await act(async () => {
+      setPrompt(view.getByTestId("studioWriteGenPrompt") as HTMLInputElement, "Morning coffee essay");
+    });
 
     const btn = view.getByTestId("studioGenerateDraftBtn");
     expect(btn.textContent).toContain("Generate Draft");
@@ -118,7 +128,7 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
       params: expect.objectContaining({
         engine: "cli",
         engine_id: "cli-crevv",
-        one_liner: "A article / essay about morning light",
+        one_liner: "Morning coffee essay",
         persona: "Maya Creates",
       }),
     });
@@ -131,6 +141,9 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
     mockBridge({ gateTerminal: gate.promise });
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+    await act(async () => {
+      setPrompt(view.getByTestId("studioWriteGenPrompt") as HTMLInputElement, "Morning coffee essay");
+    });
     const before = view.getByTestId("studio-store-probe").textContent ?? "";
 
     await act(async () => {
@@ -152,6 +165,9 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
     const captured = mockBridge({ gateTerminal: gate.promise });
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
+    await act(async () => {
+      setPrompt(view.getByTestId("studioWriteGenPrompt") as HTMLInputElement, "Morning coffee essay");
+    });
 
     await act(async () => {
       view.getByTestId("studioGenerateDraftBtn").click();
@@ -179,13 +195,16 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
     await act(async () => {
+      setPrompt(view.getByTestId("studioWriteGenPrompt") as HTMLInputElement, "Morning coffee essay");
+    });
+    await act(async () => {
       view.getByTestId("studioGenerateDraftBtn").click();
       await new Promise<void>((r) => setTimeout(r, 20));
     });
     expect(view.getByTestId("studioDraftError").textContent).toBe("Engine not configured or invalid request");
     expect(view.getByTestId("studioRetryBtn")).toBeTruthy();
     // 失败不清空原输入：输入框保持点击前的值，且 one_liner 仍带着原草稿文案。
-    expect((view.getByTestId("studioWriteGenPrompt") as HTMLInputElement).value).toBe("");
+    expect((view.getByTestId("studioWriteGenPrompt") as HTMLInputElement).value).toBe("Morning coffee essay");
   });
 
   it("非 write 四模式渲染正式媒体舞台，四个媒体生成按钮已移除，且不误触 generate", async () => {

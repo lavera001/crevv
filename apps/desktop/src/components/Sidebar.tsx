@@ -214,7 +214,7 @@ export function Sidebar({ active, onNavigate }: Props) {
           <div className="recent-list" hidden={!recentExpanded}>
             {visibleProjects.length === 0 ? (
               <div className="recent-empty-note" data-testid="sidebar-projects-empty">
-                No projects for this persona yet.
+                {data.personas.length ? "No projects for this persona yet." : "No projects yet."}
               </div>
             ) : null}
             {visibleProjects.map((project, index) => {

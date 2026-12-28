@@ -1,17 +1,16 @@
 /**
- * socialAuthDialog.tsx — Connect Social Account（施工图 §3 #13；CV-49 D26–D27）
- * 负责：普通平台 Handle 写回（connected/handle/followers/isDefault）、BYO webhook
- * Endpoint+Token 本地演示凭据（不出网、不明文持久化）、Disconnect 直接清账号、
- * 三种路径均经 social/setAccount 同步 studio 平台过滤。
- * 不负责：真实 OAuth / 探测 / 出网；不负责外壳与关闭路径。
+ * socialAuthDialog.tsx — Connect Social Account
+ * Bluesky uses real `social.connect` / `social.disconnect`.
+ * All other platforms are read-only "Coming soon" notices; existing local notes
+ * stored on `persona.accounts` are never deleted or overwritten.
  */
 import { useState, type CSSProperties } from "react";
-import { socialConnect, socialDisconnect } from "../../bridge";
+import { BridgeCallError, socialConnect, socialDisconnect } from "../../bridge";
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
 import { PLATFORM_NAME, PlatformMark } from "../icons";
 import type { SocialAccountPatch } from "../state/actions";
 import {
-  LOCAL_NOTE_BADGE,
+  isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
   useSocialStatusOptional,
@@ -21,8 +20,51 @@ import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogNote, type DialogProps } from "./bits";
 
-/** BYO_PLATFORMS（原型 telegram / discord / slack / whatsapp）走 webhook 分支。 */
-const BYO_PLATFORMS = new Set(["telegram", "discord", "slack", "whatsapp"]);
+function classifyBlueskyError(err: unknown, secret: string): string {
+  const raw =
+    err instanceof BridgeCallError
+      ? `${err.rawMessage ?? ""} ${err.message ?? ""}`.trim()
+      : err instanceof Error
+        ? err.message.trim()
+        : "";
+  const lower = raw.toLowerCase();
+  const code = err instanceof BridgeCallError ? err.code : undefined;
+
+  if (code === -32004 || lower.includes("core unreachable")) {
+    return "Core unreachable: make sure crevv-core is running";
+  }
+  if (lower.includes("bridge unavailable")) {
+    return "Desktop bridge is unavailable. Restart the app and try again.";
+  }
+  if (lower.includes("credential store") || lower.includes("keyring") || lower.includes("keychain")) {
+    return "Credential store is unavailable on this device. Unlock your system keychain and try again.";
+  }
+  if (
+    lower.includes("invalid sign-in credentials") ||
+    lower.includes("authenticationrequired") ||
+    lower.includes("invalidrequest") ||
+    lower.includes("invalid credentials") ||
+    lower.includes("unauthorized")
+  ) {
+    return "Invalid Bluesky handle or app password. Check your credentials and try again.";
+  }
+  if (
+    lower.includes("cannot reach bluesky") ||
+    lower.includes("unreachable") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("network") ||
+    lower.includes("session expired")
+  ) {
+    return "Cannot reach Bluesky right now. Check your network connection and try again.";
+  }
+  if (raw && (!secret || !raw.includes(secret))) {
+    return err instanceof BridgeCallError && err.message.trim()
+      ? err.message.trim()
+      : raw;
+  }
+  return "Failed to connect Bluesky. Please check your connection and try again.";
+}
 
 export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
@@ -34,19 +76,13 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   const requestedPersonaId =
     typeof payload?.personaId === "string" ? payload.personaId : data.activePersonaId;
   const persona = data.personas.find((p) => p.id === requestedPersonaId) ?? data.personas[0];
-  const existing = (persona?.accounts?.[platformId] ?? {}) as SocialAccountPatch;
-  const isByo = BYO_PLATFORMS.has(platformId);
-  const isBluesky = platformId === "bluesky";
+  const isBluesky = isPlatformLiveConnectable(platformId);
   const blueskyConnected = isPlatformLiveConnected(platformId, bluesky);
   const platformName = PLATFORM_NAME[platformId] ?? MOCK_DESTINATIONS.find((p) => p.id === platformId)?.id ?? platformId;
-  const defaultHandle = isBluesky ? "" : `@${(persona?.name ?? "creator").toLowerCase().replace(/\s+/g, "")}`;
 
-  const [handle, setHandle] = useState(
-    (isBluesky ? bluesky.handle : existing?.handle) || defaultHandle,
-  );
-  const [endpoint, setEndpoint] = useState(existing?.endpoint ?? "");
-  const [token, setToken] = useState(existing?.channel ?? "");
+  const [handle, setHandle] = useState(isBluesky ? (bluesky.handle ?? "") : "");
   const [appPassword, setAppPassword] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [blueskyState, setBlueskyState] = useState<"idle" | "pending" | "connected" | "failed">(
     blueskyConnected ? "connected" : "idle",
   );
@@ -64,16 +100,33 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   };
 
   const connectBluesky = async () => {
+    const trimmedHandle = handle.trim();
+    if (!trimmedHandle) {
+      const msg = "Enter your Bluesky handle (for example, name.bsky.social).";
+      setBlueskyState("failed");
+      setAuthError(msg);
+      dispatch({ type: "ui/toast", text: msg });
+      return;
+    }
+    if (!appPassword) {
+      const msg = "Enter your Bluesky app password.";
+      setBlueskyState("failed");
+      setAuthError(msg);
+      dispatch({ type: "ui/toast", text: msg });
+      return;
+    }
+    const secret = appPassword;
+    setAuthError(null);
     setBlueskyState("pending");
     try {
       const next = socialCtx
-        ? await socialCtx.connectBluesky(handle.trim(), appPassword)
-        : await socialConnect({ platform: "bluesky", identifier: handle.trim(), password: appPassword });
+        ? await socialCtx.connectBluesky(trimmedHandle, secret)
+        : await socialConnect({ platform: "bluesky", identifier: trimmedHandle, password: secret });
       setBlueskyState("connected");
       const nextHandle =
         next && typeof next === "object" && "handle" in next && typeof (next as { handle?: unknown }).handle === "string"
           ? ((next as { handle: string }).handle)
-          : handle.trim();
+          : trimmedHandle;
       write(
         {
           connected: true,
@@ -83,9 +136,11 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
         },
         `Connected ${platformName}`,
       );
-    } catch {
+    } catch (err) {
+      const msg = classifyBlueskyError(err, secret);
       setBlueskyState("failed");
-      dispatch({ type: "ui/toast", text: "Failed to connect Bluesky — check your handle and app password" });
+      setAuthError(msg);
+      dispatch({ type: "ui/toast", text: msg });
     } finally {
       // Never keep the app password in component state after the call.
       setAppPassword("");
@@ -93,6 +148,7 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   };
 
   const disconnectBluesky = async () => {
+    setAuthError(null);
     try {
       if (socialCtx) {
         await socialCtx.disconnectBluesky();
@@ -104,56 +160,45 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
         { connected: false, handle: "", followers: "", isDefault: false },
         `Disconnected ${platformName}`,
       );
-    } catch {
-      dispatch({ type: "ui/toast", text: "Failed to disconnect Bluesky" });
+    } catch (err) {
+      const msg = classifyBlueskyError(err, "");
+      setAuthError(msg);
+      dispatch({ type: "ui/toast", text: msg });
     }
   };
 
-  const saveLocalNote = () => {
-    const trimmed = handle.trim();
-    if (!trimmed) {
-      dispatch({ type: "ui/toast", text: "Enter a handle to save a local note" });
-      return;
-    }
-    // Non-Bluesky platforms are NEVER marked connected — local note only, unverified.
-    write(
-      {
-        connected: false,
-        handle: trimmed,
-        followers: "",
-        isDefault: false,
-      },
-      `Saved local note for ${platformName} (unverified)`,
+  if (!isBluesky) {
+    return (
+      <Modal id="socialAuthDialog" title={DIALOG_TITLES.socialAuthDialog} onClose={onClose}>
+        <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+          <div className="od-row" data-testid="social-platform" style={{ gap: 10 }}>
+            <PlatformMark id={platformId} size={18} />
+            <div>
+              <strong>{platformName}</strong>
+              <div style={{ marginTop: 4 }}>
+                <span className="badge-pill badge-soon" data-testid="social-coming-soon-badge">
+                  Coming soon
+                </span>
+              </div>
+            </div>
+          </div>
+          <DialogNote id="social-auth-note">
+            {platformName} integration is coming soon. Only Bluesky supports live connection right now.
+          </DialogNote>
+          <div className="od-row" style={{ justifyContent: "flex-end", paddingTop: 2 }}>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              data-testid="social-close-btn"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
     );
-  };
-
-  const saveByo = () => {
-    if (!endpoint.trim()) {
-      dispatch({ type: "ui/toast", text: "Paste the endpoint first" });
-      return;
-    }
-    // Local note only — never fake-connected, never persist raw token in store.
-    write(
-      {
-        connected: false,
-        handle: handle.trim() || endpoint.trim(),
-        followers: "",
-        isDefault: false,
-        endpoint: endpoint.trim(),
-        byo: true,
-      },
-      `Saved local note for ${platformName} (unverified)`,
-    );
-  };
-
-  const clearLocalNote = () => {
-    write(
-      { connected: false, handle: "", followers: "", isDefault: false },
-      `Cleared local note for ${platformName}`,
-    );
-  };
-
-  const hasLocalNote = !isBluesky && Boolean(existing?.handle?.trim() || existing?.endpoint?.trim());
+  }
 
   return (
     <Modal id="socialAuthDialog" title={DIALOG_TITLES.socialAuthDialog} onClose={onClose}>
@@ -161,83 +206,65 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
         <div className="od-row" data-testid="social-platform" style={{ gap: 10 }}>
           <PlatformMark id={platformId} size={18} />
           <div>
-            <strong>{platformName} for {persona?.name ?? "Creator"}</strong>
-            {!isBluesky ? (
-              <div style={{ marginTop: 4 }}>
-                <span className="badge-pill badge-neutral" data-testid="social-local-note-badge">
-                  {LOCAL_NOTE_BADGE}
-                </span>
-              </div>
-            ) : null}
-            {isByo ? (
-              <div className="section-sub" style={{ fontSize: 11.5, marginTop: 4 }}>
-                Saved as a local reference only. Live connection is not yet verified for this platform.
-              </div>
-            ) : null}
+            <strong>{platformName}{persona ? ` for ${persona.name}` : ""}</strong>
           </div>
         </div>
-        {isByo ? (
-          <>
-            <DialogInput id="social-endpoint" label="BYO webhook endpoint" value={endpoint} onChange={setEndpoint} />
-            <DialogInput id="social-token" label="Token / channel (not persisted)" value={token} onChange={setToken} type="password" />
-            <DialogNote id="social-auth-note">{LOCAL_NOTE_BADGE}. Crevv does not auto-login or verify this platform yet.</DialogNote>
-          </>
-        ) : (
-          <>
-            <DialogInput id="social-handle" label={isBluesky ? "Bluesky handle" : "Handle / Channel Name"} value={handle} onChange={setHandle} />
-            <DialogNote id="social-auth-note">
-              {isBluesky
-                ? "Sign in explicitly with your Bluesky handle and app password."
-                : `${LOCAL_NOTE_BADGE}. Saves a local handle record only — never shown as Connected.`}
-            </DialogNote>
-          </>
-        )}
-        {isBluesky ? (
-          <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
-            <DialogInput
-              id="social-app-password"
-              label="App password"
-              value={appPassword}
-              onChange={setAppPassword}
-              type="password"
-            />
+        <DialogInput
+          id="social-handle"
+          label="Bluesky handle"
+          value={handle}
+          onChange={(val) => {
+            setHandle(val);
+            if (authError) setAuthError(null);
+          }}
+        />
+        <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
+          <DialogInput
+            id="social-app-password"
+            label="App password"
+            value={appPassword}
+            onChange={(val) => {
+              setAppPassword(val);
+              if (authError) setAuthError(null);
+            }}
+            type="password"
+          />
+        </div>
+        <DialogNote id="social-auth-note">
+          Sign in explicitly with your Bluesky handle and app password.
+        </DialogNote>
+        {authError ? (
+          <div
+            data-testid="social-auth-error"
+            role="alert"
+            style={{ fontSize: 12, color: "var(--danger, #c62828)" }}
+          >
+            {authError}
           </div>
         ) : null}
-        <div data-testid="social-webhook" hidden>{isByo ? endpoint : "not set"}</div>
         <div className="od-row" style={{ justifyContent: "space-between", paddingTop: 2 }}>
-          {(isBluesky ? blueskyConnected : hasLocalNote) ? (
+          {blueskyConnected ? (
             <button
               type="button"
               className="pill-btn pill-danger pill-sm"
               data-testid="social-disconnect"
-              onClick={isBluesky ? disconnectBluesky : clearLocalNote}
+              onClick={disconnectBluesky}
             >
-              {isBluesky ? "Disconnect" : "Remove note"}
+              Disconnect
             </button>
           ) : (
             <span />
           )}
-          {isBluesky ? (
-            <button
-              type="button"
-              className="pill-btn pill-dark pill-sm"
-              data-testid="social-connect-bluesky"
-              data-status={blueskyState}
-              data-failure-key="ui.social.connect_failed"
-              onClick={connectBluesky}
-            >
-              {blueskyConnected ? "Reconnect Bluesky" : "Connect Bluesky"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="pill-btn pill-dark pill-sm"
-              data-testid="social-connect"
-              onClick={isByo ? saveByo : saveLocalNote}
-            >
-              Save local note
-            </button>
-          )}
+          <button
+            type="button"
+            className="pill-btn pill-dark pill-sm"
+            data-testid="social-connect-bluesky"
+            data-status={blueskyState}
+            data-failure-key="ui.social.connect_failed"
+            onClick={connectBluesky}
+          >
+            {blueskyConnected ? "Reconnect Bluesky" : "Connect Bluesky"}
+          </button>
         </div>
       </div>
     </Modal>

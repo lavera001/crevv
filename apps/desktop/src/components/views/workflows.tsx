@@ -905,7 +905,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               const isBluesky = pid === "bluesky";
               const title = isBluesky
                 ? `${PLATFORM_NAME[pid] ?? pid} · ${blueskyStatusLabel}`
-                : `${PLATFORM_NAME[pid] ?? pid} · Local record only · unverified`;
+                : `${PLATFORM_NAME[pid] ?? pid} · Coming soon`;
               return (
                 <span
                   key={pid}

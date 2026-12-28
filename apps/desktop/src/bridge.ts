@@ -110,6 +110,18 @@ export function errorHint(code: number | undefined, message?: string, method?: C
           return "Configure the engine first";
         case "engine.secret.unlock":
           return "No secret file found for this engine; configure an API key in Settings";
+        case "social.connect":
+          return message?.trim()
+            ? message
+            : "Failed to connect Bluesky. Check your handle and app password.";
+        case "social.status":
+          return message?.trim() ? message : "Unable to check social connection status.";
+        case "social.disconnect":
+          return message?.trim() ? message : "Failed to disconnect Bluesky.";
+        case "publish.preflight":
+        case "publish.post":
+        case "publish.history":
+          return message?.trim() ? message : "Publish request failed. Please try again.";
         case "plugin.video_gen":
         case "plugin.video_gen.status":
         case "plugin.video_gen.cancel":
@@ -122,6 +134,25 @@ export function errorHint(code: number | undefined, message?: string, method?: C
     case -32003:
       return "MCP peer protocol error: check peer response details";
     case -32000:
+      if (
+        method === "social.connect" ||
+        method === "social.status" ||
+        method === "social.disconnect"
+      ) {
+        return message?.trim()
+          ? message
+          : "Bluesky connection failed. Please try again.";
+      }
+      if (method === "engine.secret.unlock" || method === "media.secret.unlock") {
+        return message?.trim()
+          ? message
+          : "Incorrect local passphrase or unable to unlock key. Please try again.";
+      }
+      if (method === "draft.generate") {
+        return message?.trim()
+          ? message
+          : "Generation failed. Check your engine settings and try again.";
+      }
       if (
         method === "publish.preflight" ||
         method === "publish.post" ||

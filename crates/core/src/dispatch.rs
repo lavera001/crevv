@@ -2360,6 +2360,12 @@ impl Core {
                     std::thread::Builder::new()
                         .name("draft-cli-io".into())
                         .spawn(move || {
+                            let display_name = PathBuf::from(&program)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("CLI engine")
+                                .to_string();
                             let launch = LaunchSpec {
                                 program: PathBuf::from(program),
                                 args,
@@ -2370,7 +2376,14 @@ impl Core {
                             let result = supervisor
                                 .ensure_cli()
                                 .and_then(|()| supervisor.invoke_cli(&prompt))
-                                .map_err(adapter_to_draft_error);
+                                .map_err(|err| match err {
+                                    AdapterError::CliCold | AdapterError::CliStopped => {
+                                        DraftError::EngineCold(format!(
+                                            "CLI engine ({display_name}) was not found or could not be started on this machine. Check Local CLI in Settings."
+                                        ))
+                                    }
+                                    other => adapter_to_draft_error(other),
+                                });
                             let _ = tx.send(result);
                         })
                         .map_err(|_| DraftError::EngineCold("Failed to start CLI thread".into()))?;
@@ -3719,7 +3732,7 @@ impl Core {
                     "id": "connection",
                     "ok": false,
                     "level": "block",
-                    "message": "Bluesky is not connected. Connect your account in Settings before publishing.",
+                    "message": "Bluesky is not connected. Connect your account in Persona before publishing.",
                     "detail": "not_connected",
                 }));
                 ("disconnected", serde_json::Value::Null, None)
@@ -4024,7 +4037,7 @@ impl Core {
                     error_with_data(
                         request.id,
                         -32000,
-                        "Bluesky is not connected. Connect your account in Settings before publishing.",
+                        "Bluesky is not connected. Connect your account in Persona before publishing.",
                         serde_json::json!({ "kind": "not_connected" }),
                     ),
                     AfterResponse::Continue,
@@ -4038,7 +4051,7 @@ impl Core {
                     error_with_data(
                         request.id,
                         -32000,
-                        "Bluesky is not connected. Connect your account in Settings before publishing.",
+                        "Bluesky is not connected. Connect your account in Persona before publishing.",
                         serde_json::json!({ "kind": "not_connected" }),
                     ),
                     AfterResponse::Continue,
@@ -5052,7 +5065,7 @@ fn social_error_code(err: &SessionError) -> i64 {
     match err {
         SessionError::EndpointRejected => -32602,
         SessionError::NoSession | SessionError::AuthRejected | SessionError::ManualReauth => -32001,
-        SessionError::StoreUnavailable => -32000,
+        SessionError::Unreachable | SessionError::StoreUnavailable => -32000,
     }
 }
 
@@ -5084,9 +5097,13 @@ fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
 
 fn adapter_to_draft_error(err: AdapterError) -> DraftError {
     match err {
-        AdapterError::CliCold => DraftError::EngineCold("CLI engine is not ready".into()),
+        AdapterError::CliCold => DraftError::EngineCold(
+            "CLI engine was not found or could not be started on this machine. Check Local CLI in Settings.".into(),
+        ),
         AdapterError::McpCold => DraftError::EngineCold("MCP session is not ready".into()),
-        AdapterError::CliStopped => DraftError::EngineCold("CLI engine has stopped".into()),
+        AdapterError::CliStopped => DraftError::EngineCold(
+            "CLI engine has stopped or could not be started on this machine. Check Local CLI in Settings.".into(),
+        ),
         AdapterError::McpToolError(peer) => DraftError::Peer(peer.to_string()),
     }
 }

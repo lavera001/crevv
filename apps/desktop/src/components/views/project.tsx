@@ -126,7 +126,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     return (
       <PageFrame id="project" title="Projects" subtitle="Brief, deliverables, linked assets, Calendar slots & synced Copilot">
         <div className="card od-stack" data-testid="project-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
-          <strong style={{ fontSize: "16px" }}>No projects for {per?.name ?? "this persona"} yet</strong>
+          <strong style={{ fontSize: "16px" }}>{per ? `No projects for ${per.name} yet` : "No projects yet"}</strong>
           <p className="section-sub" style={{ margin: 0 }}>Start a new project from Home or create one directly in this workspace.</p>
           <div className="od-cluster">
             <button type="button" className="pill-btn pill-dark pill-sm" data-testid="prjEmptyNewBtn" onClick={() => act({ type: "ui/openDialog", id: "workspaceDialog", payload: { focusField: "newProjectNameInput" } })}>
