@@ -28,10 +28,11 @@ import { DialogHost } from "./dialogs/DialogHost";
 import { WorkbenchToast } from "./workbenchToast";
 import { WorkbenchSkin } from "./workbenchSkin";
 import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvider";
+import type { WorkbenchData } from "./state/types";
 import { SocialStatusProvider } from "./state/socialStatus";
 import { WorkbenchLocalSave } from "./state/localSaveHooks";
 
-export function AppWithAuth() {
+export function AppWithAuth({ initialWorkbenchData }: { initialWorkbenchData?: WorkbenchData } = {}) {
   const [auth, setAuth] = useState<AuthSnapshot>(() => readAuthState());
   const [toast, setToast] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -60,7 +61,7 @@ export function AppWithAuth() {
 
   return (
     <div ref={shellRef} tabIndex={-1} data-testid="auth-shell" style={{ outline: "none" }}>
-      <WorkbenchProvider>
+      <WorkbenchProvider initialData={initialWorkbenchData}>
         <SocialStatusProvider>
           <WorkbenchHotkeys />
           <WorkbenchLocalSave />

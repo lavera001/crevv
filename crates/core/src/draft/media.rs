@@ -123,9 +123,9 @@ pub fn gen_timeout_for_form(form: DraftForm) -> Duration {
     }
 }
 
-/// Chinese hint when no provider or key is configured for a media form.
+/// Hint when no provider or key is configured for a media form.
 pub fn unconfigured_media_hint(form: DraftForm) -> String {
-    format!("请在 Settings 配置{}供应商", form.label_zh())
+    format!("Configure a {} provider in Settings", form.label())
 }
 
 /// Whether a string looks like a leaked credential / API key.
@@ -149,14 +149,14 @@ pub fn is_key_shaped_string(s: &str) -> bool {
 /// JSON *before* serde deserialization (so unknown keys are never silently dropped).
 pub fn validate_draft_generate_raw_json(value: &serde_json::Value) -> Result<(), DraftError> {
     let Some(obj) = value.as_object() else {
-        return Err(DraftError::InvalidParam("请求参数必须是 JSON 对象".into()));
+        return Err(DraftError::InvalidParam("Request params must be a JSON object".into()));
     };
     fn walk_key_and_val(v: &serde_json::Value, is_upstream: bool) -> Result<(), DraftError> {
         match v {
             serde_json::Value::String(s) => {
                 if is_key_shaped_string(s) {
                     return Err(DraftError::InvalidParam(
-                        "生成调用面不得出现 key 形态的值".into(),
+                        "Key-shaped values are not allowed in generation calls".into(),
                     ));
                 }
             }
@@ -169,12 +169,12 @@ pub fn validate_draft_generate_raw_json(value: &serde_json::Value) -> Result<(),
                 for (k, child) in map {
                     if FORBIDDEN_DRAFT_KEYS.contains(&k.as_str()) {
                         return Err(DraftError::InvalidParam(format!(
-                            "禁止字段 `{k}` 不得出现在草稿生成参数中"
+                            "Forbidden field `{k}` is not allowed in draft generation params"
                         )));
                     }
                     if is_upstream && FORBIDDEN_UPSTREAM_KEYS.contains(&k.as_str()) {
                         return Err(DraftError::InvalidParam(format!(
-                            "upstream_refs 禁止字段 `{k}`"
+                            "Forbidden field `{k}` in upstream_refs"
                         )));
                     }
                     walk_key_and_val(child, is_upstream)?;
@@ -188,7 +188,7 @@ pub fn validate_draft_generate_raw_json(value: &serde_json::Value) -> Result<(),
     for (k, v) in obj {
         if FORBIDDEN_DRAFT_KEYS.contains(&k.as_str()) {
             return Err(DraftError::InvalidParam(format!(
-                "禁止字段 `{k}` 不得出现在草稿生成参数中"
+                "Forbidden field `{k}` is not allowed in draft generation params"
             )));
         }
         let is_upstream = k == "upstream_refs" || k == "upstreamRefs";
@@ -197,7 +197,7 @@ pub fn validate_draft_generate_raw_json(value: &serde_json::Value) -> Result<(),
                 for item in arr {
                     let Some(item_obj) = item.as_object() else {
                         return Err(DraftError::InvalidParam(
-                            "upstream_refs 每项必须是对象".into(),
+                            "Each item in upstream_refs must be an object".into(),
                         ));
                     };
                     for ik in item_obj.keys() {
@@ -205,19 +205,19 @@ pub fn validate_draft_generate_raw_json(value: &serde_json::Value) -> Result<(),
                             || FORBIDDEN_UPSTREAM_KEYS.contains(&ik.as_str())
                         {
                             return Err(DraftError::InvalidParam(format!(
-                                "upstream_refs 禁止字段 `{ik}`"
+                                "Forbidden field `{ik}` in upstream_refs"
                             )));
                         }
                         if !ALLOWED_UPSTREAM_KEYS.contains(&ik.as_str()) {
                             return Err(DraftError::InvalidParam(format!(
-                                "upstream_refs 不支持未知字段 `{ik}`"
+                                "Unsupported field `{ik}` in upstream_refs"
                             )));
                         }
                     }
                 }
             } else if !v.is_null() {
                 return Err(DraftError::InvalidParam(
-                    "upstream_refs 必须是数组".into(),
+                    "upstream_refs must be an array".into(),
                 ));
             }
         }
@@ -261,14 +261,14 @@ pub fn validate_upstream_refs(
                 let raw = item.text.as_deref().unwrap_or("");
                 if is_key_shaped_string(raw) {
                     return Err(DraftError::InvalidParam(
-                        "upstream_refs 文字不得包含 key 形态的内容".into(),
+                        "upstream_refs text must not contain key-shaped values".into(),
                     ));
                 }
                 let redacted = redact_string(raw, secret);
                 total_text_chars += redacted.chars().count();
                 if total_text_chars > MAX_UPSTREAM_TEXT_CHARS {
                     return Err(DraftError::InvalidParam(format!(
-                        "upstream_refs 文字总长度超过上限 {MAX_UPSTREAM_TEXT_CHARS}"
+                        "upstream_refs text exceeds limit of {MAX_UPSTREAM_TEXT_CHARS} characters"
                     )));
                 }
                 validated.push(UpstreamRef {
@@ -287,25 +287,25 @@ pub fn validate_upstream_refs(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
-                        DraftError::InvalidParam("upstream_refs artifact 项缺少 artifact_id".into())
+                        DraftError::InvalidParam("upstream_refs artifact item is missing artifact_id".into())
                     })?;
                 if !is_safe_identifier(artifact_id) {
                     return Err(DraftError::InvalidParam(format!(
-                        "upstream_refs artifact_id 含非法字符或路径穿越：{artifact_id}"
+                        "upstream_refs artifact_id contains invalid characters or path traversal: {artifact_id}"
                     )));
                 }
                 let (entry, path) = resolve_artifact_path(data_root, artifact_id)
-                    .map_err(|msg| DraftError::InvalidParam(format!("上游产物不可用：{msg}")))?;
+                    .map_err(|err| DraftError::InvalidParam(format!("Upstream artifact unavailable: {err}")))?;
                 if !path.is_file() {
                     return Err(DraftError::InvalidParam(format!(
-                        "上游产物文件不存在：{artifact_id}"
+                        "Upstream artifact file not found: {artifact_id}"
                     )));
                 }
                 let form = item.form.unwrap_or(entry.form);
                 if let Some(mime) = &item.mime {
                     if !mime_matches_form(mime, form) {
                         return Err(DraftError::InvalidParam(format!(
-                            "上游产物 MIME 与形式不符：{mime}"
+                            "Upstream artifact MIME type does not match form: {mime}"
                         )));
                     }
                 }
@@ -320,7 +320,7 @@ pub fn validate_upstream_refs(
             }
             other => {
                 return Err(DraftError::InvalidParam(format!(
-                    "upstream_refs 不支持的 source_type：{other}"
+                    "Unsupported source_type in upstream_refs: {other}"
                 )));
             }
         }
@@ -465,13 +465,13 @@ pub fn load_media_providers(config_root: &Path) -> Result<Vec<MediaProviderConfi
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(DraftError::EngineCold(format!("读取媒体供应商配置失败：{err}"))),
+        Err(err) => return Err(DraftError::EngineCold(format!("Failed to read media provider config: {err}"))),
     };
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
     serde_json::from_str(&text)
-        .map_err(|err| DraftError::EngineCold(format!("媒体供应商配置损坏：{err}")))
+        .map_err(|err| DraftError::EngineCold(format!("Media provider config is corrupted: {err}")))
 }
 
 pub fn save_media_providers(
@@ -479,9 +479,9 @@ pub fn save_media_providers(
     providers: &[MediaProviderConfig],
 ) -> Result<(), DraftError> {
     let json = serde_json::to_vec_pretty(providers)
-        .map_err(|err| DraftError::EngineCold(format!("序列化媒体供应商配置失败：{err}")))?;
+        .map_err(|err| DraftError::EngineCold(format!("Failed to serialize media provider config: {err}")))?;
     write_atomic(&media_providers_path(config_root), &json)
-        .map_err(|err| DraftError::EngineCold(format!("保存媒体供应商配置失败：{err}")))
+        .map_err(|err| DraftError::EngineCold(format!("Failed to save media provider config: {err}")))
 }
 
 pub fn list_media_providers(
@@ -519,10 +519,10 @@ pub fn upsert_media_provider(
     cfg: MediaProviderConfig,
 ) -> Result<MediaProviderView, DraftError> {
     if !is_safe_identifier(&cfg.provider_id) {
-        return Err(DraftError::InvalidParam("provider_id 非法".into()));
+        return Err(DraftError::InvalidParam("Invalid provider_id".into()));
     }
     if !cfg.form.is_media() {
-        return Err(DraftError::InvalidParam("媒体供应商 form 不能为 text".into()));
+        return Err(DraftError::InvalidParam("Media provider form cannot be text".into()));
     }
     if !cfg.base_url.trim().is_empty() {
         validate_draft_endpoint(&cfg.base_url, cfg.allow_private)
@@ -530,13 +530,13 @@ pub fn upsert_media_provider(
     }
     if cfg.key_mask != "" && !cfg.key_mask.starts_with("••••") {
         return Err(DraftError::InvalidParam(
-            "key_mask 必须为空或以 •••• 开头，不得保存明文 key".into(),
+            "key_mask must be empty or start with ••••; plaintext keys are not allowed".into(),
         ));
     }
     if let Some(price) = cfg.price_per_call_usd {
         if !price.is_finite() || price < 0.0 {
             return Err(DraftError::InvalidParam(
-                "price_per_call_usd 必须是非负有限数".into(),
+                "price_per_call_usd must be a non-negative finite number".into(),
             ));
         }
     }
@@ -567,7 +567,7 @@ pub fn delete_media_provider(
     provider_id: &str,
 ) -> Result<(bool, bool), DraftError> {
     if !is_safe_identifier(provider_id) {
-        return Err(DraftError::InvalidParam("provider_id 非法".into()));
+        return Err(DraftError::InvalidParam("Invalid provider_id".into()));
     }
     let mut providers = load_media_providers(config_root)?;
     let before = providers.len();
@@ -589,15 +589,15 @@ pub fn store_media_secret(
     key: &[u8],
 ) -> Result<String, DraftError> {
     if !is_safe_identifier(provider_id) {
-        return Err(DraftError::InvalidParam("provider_id 非法".into()));
+        return Err(DraftError::InvalidParam("Invalid provider_id".into()));
     }
     if key.is_empty() || passphrase.is_empty() {
-        return Err(DraftError::InvalidParam("key 和 passphrase 不能为空".into()));
+        return Err(DraftError::InvalidParam("key and passphrase cannot be empty".into()));
     }
     let providers = load_media_providers(config_root)?;
     if !providers.iter().any(|p| p.provider_id == provider_id) {
         return Err(DraftError::InvalidParam(format!(
-            "媒体供应商未配置：{provider_id}"
+            "Media provider is not configured: {provider_id}"
         )));
     }
     secret::store_key(&media_key_root(key_root), provider_id, passphrase, key)
@@ -688,12 +688,12 @@ pub fn load_artifact_registry(data_root: &Path) -> Result<Vec<ArtifactRegistryEn
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(format!("读取产物索引失败：{err}")),
+        Err(err) => return Err(format!("Failed to read artifact index: {err}")),
     };
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&text).map_err(|err| format!("产物索引损坏：{err}"))
+    serde_json::from_str(&text).map_err(|err| format!("Artifact index is corrupted: {err}"))
 }
 
 pub fn register_artifact(
@@ -701,10 +701,10 @@ pub fn register_artifact(
     entry: ArtifactRegistryEntry,
 ) -> Result<(), String> {
     if !is_safe_identifier(&entry.artifact_id) {
-        return Err("artifact_id 非法".into());
+        return Err("Invalid artifact_id".into());
     }
     if !is_safe_rel_path(&entry.rel_path) {
-        return Err("产物相对路径非法".into());
+        return Err("Invalid artifact relative path".into());
     }
     let mut entries = load_artifact_registry(data_root)?;
     if let Some(existing) = entries.iter_mut().find(|e| e.artifact_id == entry.artifact_id) {
@@ -712,9 +712,9 @@ pub fn register_artifact(
     } else {
         entries.push(entry);
     }
-    let json = serde_json::to_vec_pretty(&entries).map_err(|e| format!("序列化产物索引失败：{e}"))?;
+    let json = serde_json::to_vec_pretty(&entries).map_err(|e| format!("Failed to serialize artifact index: {e}"))?;
     write_atomic(&artifacts_index_path(data_root), &json)
-        .map_err(|e| format!("写入产物索引失败：{e}"))
+        .map_err(|e| format!("Failed to write artifact index: {e}"))
 }
 
 fn is_safe_rel_path(rel: &str) -> bool {
@@ -735,31 +735,79 @@ fn is_safe_rel_path(rel: &str) -> bool {
     has_normal
 }
 
+/// Error category returned by [`resolve_artifact_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactPathErrorKind {
+    Invalid,
+    OutOfBounds,
+    NotFound,
+}
+
+/// Structured error returned by [`resolve_artifact_path`] so HTTP/protocol
+/// handlers map status codes by category rather than matching display text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactPathError {
+    pub kind: ArtifactPathErrorKind,
+    pub message: String,
+}
+
+impl ArtifactPathError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            kind: ArtifactPathErrorKind::Invalid,
+            message: message.into(),
+        }
+    }
+
+    pub fn out_of_bounds(message: impl Into<String>) -> Self {
+        Self {
+            kind: ArtifactPathErrorKind::OutOfBounds,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            kind: ArtifactPathErrorKind::NotFound,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ArtifactPathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ArtifactPathError {}
+
 /// Resolve a registered `artifact_id` to its canonical file path inside
 /// `<data_root>/artifacts/`. Rejects traversal, unknown ids, and symlinks
 /// pointing outside the artifacts root.
 pub fn resolve_artifact_path(
     data_root: &Path,
     artifact_id: &str,
-) -> Result<(ArtifactRegistryEntry, PathBuf), String> {
+) -> Result<(ArtifactRegistryEntry, PathBuf), ArtifactPathError> {
     if !is_safe_identifier(artifact_id) {
-        return Err("产物 id 非法".into());
+        return Err(ArtifactPathError::invalid("Invalid artifact ID"));
     }
-    let entries = load_artifact_registry(data_root)?;
+    let entries = load_artifact_registry(data_root).map_err(ArtifactPathError::not_found)?;
     let entry = entries
         .into_iter()
         .find(|e| e.artifact_id == artifact_id)
-        .ok_or_else(|| "产物未登记".to_string())?;
+        .ok_or_else(|| ArtifactPathError::not_found("Artifact is not registered"))?;
     if !is_safe_rel_path(&entry.rel_path) {
-        return Err("产物路径非法".into());
+        return Err(ArtifactPathError::invalid("Invalid artifact path"));
     }
     let root = artifacts_dir(data_root);
-    let canonical_root = fs::canonicalize(&root).map_err(|_| "产物目录不存在".to_string())?;
+    let canonical_root = fs::canonicalize(&root)
+        .map_err(|_| ArtifactPathError::not_found("Artifact directory not found"))?;
     let joined = root.join(&entry.rel_path);
-    let canonical_target =
-        fs::canonicalize(&joined).map_err(|_| "产物文件不存在".to_string())?;
+    let canonical_target = fs::canonicalize(&joined)
+        .map_err(|_| ArtifactPathError::not_found("Artifact file not found"))?;
     if !canonical_target.starts_with(&canonical_root) {
-        return Err("产物路径越界".into());
+        return Err(ArtifactPathError::out_of_bounds("Artifact path is out of bounds"));
     }
     Ok((entry, canonical_target))
 }
@@ -768,23 +816,23 @@ pub fn resolve_artifact_path(
 /// matches the expected MIME prefix for `form`.
 pub fn verify_artifact_file(path: &Path, form: DraftForm, mime: &str) -> Result<u64, DraftError> {
     let meta = fs::metadata(path)
-        .map_err(|_| DraftError::Peer("产物文件不存在".into()))?;
+        .map_err(|_| DraftError::Peer("Artifact file not found".into()))?;
     if !meta.is_file() {
-        return Err(DraftError::Peer("产物路径不是常规文件".into()));
+        return Err(DraftError::Peer("Artifact path is not a regular file".into()));
     }
     let len = meta.len();
     if len == 0 {
-        return Err(DraftError::Peer("产物文件为空".into()));
+        return Err(DraftError::Peer("Artifact file is empty".into()));
     }
     let cap = max_bytes_for_form(form);
     if len > cap {
         return Err(DraftError::Peer(format!(
-            "产物文件超过上限（{len} > {cap} 字节）"
+            "Artifact file exceeds size limit ({len} > {cap} bytes)"
         )));
     }
     if !mime_matches_form(mime, form) {
         return Err(DraftError::Peer(format!(
-            "产物 MIME 与形式不符：{mime}（期望 {}）",
+            "Artifact MIME type does not match form: {mime} (expected {})",
             form.expected_mime_prefix().unwrap_or("*")
         )));
     }
@@ -806,30 +854,30 @@ pub fn store_verified_artifact(
     duration_ms: Option<u64>,
 ) -> Result<DraftArtifact, DraftError> {
     if !is_safe_identifier(artifact_id) {
-        return Err(DraftError::InvalidParam("artifact_id 非法".into()));
+        return Err(DraftError::InvalidParam("Invalid artifact_id".into()));
     }
     if bytes.is_empty() {
-        return Err(DraftError::Peer("产物数据为空".into()));
+        return Err(DraftError::Peer("Artifact data is empty".into()));
     }
     let cap = max_bytes_for_form(form);
     if bytes.len() as u64 > cap {
         return Err(DraftError::Peer(format!(
-            "产物超过大小上限（{} > {cap} 字节）",
+            "Artifact exceeds size limit ({} > {cap} bytes)",
             bytes.len()
         )));
     }
     if !mime_matches_form(mime, form) {
         return Err(DraftError::Peer(format!(
-            "产物 MIME 与形式不符：{mime}（期望 {}）",
+            "Artifact MIME type does not match form: {mime} (expected {})",
             form.expected_mime_prefix().unwrap_or("*")
         )));
     }
     let ext = extension_for_mime(mime, form);
     let rel_path = format!("{artifact_id}.{ext}");
     let dir = artifacts_dir(data_root);
-    fs::create_dir_all(&dir).map_err(|_| DraftError::Peer("无法创建产物目录".into()))?;
+    fs::create_dir_all(&dir).map_err(|_| DraftError::Peer("Failed to create artifact directory".into()))?;
     let target = dir.join(&rel_path);
-    write_atomic(&target, bytes).map_err(|_| DraftError::Peer("写入产物文件失败".into()))?;
+    write_atomic(&target, bytes).map_err(|_| DraftError::Peer("Failed to write artifact file".into()))?;
     let verified_len = verify_artifact_file(&target, form, mime)?;
     let created_at = rfc3339_now();
     let entry = ArtifactRegistryEntry {
@@ -877,7 +925,7 @@ pub fn register_downloaded_artifact(
 ) -> Result<DraftArtifact, DraftError> {
     if !is_safe_identifier(artifact_id) {
         let _ = fs::remove_file(temp_path);
-        return Err(DraftError::InvalidParam("artifact_id 非法".into()));
+        return Err(DraftError::InvalidParam("Invalid artifact_id".into()));
     }
     let verified_len = match verify_artifact_file(temp_path, form, mime) {
         Ok(len) => len,
@@ -891,12 +939,12 @@ pub fn register_downloaded_artifact(
     let dir = artifacts_dir(data_root);
     fs::create_dir_all(&dir).map_err(|_| {
         let _ = fs::remove_file(temp_path);
-        DraftError::Peer("无法创建产物目录".into())
+        DraftError::Peer("Failed to create artifact directory".into())
     })?;
     let target = dir.join(&rel_path);
     fs::rename(temp_path, &target).map_err(|_| {
         let _ = fs::remove_file(temp_path);
-        DraftError::Peer("落盘产物文件失败".into())
+        DraftError::Peer("Failed to finalize artifact file".into())
     })?;
     let created_at = rfc3339_now();
     let entry = ArtifactRegistryEntry {
@@ -1005,7 +1053,7 @@ pub(crate) fn download_media_to_temp_with_lookup(
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let _ = fs::remove_file(dest_temp_path);
-            return Err(DraftError::Peer("媒体下载超时".into()));
+            return Err(DraftError::Peer("Media download timed out".into()));
         }
 
         let endpoint =
@@ -1023,11 +1071,11 @@ pub(crate) fn download_media_to_temp_with_lookup(
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             let Some(location) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
-                return Err(DraftError::Peer("媒体下载重定向缺少 Location".into()));
+                return Err(DraftError::Peer("Media download redirect is missing Location header".into()));
             };
             let next_url = url::Url::parse(&current_url)
                 .and_then(|base| base.join(location))
-                .map_err(|_| DraftError::Peer("媒体下载重定向地址无效".into()))?;
+                .map_err(|_| DraftError::Peer("Invalid media download redirect URL".into()))?;
             current_url = next_url.to_string();
             // Strip credentials unconditionally on every redirect hop.
             send_auth = None;
@@ -1037,10 +1085,10 @@ pub(crate) fn download_media_to_temp_with_lookup(
             return Err(DraftError::AuthFailed);
         }
         if status == 429 {
-            return Err(DraftError::Peer("供应商限流（429）".into()));
+            return Err(DraftError::Peer("Provider rate limited (429)".into()));
         }
         if !(200..300).contains(&status) {
-            return Err(DraftError::Peer(format!("媒体下载返回状态 {status}")));
+            return Err(DraftError::Peer(format!("Media download returned status {status}")));
         }
 
         let content_type = resp
@@ -1053,10 +1101,10 @@ pub(crate) fn download_media_to_temp_with_lookup(
             .to_ascii_lowercase();
 
         if let Some(parent) = dest_temp_path.parent() {
-            fs::create_dir_all(parent).map_err(|_| DraftError::Peer("无法创建下载目录".into()))?;
+            fs::create_dir_all(parent).map_err(|_| DraftError::Peer("Failed to create download directory".into()))?;
         }
         let file = File::create(dest_temp_path)
-            .map_err(|_| DraftError::Peer("无法创建临时产物文件".into()))?;
+            .map_err(|_| DraftError::Peer("Failed to create temporary artifact file".into()))?;
         let mut writer = BufWriter::new(file);
         let mut reader = resp.body_mut().as_reader();
         let mut buf = [0u8; 64 * 1024];
@@ -1071,7 +1119,7 @@ pub(crate) fn download_media_to_temp_with_lookup(
             if Instant::now() >= deadline {
                 drop(writer);
                 let _ = fs::remove_file(dest_temp_path);
-                return Err(DraftError::Peer("媒体下载超时".into()));
+                return Err(DraftError::Peer("Media download timed out".into()));
             }
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
@@ -1087,29 +1135,29 @@ pub(crate) fn download_media_to_temp_with_lookup(
                 drop(writer);
                 let _ = fs::remove_file(dest_temp_path);
                 return Err(DraftError::Peer(format!(
-                    "媒体下载超过大小上限（>{max_bytes} 字节）"
+                    "Media download exceeded size limit (>{max_bytes} bytes)"
                 )));
             }
             if writer.write_all(&buf[..n]).is_err() {
                 drop(writer);
                 let _ = fs::remove_file(dest_temp_path);
-                return Err(DraftError::Peer("写入临时产物文件失败".into()));
+                return Err(DraftError::Peer("Failed to write temporary artifact file".into()));
             }
         }
         if let Err(_) = writer.flush() {
             let _ = fs::remove_file(dest_temp_path);
-            return Err(DraftError::Peer("刷新临时产物文件失败".into()));
+            return Err(DraftError::Peer("Failed to flush temporary artifact file".into()));
         }
         if let Ok(inner) = writer.into_inner() {
             let _ = inner.sync_all();
         }
         if written == 0 {
             let _ = fs::remove_file(dest_temp_path);
-            return Err(DraftError::Peer("下载到的媒体文件为空".into()));
+            return Err(DraftError::Peer("Downloaded media file is empty".into()));
         }
         return Ok((content_type, written));
     }
-    Err(DraftError::Peer("媒体下载重定向次数过多".into()))
+    Err(DraftError::Peer("Too many media download redirects".into()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1139,7 +1187,7 @@ fn post_json(
 ) -> Result<(u16, String, Vec<u8>), DraftError> {
     let agent = build_pinned_agent(endpoint, Arc::new(SystemDnsLookup));
     let payload = serde_json::to_vec(body)
-        .map_err(|_| DraftError::Peer("媒体请求序列化失败".into()))?;
+        .map_err(|_| DraftError::Peer("Failed to serialize media request".into()))?;
     let mut resp = agent
         .post(&endpoint.url)
         .config()
@@ -1151,7 +1199,7 @@ fn post_json(
         .map_err(|_| DraftError::Network)?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
-        return Err(DraftError::Peer("媒体供应商返回了重定向".into()));
+        return Err(DraftError::Peer("Media provider returned a redirect".into()));
     }
     let content_type = resp
         .headers()
@@ -1169,7 +1217,7 @@ fn post_json(
     let mut reader = resp.body_mut().as_reader().take(max + 1);
     reader.read_to_end(&mut out).map_err(|_| DraftError::Network)?;
     if out.len() as u64 > max {
-        return Err(DraftError::Peer("媒体响应超过大小上限".into()));
+        return Err(DraftError::Peer("Media response exceeded size limit".into()));
     }
     Ok((status, content_type, out))
 }
@@ -1179,10 +1227,10 @@ fn check_http_status(status: u16) -> Result<(), DraftError> {
         return Err(DraftError::AuthFailed);
     }
     if status == 429 {
-        return Err(DraftError::Peer("供应商限流（429）".into()));
+        return Err(DraftError::Peer("Provider rate limited (429)".into()));
     }
     if !(200..300).contains(&status) {
-        return Err(DraftError::Peer(format!("供应商返回状态 {status}")));
+        return Err(DraftError::Peer(format!("Provider returned status {status}")));
     }
     Ok(())
 }
@@ -1264,7 +1312,7 @@ pub fn resolve_media_endpoint_url(
 ) -> Result<String, DraftError> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let parsed = url::Url::parse(trimmed)
-        .map_err(|_| DraftError::InvalidParam("媒体供应商 Base URL 无效".into()))?;
+        .map_err(|_| DraftError::InvalidParam("Invalid media provider base URL".into()))?;
     let path = parsed.path().trim_end_matches('/');
     match form {
         DraftForm::Image => {
@@ -1284,7 +1332,7 @@ pub fn resolve_media_endpoint_url(
                         .filter(|s| !s.is_empty())
                         .unwrap_or("21m00Tcm4TlvDq8ikWAM");
                     if !is_safe_identifier(chosen) {
-                        return Err(DraftError::InvalidParam("ElevenLabs voice 参数非法".into()));
+                        return Err(DraftError::InvalidParam("Invalid ElevenLabs voice parameter".into()));
                     }
                     Ok(format!("{trimmed}/text-to-speech/{chosen}"))
                 }
@@ -1349,8 +1397,8 @@ pub fn execute_media_job(
     }
     if spec.provider.model.trim().is_empty() {
         return Err(DraftError::InvalidParam(format!(
-            "请在 Settings 为{}供应商配置模型",
-            spec.form.label_zh()
+            "Configure a model for the {} provider in Settings",
+            spec.form.label()
         )));
     }
 
@@ -1370,7 +1418,7 @@ pub fn execute_media_job(
 
     emit_frame(DraftFrame {
         kind: FrameKind::Progress,
-        text: Some("排队中".into()),
+        text: Some("Queued".into()),
         finish: None,
     });
 
@@ -1411,7 +1459,7 @@ pub fn execute_media_job(
             emit_frame,
             is_cancelled,
         ),
-        DraftForm::Text => Err(DraftError::InvalidParam("text 不走媒体执行器".into())),
+        DraftForm::Text => Err(DraftError::InvalidParam("Text does not use the media executor".into())),
     }
 }
 
@@ -1469,7 +1517,7 @@ fn execute_image_job(
 ) -> Result<DraftArtifact, DraftError> {
     emit_frame(DraftFrame {
         kind: FrameKind::Progress,
-        text: Some("生成图片中".into()),
+        text: Some("Generating image".into()),
         finish: None,
     });
     let size = spec
@@ -1509,7 +1557,7 @@ fn execute_image_job(
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&raw)
-        .map_err(|_| DraftError::Peer("图片供应商响应解析失败".into()))?;
+        .map_err(|_| DraftError::Peer("Failed to parse image provider response".into()))?;
     let first = parsed
         .get("data")
         .and_then(|d| d.as_array())
@@ -1517,7 +1565,7 @@ fn execute_image_job(
 
     if let Some(b64) = first.and_then(|x| x.get("b64_json")).and_then(|v| v.as_str()) {
         let bytes = decode_base64(b64)
-            .ok_or_else(|| DraftError::Peer("图片 base64 解码失败".into()))?;
+            .ok_or_else(|| DraftError::Peer("Failed to decode image base64 data".into()))?;
         if is_cancelled() {
             return Err(DraftError::Cancelled);
         }
@@ -1542,7 +1590,7 @@ fn execute_image_job(
     {
         emit_frame(DraftFrame {
             kind: FrameKind::Progress,
-            text: Some("下载落盘中".into()),
+            text: Some("Downloading artifact".into()),
             finish: None,
         });
         let tmp = temp_download_path(&spec.data_root, &spec.artifact_id);
@@ -1561,7 +1609,7 @@ fn execute_image_job(
         }
         emit_frame(DraftFrame {
             kind: FrameKind::Progress,
-            text: Some("校验产物中".into()),
+            text: Some("Verifying artifact".into()),
             finish: None,
         });
         return register_downloaded_artifact(
@@ -1578,7 +1626,7 @@ fn execute_image_job(
         );
     }
 
-    Err(DraftError::Peer("图片供应商未返回图片文件或下载链接".into()))
+    Err(DraftError::Peer("Image provider did not return image data or a download URL".into()))
 }
 
 fn execute_video_job(
@@ -1622,7 +1670,7 @@ fn execute_video_job(
 
     emit_frame(DraftFrame {
         kind: FrameKind::Progress,
-        text: Some("提交视频任务中".into()),
+        text: Some("Submitting video job".into()),
         finish: None,
     });
 
@@ -1655,7 +1703,7 @@ fn execute_video_job(
     }
 
     let mut payload: serde_json::Value = serde_json::from_slice(&raw)
-        .map_err(|_| DraftError::Peer("视频供应商响应解析失败".into()))?;
+        .map_err(|_| DraftError::Peer("Failed to parse video provider response".into()))?;
 
     let deadline = Instant::now() + VIDEO_POLL_TIMEOUT;
     let poll_url = payload
@@ -1705,7 +1753,7 @@ fn execute_video_job(
         {
             emit_frame(DraftFrame {
                 kind: FrameKind::Progress,
-                text: Some("下载视频落盘中".into()),
+                text: Some("Downloading video".into()),
                 finish: None,
             });
             let tmp = temp_download_path(&spec.data_root, &spec.artifact_id);
@@ -1724,7 +1772,7 @@ fn execute_video_job(
             }
             emit_frame(DraftFrame {
                 kind: FrameKind::Progress,
-                text: Some("校验视频产物中".into()),
+                text: Some("Verifying video artifact".into()),
                 finish: None,
             });
             return register_downloaded_artifact(
@@ -1744,19 +1792,19 @@ fn execute_video_job(
             let reason = payload
                 .get("error")
                 .and_then(|v| v.as_str())
-                .unwrap_or("视频生成失败");
+                .unwrap_or("Video generation failed");
             return Err(DraftError::Peer(redact_string(reason, &String::from_utf8_lossy(&spec.api_key))));
         }
 
         let Some(ref purl) = poll_url else {
-            return Err(DraftError::Peer("视频任务已受理但缺少状态查询地址或产物".into()));
+            return Err(DraftError::Peer("Video job accepted without a status URL or artifact".into()));
         };
         if Instant::now() >= deadline {
-            return Err(DraftError::Peer("视频生成超时".into()));
+            return Err(DraftError::Peer("Video generation timed out".into()));
         }
         emit_frame(DraftFrame {
             kind: FrameKind::Progress,
-            text: Some("视频生成中".into()),
+            text: Some("Generating video".into()),
             finish: None,
         });
         std::thread::sleep(Duration::from_millis(250));
@@ -1794,7 +1842,7 @@ fn execute_video_job(
             .read_to_end(&mut buf)
             .map_err(|_| DraftError::Network)?;
         payload = serde_json::from_slice(&buf)
-            .map_err(|_| DraftError::Peer("视频状态响应解析失败".into()))?;
+            .map_err(|_| DraftError::Peer("Failed to parse video status response".into()))?;
     }
 }
 
@@ -1826,7 +1874,7 @@ fn execute_audio_or_music_job(
     if content_type.starts_with("audio/") {
         emit_frame(DraftFrame {
             kind: FrameKind::Progress,
-            text: Some("校验产物中".into()),
+            text: Some("Verifying artifact".into()),
             finish: None,
         });
         return store_verified_artifact(
@@ -1844,7 +1892,7 @@ fn execute_audio_or_music_job(
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&raw)
-        .map_err(|_| DraftError::Peer(format!("{}供应商响应解析失败", spec.form.label_zh())))?;
+        .map_err(|_| DraftError::Peer(format!("Failed to parse {} provider response", spec.form.label())))?;
     if let Some(url) = parsed
         .get("audio_url")
         .or_else(|| parsed.get("url"))
@@ -1852,7 +1900,7 @@ fn execute_audio_or_music_job(
     {
         emit_frame(DraftFrame {
             kind: FrameKind::Progress,
-            text: Some("下载落盘中".into()),
+            text: Some("Downloading artifact".into()),
             finish: None,
         });
         let tmp = temp_download_path(&spec.data_root, &spec.artifact_id);
@@ -1883,8 +1931,8 @@ fn execute_audio_or_music_job(
         );
     }
     Err(DraftError::Peer(format!(
-        "{}供应商未返回音频文件或下载链接",
-        spec.form.label_zh()
+        "{} provider did not return audio data or a download URL",
+        spec.form.label()
     )))
 }
 
@@ -1927,7 +1975,7 @@ fn execute_audio_job(
         prompt,
         emit_frame,
         is_cancelled,
-        "合成语音中",
+        "Synthesizing voice",
         &body,
     )
 }
@@ -1959,7 +2007,7 @@ fn execute_music_job(
         prompt,
         emit_frame,
         is_cancelled,
-        "生成音乐中",
+        "Generating music",
         &body,
     )
 }

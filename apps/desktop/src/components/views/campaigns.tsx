@@ -16,11 +16,14 @@
 
 import { useEffect, useState } from "react";
 import {
-  MOCK_WORKBENCH,
   MOCK_DESTINATIONS,
+  getLocalTodayParts,
+  type CalendarEvent,
   type Campaign,
   type Persona,
+  type SettingsState,
 } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import { draftList, type DraftRecordWire } from "../../bridge";
 import { layout, spacing } from "../../tokens";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
@@ -41,7 +44,7 @@ import { DarkSelect } from "../ui/DarkSelect";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "批量计划加载失败：请重试或重启核心";
+const ERROR = "Failed to load campaign plans: retry or restart the core";
 const STEPS = ["Sources", "Planning", "Slot grid", "Channels", "Finalise"];
 
 function SkeletonCampaigns() {
@@ -84,31 +87,25 @@ function planDateList(plan: Campaign): string[] {
   return Array.from({ length: days }, (_, i) => addDaysIso(plan.startDate, i));
 }
 
-/// 原型 planPersona()。
-function planPersona(plan: Campaign): Persona {
-  return MOCK_WORKBENCH.personas.find((p) => p.id === plan.personaId) ?? MOCK_WORKBENCH.personas[0];
+type PlatformCliRow = SettingsState["platformClis"][number];
+
+function platformCliFor(platId: string, platformClis: PlatformCliRow[]): boolean {
+  return platformClis.some((p) => p.destination === platId && p.status === "Ready");
 }
 
-/// 原型 platformCliFor()：destination 匹配且 Ready 的平台 CLI。
-function platformCliFor(platId: string): boolean {
-  return (MOCK_WORKBENCH.settings.platformClis ?? []).some((p) => p.destination === platId && p.status === "Ready");
-}
-
-/// 原型 platformHasAdapter()：自带 adapter（douyin）、BYO（telegram/slack/discord/
-/// whatsapp）或已就绪平台 CLI。MOCK_DESTINATIONS 是原型 PLATFORMS 41 项顺序表。
-function platformHasAdapter(platId: string): boolean {
+function platformHasAdapter(platId: string, platformClis: PlatformCliRow[]): boolean {
   const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
-  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
+  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId, platformClis);
 }
 
-/// 渠道就绪徽章：仅 Bluesky 实时连接显示绿色 Connected；非 Bluesky 本地记录一律中性徽章。
 function planChannelState(
   plan: Campaign,
-  per: Persona,
+  per: Persona | undefined,
   pid: string,
   bluesky: BlueskyConnectionState,
+  platformClis: PlatformCliRow[],
 ): { label: string; cls: string } {
-  const acc = (per.accounts ?? {})[pid];
+  const acc = (per?.accounts ?? {})[pid];
   if (isPlatformLiveConnected(pid, bluesky)) {
     if (plan.dryRunAt) return { label: "Dry-run OK", cls: "badge-sky" };
     return { label: "Connected", cls: "badge-active" };
@@ -119,16 +116,14 @@ function planChannelState(
   if (pid === "bluesky") {
     return { label: bluesky.status === "unreachable" ? "Unreachable" : "Ready to connect", cls: "badge-neutral" };
   }
-  return platformHasAdapter(pid) ? { label: "Ready to connect", cls: "badge-neutral" } : { label: "Coming soon", cls: "badge-soon" };
+  return platformHasAdapter(pid, platformClis) ? { label: "Ready to connect", cls: "badge-neutral" } : { label: "Coming soon", cls: "badge-soon" };
 }
 
-/// 原型 planSlots()：该计划的日历槽位。
-function planSlots(plan: Campaign, events: typeof MOCK_WORKBENCH.calendar.events = MOCK_WORKBENCH.calendar.events) {
+function planSlots(plan: Campaign, events: CalendarEvent[] = []) {
   return events.filter((ev) => ev.planId === plan.id);
 }
 
-/// 原型 planSlotCounts()。
-function planSlotCounts(plan: Campaign, events?: typeof MOCK_WORKBENCH.calendar.events) {
+function planSlotCounts(plan: Campaign, events?: CalendarEvent[]) {
   const slots = planSlots(plan, events);
   return {
     draft: slots.filter((s) => s.status === "draft").length,
@@ -162,32 +157,26 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const go = (nav: Parameters<typeof navigateTo>[0]) => {
     act({ type: "nav/set", nav });
     navigateTo(nav);
   };
-  const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
-  const activePlanId = store?.activePlanId ?? "plan-1";
-  const plan = plans.find((p) => p.id === activePlanId) ?? plans[0];
-  const per = (store?.personas ?? MOCK_WORKBENCH.personas).find((p) => p.id === plan.personaId) ?? planPersona(plan);
-  const total = planTotal(plan);
-  const counts = planSlotCounts(plan, store?.calendar.events);
-  const ch = planChannelSummary(plan, bluesky);
-  const statusBadge =
-    plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
-  const dates = planDateList(plan);
-  const visibleDays = plan.expanded ? Math.min(dates.length, 31) : Math.min(dates.length, 5);
-  const slotsByDate: Record<string, typeof MOCK_WORKBENCH.calendar.events> = {};
-  planSlots(plan, store?.calendar.events).forEach((sl) => {
-    (slotsByDate[sl.date] = slotsByDate[sl.date] || []).push(sl);
-  });
-  const times = planTimes(plan);
+  const platformClis = wb.settings.platformClis ?? [];
+  const plans = store?.plans ?? [];
+  const activePlanId = store?.activePlanId ?? "";
+  const plan = plans.find((p) => p.id === activePlanId) ?? plans[0] ?? null;
+  const per = plan ? (wb.personas.find((p) => p.id === plan.personaId) ?? wb.personas[0]) : wb.personas[0];
   const [savedDrafts, setSavedDrafts] = useState<DraftRecordWire[]>([]);
   const [publishSlots, setPublishSlots] = useState<PublishSlotItem[] | null>(null);
 
   useEffect(() => {
+    if (!plan) {
+      setSavedDrafts([]);
+      return;
+    }
     let alive = true;
     draftList()
       .then((res) => {
@@ -204,7 +193,72 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     return () => {
       alive = false;
     };
-  }, [plan.id]);
+  }, [plan?.id]);
+
+  if (!plan) {
+    return (
+      <PageFrame id="campaigns" title="Campaigns" subtitle="Batch plans · prepare weeks or months of slots, then finalise once">
+        <PageStates
+          {...stateFlags(state, ERROR)}
+          emptyTitle="No campaign plans yet"
+          emptyBody="Campaign plans help prepare weeks of scheduled content. Final publishing always requires your confirmation."
+          emptyActions={<ActionButton id="plan-new">New campaign plan</ActionButton>}
+          skeleton={<SkeletonCampaigns />}
+        >
+          <div className="card od-stack" data-testid="campaigns-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+            <strong style={{ fontSize: "16px" }}>No campaign plans yet</strong>
+            <p className="section-sub" style={{ margin: 0 }}>Create a batch plan to prepare weeks of scheduled slots before confirming publish.</p>
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              id="planNewBtn"
+              data-testid="campNewPlanBtn"
+              onClick={() => {
+                const id = `plan-${Date.now()}`;
+                act({
+                  type: "campaign/create",
+                  campaign: {
+                    id,
+                    name: "New campaign plan",
+                    kind: "batch",
+                    startDate: wb.calendar.todayIso || getLocalTodayParts().todayIso,
+                    days: 15,
+                    perDay: 3,
+                    platforms: ["bluesky"],
+                    personaId: wb.activePersonaId || "",
+                    autoApprove: false,
+                    status: "draft",
+                    assetIds: [],
+                    source: "Studio drafts",
+                    preparedAt: "",
+                    dryRunAt: "",
+                    expanded: false,
+                    lastAction: "Not prepared yet",
+                  },
+                });
+                act({ type: "campaign/setActive", planId: id });
+              }}
+            >
+              <UiIcon name="plus" size={13} /> New campaign plan
+            </button>
+          </div>
+        </PageStates>
+      </PageFrame>
+    );
+  }
+
+  const total = planTotal(plan);
+  const counts = planSlotCounts(plan, store?.calendar.events);
+  const ch = planChannelSummary(plan, bluesky);
+  const statusBadge =
+    plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
+  const dates = planDateList(plan);
+  const visibleDays = plan.expanded ? Math.min(dates.length, 31) : Math.min(dates.length, 5);
+  const slotsByDate: Record<string, CalendarEvent[]> = {};
+  planSlots(plan, store?.calendar.events).forEach((sl) => {
+    (slotsByDate[sl.date] = slotsByDate[sl.date] || []).push(sl);
+  });
+  const times = planTimes(plan);
 
   const openCampaignPublish = () => {
     const slots = planSlots(plan, store?.calendar.events) as CalendarEventWithDraft[];
@@ -230,11 +284,11 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     });
     setPublishSlots(items);
   };
-  const activeCli = (MOCK_WORKBENCH.settings.installedClis ?? []).find((c) => c.id === MOCK_WORKBENCH.settings.activeCliId);
+  const activeCli = (wb.settings.installedClis ?? []).find((c) => c.id === wb.settings.activeCliId);
   const runsOnName = activeCli?.name ?? "Crevv CLI";
   const personaConnectedCount = countLiveConnectedChannels(bluesky);
   const assetChips = (plan.assetIds || []).map((id) => {
-    const it = MOCK_WORKBENCH.library.find((x) => x.id === id);
+    const it = wb.library.find((x) => x.id === id);
     return it ? (
       <span key={id} className="attach-chip">
         <UiIcon name={it.type === "write" ? "edit" : it.type === "picture" ? "image" : "film"} size={11} /> {it.title}
@@ -257,7 +311,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               act({
                 type: "campaign/create",
                 campaign: {
-                  id, name: "New batch plan", kind: "batch", startDate: MOCK_WORKBENCH.calendar.todayIso,
+                  id, name: "New batch plan", kind: "batch", startDate: wb.calendar.todayIso || getLocalTodayParts().todayIso,
                   days: 7, perDay: 2, platforms: [], personaId: wb.activePersonaId, autoApprove: false,
                   status: "draft", assetIds: [], source: "", preparedAt: "", dryRunAt: "", expanded: false, lastAction: "Not prepared yet",
                 },
@@ -470,7 +524,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="plan-channel-grid">
               {(plan.platforms || []).map((pid) => {
-                const st = planChannelState(plan, per, pid, bluesky);
+                const st = planChannelState(plan, per, pid, bluesky, platformClis);
                 return (
                   <div className="od-row" key={pid} style={{ justifyContent: "space-between", gap: "8px", padding: "5px 8px", border: "1px solid var(--rule-light)", borderRadius: "8px" }}>
                     <div className="od-row" style={{ "--od-gap": "7px", minWidth: 0 } as React.CSSProperties}>
@@ -551,9 +605,9 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="campaigns" title="Campaigns" subtitle="Batch plans · prepare weeks or months of slots, then finalise once">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="还没有批量计划"
-        emptyBody="批量计划用于提前准备数周的排期，最终发布仍需你确认。"
-        emptyActions={<ActionButton id="plan-new">新建批量计划</ActionButton>}
+        emptyTitle="No campaign plans yet"
+        emptyBody="Campaign plans help prepare weeks of scheduled content. Final publishing always requires your confirmation."
+        emptyActions={<ActionButton id="plan-new">New campaign plan</ActionButton>}
         skeleton={<SkeletonCampaigns />}
       >
         {populated}

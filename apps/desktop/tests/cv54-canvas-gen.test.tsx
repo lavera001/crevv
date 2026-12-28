@@ -4,6 +4,7 @@
 // AC-CV54-18（D6/D1/D2 手势零回归，cv51 用例另跑）、AC-CV54-5/6（bridge 唯一通道）。
 // 裁定前 canvas.tsx 的 onPointerDown（原 :565）零 diff；全程 mock，零 key/真机冒充。
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import canvasSource from "../src/components/views/canvas.tsx?raw";
 import { cleanup, render } from "./render-utils";
@@ -12,9 +13,10 @@ import { resetEnginesCacheForTests } from "../src/lib/engines";
 import { resetDraftSyncForTests } from "../src/lib/draftSync";
 import { CanvasView } from "../src/components/views/canvas";
 import {
-  WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch,
+  useWorkbenchData,
+  useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 
 afterEach(() => {
   cleanup();
@@ -42,12 +44,12 @@ function Seed({ children }: { children: React.ReactNode }) {
 
 function mount() {
   return render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <Seed>
         <CanvasView />
         <NodeProbe testid="canvas-node-probe" />
       </Seed>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 

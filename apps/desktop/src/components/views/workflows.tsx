@@ -11,7 +11,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   MOCK_DESTINATIONS,
-  MOCK_WORKBENCH,
   type ClosedLoopSignal,
   type WorkflowStep,
 } from "../../bridge-contract.draft";
@@ -27,6 +26,7 @@ import {
   clearStaleUnknownInRun,
   getActiveWorkflowRunId,
   isEngineRunnable,
+  isStepPausedError,
   keepWorkflowDrafts,
   reconcilePublishHistory,
   retryWorkflowFromStep,
@@ -40,7 +40,7 @@ import {
   ALL_DRAFT_FORMS,
   effectiveStepForm,
   formatBytes,
-  formLabelZh,
+  formLabel,
   isMediaForm,
   resolveArtifactUrl,
   setPendingFocusNode,
@@ -69,7 +69,7 @@ import { navigateTo } from "../navigate";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "工作流数据加载失败：请重试或重启核心";
+const ERROR = "Failed to load workflow data: retry or restart the core";
 
 const STAGE_KIND_BADGE: Record<string, { label: string; cls: string }> = {
   collect: { label: "01 Collect", cls: "badge-sky" },
@@ -90,19 +90,19 @@ const STAGE_GROUPS = [
 ];
 
 const STEP_STATUS_META: Record<WorkflowStepStatus, { label: string; cls: string }> = {
-  waiting: { label: "等待", cls: "badge-neutral" },
-  running: { label: "运行中", cls: "badge-sky" },
-  succeeded: { label: "成功", cls: "badge-active" },
-  failed: { label: "失败", cls: "badge-amber" },
-  cancelled: { label: "已取消", cls: "badge-neutral" },
+  waiting: { label: "Waiting", cls: "badge-neutral" },
+  running: { label: "Running", cls: "badge-sky" },
+  succeeded: { label: "Succeeded", cls: "badge-active" },
+  failed: { label: "Failed", cls: "badge-amber" },
+  cancelled: { label: "Cancelled", cls: "badge-neutral" },
 };
 
 const RUN_STATUS_LABEL: Record<WorkflowRunRecord["status"], string> = {
-  running: "运行中",
-  waiting_confirmation: "等待确认",
-  failed: "失败",
-  cancelled: "已取消",
-  succeeded: "成功",
+  running: "Running",
+  waiting_confirmation: "Awaiting confirmation",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  succeeded: "Succeeded",
 };
 
 function isLocalStepKind(kind: string): boolean {
@@ -134,10 +134,10 @@ function formatLastRunHeader(record?: WorkflowRunRecord | null): string {
 function engineOptionLabel(engine: EngineListRow): string {
   const kindLabel = engine.kind === "api" ? "API" : "CLI";
   if (engine.kind === "cli" && engine.installed !== true) {
-    return `${engine.name} · ${kindLabel}（未安装）`;
+    return `${engine.name} · ${kindLabel} (not installed)`;
   }
   if (engine.kind === "api" && engine.key_configured !== true) {
-    return `${engine.name} · ${kindLabel}（未配置密钥）`;
+    return `${engine.name} · ${kindLabel} (no key configured)`;
   }
   return `${engine.name} · ${kindLabel}`;
 }
@@ -187,9 +187,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     navigateTo(nav);
   };
 
-  const workflows = (store?.workflows ?? MOCK_WORKBENCH.workflows) as WorkflowWithRun[];
-  const wf = workflows.find((w) => w.id === (store?.activeWorkflowId ?? "wf-1")) ?? workflows[0];
-  const cl = store?.closedLoop ?? MOCK_WORKBENCH.closedLoop;
+  const workflows = (store?.workflows ?? []) as WorkflowWithRun[];
+  const wf = workflows.find((w) => w.id === store?.activeWorkflowId) ?? workflows[0];
+  const cl = store?.closedLoop ?? { activeStageTab: "all", selectedSignalId: "", signals: [], analytics: [] };
   const moreOpen = ui?.workflowMoreOpen ?? false;
 
   const [signalDraft, setSignalDraft] = useState("");
@@ -290,7 +290,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
         {readError ? (
           <div className="card od-stack" data-testid="workflows-read-error" style={{ gap: "10px", padding: "24px" }}>
-            <strong style={{ fontSize: "15px" }}>无法读取本地工作台存档</strong>
+            <strong style={{ fontSize: "15px" }}>Unable to read local workbench archive</strong>
             <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{sanitizeWorkflowText(readError) || ERROR}</div>
             <div>
               <button
@@ -299,7 +299,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 data-testid="wfRetryReadBtn"
                 onClick={() => { if (dispatch) void retryWorkbenchLoad(dispatch); }}
               >
-                重试读取
+                Retry read
               </button>
             </div>
           </div>
@@ -314,7 +314,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     return (
       <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
         <div className="card od-stack" data-testid="workflows-read-error" style={{ gap: "10px", padding: "24px" }}>
-          <strong style={{ fontSize: "15px" }}>无法读取本地工作台存档</strong>
+          <strong style={{ fontSize: "15px" }}>Unable to read local workbench archive</strong>
           <div style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{sanitizeWorkflowText(readError) || ERROR}</div>
           <div>
             <button
@@ -323,7 +323,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               data-testid="wfRetryReadBtn"
               onClick={() => { if (dispatch) void retryWorkbenchLoad(dispatch); }}
             >
-              重试读取
+              Retry read
             </button>
           </div>
         </div>
@@ -347,12 +347,12 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
   const blueskyProbeFailed = Boolean(social?.probeFailed);
   const blueskyStatusLabel = blueskyProbeFailed
-    ? "连接状态暂时无法确认"
+    ? "Connection status could not be confirmed"
     : social?.bluesky.status === "connected"
-      ? `Bluesky 已连接${social.bluesky.handle ? ` (@${social.bluesky.handle})` : ""}`
+      ? `Bluesky connected${social.bluesky.handle ? ` (@${social.bluesky.handle})` : ""}`
       : social?.bluesky.status === "unreachable"
-        ? "Bluesky 无法连接"
-        : "Bluesky 未连接";
+        ? "Unable to connect to Bluesky"
+        : "Bluesky not connected";
 
   const activePersona = store?.personas.find((p) => p.id === store.activePersonaId);
   const activeProjectId = store?.activeProjectId || undefined;
@@ -386,12 +386,12 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     closeMoreMenu();
     const targetBoardId = wf.sourceBoardId;
     if (!targetBoardId || !store) {
-      act({ type: "ui/toast", text: "来源画板已不存在" });
+      act({ type: "ui/toast", text: "Source board no longer exists" });
       return;
     }
     const board = (store.canvas.boards ?? []).find((b) => b.id === targetBoardId);
     if (!board) {
-      act({ type: "ui/toast", text: "来源画板已不存在" });
+      act({ type: "ui/toast", text: "Source board no longer exists" });
       return;
     }
     // Switch workspace first when source board lives in another workspace.
@@ -459,7 +459,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     keepWorkflowDrafts(wf, dispatch);
     setPublishNotice(null);
     setPublishModal(null);
-    act({ type: "ui/toast", text: "已保留为草稿，未发布" });
+    act({ type: "ui/toast", text: "Kept as draft (not published)" });
   };
 
   const openDraftIn = async (draftId: string, target: "studio" | "project") => {
@@ -473,7 +473,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       });
       go(target);
     } catch {
-      act({ type: "ui/toast", text: "草稿已删除" });
+      act({ type: "ui/toast", text: "Draft deleted" });
     }
   };
 
@@ -487,13 +487,13 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     // Ensure no enabled approval step is still pending.
     const enabledIds = new Set(wf.steps.filter((s) => s.enabled).map((s) => s.id));
     if (rec.steps.some((s) => s.kind === "approval" && enabledIds.has(s.stepId) && s.status !== "succeeded")) {
-      act({ type: "ui/toast", text: "请先完成审批步骤" });
+      act({ type: "ui/toast", text: "Complete the approval step first" });
       return;
     }
 
     const draftId = rec.pendingPublish?.draftId ?? targetStep.draftId;
     if (!draftId) {
-      act({ type: "ui/toast", text: "还没有可发布的草稿" });
+      act({ type: "ui/toast", text: "No draft available to publish yet" });
       return;
     }
 
@@ -503,8 +503,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       const draft = await draftRead({ draft_id: draftId });
       previewText = draft.text ?? "";
     } catch {
-      setPublishNotice({ kind: "error", message: "草稿已删除，无法打开确认发布" });
-      act({ type: "ui/toast", text: "草稿已删除" });
+      setPublishNotice({ kind: "error", message: "Draft was deleted; cannot open publish confirmation" });
+      act({ type: "ui/toast", text: "Draft deleted" });
       return;
     }
 
@@ -537,7 +537,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         if (check.action === "published") {
           setPublishNotice({
             kind: "error",
-            message: `原未知结果记录（${check.record.record_id}）当前已发布成功，已保留当前待确认发布状态；请重新核查状态`,
+            message: `Previous unknown-outcome record (${check.record.record_id}) is now published; kept pending confirmation state. Re-check status.`,
             record: check.record,
           });
           return;
@@ -549,14 +549,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         ) {
           setPublishNotice({
             kind: "error",
-            message: "原尝试键已不再对应当前未解决的未知结果记录，已保留当前待确认发布状态；请重新核查状态",
+            message: "Original idempotency key no longer matches an unresolved record; kept pending confirmation state. Re-check status.",
             record: check.action === "reconcile_unknown" ? check.record : undefined,
           });
           return;
         }
         setPublishNotice({
           kind: "unknown_info",
-          message: check.message ?? "上次发布结果不确定，将沿用原幂等键对账",
+          message: check.message ?? "Previous publish outcome was uncertain; reconciling with original idempotency key",
           record: check.record,
           reconcileKey: explicitReconcileKey,
           unknownCount: check.unknownCount,
@@ -583,14 +583,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
         }
         setPublishNotice(null);
-        act({ type: "ui/toast", text: "检测到本次发布已成功，已同步状态" });
+        act({ type: "ui/toast", text: "Publish succeeded; status synced" });
         return;
       }
       if (check.action === "reconcile_unknown") {
         if (check.missingFromHistory) {
           setPublishNotice({
             kind: "missing_unknown",
-            message: check.message ?? "发布历史中未找到原未知结果记录，已保留原尝试键",
+            message: check.message ?? "Original unknown-outcome record was not found in publish history; kept original idempotency key",
             reconcileKey: check.idempotencyKey,
             unknownCount: check.unknownCount,
           });
@@ -599,7 +599,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         if (check.olderOnly) {
           setPublishNotice({
             kind: "older_unknown",
-            message: check.message ?? "检测到更早的未知结果记录，请先核对 Bluesky",
+            message: check.message ?? "Found an earlier unknown-outcome record; verify on Bluesky first",
             record: check.record,
             reconcileKey: check.idempotencyKey,
             unknownCount: check.unknownCount,
@@ -608,7 +608,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         }
         setPublishNotice({
           kind: "unknown_info",
-          message: check.message ?? "上次发布结果不确定，将沿用原幂等键对账",
+          message: check.message ?? "Previous publish outcome was uncertain; reconciling with original idempotency key",
           record: check.record,
           reconcileKey: check.idempotencyKey,
           unknownCount: check.unknownCount,
@@ -656,7 +656,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   };
 
   const pullSignals = () => {
-    act({ type: "ui/toast", text: "不会自动抓取话题，请手动添加" });
+    act({ type: "ui/toast", text: "Topics are not fetched automatically; add them manually" });
   };
 
   const gateStep = workflowGateStep(wf);
@@ -746,7 +746,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <strong>01–02 · Topic Signals &amp; Value Score</strong>
-              <span className="badge-pill badge-neutral" data-testid="wfSignalsSampleBadge">示例数据</span>
+              <span className="badge-pill badge-neutral" data-testid="wfSignalsSampleBadge">Sample data</span>
             </div>
             <button type="button" className="pill-btn pill-light pill-sm" id="wfPullSignalsBtn" data-testid="wfPullSignalsBtn" onClick={pullSignals}>
               <UiIcon name="refresh" size={12} /> Pull Signals
@@ -781,7 +781,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <strong>05 · Post Data &amp; Memory Evolution</strong>
-              <span className="badge-pill badge-neutral" data-testid="wfAnalyticsSampleBadge">示例数据</span>
+              <span className="badge-pill badge-neutral" data-testid="wfAnalyticsSampleBadge">Sample data</span>
             </div>
             <span className="badge-pill badge-active">Feedback Loop</span>
           </div>
@@ -799,7 +799,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   disabled={an.applied}
                   data-testid={`wfApplyInsight-${an.id}`}
                   onClick={() => {
-                    act({ type: "ui/toast", text: "本卡不写入 Memory" });
+                    act({ type: "ui/toast", text: "This card does not write to Memory" });
                   }}
                 >
                   {an.applied ? "Applied to Memory" : "Apply Insight to Memory"}
@@ -821,7 +821,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               <span className={`badge-pill ${wf.autoApprove ? "badge-amber" : "badge-active"}`}>
                 <UiIcon name={wf.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(wf.autoApprove)}
               </span>
-              <label className="pill-btn pill-light pill-sm wf-auto-approve-label" title="发布仍需确认">
+              <label className="pill-btn pill-light pill-sm wf-auto-approve-label" title="Publishing always requires confirmation">
                 <span>Auto-approve</span>
                 <input
                   type="checkbox"
@@ -829,7 +829,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   checked={wf.autoApprove}
                   onChange={(e) => {
                     act({ type: "workflow/setAutoApprove", workflowId: wf.id, value: e.target.checked });
-                    act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on（发布仍需确认）" : "Auto-approve off" });
+                    act({ type: "ui/toast", text: e.target.checked ? "Auto-approve on (publishing still requires confirmation)" : "Auto-approve off" });
                   }}
                 />
               </label>
@@ -840,7 +840,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 data-testid="wfPauseBtn"
                 onClick={() => {
                   act({ type: "workflow/togglePause", workflowId: wf.id });
-                  act({ type: "ui/toast", text: wf.paused ? "已恢复工作流" : "工作流已暂停" });
+                  act({ type: "ui/toast", text: wf.paused ? "Workflow resumed" : "Workflow paused" });
                 }}
               >
                 {wf.paused ? "Resume schedule" : "Pause schedule"}
@@ -861,7 +861,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     data-testid="wfDryRunBtn"
                     onClick={() => {
                       closeMoreMenu();
-                      act({ type: "ui/toast", text: "请直接运行，发布仍需确认" });
+                      act({ type: "ui/toast", text: "Run directly; publishing still requires confirmation" });
                     }}
                   >
                     <UiIcon name="eye" size={13} /> Dry Run
@@ -878,7 +878,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     onClick={() => {
                       closeMoreMenu();
                       if (!canDeleteWorkflow(wf.id)) {
-                        act({ type: "ui/toast", text: "请先取消正在进行的运行" });
+                        act({ type: "ui/toast", text: "Cancel the current run first" });
                         return;
                       }
                       act({ type: "ui/openDialog", id: "workflowDialog", payload: { deleteId: wf.id } });
@@ -892,8 +892,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <div style={{ fontSize: "12px", color: "var(--ink-muted)" }} data-testid="wfLastRunLine">
             Last run · {formatLastRunHeader(runRecord)}
-            {wf.paused ? <span className="badge-pill badge-amber" style={{ marginLeft: "8px" }}>已暂停</span> : null}
-            <span style={{ marginLeft: "10px", fontSize: "11px" }}>发布仍需确认</span>
+            {wf.paused ? <span className="badge-pill badge-amber" style={{ marginLeft: "8px" }}>Paused</span> : null}
+            <span style={{ marginLeft: "10px", fontSize: "11px" }}>Publishing still requires confirmation</span>
           </div>
         </div>
 
@@ -905,7 +905,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               const isBluesky = pid === "bluesky";
               const title = isBluesky
                 ? `${PLATFORM_NAME[pid] ?? pid} · ${blueskyStatusLabel}`
-                : `${PLATFORM_NAME[pid] ?? pid} · 仅本地记录，未验证`;
+                : `${PLATFORM_NAME[pid] ?? pid} · Local record only · unverified`;
               return (
                 <span
                   key={pid}
@@ -916,7 +916,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   data-testid={`wfTarget-${pid}`}
                 >
                   <PlatformMark id={pid} size={10} /> {PLATFORM_SHORT[pid] ?? pid}
-                  {isBluesky && social?.bluesky.status === "connected" && !blueskyProbeFailed ? " · 已连接" : ""}
+                  {isBluesky && social?.bluesky.status === "connected" && !blueskyProbeFailed ? " · Connected" : ""}
                 </span>
               );
             })}
@@ -947,7 +947,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 data-testid="wfCancelRunBtn"
                 onClick={() => { void cancelActiveWorkflowRun(); }}
               >
-                取消运行
+                Cancel run
               </button>
             ) : null}
             <button
@@ -969,10 +969,10 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-stack" style={{ "--od-gap": "3px" } as React.CSSProperties}>
                 <div className="od-cluster">
                   <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Approval required</span>
-                  <strong style={{ fontSize: "13.5px" }}>已暂停在审批步骤，尚未发布</strong>
+                  <strong style={{ fontSize: "13.5px" }}>Paused at approval step; not published yet</strong>
                 </div>
                 <span style={{ fontSize: "12px", color: "var(--ink-ui)" }}>
-                  批准仅允许继续后续步骤，不会直接调用发布接口。发布仍需在确认界面批准。
+                  Approving only allows later steps to run; it does not call publish. Publishing still requires confirmation.
                 </span>
               </div>
               <div className="od-cluster">
@@ -992,15 +992,15 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                 <div className="od-cluster">
-                  <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> 待确认发布</span>
-                  <strong style={{ fontSize: "13.5px" }}>本次确认后发布到 Bluesky</strong>
+                  <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Awaiting publish confirmation</span>
+                  <strong style={{ fontSize: "13.5px" }}>Confirm before publishing to Bluesky</strong>
                 </div>
                 <span className="badge-pill badge-neutral">{blueskyStatusLabel}</span>
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>
-                草稿 ID：<code>{activePendingDraftId ?? "无"}</code>
-                {pendingDraftPreview?.loading ? " · 正在读取草稿…" : ""}
-                {pendingDraftPreview?.deleted ? <span className="wf-error-text"> · 草稿已删除</span> : ""}
+                Draft ID: <code>{activePendingDraftId ?? "none"}</code>
+                {pendingDraftPreview?.loading ? " · Loading draft..." : ""}
+                {pendingDraftPreview?.deleted ? <span className="wf-error-text"> · Draft deleted</span> : ""}
               </div>
               {pendingDraftPreview && !pendingDraftPreview.loading && !pendingDraftPreview.deleted && pendingDraftPreview.text ? (
                 <div className="card-subtle" style={{ fontSize: "12px", whiteSpace: "pre-wrap", maxHeight: "120px", overflowY: "auto" }} data-testid="wfPendingDraftSummary">
@@ -1008,9 +1008,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               ) : null}
               <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
-                确认后才会发布；本步骤不会自动调用发布。
+                Nothing is published until you confirm; this step never publishes automatically.
                 {nonBlueskyPlatforms.length > 0
-                  ? ` 已保存的其他平台暂不支持真实发布：${nonBlueskyPlatforms.map((p) => PLATFORM_NAME[p] ?? p).join("、")}。`
+                  ? ` Saved platforms without real publish support yet: ${nonBlueskyPlatforms.map((p) => PLATFORM_NAME[p] ?? p).join(", ")}.`
                   : ""}
               </div>
 
@@ -1034,7 +1034,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         data-testid="wfReconcileOlderUnknownBtn"
                         onClick={() => { void openPublishConfirm(publishStepRec?.stepId, publishNotice.reconcileKey); }}
                       >
-                        沿用原键对账
+                        Reconcile with original key
                       </button>
                     </div>
                   ) : null}
@@ -1054,7 +1054,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     setPublishModal(null);
                   }}
                 >
-                  保留为草稿
+                  Keep as draft
                 </button>
                 <button
                   type="button"
@@ -1065,10 +1065,10 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 >
                   <UiIcon name="bolt" size={12} />{" "}
                   {publishChecking
-                    ? "正在核查发布历史…"
+                    ? "Checking publish history..."
                     : publishNotice?.kind === "error" || publishNotice?.kind === "sending"
-                      ? "重新核查状态"
-                      : "打开确认发布"}
+                      ? "Re-check status"
+                      : "Review & publish"}
                 </button>
               </div>
             </div>
@@ -1145,7 +1145,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             const canRetry =
               Boolean(sr) &&
               st.enabled &&
-              (sr!.status === "failed" || (sr!.status === "cancelled" && sr!.error !== "步骤已暂停"));
+              (sr!.status === "failed" || (sr!.status === "cancelled" && !isStepPausedError(sr!.error)));
 
             return (
               <div
@@ -1207,7 +1207,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                           }}
                         >
                           {ALL_DRAFT_FORMS.map((f) => (
-                            <option key={f} value={f}>{formLabelZh(f)}</option>
+                            <option key={f} value={f}>{formLabel(f)}</option>
                           ))}
                         </DarkSelect>
                       </label>
@@ -1215,7 +1215,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
                       Runs on
                       {isLocalStepKind(st.kind) ? (
-                        <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>本机步骤</span>
+                        <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>Local step</span>
                       ) : st.kind === "approval" ? (
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>You (approval)</span>
                       ) : st.kind === "publish" ? (
@@ -1229,12 +1229,12 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                           value={st.provider ?? ""}
                           onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}
                         >
-                          <option value="">请选择{formLabelZh(effectiveStepForm(st))}供应商</option>
+                          <option value="">Select {formLabel(effectiveStepForm(st))} provider</option>
                           {Object.values(mediaConfigs)
                             .filter((c) => c.form === effectiveStepForm(st))
                             .map((c) => (
                               <option key={c.provider_id} value={c.provider_id}>
-                                {c.name || c.provider_id} ({c.model || "未设模型"})
+                                {c.name || c.provider_id} ({c.model || "no model"})
                               </option>
                             ))}
                         </DarkSelect>
@@ -1247,7 +1247,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                           value={st.provider ?? ""}
                           onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}
                         >
-                          <option value="">{enginesLoading ? "正在读取引擎…" : enginesError ? "无法读取引擎" : "请选择引擎"}</option>
+                          <option value="">{enginesLoading ? "Loading engines..." : enginesError ? "Unable to load engines" : "Select engine"}</option>
                           {engines.map((eng) => (
                             <option
                               key={eng.engine_id}
@@ -1258,7 +1258,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                             </option>
                           ))}
                           {st.provider && !savedEngineKnown ? (
-                            <option value={st.provider}>{st.provider}（已不可用）</option>
+                            <option value={st.provider}>{st.provider} (unavailable)</option>
                           ) : null}
                         </DarkSelect>
                       )}
@@ -1280,7 +1280,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                       return (
                         <div key={art.artifact_id} className="od-stack" data-testid={`wfStepArtifact-${st.id}-${art.artifact_id}`} style={{ "--od-gap": "4px" } as React.CSSProperties}>
                           <div className="od-cluster" style={{ "--od-gap": "6px", fontSize: "11px", color: "var(--ink-muted)" } as React.CSSProperties}>
-                            <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : art.form === "audio" ? "语音" : formLabelZh(art.form)}</span>
+                            <span className="badge-pill badge-sky">{art.form === "music" ? "Music" : art.form === "audio" ? "Voice" : formLabel(art.form)}</span>
                             <span>{art.mime}</span>
                             <span>{formatBytes(art.bytes)}</span>
                             <span>{art.provider}</span>
@@ -1294,7 +1294,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                               <audio src={url} controls />
                             )
                           ) : (
-                            <span className="badge-pill badge-neutral">产物文件已丢失</span>
+                            <span className="badge-pill badge-neutral">Artifact file missing</span>
                           )}
                         </div>
                       );
@@ -1302,10 +1302,10 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     {sr.draftId && st.kind === "craft" && !isMediaForm(sr.form ?? effectiveStepForm(st)) ? (
                       <>
                         <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftStudio-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "studio"); }}>
-                          在 Studio 打开
+                          Open in Studio
                         </button>
                         <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftProject-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "project"); }}>
-                          在 Project 打开
+                          Open in Project
                         </button>
                       </>
                     ) : null}
@@ -1314,14 +1314,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                       if (isMediaStep && st.provider) {
                         return (
                           <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: st.provider!, kind: "media" })}>
-                            解锁密钥
+                            Unlock key
                           </button>
                         );
                       }
                       if (!isMediaStep && savedEngineRow) {
                         return (
                           <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: savedEngineRow.engine_id, kind: "engine" })}>
-                            解锁密钥
+                            Unlock key
                           </button>
                         );
                       }
@@ -1329,7 +1329,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     })()}
                     {canRetry ? (
                       <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepRetry-${st.id}`} disabled={isThisWorkflowRunning} onClick={() => { void handleRetryStep(st); }}>
-                        重试
+                        Retry
                       </button>
                     ) : null}
                   </div>
@@ -1411,7 +1411,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               const savedRecId = savedStep?.recordId ?? next.pendingPublish?.recordId;
               setPublishNotice((prev) => ({
                 kind: "conflict",
-                message: `检测到幂等键冲突（草稿正文或 Bluesky 账号已变更），原未知结果记录${savedRecId ? `（${savedRecId}）` : ""}尚未对账完成。为避免重复发帖，已阻止换新键发送；请先核对 Bluesky 或切回原账号/原文后重试对账。`,
+                message: `Idempotency key conflict detected (draft text or Bluesky account changed); previous unknown-outcome record${savedRecId ? ` (${savedRecId})` : ""} is not yet reconciled. Sending with a new key was blocked to prevent duplicates; verify on Bluesky or switch back to the original account/draft and retry reconciliation.`,
                 record: prev?.record,
                 reconcileKey: savedKey,
               }));
@@ -1426,7 +1426,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
           setUnlockTarget(null);
-          act({ type: "ui/toast", text: "密钥已解锁，请点击步骤重试" });
+          act({ type: "ui/toast", text: "Key unlocked. Click Retry on the step." });
         }}
       />
     </div>
@@ -1436,9 +1436,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="workflows" title="Workflows" subtitle="01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="还没有闭环工作流：新建一条，或把画布节点锁定后提升为工作流。"
-        emptyBody="还没有话题信号，请手动添加。该阶段没有步骤，切换其他阶段或新增一步。"
-        emptyActions={<><ActionButton id="workflow-empty-new">新建工作流</ActionButton></>}
+        emptyTitle="No workflows yet: create one, or promote selected canvas nodes into a workflow."
+        emptyBody="No topic signals yet; add one manually. This stage has no steps; switch stages or add a step."
+        emptyActions={<><ActionButton id="workflow-empty-new">New workflow</ActionButton></>}
         skeleton={<SkeletonWorkflows />}
       >
         {populated}

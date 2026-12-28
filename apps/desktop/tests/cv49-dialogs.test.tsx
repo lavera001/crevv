@@ -1,11 +1,12 @@
 // CV-49 — 其余弹窗打开后的下一步（D02–D29）。
 // 每条断言「打开之后的行为」写回 store，而非只断言弹窗能打开。离线 jsdom，无网。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, click, render } from "./render-utils";
-import { WorkbenchProvider, useWorkbenchDispatch, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchDispatch, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchStore } from "../src/components/state/types";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { DialogHost, useOpenDialog } from "../src/components/dialogs/DialogHost";
 import { WorkbenchToast } from "../src/components/workbenchToast";
 import type { DialogId } from "../src/components/dialogs/ids";
@@ -92,7 +93,7 @@ async function openDialog(
 ): Promise<{ getByTestId: GetByTestId }> {
   storeRef = null;
   const { getByTestId } = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <StoreProbe />
       <DispatchProbe />
       <ReopenListener />
@@ -102,7 +103,7 @@ async function openDialog(
         </DialogHost>
         <WorkbenchToast />
       </Seed>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   if (opts.patch) await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
   await click(getByTestId(`trigger-${id}`));
@@ -663,10 +664,10 @@ describe("CV-49 DialogHost payload 与互斥不回归", () => {
       return <button type="button" data-testid="store-open" onClick={() => dispatch({ type: "ui/openDialog", id: "pickerDialog", payload: { pickerTarget: "studio-mus" } })}>open</button>;
     }
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe />
         <DialogHost><Opener /></DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(getByTestId("store-open"));
     expect(getByTestId("dialog-pickerDialog")).toBeTruthy();

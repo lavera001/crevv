@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { shellCss } from "../src/components/shell.css";
 import { Modal } from "../src/components/ui/Modal";
-import { WorkbenchProvider, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { buildEnvelope, loadWorkbench, resetLocalSaveForTests, stringifyEnvelope } from "../src/components/state/localSave";
 import { HomeView } from "../src/components/views/home";
 import { LibraryView } from "../src/components/views/library";
@@ -74,11 +75,11 @@ describe("CV-83 shared modal shell styles and structure", () => {
 describe("CV-83 Home hint messages hide extra reply buttons", () => {
   it("Harbor Noir Ch.4 Copilot ready and Workbench ready render no reply action buttons", async () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <HomeView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(document.querySelector('[data-testid^="reply-to-project-"]')).toBeNull();
     expect(document.querySelector('[data-testid^="reply-to-studio-"]')).toBeNull();
@@ -102,11 +103,11 @@ describe("CV-83 Home hint messages hide extra reply buttons", () => {
 describe("CV-83 Library opens Asset Inspector with full fields and actions", () => {
   it("clicking Inspect opens assetDetailDialog with reference fields and footer actions", async () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <LibraryView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(view.getByTestId("libInspect-lib-1"));
     const dlg = view.getByTestId("dialog-assetDetailDialog");
@@ -154,11 +155,11 @@ describe("CV-83 Calendar syncs to local system date and aligns Schedule & Publis
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2027, 2, 14, 9, 0, 0));
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <CalendarView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(view.getByTestId("cal-month-label").textContent).toBe("March 2027");
     await click(view.getByTestId("calDate-2027-03-20"));
@@ -169,9 +170,9 @@ describe("CV-83 Calendar syncs to local system date and aligns Schedule & Publis
     await click(view.getByTestId("modal-close"));
 
     const existing = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <CalendarDialog onClose={() => {}} payload={{ editingId: "ev-1" }} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(existing.getByTestId("calendar-delete").textContent).toBe("Delete");
     expect(existing.getByTestId("calendar-duplicate").textContent).toBe("Duplicate (+1d)");
@@ -184,11 +185,11 @@ describe("CV-83 Calendar syncs to local system date and aligns Schedule & Publis
 describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () => {
   it("New Persona opens Persona Editor with all reference fields and saves into the persona list", async () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <PersonaView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(view.getByTestId("personaNewBtn"));
     const dlg = view.getByTestId("dialog-personaDialog");
@@ -209,11 +210,11 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
 
   it("Add note button opens Social dialog with neutral Local note only badge", async () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <PersonaView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(view.getByTestId("personaNote-instagram"));
     expect(view.getByTestId("modal-title").textContent).toBe("Connect Social Account");
@@ -225,10 +226,10 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
   it("Spaces & Projects highlights active space and updates project list on creating a new space", async () => {
     let latest: ReturnType<typeof useWorkbenchStore> | null = null;
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe onStore={(s) => { latest = s; }} />
         <WorkspaceDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(view.getByTestId("workspace-switch-ws-personal").className).toContain("active");
     expect(view.getByTestId("workspace-switch-ws-personal").getAttribute("aria-pressed")).toBe("true");
@@ -242,9 +243,9 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
 
   it("Invite Collaborators and Notifications render reference controls", () => {
     const invite = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <InviteDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(invite.getByTestId("dialog-inviteDialog").textContent).toContain("Invite Link");
     expect(invite.getByTestId("copyInviteLinkBtn").textContent).toBe("Copy");
@@ -254,9 +255,9 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
     cleanup();
 
     const notify = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <NotifyDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(notify.getByTestId("markAllNotifyReadBtn").textContent).toBe("Mark all read");
     expect(notify.getByTestId("dialog-notifyDialog").querySelectorAll(".dot-amber").length).toBeGreaterThan(0);

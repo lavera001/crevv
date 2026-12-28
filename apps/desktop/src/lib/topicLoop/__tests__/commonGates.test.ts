@@ -35,7 +35,7 @@ describe("三段共同门禁（AC-G）", () => {
       const fetcher: TrendFetcher = async () => { fetched = true; return []; };
       await expect(fetchTrends(
         { platform, timeWindow: "24h", userKey: "   " }, fetcher, rec.runner, net,
-      )).rejects.toThrow(new RegExp(`需配置 ${keyName} key`));
+      )).rejects.toThrow(new RegExp(`Configure a ${keyName} key`));
       expect(net.requests(), `${platform} 无 key 却出网`).toBe(0);
       expect(fetched, `${platform} 无 key 却调用抓取器`).toBe(false);
       expect(rec.calls().some((c) => c.params.network_requests === 0)).toBe(true);

@@ -18,7 +18,7 @@ import {
 import { socialConnect, socialDisconnect, socialStatus } from "../../bridge";
 
 export const LOCAL_NOTE_BADGE = "Local note only · unverified";
-export const LOCAL_NOTE_BADGE_ZH = "仅本地记录，未验证";
+export const LOCAL_NOTE_BADGE_ZH = "Local record only · unverified";
 
 export type BlueskyLiveStatus = "connected" | "disconnected" | "unreachable";
 
@@ -122,7 +122,7 @@ export function SocialStatusProvider({
       return next;
     } catch (err) {
       setBluesky(DEFAULT_BLUESKY);
-      setError(err instanceof Error && err.message.trim() ? err.message : "连接状态暂时无法确认");
+      setError(err instanceof Error && err.message.trim() ? err.message : "Connection status could not be confirmed");
       setProbeFailed(true);
       return DEFAULT_BLUESKY;
     } finally {

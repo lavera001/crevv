@@ -152,16 +152,23 @@ export function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
+export const STEP_PAUSED_SENTINEL = "Step paused";
+export const LEGACY_STEP_PAUSED_SENTINEL = "步骤已暂停";
+
+export function isStepPausedError(error?: string): boolean {
+  return error === STEP_PAUSED_SENTINEL || error === LEGACY_STEP_PAUSED_SENTINEL;
+}
+
 export function checkDraftLocally(text: string): { ok: boolean; error?: string; warning?: string } {
   if (!text || !text.trim()) {
-    return { ok: false, error: "草稿为空" };
+    return { ok: false, error: "Draft is empty" };
   }
   const graphemes = countGraphemes(text);
   const bytes = utf8Bytes(text);
   if (graphemes > BLUESKY_GRAPHEME_LIMIT || bytes > BLUESKY_BYTE_LIMIT) {
     return {
       ok: true,
-      warning: `正文超出 Bluesky 限制（${graphemes}/${BLUESKY_GRAPHEME_LIMIT} 字素，${bytes}/${BLUESKY_BYTE_LIMIT} 字节），将由发布预检决定是否阻止`,
+      warning: `Post exceeds Bluesky limits (${graphemes}/${BLUESKY_GRAPHEME_LIMIT} graphemes, ${bytes}/${BLUESKY_BYTE_LIMIT} bytes); publish preflight will decide whether to block`,
     };
   }
   return { ok: true };
@@ -179,9 +186,9 @@ export function computeRunStatus(
   }
   if (hasFailed) return "failed";
   if (userCancelled) return "cancelled";
-  const allResolved = steps.every((s) => s.status === "succeeded" || (s.status === "cancelled" && s.error === "步骤已暂停"));
+  const allResolved = steps.every((s) => s.status === "succeeded" || (s.status === "cancelled" && isStepPausedError(s.error)));
   if (allResolved && steps.some((s) => s.status === "succeeded")) return "succeeded";
-  if (steps.some((s) => s.status === "cancelled" && s.error !== "步骤已暂停")) return "cancelled";
+  if (steps.some((s) => s.status === "cancelled" && !isStepPausedError(s.error))) return "cancelled";
   return "waiting_confirmation";
 }
 
@@ -267,7 +274,7 @@ export async function reconcilePublishHistory(params: {
   try {
     const res = await fetchHistory({ draft_id: params.draftId, platform: "bluesky", limit: 200 });
     if (!res || !Array.isArray(res.records)) {
-      return { action: "error", message: "发布历史返回格式异常，已阻止打开发布确认以避免重复发帖" };
+      return { action: "error", message: "Unexpected publish history format; blocked publish confirmation to avoid duplicate posts" };
     }
     records = sortRecordsNewestFirst(res.records);
   } catch (err) {
@@ -275,8 +282,8 @@ export async function reconcilePublishHistory(params: {
     const kind = typeof data?.kind === "string" ? data.kind : undefined;
     const msg =
       kind === "history_corrupt"
-        ? "发布历史已损坏，已阻止打开发布确认以避免重复发帖"
-        : `无法读取发布历史，已阻止打开发布确认：${sanitizeWorkflowText(err) || "核心查询失败"}`;
+        ? "Publish history is corrupted; blocked publish confirmation to avoid duplicate posts"
+        : `Unable to read publish history; blocked publish confirmation: ${sanitizeWorkflowText(err) || "core query failed"}`;
     return { action: "error", message: msg, kind };
   }
 
@@ -291,7 +298,7 @@ export async function reconcilePublishHistory(params: {
       return {
         action: "sending",
         record: anySending,
-        message: "正在发布中，请稍候并重新核查状态",
+        message: "Publishing is in progress; please wait and re-check status",
       };
     }
     const expectedRec = records.find((r) => r.idempotency_key === params.expectedUnknownKey);
@@ -313,7 +320,7 @@ export async function reconcilePublishHistory(params: {
       return {
         action: "sending",
         record: exact,
-        message: "正在发布中，请稍候并重新核查状态",
+        message: "Publishing is in progress; please wait and re-check status",
       };
     }
     if (exact.status === "unknown") {
@@ -322,7 +329,7 @@ export async function reconcilePublishHistory(params: {
         return {
           action: "sending",
           record: anySending,
-          message: "正在发布中，请稍候并重新核查状态",
+          message: "Publishing is in progress; please wait and re-check status",
         };
       }
       const unknownCount = records.filter((r) => r.status === "unknown").length;
@@ -332,8 +339,8 @@ export async function reconcilePublishHistory(params: {
         record: exact,
         unknownCount: Math.max(1, unknownCount),
         message: unknownCount > 1
-          ? `检测到 ${unknownCount} 条待对账的未知结果记录，已按原尝试键对账`
-          : "上次发布结果不确定，将沿用原幂等键向 Bluesky 对账，不会重复发帖",
+          ? `Found ${unknownCount} unresolved publish record(s); reconciling with original idempotency key`
+          : "Previous publish outcome was uncertain; reconciling with Bluesky using the original idempotency key to prevent duplicates",
       };
     }
     if (exact.status === "failed" && params.localFailureKind === "unknown_outcome") {
@@ -346,7 +353,7 @@ export async function reconcilePublishHistory(params: {
       return {
         action: "sending",
         record: anySending,
-        message: "正在发布中，请稍候并重新核查状态",
+        message: "Publishing is in progress; please wait and re-check status",
       };
     }
     return {
@@ -354,7 +361,7 @@ export async function reconcilePublishHistory(params: {
       idempotencyKey: params.localKey,
       missingFromHistory: true,
       unknownCount: records.filter((r) => r.status === "unknown").length,
-      message: "发布历史中未找到原未知结果记录（可能超出 200 条上限或历史被重置）。为防止重复发帖，请先核对 Bluesky；已保留原尝试键。",
+      message: "Original unknown-outcome record was not found in publish history (may exceed 200 entries or history was reset). Check Bluesky first to avoid duplicates; original idempotency key was preserved.",
     };
   }
 
@@ -364,7 +371,7 @@ export async function reconcilePublishHistory(params: {
     return {
       action: "sending",
       record: sendingRec,
-      message: "正在发布中，请稍候并重新核查状态",
+      message: "Publishing is in progress; please wait and re-check status",
     };
   }
 
@@ -379,8 +386,8 @@ export async function reconcilePublishHistory(params: {
         unknownCount: unknowns.length,
         message:
           unknowns.length > 1
-            ? `检测到 ${unknowns.length} 条未知结果记录，已选取本次时间窗内最新记录对账`
-            : "检测到结果不确定的发布记录，将沿用原幂等键对账，不会重复发帖",
+            ? `Found ${unknowns.length} unknown-outcome record(s); selected the newest entry in this run window for reconciliation`
+            : "Found an uncertain publish record; reconciling with the original idempotency key to prevent duplicates",
       };
     }
     const latestOlder = unknowns[0];
@@ -390,7 +397,7 @@ export async function reconcilePublishHistory(params: {
       record: latestOlder,
       olderOnly: true,
       unknownCount: unknowns.length,
-      message: `检测到 ${unknowns.length} 条早于本次运行的未知结果记录（${latestOlder.record_id}），请先在 Bluesky 核对或沿用原键对账`,
+      message: `Found ${unknowns.length} unknown-outcome record(s) earlier than this run (${latestOlder.record_id}); verify on Bluesky or reconcile with the original key`,
     };
   }
 
@@ -419,7 +426,7 @@ export function applyPublishErrorToRun(
   errInfo: PublishErrorInfo,
   nowIso = new Date().toISOString(),
 ): WorkflowRunRecord {
-  const safeMsg = sanitizeWorkflowText(errInfo.message) || "发布失败，请检查后重试";
+  const safeMsg = sanitizeWorkflowText(errInfo.message) || "Publish failed. Check settings and retry.";
   const prevStep = record.steps.find((s) => s.stepId === stepId);
   const savedUnknown =
     prevStep?.failureKind === "unknown_outcome" || record.pendingPublish?.failureKind === "unknown_outcome";
@@ -523,7 +530,7 @@ export function applyPublishSuccessToRun(
       recordId: res.record_id,
       ...(publishedUrl ? { publishedUrl } : {}),
       finishedAt: nowIso,
-      output: publishedUrl ? `已发布：${publishedUrl}` : `已发布（${res.record_id}）`,
+      output: publishedUrl ? `Published: ${publishedUrl}` : `Published (${res.record_id})`,
     };
   });
 
@@ -536,7 +543,7 @@ export function applyPublishSuccessToRun(
       status: "succeeded" as const,
       startedAt: s.startedAt ?? nowIso,
       finishedAt: nowIso,
-      output: sanitizeWorkflowText(`草稿 ${latestDraftId ?? "无"} · 已发布`),
+      output: sanitizeWorkflowText(`Draft ${latestDraftId ?? "none"} · Published`),
     };
   });
 
@@ -554,7 +561,7 @@ export function applyPublishSuccessToRun(
 export function cancelPendingPublishInRun(
   record: WorkflowRunRecord,
   stepId: string,
-  reason = "已取消发布",
+  reason = "Publish cancelled",
   nowIso = new Date().toISOString(),
 ): WorkflowRunRecord {
   const idx = record.steps.findIndex((s) => s.stepId === stepId);
@@ -574,7 +581,7 @@ export function cancelPendingPublishInRun(
         status: "succeeded" as const,
         startedAt: s.startedAt ?? nowIso,
         finishedAt: nowIso,
-        output: sanitizeWorkflowText(`草稿 ${latestDraftId ?? "无"} · 未发布`),
+        output: sanitizeWorkflowText(`Draft ${latestDraftId ?? "none"} · Not published`),
       };
     }
     return s;
@@ -623,7 +630,7 @@ function buildInitialSteps(steps: WorkflowStepWithMedia[]): WorkflowStepRunRecor
     status: st.enabled ? "waiting" : "cancelled",
     ...(st.kind === "craft" ? { form: effectiveStepForm(st) } : {}),
     ...(st.sourceNodeId ? { sourceNodeId: st.sourceNodeId } : {}),
-    ...(st.enabled ? {} : { error: "步骤已暂停" }),
+    ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
   }));
 }
 
@@ -666,13 +673,13 @@ async function runCraftStep(params: {
   } else {
     const engineRow = deps.engines.find((e) => e.engine_id === savedProvider);
     if (!savedProvider || !engineRow) {
-      return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
+      return { ok: false, error: "Selected writing engine is unavailable. Choose another engine." };
     }
     if (engineRow.kind === "cli" && engineRow.installed !== true) {
-      return { ok: false, error: "所选写作引擎不可用，请改选可用引擎" };
+      return { ok: false, error: "Selected writing engine is unavailable. Choose another engine." };
     }
     if (engineRow.kind === "api" && engineRow.key_configured !== true) {
-      return { ok: false, error: "请去 Settings 配置密钥" };
+      return { ok: false, error: "Configure an API key in Settings" };
     }
     engineKind = engineRow.kind === "api" ? "api" : "cli";
     engineId = engineRow.engine_id;
@@ -708,30 +715,30 @@ async function runCraftStep(params: {
         deps.onSecretLocked?.(id, stepDef.id, { isMedia, form: info?.form ?? form });
         finish({
           ok: false,
-          error: isMedia ? "媒体供应商密钥已锁定，请解锁后重试" : "API 密钥已锁定，请解锁后重试",
+          error: isMedia ? "Media provider key is locked. Unlock it and retry." : "API key is locked. Unlock it and retry.",
           secretLockedEngineId: id,
         });
       },
       onError: (hint) => {
         finish({
           ok: false,
-          error: sanitizeWorkflowText(hint) || "生成步骤失败，请检查配置后重试",
+          error: sanitizeWorkflowText(hint) || "Generation step failed. Check settings and retry.",
         });
       },
       onTerminal: (snap) => {
         if (snap.phase === "succeeded" && snap.draftId) {
           const arts = snap.artifacts ?? [];
           if (isMediaForm(form) && arts.length === 0) {
-            finish({ ok: false, error: "未产出有效的媒体文件" });
+            finish({ ok: false, error: "No valid media file was produced" });
             return;
           }
           finish({ ok: true, draftId: snap.draftId, form: snap.form ?? form, artifacts: arts, text: snap.text });
         } else if (snap.phase === "cancelled") {
-          finish({ ok: false, cancelled: true, error: "已取消" });
+          finish({ ok: false, cancelled: true, error: "Cancelled" });
         } else {
           finish({
             ok: false,
-            error: sanitizeWorkflowText(snap.error) || "生成步骤失败，请检查配置后重试",
+            error: sanitizeWorkflowText(snap.error) || "Generation step failed. Check settings and retry.",
           });
         }
       },
@@ -785,7 +792,7 @@ async function runStepsLoop(params: {
     if (!stepDef || !stepRec) continue;
 
     if (!stepDef.enabled) {
-      record.steps[i] = { ...stepRec, status: "cancelled", error: "步骤已暂停" };
+      record.steps[i] = { ...stepRec, status: "cancelled", error: STEP_PAUSED_SENTINEL };
       commit();
       continue;
     }
@@ -793,7 +800,7 @@ async function runStepsLoop(params: {
     if (handle.cancelled) {
       for (let j = i; j < rawSteps.length; j += 1) {
         if (rawSteps[j].enabled && record.steps[j].status === "waiting") {
-          record.steps[j] = { ...record.steps[j], status: "cancelled", error: "已取消", finishedAt: nowFn() };
+          record.steps[j] = { ...record.steps[j], status: "cancelled", error: "Cancelled", finishedAt: nowFn() };
         }
       }
       record.status = computeRunStatus(record.steps, true);
@@ -808,7 +815,7 @@ async function runStepsLoop(params: {
       commit();
       const topic = pickTopicForCollect(deps.workflow.name, stepDef.detail, deps.signals, deps.selectedSignalId);
       if (!topic) {
-        record.steps[i] = { ...record.steps[i], status: "failed", error: "没有可用的话题", finishedAt: nowFn() };
+        record.steps[i] = { ...record.steps[i], status: "failed", error: "No topics available", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
         commit();
@@ -831,7 +838,7 @@ async function runStepsLoop(params: {
       commit();
       const base = collectedTopic || (stepDef.detail ?? "").trim() || (deps.workflow.name ?? "").trim();
       if (!base) {
-        record.steps[i] = { ...record.steps[i], status: "failed", error: "没有可分析的话题", finishedAt: nowFn() };
+        record.steps[i] = { ...record.steps[i], status: "failed", error: "No topics to analyze", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
         commit();
@@ -866,7 +873,7 @@ async function runStepsLoop(params: {
           record.steps[i] = {
             ...record.steps[i],
             status: "failed",
-            error: `上游步骤「${upDef.title}」未成功或已取消，无法继续`,
+            error: `Upstream step "${upDef.title}" failed or was cancelled; cannot continue`,
             finishedAt: nowFn(),
           };
           upstreamMissing = true;
@@ -879,7 +886,7 @@ async function runStepsLoop(params: {
             record.steps[i] = {
               ...record.steps[i],
               status: "failed",
-              error: `上游步骤「${upDef.title}」缺少产物文件`,
+              error: `Upstream step "${upDef.title}" is missing an artifact file`,
               finishedAt: nowFn(),
             };
             upstreamMissing = true;
@@ -919,10 +926,10 @@ async function runStepsLoop(params: {
       const res = await runCraftStep({ stepDef, prompt, upstreamRefs, deps, handle });
       if (!res.ok) {
         if (res.cancelled || handle.cancelled) {
-          record.steps[i] = { ...record.steps[i], status: "cancelled", error: "已取消", finishedAt: nowFn() };
+          record.steps[i] = { ...record.steps[i], status: "cancelled", error: "Cancelled", finishedAt: nowFn() };
           for (let j = i + 1; j < rawSteps.length; j += 1) {
             if (rawSteps[j].enabled && record.steps[j].status === "waiting") {
-              record.steps[j] = { ...record.steps[j], status: "cancelled", error: "已取消", finishedAt: nowFn() };
+              record.steps[j] = { ...record.steps[j], status: "cancelled", error: "Cancelled", finishedAt: nowFn() };
             }
           }
           record.status = computeRunStatus(record.steps, true);
@@ -933,7 +940,7 @@ async function runStepsLoop(params: {
         record.steps[i] = {
           ...record.steps[i],
           status: "failed",
-          error: sanitizeWorkflowText(res.error) || "生成步骤失败",
+          error: sanitizeWorkflowText(res.error) || "Generation step failed",
           failureKind: res.secretLockedEngineId ? "secret_locked" : undefined,
           finishedAt: nowFn(),
         };
@@ -951,8 +958,8 @@ async function runStepsLoop(params: {
         ...(stepDef.sourceNodeId ? { sourceNodeId: stepDef.sourceNodeId } : {}),
         output: sanitizeWorkflowText(
           isMediaForm(res.form)
-            ? `已生成${res.form}产物：${res.artifacts[0]?.artifact_id ?? res.draftId}`
-            : (res.text || `已生成草稿：${res.draftId}`),
+            ? `Generated ${res.form} artifact: ${res.artifacts[0]?.artifact_id ?? res.draftId}`
+            : (res.text || `Generated draft: ${res.draftId}`),
         ),
         finishedAt: nowFn(),
       };
@@ -996,7 +1003,7 @@ async function runStepsLoop(params: {
         .slice(0, i)
         .filter((s) => s.kind === "craft" && s.status === "succeeded" && s.draftId);
       if (priorSucceeded.length === 0) {
-        record.steps[i] = { ...record.steps[i], status: "failed", error: "还没有可检查的草稿", finishedAt: nowFn() };
+        record.steps[i] = { ...record.steps[i], status: "failed", error: "No draft available to check", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
         commit();
@@ -1010,7 +1017,7 @@ async function runStepsLoop(params: {
           lastDraftId = s.draftId!;
           if (isMediaForm(s.form)) {
             if (!s.artifacts || s.artifacts.length === 0) {
-              record.steps[i] = { ...record.steps[i], status: "failed", error: `媒体步骤「${s.title}」缺少产物文件`, finishedAt: nowFn() };
+              record.steps[i] = { ...record.steps[i], status: "failed", error: `Media step "${s.title}" is missing an artifact file`, finishedAt: nowFn() };
               record.status = computeRunStatus(record.steps, false);
               record.finishedAt = nowFn();
               commit();
@@ -1020,7 +1027,7 @@ async function runStepsLoop(params: {
             const draft = await readFn({ draft_id: s.draftId! });
             const checked = checkDraftLocally(draft.text ?? "");
             if (!checked.ok) {
-              record.steps[i] = { ...record.steps[i], status: "failed", error: checked.error ?? "草稿为空", finishedAt: nowFn() };
+              record.steps[i] = { ...record.steps[i], status: "failed", error: checked.error ?? "Draft is empty", finishedAt: nowFn() };
               record.status = computeRunStatus(record.steps, false);
               record.finishedAt = nowFn();
               commit();
@@ -1033,8 +1040,8 @@ async function runStepsLoop(params: {
           ...record.steps[i],
           status: "succeeded",
           draftId: lastDraftId,
-          ...(warnings.length > 0 ? { warning: sanitizeWorkflowText(warnings.join("；")) } : {}),
-          output: warnings.length > 0 ? "草稿与产物检查通过（含长度提醒）" : "草稿与产物检查通过",
+          ...(warnings.length > 0 ? { warning: sanitizeWorkflowText(warnings.join("; ")) } : {}),
+          output: warnings.length > 0 ? "Draft and artifact checks passed (with length warning)" : "Draft and artifact checks passed",
           finishedAt: nowFn(),
         };
         commit();
@@ -1042,7 +1049,7 @@ async function runStepsLoop(params: {
         record.steps[i] = {
           ...record.steps[i],
           status: "failed",
-          error: sanitizeWorkflowText(err) || "无法读取草稿",
+          error: sanitizeWorkflowText(err) || "Unable to read draft",
           finishedAt: nowFn(),
         };
         record.status = computeRunStatus(record.steps, false);
@@ -1081,7 +1088,7 @@ async function runStepsLoop(params: {
       const textDraftId = pickLatestCraftDraftId(record.steps);
       const mediaArtifacts = pickAllSucceededMediaArtifacts(record.steps);
       if (!textDraftId && mediaArtifacts.length === 0) {
-        record.steps[i] = { ...stepRec, status: "failed", error: "还没有可发布的草稿", finishedAt: nowFn() };
+        record.steps[i] = { ...stepRec, status: "failed", error: "No draft available to publish", finishedAt: nowFn() };
         record.status = computeRunStatus(record.steps, false);
         record.finishedAt = nowFn();
         commit();
@@ -1124,7 +1131,7 @@ async function runStepsLoop(params: {
         status: "succeeded",
         startedAt: nowFn(),
         finishedAt: nowFn(),
-        output: sanitizeWorkflowText(`草稿 ${draftId ?? "无"} · ${published ? "已发布" : "未发布"}`),
+        output: sanitizeWorkflowText(`Draft ${draftId ?? "none"} · ${published ? "Published" : "Not published"}`),
       };
       commit();
       continue;
@@ -1145,10 +1152,10 @@ export type RunStartResult =
 
 export async function startWorkflowRun(deps: RunWorkflowDeps): Promise<RunStartResult> {
   if (deps.workflow.paused) {
-    return { ok: false, reason: "工作流已暂停，请先恢复后再运行" };
+    return { ok: false, reason: "Workflow is paused. Resume it before running." };
   }
   if (activeRun) {
-    return { ok: false, reason: "已有工作流正在运行，请先等待完成或取消" };
+    return { ok: false, reason: "A workflow run is already in progress. Wait for it to finish or cancel it." };
   }
   if (!deps.workflow.steps.some((s) => s.enabled)) {
     const nowIso = (deps.now ?? (() => new Date().toISOString()))();
@@ -1161,14 +1168,14 @@ export async function startWorkflowRun(deps: RunWorkflowDeps): Promise<RunStartR
       pendingPublish: null,
     };
     deps.dispatch({ type: "workflow/setRunRecord", workflowId: deps.workflow.id, record: emptyRecord });
-    return { ok: false, reason: "这个工作流没有可执行的步骤" };
+    return { ok: false, reason: "This workflow has no runnable steps" };
   }
   const topo = topoSortSteps(deps.workflow.steps);
   if (!topo.ok) {
     const names = topo.cycleStepIds
       .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
-      .join("、");
-    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
+      .join(", ");
+    return { ok: false, reason: `Workflow has a cycle dependency and cannot run: ${names}` };
   }
 
   const nowIso = (deps.now ?? (() => new Date().toISOString()))();
@@ -1204,10 +1211,10 @@ export async function retryWorkflowFromStep(
   stepId: string,
 ): Promise<RunStartResult> {
   if (deps.workflow.paused) {
-    return { ok: false, reason: "工作流已暂停，请先恢复后再重试" };
+    return { ok: false, reason: "Workflow is paused. Resume it before retrying." };
   }
   if (activeRun) {
-    return { ok: false, reason: "已有工作流正在运行，请先等待完成或取消" };
+    return { ok: false, reason: "A workflow run is already in progress. Wait for it to finish or cancel it." };
   }
   const existing = deps.workflow.lastRunRecord;
   if (!existing) {
@@ -1218,12 +1225,12 @@ export async function retryWorkflowFromStep(
   if (!retryTopo.ok) {
     const names = retryTopo.cycleStepIds
       .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
-      .join("、");
-    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
+      .join(", ");
+    return { ok: false, reason: `Workflow has a cycle dependency and cannot run: ${names}` };
   }
   const idx = deps.workflow.steps.findIndex((s) => s.id === stepId);
   if (idx < 0) {
-    return { ok: false, reason: "未找到要重试的步骤" };
+    return { ok: false, reason: "Step to retry was not found" };
   }
 
   const steps: WorkflowStepRunRecord[] = deps.workflow.steps.map((st, i) => {
@@ -1238,7 +1245,7 @@ export async function retryWorkflowFromStep(
       kind: st.kind,
       title: st.title,
       status: st.enabled ? "waiting" : "cancelled",
-      ...(st.enabled ? {} : { error: "步骤已暂停" }),
+      ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
     };
   });
 
@@ -1274,24 +1281,24 @@ export async function approveWorkflowStep(
   stepId: string,
 ): Promise<RunStartResult> {
   if (activeRun) {
-    return { ok: false, reason: "已有工作流正在运行，请先等待完成或取消" };
+    return { ok: false, reason: "A workflow run is already in progress. Wait for it to finish or cancel it." };
   }
   const existing = deps.workflow.lastRunRecord;
-  if (!existing) return { ok: false, reason: "没有正在等待审批的运行记录" };
+  if (!existing) return { ok: false, reason: "No run is waiting for approval" };
   // Also guard retry against cycles.
   const retryTopo = topoSortSteps(deps.workflow.steps);
   if (!retryTopo.ok) {
     const names = retryTopo.cycleStepIds
       .map((id) => deps.workflow.steps.find((s) => s.id === id)?.title ?? id)
-      .join("、");
-    return { ok: false, reason: `工作流存在循环依赖，无法运行：${names}` };
+      .join(", ");
+    return { ok: false, reason: `Workflow has a cycle dependency and cannot run: ${names}` };
   }
   const idx = deps.workflow.steps.findIndex((s) => s.id === stepId);
-  if (idx < 0) return { ok: false, reason: "未找到审批步骤" };
+  if (idx < 0) return { ok: false, reason: "Approval step not found" };
   const nowIso = (deps.now ?? (() => new Date().toISOString()))();
   const steps = existing.steps.map((s, i) =>
     i === idx
-      ? { ...s, status: "succeeded" as const, error: undefined, finishedAt: nowIso, output: "已批准继续" }
+      ? { ...s, status: "succeeded" as const, error: undefined, finishedAt: nowIso, output: "Approved to continue" }
       : { ...s },
   );
   const record: WorkflowRunRecord = {
@@ -1342,7 +1349,7 @@ export function keepWorkflowDrafts(
       (startCancelIdx >= 0 && i >= startCancelIdx && (s.status === "waiting" || s.status === "failed")) ||
       (approvalIdx >= 0 && i < approvalIdx && s.status === "waiting" && (s.kind === "publish" || s.kind === "evolve"))
     ) {
-      return { ...s, status: "cancelled" as const, error: "已保留为草稿", finishedAt: nowIso };
+      return { ...s, status: "cancelled" as const, error: "Kept as draft", finishedAt: nowIso };
     }
     return s;
   });

@@ -48,14 +48,14 @@ pub enum DraftError {
     #[error("{0}")]
     Peer(String),
     /// Network-level failure (`-32003` face; distinct from protocol text).
-    #[error("引擎网络错误")]
+    #[error("Engine network error")]
     Network,
     /// The configured key was rejected by the peer (401/403; `-32003` face,
     /// message carries zero key material).
-    #[error("引擎拒绝了密钥（401/403），请检查 engine.secret.set")]
+    #[error("Engine rejected the API key (401/403). Check engine.secret.set")]
     AuthFailed,
     /// The attempt was cancelled by the user.
-    #[error("生成已取消")]
+    #[error("Generation cancelled")]
     Cancelled,
 }
 
@@ -298,7 +298,7 @@ impl DraftRegistry {
         let mut inner = self.inner.lock().expect("registry poisoned");
         if inner.contains_key(&request_id) {
             return Err(DraftError::InvalidParam(format!(
-                "requestId {request_id} 已在生成中，请勿重复发起"
+                "requestId {request_id} is already generating; do not submit a duplicate"
             )));
         }
         let attempt_id = self.next_attempt.fetch_add(1, Ordering::SeqCst) + 1;
@@ -373,15 +373,15 @@ pub fn build_prompt(one_liner: &str, persona: Option<&str>) -> String {
 pub fn validate_request(request: &DraftRequest) -> Result<(), DraftError> {
     if request.engine != "cli" && request.engine != "api" {
         return Err(DraftError::InvalidParam(format!(
-            "engine 只能是 cli 或 api，收到 `{}`",
+            "engine must be cli or api, got `{}`",
             request.engine
         )));
     }
     if request.engine_id.trim().is_empty() {
-        return Err(DraftError::InvalidParam("engineId 不能为空".into()));
+        return Err(DraftError::InvalidParam("engineId cannot be empty".into()));
     }
     if request.one_liner.trim().is_empty() {
-        return Err(DraftError::InvalidParam("oneLiner 不能为空".into()));
+        return Err(DraftError::InvalidParam("oneLiner cannot be empty".into()));
     }
     Ok(())
 }

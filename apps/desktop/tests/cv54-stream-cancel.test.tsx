@@ -83,8 +83,8 @@ describe("AC-CV54-14 首屏不被同步探测阻塞", () => {
 
 describe("AC-CV54-13/15 流式首进度、占位与事故告警", () => {
   it("CLI 占位帧被识别（cli_placeholder_frame 契约）", () => {
-    expect(isPlaceholderFrame({ kind: "progress", text: "生成中…" })).toBe(true);
-    expect(isPlaceholderFrame({ kind: "token", text: "生成中…" })).toBe(false);
+    expect(isPlaceholderFrame({ kind: "progress", text: "Generating" })).toBe(true);
+    expect(isPlaceholderFrame({ kind: "token", text: "Generating" })).toBe(false);
     expect(isPlaceholderFrame({ kind: "progress", text: "正文" })).toBe(false);
   });
 

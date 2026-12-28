@@ -13,9 +13,11 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock。
  */
 
+import { normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type CanvasBoard } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, type CanvasBoard } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -64,7 +66,7 @@ import {
 import { DarkSelect } from "../ui/DarkSelect";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "会话加载失败：请确认 crevv-core 正在运行";
+const ERROR = "Failed to load conversations: make sure crevv-core is running";
 
 /// 原型 typeLabel()：Studio 模式的展示名。
 function typeLabel(kind: string): string {
@@ -167,7 +169,7 @@ function buildProjectFromMessage(msg: { text: string; draft?: { title?: string }
 
 function suggestHashtagsForContext(text = "", mode = "write", per?: { tagline?: string }, language = "EN"): string[] {
   const s = `${text} ${per?.tagline ?? ""}`.toLowerCase();
-  const isZh = language.toLowerCase().startsWith("zh");
+  const isZh = normalizeLanguageCode(language) !== "en" || language.toLowerCase().startsWith("zh");
   const tags = new Set<string>();
   if (isZh) {
     if (s.includes("coffee") || s.includes("pour") || s.includes("咖啡")) tags.add("#手沖日常");
@@ -199,7 +201,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
   // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
   const { engines } = useAvailableEngines();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
@@ -488,10 +491,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           }
         } else if (snap.phase === "cancelled") {
           if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "cancelled" } });
-          setGenError(`已停止，保留 ${snap.keptChars} 字前缀`);
+          setGenError(`Stopped; kept ${snap.keptChars} characters`);
         } else if (snap.phase === "failed") {
           if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "failed" } });
-          setGenError(snap.error ?? "生成失败：请重试或检查引擎配置");
+          setGenError(snap.error ?? "Generation failed. Retry or check engine settings.");
         }
       },
     });
@@ -525,7 +528,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   }
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const studio = wb.studio;
-  const personaAccounts = per.accounts ?? {};
+  const personaAccounts = per?.accounts ?? {};
   const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky)).map((d) => d.id);
   const localNotePlats = MOCK_DESTINATIONS.filter((d) => isLocalNoteSaved(d.id, personaAccounts[d.id])).map((d) => d.id);
   const homeTargets = studio.selectedPlatforms.filter((id) => isPlatformLiveConnected(id, bluesky));
@@ -798,7 +801,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       days: 1,
                       perDay: 1,
                       platforms: homeTargets,
-                      personaId: per.id,
+                      personaId: per?.id ?? "",
                       autoApprove: Boolean((studio as { autoApprove?: boolean }).autoApprove),
                       status: "draft",
                       assetIds: [],
@@ -1103,12 +1106,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   const sendToCanvas = () => {
                     if (!dispatch) return;
                     if (effectiveStatus && effectiveStatus !== "succeeded") {
-                      act({ type: "ui/toast", text: "生成尚未成功，无法发送到 Canvas" });
+                      act({ type: "ui/toast", text: "Generation has not succeeded yet; cannot send to Canvas" });
                       return;
                     }
                     const effectiveForm = normalizeDraftForm(msgArtifacts[0]?.form ?? syncedRec?.form ?? msg.form);
                     if (isMediaForm(effectiveForm) && msgArtifacts.length === 0) {
-                      act({ type: "ui/toast", text: "媒体产物尚未生成完成，无法发送到 Canvas" });
+                      act({ type: "ui/toast", text: "Media artifact is not ready yet; cannot send to Canvas" });
                       return;
                     }
                     // Ensure target board exists (fallback to first board; create default if zero boards).
@@ -1122,7 +1125,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                         newBoardId = `brd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
                       }
                       if (!dispatch || !newBoardId.trim() || existingBoardIds.has(newBoardId)) {
-                        act({ type: "ui/toast", text: "无法创建默认画板，请先在 Canvas 创建画板" });
+                        act({ type: "ui/toast", text: "Unable to create a default board. Create a board in Canvas first." });
                         return;
                       }
                       const createdBoard: CanvasBoard = {
@@ -1161,7 +1164,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                         <div className="od-stack" data-testid={`chat-artifacts-${msg.id}`} style={{ "--od-gap": "6px", marginTop: "6px" } as React.CSSProperties}>
                           {msgArtifacts.map((art) => {
                             const url = resolveArtifactUrl(art);
-                            if (!url) return <span key={art.artifact_id} className="badge-pill badge-neutral">产物文件不可用</span>;
+                            if (!url) return <span key={art.artifact_id} className="badge-pill badge-neutral">Artifact file unavailable</span>;
                             if (art.form === "image") {
                               return <img key={art.artifact_id} src={url} alt={msg.text || "Generated image"} data-testid={`chat-artifact-img-${art.artifact_id}`} style={{ maxWidth: "280px", borderRadius: "8px" }} />;
                             }
@@ -1170,7 +1173,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                             }
                             return (
                               <div key={art.artifact_id} className="od-stack" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                                <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : "语音"}</span>
+                                <span className="badge-pill badge-sky">{art.form === "music" ? "Music" : "Voice"}</span>
                                 <audio src={url} controls data-testid={`chat-artifact-audio-${art.artifact_id}`} />
                               </div>
                             );
@@ -1327,7 +1330,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         {/* CV-54 T1 X01：生成占位/流式/终态/错误反馈（本地态，终稿不写 reducer）。 */}
         {noEngineNotice ? (
           <div className="home-gen-feedback od-cluster" data-testid="homeNoEngineNotice" style={{ fontSize: "12px", padding: "6px 2px", color: "var(--ink-muted)", gap: "8px" }}>
-            <span>尚未配置写作引擎，请先前往 Settings 添加本地 CLI 或 BYOK API 引擎。</span>
+            <span>No writing engine configured yet. Add a local CLI or BYOK API engine in Settings.</span>
             <button
               type="button"
               className="pill-btn pill-light pill-sm"
@@ -1337,23 +1340,23 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 go("settings");
               }}
             >
-              前往 Settings
+              Open Settings
             </button>
           </div>
         ) : null}
         {(genInFlight || genStream || genFinal || genError || (genDraftId && syncedGenDraft.record)) ? (
           <div className="home-gen-feedback od-cluster" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)", gap: "8px", flexWrap: "wrap" }}>
-            {genInFlight ? <span data-testid="homeGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+            {genInFlight ? <span data-testid="homeGenPhase">{genPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
             {genStream && !genFinal ? <span data-testid="homeGenStream">{genStream.slice(-140)}</span> : null}
             {(() => {
               const displayFinal = (genDraftId && syncedGenDraft.record?.status === "succeeded" ? syncedGenDraft.record.text : null) ?? genFinal;
               return displayFinal ? (
-                <span data-testid="homeGenFinal" className="badge-pill badge-active">草稿已生成 · {displayFinal.slice(0, 40)}</span>
+                <span data-testid="homeGenFinal" className="badge-pill badge-active">Draft generated · {displayFinal.slice(0, 40)}</span>
               ) : null;
             })()}
             {genDraftId && syncedGenDraft.record?.interrupted ? (
               <>
-                <span data-testid="homeGenInterrupted">上次生成在应用重启时中断，已保留已有内容</span>
+                <span data-testid="homeGenInterrupted">Previous generation was interrupted on restart; existing content was kept</span>
                 <button
                   type="button"
                   className="pill-btn pill-outline pill-sm"
@@ -1367,7 +1370,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     }).catch(() => {});
                   }}
                 >
-                  删除
+                  Delete
                 </button>
               </>
             ) : null}
@@ -1378,11 +1381,11 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 data-testid="homeOpenDraftInStudioBtn"
                 onClick={() => openDraftInStudio(genDraftId)}
               >
-                在 Studio 打开
+                Open in Studio
               </button>
             ) : null}
             {genError ? <span data-testid="homeGenError">{genError}</span> : null}
-            {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>重试</button> : null}
+            {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>Retry</button> : null}
           </div>
         ) : null}
 
@@ -1484,7 +1487,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       </button>
                     );
                   })}
-                  <div className="field-label popover-label popover-label-gap">Connected Channels ({per.name})</div>
+                  <div className="field-label popover-label popover-label-gap">Connected Channels ({per?.name ?? "No persona"})</div>
                   {connectedPlats.map((cid) => {
                     const linked = (wb.homeLinkedTools ?? []).some((t) => t.kind === "connector" && t.id === cid);
                     return (
@@ -1587,7 +1590,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     <span>{eng.name}</span>
                   </>
                 ) : (
-                  <span>未配置引擎</span>
+                  <span>No engine configured</span>
                 )}
               </button>
               {popover === "engine" ? (
@@ -1608,7 +1611,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                         <strong>{e.name}</strong>
                         <span className={`badge-pill ${e.kind === "cli" ? "badge-sky" : "badge-active"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
                       </div>
-                      <span className="engine-option-desc">{e.kind === "cli" ? (e.installed === false ? "CLI 未检测到" : "本地 CLI") : (e.key_configured ? "密钥已保存" : "未配置密钥")}</span>
+                      <span className="engine-option-desc">{e.kind === "cli" ? (e.installed === false ? "CLI not detected" : "Local CLI") : (e.key_configured ? "Key saved" : "No key configured")}</span>
                     </button>
                   )) : (
                     <button
@@ -1620,7 +1623,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                         go("settings");
                       }}
                     >
-                      <span>前往 Settings 配置写作引擎</span>
+                      <span>Configure a writing engine in Settings</span>
                     </button>
                   )}
                 </div>
@@ -1667,7 +1670,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 title: qpPublishModal.title,
                 body: qpPublishModal.body,
                 status: "published",
-                personaId: per.id,
+                personaId: per?.id ?? "",
                 platforms: ["bluesky"],
                 hashtags: [...qpPublishModal.hashtags],
                 bundleSummary: "Quick Post",
@@ -1686,12 +1689,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="home" title="Home" subtitle="Connect your tools, create, distribute to your own channels, then automate the steps">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="还没有对话"
-        emptyBody="写下第一个想法，或从下方入口启动 Quick Post / 新项目。"
+        emptyTitle="No conversations yet"
+        emptyBody="Write your first idea, or start a Quick Post or new project below."
         emptyActions={
           <>
-            <ActionButton id="home-empty-start">开始创作</ActionButton>
-            <ActionButton id="home-empty-new-thread">新建对话</ActionButton>
+            <ActionButton id="home-empty-start">Start creating</ActionButton>
+            <ActionButton id="home-empty-new-thread">New thread</ActionButton>
           </>
         }
         skeleton={<SkeletonHome />}

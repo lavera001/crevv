@@ -1,4 +1,4 @@
-// 阶段 B — 画布内插件集成：16 定义可见、更名、执行产出节点、审计失败不出节点。
+// 阶段 B — 画布内插件集成：16 定义可见、更名、执行产出节点、Audit failed不出节点。
 // setScriptInvoker 只在本测试注入 mock；生产路径使用默认本地桥。
 import { afterEach, describe, expect, it } from "vitest";
 import { act } from "react";
@@ -6,6 +6,7 @@ import { click, cleanup, flushEffects, render } from "./render-utils";
 import { MOCK_PLUGINS } from "../src/bridge-contract.draft";
 import { PLUGIN_DEFINITIONS } from "../src/lib/plugins";
 import { resetScriptInvoker, setScriptInvoker, type ScriptInvokeReply } from "../src/lib/hostScript";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { PluginsView } from "../src/components/views/plugins";
 import { CanvasView } from "../src/components/views/canvas";
 
@@ -48,11 +49,11 @@ async function setInput(el: HTMLElement, value: string): Promise<void> {
 }
 
 async function renderPlugins() {
-  return render(<PluginsView />);
+  return render(<SampleWorkbenchProvider><PluginsView /></SampleWorkbenchProvider>);
 }
 
 async function renderCanvas() {
-  const utils = render(<CanvasView />);
+  const utils = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
   await flushEffects();
   return utils;
 }
@@ -126,7 +127,7 @@ describe("阶段 B · 画布闭环", () => {
     expect(artifact?.getAttribute("data-testid")).toContain("canvas-node-art-card-quote-");
   });
 
-  it("审计失败：展示失败提示且绝不插入产物节点", async () => {
+  it("Audit failed：展示失败提示且绝不插入产物节点", async () => {
     setScriptInvoker(async (_command, args) => {
       if (args.script_name === "card_audit") {
         return okReply({
@@ -146,7 +147,7 @@ describe("阶段 B · 画布闭环", () => {
     await flushEffects();
 
     expect(getByTestId("canvas-plugin-error").textContent).toContain("card_audit");
-    expect(getByTestId("canvas-plugin-error").textContent).toContain("审计失败");
+    expect(getByTestId("canvas-plugin-error").textContent).toContain("Audit failed");
     expect(document.querySelectorAll(".canvas-node").length).toBe(5);
     expect(document.querySelector('[data-node-id^="art-"]')).toBeNull();
   });

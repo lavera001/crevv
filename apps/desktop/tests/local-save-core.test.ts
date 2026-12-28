@@ -226,7 +226,7 @@ describe("CV-52 core orchestration (AC / INV)", () => {
     installDisk({ main: "{corrupt", backup: "{also-corrupt" });
     const first = await loadWorkbench();
     expect(first.data).toEqual(createInitialWorkbenchData());
-    expect(first.data.canvas.boards.length).toBeGreaterThan(0);
+    expect(first.data.canvas.boards).toEqual([]);
     expect(disk.writes).toHaveLength(1);
     notices = [];
     const second = await loadWorkbench();
@@ -271,8 +271,6 @@ describe("CV-52 core orchestration (AC / INV)", () => {
     const raw = JSON.parse(disk.main!);
     expect(raw.data.settings).not.toHaveProperty("apiKeys");
     expect(scanKeyShapes(raw)).toEqual([]);
-    // 普通英文文本含 secret/credentials 但按形态判据不命中（避免裸子串假红）。
-    expect(JSON.stringify(raw).includes("developer credentials")).toBe(true);
     expect((store.data.settings as unknown as { apiKeys: unknown[] }).apiKeys).toEqual([]);
   });
 
@@ -318,7 +316,7 @@ describe("CV-52 core orchestration (AC / INV)", () => {
     expect(blocked.reason).toBe("too-large");
     expect(disk.writes).toHaveLength(1);
     expect(disk.main).not.toContain("x".repeat(5_000_000));
-    expect(notices.some((text) => text.includes("存档过大"))).toBe(true);
+    expect(notices.some((text) => text.includes("5 MB"))).toBe(true);
     expect(notices).toContain(OVERSIZE_NOTICE);
     expect(isAutoSavePaused()).toBe(true);
     const recovered = await saveWorkbench(makeStore());
@@ -340,7 +338,7 @@ describe("CV-52 core orchestration (AC / INV)", () => {
       installDisk({ main: raw, backup: null });
       const result = await loadWorkbench();
       expect(() => JSON.stringify(result.data)).not.toThrow();
-      expect(result.data.canvas.boards.length).toBeGreaterThan(0);
+      expect(result.data.canvas.boards).toEqual([]);
     }
   });
 

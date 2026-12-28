@@ -15,15 +15,15 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
+import { LANGUAGE_OPTIONS, normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { createDefaultSettings } from "../state/initial";
 import {
   BYOK_PROVIDERS,
   MARKETING_CALENDAR_REGIONS,
   MARKETING_CALENDAR_STORAGE_KEY,
   MEDIA_COMING_SOON,
   MEDIA_PROVIDERS,
-  MOCK_SETTINGS,
-  MOCK_WORKBENCH,
   type SettingsState,
 } from "../../bridge-contract.draft";
 import {
@@ -261,11 +261,11 @@ export async function saveApiProvider(
   const baseUrl = String(draft.baseUrl ?? "");
   const secret = String(draft.secret ?? "");
   if (!engineEndpointAllowed(baseUrl)) {
-    notify({ type: "ui/toast", text: "端点未通过安全门禁：仅允许 HTTPS 或本机 loopback HTTP" });
+    notify({ type: "ui/toast", text: "Endpoint rejected by security check: only HTTPS or local loopback HTTP is allowed" });
     return;
   }
   if (secret && !passphrase.trim()) {
-    notify({ type: "ui/toast", text: "请先填写本地 keyring 口令后再保存 key" });
+    notify({ type: "ui/toast", text: "Enter your local keyring passphrase before saving the key" });
     return;
   }
   const engineId = `byok-${sel}`;
@@ -282,7 +282,7 @@ export async function saveApiProvider(
     clearPassphrase();
   } catch {
     // 友好文案，绝不回显 raw key / 对端报文。
-    notify({ type: "ui/toast", text: "保存失败：请检查引擎配置与本地口令" });
+    notify({ type: "ui/toast", text: "Save failed: check engine configuration and local passphrase" });
   }
 }
 
@@ -311,17 +311,17 @@ function sanitizeMediaSaveError(err: unknown, key: string, passphrase: string): 
     ? (err.rawMessage || err.message)
     : err instanceof Error
       ? err.message
-      : "保存失败：请检查媒体供应商配置与本地口令";
-  let cleaned = raw.trim() || "保存失败：请检查媒体供应商配置与本地口令";
+      : "Save failed: check media provider configuration and local passphrase";
+  let cleaned = raw.trim() || "Save failed: check media provider configuration and local passphrase";
   if (key) cleaned = cleaned.split(key).join("[redacted]");
   if (passphrase) cleaned = cleaned.split(passphrase).join("[redacted]");
   if (/sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+/.test(cleaned)) {
-    return "保存失败：请检查媒体供应商配置与本地口令";
+    return "Save failed: check media provider configuration and local passphrase";
   }
   return cleaned;
 }
 
-const ERROR = "设置读取失败：请确认 crevv-core 正在运行";
+const ERROR = "Failed to load settings: make sure crevv-core is running";
 const SECTIONS = ["models", "memory", "mcp", "media", "instructions", "privacy", "about", "backup"];
 
 /// 原型 renderSettings 的 navItems（L7067-7076，icon/label 逐字）。
@@ -396,7 +396,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const fullStore = useWorkbenchStoreOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const act = (a: WorkbenchAction) => dispatch?.(a);
-  const s: SettingsStateExtra = store?.settings ?? MOCK_SETTINGS;
+  const s: SettingsStateExtra = store?.settings ?? createDefaultSettings();
   const [section, setSectionLocal] = useState(s.section ?? "models");
   const [providerTab, setProviderTabLocal] = useState(s.providerTab ?? "local-cli");
   const [showAvailableClis, setShowAvailableClis] = useState(s.showAvailableClis ?? true);
@@ -996,7 +996,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
         <div style={{ background: "#0a0a0a", border: "1px solid var(--rule-light)", color: "#e8e8e8", borderRadius: "12px", padding: "14px", fontFamily: "var(--font-mono)", fontSize: "12px", lineHeight: 1.6, marginTop: "14px" }}>
           <div style={{ maxHeight: "110px", overflowY: "auto", marginBottom: "10px" }} id="settingsCliConsoleLog">
-            {(MOCK_WORKBENCH.cliLogs ?? []).map((line, i) => <div key={i}>&gt; {line}</div>)}
+            {((s as { cliLogs?: string[] }).cliLogs ?? []).map((line, i) => <div key={i}>&gt; {line}</div>)}
           </div>
           <div className="od-row">
             <input id="settingsCliCmdInput" type="text" value={cliCmdDraft} onChange={(e) => setCliCmdDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }} placeholder="Try: crevv status | crevv keys | help" style={{ flex: 1, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px", padding: "7px 10px", color: "#fff", fontFamily: "var(--font-mono)", fontSize: "12px" }} data-testid="setCliCmdInput" />
@@ -1248,10 +1248,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     const providerForm = mediaSelectedForm && forms.includes(mediaSelectedForm) ? mediaSelectedForm : forms[0];
     const slotId = mediaSlotId(sel, providerForm, forms);
     const savedCfg = mediaConfigs[slotId];
-    const cfg = savedCfg ?? (MOCK_WORKBENCH.mediaConfigs ?? []).find((c) => c.provider === sel);
-    const configuredCount =
-      Object.values(mediaConfigs).filter((c) => c.configured).length ||
-      (MOCK_WORKBENCH.mediaConfigs ?? []).length;
+    const cfg = savedCfg;
+    const configuredCount = Object.values(mediaConfigs).filter((c) => c.configured).length;
     const formDisplayLabel = (f: "image" | "video" | "audio" | "music") =>
       f === "image" ? "Image" : f === "video" ? "Video" : f === "audio" ? "Audio" : "Music";
     const handleSaveMedia = async () => {
@@ -1261,20 +1259,20 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       const model = (mediaDraft.model ?? savedCfg?.model ?? "").trim();
       if (!baseUrl) {
         const msg = providerForm === "music"
-          ? "请填写 Base URL 后再保存（音乐供应商无默认官方地址，需填写兼容网关地址）"
-          : "请填写 Base URL 后再保存";
+          ? "Enter a Base URL before saving (music providers require a compatible gateway URL)"
+          : "Enter a Base URL before saving";
         setMediaError(msg);
         act({ type: "ui/toast", text: msg });
         return;
       }
       if (!engineEndpointAllowed(baseUrl)) {
-        const msg = "端点未通过安全门禁：仅允许 HTTPS 或本机 loopback HTTP";
+        const msg = "Endpoint rejected by security check: only HTTPS or local loopback HTTP is allowed";
         setMediaError(msg);
         act({ type: "ui/toast", text: msg });
         return;
       }
       if (key && !mediaPassphrase.trim()) {
-        const msg = "请先填写本地 keyring 口令后再保存 key";
+        const msg = "Enter your local keyring passphrase before saving the key";
         setMediaError(msg);
         act({ type: "ui/toast", text: msg });
         return;
@@ -1353,8 +1351,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             {allMediaProviders.map((x) => {
               const xForms = mediaProviderForms(x.kinds ?? []);
               const chipSaved =
-                xForms.some((f) => mediaConfigs[mediaSlotId(x.id, f, xForms)]?.configured) ||
-                (MOCK_WORKBENCH.mediaConfigs ?? []).some((c) => c.provider === x.id);
+                xForms.some((f) => mediaConfigs[mediaSlotId(x.id, f, xForms)]?.configured);
               return (
                 <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setMediaProviderChip-${x.id}`} onClick={() => {
                   const nextForm = xForms[0];
@@ -1584,7 +1581,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <h2 style={{ fontSize: "17.5px", fontWeight: 700, marginBottom: "14px" }}>General Preferences</h2>
           <div className="od-stack" style={{ "--od-gap": "14px" } as CSSProperties}>
             <div className="accounts-grid">
-              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><DarkSelect className="select" id="setGeneralLang" value={s.general?.language} data-testid="setGeneralLang" onChange={(e) => act({ type: "settings/setGeneral", key: "language", value: e.target.value })}>{["English (UI)", "繁體中文 (Traditional Chinese)", "简体中文 (Simplified Chinese)"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
+              <div><label className="field-label" htmlFor="setGeneralLang">Interface / Copy Language</label><DarkSelect className="select" id="setGeneralLang" value={normalizeLanguageCode(s.general?.language)} data-testid="setGeneralLang" onChange={(e) => act({ type: "settings/setGeneral", key: "language", value: e.target.value })}>{LANGUAGE_OPTIONS.map((opt) => <option value={opt.value} key={opt.value}>{opt.label}</option>)}</DarkSelect></div>
               <div><label className="field-label" htmlFor="setDefaultMode">Default Studio Mode</label><DarkSelect className="select" id="setDefaultMode" value={s.general?.defaultMode} data-testid="setDefaultMode" onChange={(e) => act({ type: "settings/setGeneral", key: "defaultMode", value: e.target.value })}>{STUDIO_TYPE_KEYS.map((k) => <option value={k} key={k}>{typeLabel(k)}</option>)}</DarkSelect></div>
               <div><label className="field-label" htmlFor="setTimezone">Timezone</label><DarkSelect className="select" id="setTimezone" value={s.general?.timezone} data-testid="setTimezone" onChange={(e) => act({ type: "settings/setGeneral", key: "timezone", value: e.target.value })}>{["Asia/Taipei (UTC+8)", "America/Los_Angeles (UTC-8)", "UTC"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
               <div><label className="field-label" htmlFor="setDateFormat">Date / Time Format</label><DarkSelect className="select" id="setDateFormat" value={s.general?.dateFormat} data-testid="setDateFormat" onChange={(e) => act({ type: "settings/setGeneral", key: "dateFormat", value: e.target.value })}>{["24-hour (YYYY-MM-DD)", "12-hour (MM/DD/YYYY)"].map((v) => <option value={v} key={v}>{v}</option>)}</DarkSelect></div>
@@ -1987,7 +1984,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       );
     }
     // about：从真实 store 读取统计，导入/重置后实时反映当前工作台数据。
-    const currentData = store ?? MOCK_WORKBENCH;
+    const currentData = store ?? createInitialWorkbenchData();
     const bytesApprox = JSON.stringify(currentData).length;
     const activeCli = installedClis.find((c) => c.id === s.activeCliId) ?? installedClis[0];
     const lockedCount = s.memoryEnabled ? (s.memoryEntries ?? []).filter((m) => m.locked).length : 0;
@@ -2066,8 +2063,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="settings" title="Settings" subtitle="Installed CLIs, your own API keys, Memory, Media defaults, MCP & Backup">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="这里还没有记录"
-        emptyBody="可用 CLI / 已存 key / MCP / media provider / instructions 均可在此添加。"
+        emptyTitle="Nothing here yet"
+        emptyBody="Add available CLIs, saved keys, MCP servers, media providers, or instructions here."
         emptyActions={
           <>
             <ActionButton id="settings-add-mcp">Add MCP</ActionButton>

@@ -48,11 +48,11 @@ pub enum SessionError {
 impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let msg = match self {
-            SessionError::EndpointRejected => "连接端点不被允许",
-            SessionError::NoSession => "尚无已保存的登录会话",
-            SessionError::AuthRejected => "登录信息无效",
-            SessionError::ManualReauth => "登录已过期，请重新连接",
-            SessionError::StoreUnavailable => "凭据存储不可用，请稍后重试",
+            SessionError::EndpointRejected => "Connection endpoint is not allowed",
+            SessionError::NoSession => "No saved sign-in session",
+            SessionError::AuthRejected => "Invalid sign-in credentials",
+            SessionError::ManualReauth => "Session expired. Please reconnect",
+            SessionError::StoreUnavailable => "Credential store unavailable. Please try again later",
         };
         f.write_str(msg)
     }

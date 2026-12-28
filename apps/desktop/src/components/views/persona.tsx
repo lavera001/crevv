@@ -18,7 +18,8 @@
  * settings.platformClis），platformHasAdapter 逐字照原型（L1851）。
  */
 
-import { MOCK_DESTINATIONS, MOCK_WORKBENCH, type Persona } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, type Persona, type SettingsState } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import {
   LOCAL_NOTE_BADGE,
@@ -33,23 +34,23 @@ import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "Persona 加载失败：请重试或重启核心";
+const ERROR = "Failed to load personas: retry or restart the core";
 const GROUPS = ["Connected", "Ready to connect", "Coming soon · Global", "Coming soon · Chinese"];
 const GROUP_SUBS = ["publishing here already", "you bring the credential", "no adapter shipped yet", "no adapter shipped yet"];
 
 /// 原型 BYO_PLATFORMS（L1843）：chat 型目的地自带凭据接入。
 const BYO_PLATFORMS = new Set(["telegram", "slack", "discord", "whatsapp"]);
 
-/// 原型 platformCliFor()（L2825）：destination 匹配且 Ready 的平台 CLI。
-function platformCliFor(platId: string): boolean {
-  return (MOCK_WORKBENCH.settings.platformClis ?? []).some((p) => p.destination === platId && p.status === "Ready");
+type PlatformCliRow = SettingsState["platformClis"][number];
+
+function platformCliFor(platId: string, platformClis: PlatformCliRow[]): boolean {
+  return platformClis.some((p) => p.destination === platId && p.status === "Ready");
 }
 
-/// 原型 platformHasAdapter()：adapter / BYO / 已就绪平台 CLI / Bluesky (live session).
-function platformHasAdapter(platId: string): boolean {
+function platformHasAdapter(platId: string, platformClis: PlatformCliRow[]): boolean {
   if (platId === "bluesky") return true;
   const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
-  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId);
+  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId, platformClis);
 }
 
 /// 单张目的地卡：仅 Bluesky 在 real social.status === "connected" 时显示绿 Connected；
@@ -58,15 +59,17 @@ function DestCard({
   per,
   pid,
   bluesky,
+  platformClis,
   act,
 }: {
   per: Persona;
   pid: string;
   bluesky: BlueskyConnectionState;
+  platformClis: PlatformCliRow[];
   act: (a: WorkbenchAction) => void;
 }) {
   const acc = per.accounts?.[pid] ?? { connected: false, handle: "", followers: "" };
-  const canConnect = platformHasAdapter(pid);
+  const canConnect = platformHasAdapter(pid, platformClis);
   const isBluesky = pid === "bluesky";
   const isLive = isPlatformLiveConnected(pid, bluesky);
   const isNote = isLocalNoteSaved(pid, acc);
@@ -201,6 +204,7 @@ function DestSection({
   list,
   per,
   bluesky,
+  platformClis,
   testid,
   act,
 }: {
@@ -209,6 +213,7 @@ function DestSection({
   list: string[];
   per: Persona;
   bluesky: BlueskyConnectionState;
+  platformClis: PlatformCliRow[];
   testid: string;
   act: (a: WorkbenchAction) => void;
 }) {
@@ -224,7 +229,7 @@ function DestSection({
       </div>
       <div className="accounts-grid" data-testid={testid}>
         {list.map((pid) => (
-          <DestCard key={pid} per={per} pid={pid} bluesky={bluesky} act={act} />
+          <DestCard key={pid} per={per} pid={pid} bluesky={bluesky} platformClis={platformClis} act={act} />
         ))}
       </div>
     </>
@@ -232,11 +237,7 @@ function DestSection({
 }
 
 function SkeletonPersona() {
-  const per = MOCK_WORKBENCH.personas[0];
-  const linked = MOCK_DESTINATIONS.filter((p) => per.accounts?.[p.id]?.connected);
-  const connectable = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && platformHasAdapter(p.id));
-  const unbuilt = MOCK_DESTINATIONS.filter((p) => !per.accounts?.[p.id]?.connected && !platformHasAdapter(p.id));
-  const groupSizes = [linked.length, connectable.length, unbuilt.filter((p) => p.id && isGlobal(p.id)).length, unbuilt.filter((p) => !isGlobal(p.id)).length];
+  const groupSizes = [1, 3, 6, 4];
   return (
     <div data-testid="persona-skeleton" style={{ display: "grid", gap: "10px" }}>
       <div style={{ display: "flex", gap: "6px" }}>{[0, 1].map((i) => <Block key={i} w={90} h={26} />)}</div>
@@ -266,16 +267,45 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
-  const personas = store?.personas ?? MOCK_WORKBENCH.personas;
-  const per = personas.find((p) => p.id === wb.activePersonaId) ?? personas[0];
+  const platformClis = wb.settings.platformClis ?? [];
+  const personas = store?.personas ?? [];
+  const per = personas.find((p) => p.id === wb.activePersonaId) ?? personas[0] ?? null;
+  if (!per) {
+    return (
+      <PageFrame id="persona" title="Persona" subtitle="Creator voices and the destination accounts each persona posts to">
+        <PageStates
+          {...stateFlags(state, ERROR)}
+          emptyTitle="No personas yet: create a creator persona, then connect channels."
+          emptyBody="This persona has no connected channels yet."
+          emptyActions={<><ActionButton id="persona-empty-new">New persona</ActionButton></>}
+          skeleton={<SkeletonPersona />}
+        >
+          <div className="card od-stack" data-testid="persona-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+            <strong style={{ fontSize: "16px" }}>No personas yet</strong>
+            <p className="section-sub" style={{ margin: 0 }}>Create a creator persona to set voice, tone, rules, and publishing channels.</p>
+            <button
+              type="button"
+              className="pill-btn pill-dark pill-sm"
+              id="newPersonaBtn"
+              data-testid="personaNewBtn"
+              onClick={() => act({ type: "ui/openDialog", id: "personaDialog", payload: { editingId: "__new__" } })}
+            >
+              <UiIcon name="plus" size={13} /> New Persona
+            </button>
+          </div>
+        </PageStates>
+      </PageFrame>
+    );
+  }
   const linked = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky));
   const connectable = MOCK_DESTINATIONS.filter(
-    (p) => !isPlatformLiveConnected(p.id, bluesky) && platformHasAdapter(p.id),
+    (p) => !isPlatformLiveConnected(p.id, bluesky) && platformHasAdapter(p.id, platformClis),
   );
   const unbuilt = MOCK_DESTINATIONS.filter(
-    (p) => !isPlatformLiveConnected(p.id, bluesky) && !platformHasAdapter(p.id),
+    (p) => !isPlatformLiveConnected(p.id, bluesky) && !platformHasAdapter(p.id, platformClis),
   );
   const unbuiltGlobal = unbuilt.filter((p) => isGlobal(p.id));
   const unbuiltCn = unbuilt.filter((p) => !isGlobal(p.id));
@@ -342,7 +372,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
         {sections.map((s, i) => (
-          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} bluesky={bluesky} testid={s.testid} act={act} />
+          <DestSection key={GROUPS[i]} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} bluesky={bluesky} platformClis={platformClis} testid={s.testid} act={act} />
         ))}
       </div>
     </div>
@@ -352,9 +382,9 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="persona" title="Persona" subtitle="Creator voices and the destination accounts each persona posts to">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="还没有 Persona：先新建一个创作人格，再为其连接渠道。"
-        emptyBody="该 Persona 还没有连接任何渠道。"
-        emptyActions={<><ActionButton id="persona-empty-new">新建 Persona</ActionButton><ActionButton id="persona-empty-connect">前往连接渠道</ActionButton></>}
+        emptyTitle="No personas yet: create a creator persona, then connect channels."
+        emptyBody="This persona has no connected channels yet."
+        emptyActions={<><ActionButton id="persona-empty-new">New persona</ActionButton><ActionButton id="persona-empty-connect">Connect channels</ActionButton></>}
         skeleton={<SkeletonPersona />}
       >
         {populated}

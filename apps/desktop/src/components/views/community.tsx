@@ -14,7 +14,8 @@
  * com-1..com-5 逐字，b4 随批挂载）。
  */
 
-import { MOCK_COMMUNITY, MOCK_WORKBENCH, type CommunityTemplate } from "../../bridge-contract.draft";
+import { type CommunityTemplate } from "../../bridge-contract.draft";
+import { createDefaultCommunity, createEmptyStudio } from "../state/initial";
 import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
 import { UiIcon } from "../icons";
@@ -23,7 +24,7 @@ import type { WorkbenchAction } from "../state/actions";
 import { navigateTo } from "../navigate";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "社区列表加载失败：请重试或重启核心";
+const ERROR = "Failed to load community templates: retry or restart the core";
 const CATS = ["all", "write", "picture", "video", "audio", "music"];
 
 /// 原型 formatTypeLabel() = typeLabel()（write→Draft…，L2058 TYPE_LABELS）。
@@ -122,7 +123,7 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
     act({ type: "nav/set", nav });
     navigateTo(nav);
   };
-  const community = store?.community ?? MOCK_COMMUNITY;
+  const community = store?.community ?? createDefaultCommunity();
   const filter = store?.communityFilter ?? "all";
   const search = store?.communitySearch ?? "";
   const savedOnly = store?.communitySavedOnly ?? false;
@@ -138,7 +139,7 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
     ? [...visible].reverse()
     : [...visible].sort((a, b) => b.remixes - a.remixes);
   const shareStudio = () => {
-    const s = store?.studio ?? MOCK_WORKBENCH.studio;
+    const s = store?.studio ?? createEmptyStudio();
     const stamp = Date.now();
     act({
       type: "community/share",
@@ -201,9 +202,9 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="community" title="Community" subtitle="Workflows & CLI setups you can inspect, remix in Studio, or fork into Workflows">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="当前筛选下没有匹配的社区工作流。"
-        emptyBody="清除分类/搜索/Saved 筛选后再试。"
-        emptyActions={<ActionButton id="com-reset-filters">清除筛选</ActionButton>}
+        emptyTitle="No community workflows match the current filters."
+        emptyBody="Clear category, search, or Saved filters and try again."
+        emptyActions={<ActionButton id="com-reset-filters">Clear filters</ActionButton>}
         skeleton={<SkeletonCommunity />}
       >
         {populated}

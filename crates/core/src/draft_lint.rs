@@ -157,10 +157,10 @@ pub fn load_config(root: &Path) -> Result<LintConfig, ConfigError> {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(LintConfig::default()),
-        Err(err) => return Err(ConfigError::new(format!("lint 配置读取失败：{}", err))),
+        Err(err) => return Err(ConfigError::new(format!("Failed to read lint config: {err}"))),
     };
     serde_json::from_str(&text)
-        .map_err(|err| ConfigError::new(format!("lint 配置损坏，请检查 {CONFIG_FILE}：{err}")))
+        .map_err(|err| ConfigError::new(format!("Lint config is corrupted. Check {CONFIG_FILE}: {err}")))
 }
 
 /// Run every lint rule on `text`.
@@ -336,7 +336,7 @@ fn scan_links(chars: &[char]) -> Vec<LinkSpan> {
                         start: token_start,
                         end: token_end,
                         valid: false,
-                        reason: Some("不支持的链接协议"),
+                        reason: Some("Unsupported link scheme"),
                     });
                     i = token_end.max(i + 1);
                     continue;
@@ -419,40 +419,40 @@ fn validate_url(token: &str, scheme: &str, implicit_scheme: bool) -> Option<&'st
         token
     } else {
         if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-            return Some("不支持的链接协议");
+            return Some("Unsupported link scheme");
         }
         match token.find("://") {
             Some(pos) => &token[pos + 3..],
-            None => return Some("链接格式无效"),
+            None => return Some("Invalid link format"),
         }
     };
     if rest.is_empty() {
-        return Some("链接缺少主机名");
+        return Some("Link is missing a hostname");
     }
     if rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Some("链接包含空白或控制字符");
+        return Some("Link contains whitespace or control characters");
     }
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
     if authority.is_empty() {
-        return Some("链接缺少主机名");
+        return Some("Link is missing a hostname");
     }
     let host_port = match authority.rsplit_once('@') {
         Some((userinfo, host_port)) => {
             if userinfo.is_empty() || userinfo.contains('@') {
-                return Some("链接用户信息格式无效");
+                return Some("Invalid link userinfo format");
             }
             host_port
         }
         None => authority,
     };
     if host_port.is_empty() {
-        return Some("链接缺少主机名");
+        return Some("Link is missing a hostname");
     }
     if let Some(bracketed) = host_port.strip_prefix('[') {
         let Some(close) = bracketed.find(']') else {
-            return Some("IPv6 主机缺少 ]");
+            return Some("IPv6 host is missing closing ]");
         };
         let ip = &bracketed[..close];
         let after = &bracketed[close + 1..];
@@ -462,14 +462,14 @@ fn validate_url(token: &str, scheme: &str, implicit_scheme: bool) -> Option<&'st
                 .chars()
                 .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%'))
         {
-            return Some("IPv6 主机格式无效");
+            return Some("Invalid IPv6 host format");
         }
         if !after.is_empty() {
             let Some(port) = after.strip_prefix(':') else {
-                return Some("链接端口格式无效");
+                return Some("Invalid link port format");
             };
             if !valid_port(port) {
-                return Some("链接端口格式无效");
+                return Some("Invalid link port format");
             }
         }
     } else {
@@ -478,15 +478,15 @@ fn validate_url(token: &str, scheme: &str, implicit_scheme: bool) -> Option<&'st
             None => (host_port, None),
         };
         if host.contains(':') {
-            return Some("链接主机格式无效");
+            return Some("Invalid link host format");
         }
         if let Some(port) = port {
             if !valid_port(port) {
-                return Some("链接端口格式无效");
+                return Some("Invalid link port format");
             }
         }
         if !valid_host(host) {
-            return Some("链接主机格式无效");
+            return Some("Invalid link host format");
         }
     }
     let tail_chars: Vec<char> = tail.chars().collect();
@@ -497,7 +497,7 @@ fn validate_url(token: &str, scheme: &str, implicit_scheme: bool) -> Option<&'st
                 || !tail_chars[k + 1].is_ascii_hexdigit()
                 || !tail_chars[k + 2].is_ascii_hexdigit()
             {
-                return Some("链接百分号编码无效");
+                return Some("Invalid percent-encoding in link");
             }
             k += 3;
         } else {
@@ -727,7 +727,7 @@ pub fn check_length(text: &str, platform: Platform) -> Vec<Issue> {
             severity: Severity::Error,
             char_offset: 0,
             message: format!(
-                "超过 {} 字数上限：{} / {}",
+                "Exceeds {} character limit: {} / {}",
                 platform.name(),
                 measured,
                 limit
@@ -804,7 +804,7 @@ pub fn check_hashtag_count(text: &str, platform: Platform) -> Vec<Issue> {
             severity,
             char_offset: tags[limit].start,
             message: format!(
-                "{} hashtag 数量 {} 超过上限 {}",
+                "{} hashtag count {} exceeds limit of {}",
                 platform.name(),
                 tags.len(),
                 limit
@@ -827,14 +827,14 @@ pub fn check_hashtag_format(text: &str) -> Vec<Issue> {
                 rule_id: RULE_HASHTAG_FORMAT,
                 severity: Severity::Warn,
                 char_offset: tag.start,
-                message: "hashtag 缺少标签名".to_string(),
+                message: "Hashtag is missing a label".to_string(),
             });
         } else if !tag.body.chars().any(|c| c.is_alphabetic()) {
             issues.push(Issue {
                 rule_id: RULE_HASHTAG_FORMAT,
                 severity: Severity::Warn,
                 char_offset: tag.start,
-                message: format!("hashtag 「#{}」需包含字母", tag.body),
+                message: format!("Hashtag \"#{}\" must include a letter", tag.body),
             });
         }
     }
@@ -902,7 +902,7 @@ pub fn check_banned_word(text: &str, config: &LintConfig) -> Vec<Issue> {
                     rule_id: RULE_BANNED_WORD,
                     severity: Severity::Error,
                     char_offset: haystack[pos].1,
-                    message: format!("命中禁用词「{}」", word),
+                    message: format!("Contains banned word \"{}\"", word),
                 });
                 pos += needle.len();
             } else {
@@ -953,7 +953,7 @@ pub fn check_blank_lines(text: &str) -> Vec<Issue> {
                 rule_id: RULE_BLANK_LINES,
                 severity: Severity::Warn,
                 char_offset: lines[run_start].0,
-                message: format!("存在 {} 个连续空行", run_len),
+                message: format!("{} consecutive blank lines", run_len),
             });
         }
     }
@@ -991,7 +991,7 @@ pub fn check_repeat_punct(text: &str) -> Vec<Issue> {
                     rule_id: RULE_REPEAT_PUNCT,
                     severity: Severity::Warn,
                     char_offset: i,
-                    message: format!("重复标点「{}」×{}", c, run),
+                    message: format!("Repeated punctuation \"{}\" x{}", c, run),
                 });
             }
             i = j;
@@ -1012,16 +1012,16 @@ fn is_handle_char(c: char) -> bool {
 
 fn mention_problem(body: &str) -> Option<String> {
     if body.is_empty() {
-        return Some("提及缺少用户名".to_string());
+        return Some("Mention is missing a handle".to_string());
     }
     if body.chars().count() > 30 {
-        return Some("提及用户名超过 30 个字符".to_string());
+        return Some("Mention handle exceeds 30 characters".to_string());
     }
     if body.starts_with('.') || body.ends_with('.') || body.contains("..") {
-        return Some("提及用户名中的点号位置无效".to_string());
+        return Some("Invalid dot placement in mention handle".to_string());
     }
     if !body.chars().any(|c| c.is_ascii_alphabetic()) {
-        return Some("提及用户名需包含字母".to_string());
+        return Some("Mention handle must include a letter".to_string());
     }
     None
 }
@@ -1150,7 +1150,7 @@ fn check_ai_flavor(text: &str) -> Vec<Issue> {
                 rule_id: "ai_flavor",
                 severity: Severity::Warn,
                 char_offset,
-                message: format!("AI 味词表命中：{term}"),
+                message: format!("AI-style phrase detected: {term}"),
             });
         }
     }
@@ -1195,31 +1195,31 @@ pub fn run_batch2_lint(text: &str, platform: Platform, config: &LintConfig) -> B
             id: "worth_save_share",
             label: "Worth saving or sharing",
             pass: has_cta,
-            reason: if has_cta { "含收藏/分享/关注引导".to_string() } else { "无收藏分享引导".to_string() },
+            reason: if has_cta { "Includes save/share/follow call to action".to_string() } else { "No save/share call to action".to_string() },
         },
         QmnItemResult {
             id: "clear_promise",
             label: "Clear promise",
             pass: has_question || words >= 6,
-            reason: if has_question || words >= 6 { "承诺表达可识别".to_string() } else { "承诺不清晰".to_string() },
+            reason: if has_question || words >= 6 { "Promise is recognizable".to_string() } else { "Promise is unclear".to_string() },
         },
         QmnItemResult {
             id: "stranger_understands",
             label: "A stranger can understand",
             pass: words >= 8,
-            reason: if words >= 8 { "上下文充分".to_string() } else { "信息不足，陌生人难懂".to_string() },
+            reason: if words >= 8 { "Sufficient context".to_string() } else { "Not enough context for a new reader".to_string() },
         },
         QmnItemResult {
             id: "concrete_benefit",
             label: "Concrete benefit",
             pass: has_number,
-            reason: if has_number { "含具体数字收益".to_string() } else { "缺具体收益".to_string() },
+            reason: if has_number { "Includes concrete numeric benefit".to_string() } else { "Missing concrete benefit".to_string() },
         },
         QmnItemResult {
             id: "above_average",
             label: "Above similar content",
             pass: words >= 10 && has_number,
-            reason: if words >= 10 && has_number { "信息密度达标".to_string() } else { "信息密度不足".to_string() },
+            reason: if words >= 10 && has_number { "Information density meets target".to_string() } else { "Information density is low".to_string() },
         },
     ];
 

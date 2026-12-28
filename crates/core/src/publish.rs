@@ -33,7 +33,7 @@ pub const MAX_TEXT_BYTES: usize = 3000;
 /// `app.bsky.feed.post.text.maxGraphemes`.
 pub const MAX_TEXT_GRAPHEMES: usize = 300;
 /// Fixed public error text: no endpoint, header, body or credential detail.
-pub const GENERIC_ERROR: &str = "请求未完成，请稍后重试";
+pub const GENERIC_ERROR: &str = "Request could not be completed. Please try again later";
 /// Alert code for a test post whose remote delete failed (spec B11 / S15).
 pub const ALERT_REMOTE_DELETE_FAILED: &str = "remote_delete_failed";
 
@@ -238,10 +238,10 @@ pub enum FailureKind {
 impl FailureKind {
     fn message(self) -> &'static str {
         match self {
-            FailureKind::Network => "网络不可用，发布未完成，请稍后重试",
-            FailureKind::AuthExpired => "登录已失效，请重新连接",
-            FailureKind::RateLimited => "发布过于频繁，请稍后再试",
-            FailureKind::ContentRejected => "内容不符合要求，请修改后再发布",
+            FailureKind::Network => "Network unavailable; publish did not complete. Please try again later",
+            FailureKind::AuthExpired => "Sign-in expired. Please reconnect",
+            FailureKind::RateLimited => "Publishing too frequently. Please try again later",
+            FailureKind::ContentRejected => "Content does not meet platform requirements. Edit and try again",
         }
     }
 }

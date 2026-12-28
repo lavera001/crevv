@@ -143,13 +143,13 @@ impl From<ConfigError> for EngineConfigError {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EngineError {
     /// Malformed parameters (`-32602`).
-    #[error("参数有误：{0}")]
+    #[error("Invalid parameter: {0}")]
     InvalidParam(String),
     /// Config write or secret-write failure (`-32000`).
     #[error("{0}")]
     SaveFailed(String),
-    /// Engine not configured (`-32001`, method-aware: 「请先配置引擎」).
-    #[error("请先配置引擎：{0}")]
+    /// Engine not configured (`-32001`).
+    #[error("Configure the engine first: {0}")]
     NotConfigured(String),
 }
 
@@ -158,7 +158,7 @@ impl From<secret::SecretError> for EngineError {
         match err {
             secret::SecretError::BadEngineId => EngineError::InvalidParam(err.to_string()),
             secret::SecretError::BadPermission { .. } => {
-                EngineError::SaveFailed(format!("目录权限异常：{err}"))
+                EngineError::SaveFailed(format!("Invalid directory permissions: {err}"))
             }
             other => EngineError::SaveFailed(other.to_string()),
         }
@@ -186,14 +186,14 @@ pub fn load_engine_config(root: &Path) -> Result<EngineConfig, EngineConfigError
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(EngineConfig::default())
         }
-        Err(err) => return Err(EngineConfigError::new(format!("引擎配置读取失败：{err}"))),
+        Err(err) => return Err(EngineConfigError::new(format!("Failed to read engine config: {err}"))),
     };
     let config: EngineConfig = serde_json::from_str(&text).map_err(|err| {
-        EngineConfigError::new(format!("引擎配置损坏，请检查 {ENGINE_CONFIG_FILE}：{err}"))
+        EngineConfigError::new(format!("Engine config is corrupted. Check {ENGINE_CONFIG_FILE}: {err}"))
     })?;
     if config.version != ENGINE_CONFIG_VERSION {
         return Err(EngineConfigError::new(format!(
-            "引擎配置版本不支持：当前版本 {}，支持版本 {ENGINE_CONFIG_VERSION}",
+            "Unsupported engine config version: got {}, expected {ENGINE_CONFIG_VERSION}",
             config.version
         )));
     }
@@ -205,11 +205,11 @@ pub fn load_engine_config(root: &Path) -> Result<EngineConfig, EngineConfigError
 pub fn save_engine_config(root: &Path, config: &EngineConfig) -> Result<(), EngineConfigError> {
     validate_config(config)?;
     let json = serde_json::to_vec_pretty(config)
-        .map_err(|err| EngineConfigError::new(format!("引擎配置序列化失败：{err}")))?;
+        .map_err(|err| EngineConfigError::new(format!("Failed to serialize engine config: {err}")))?;
     std::fs::create_dir_all(root)
-        .map_err(|err| EngineConfigError::new(format!("引擎配置目录创建失败：{err}")))?;
+        .map_err(|err| EngineConfigError::new(format!("Failed to create engine config directory: {err}")))?;
     crevv_store::write_atomic(&engine_config_path(root), &json)
-        .map_err(|err| EngineConfigError::new(format!("引擎配置写入失败：{err}")))
+        .map_err(|err| EngineConfigError::new(format!("Failed to write engine config: {err}")))
 }
 
 /// ADR-1 / O-6: validate the optional USD-per-call price. `None` (unknown)
@@ -220,7 +220,7 @@ pub(crate) fn validate_price_per_call(price: Option<f64>) -> Result<(), String> 
     if let Some(v) = price {
         if !v.is_finite() || v < 0.0 || v > 10_000.0 {
             return Err(format!(
-                "pricePerCallUsd 必须 is finite 且 0 <= n <= 10000（收到 {v:?}）"
+                "pricePerCallUsd must be finite and satisfy 0 <= n <= 10000 (got {v:?})"
             ));
         }
     }
@@ -232,18 +232,18 @@ pub(crate) fn validate_price_per_call(price: Option<f64>) -> Result<(), String> 
 pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
     if config.version != ENGINE_CONFIG_VERSION {
         return Err(EngineConfigError::new(format!(
-            "引擎配置版本不支持：当前版本 {}，支持版本 {ENGINE_CONFIG_VERSION}",
+            "Unsupported engine config version: got {}, expected {ENGINE_CONFIG_VERSION}",
             config.version
         )));
     }
     let mut ids = std::collections::BTreeSet::new();
     for engine in &config.engines {
         if engine.engine_id.trim().is_empty() {
-            return Err(EngineConfigError::new("引擎配置有误：引擎 id 不能为空"));
+            return Err(EngineConfigError::new("Invalid engine config: engine id cannot be empty"));
         }
         if !ids.insert(engine.engine_id.clone()) {
             return Err(EngineConfigError::new(format!(
-                "引擎配置有误：重复的引擎 id `{}`",
+                "Invalid engine config: duplicate engine id `{}`",
                 engine.engine_id
             )));
         }
@@ -253,25 +253,25 @@ pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigE
             EngineKind::Cli => {
                 if engine.command.as_deref().unwrap_or("").trim().is_empty() {
                     return Err(EngineConfigError::new(format!(
-                        "引擎配置有误：CLI 引擎 `{}` 的命令不能为空",
+                        "Invalid engine config: CLI engine `{}` command cannot be empty",
                         engine.engine_id
                     )));
                 }
                 if engine.price_per_call_usd.is_some() {
                     return Err(EngineConfigError::new(format!(
-                        "引擎配置有误：CLI 引擎 `{}` 是本地命令，免计费，不能配置 pricePerCallUsd",
+                        "Invalid engine config: CLI engine `{}` is a local command and cannot set pricePerCallUsd",
                         engine.engine_id
                     )));
                 }
                 if engine.base_url.is_some() {
                     return Err(EngineConfigError::new(format!(
-                        "引擎配置有误：CLI 引擎 `{}` 不能配置 baseURL",
+                        "Invalid engine config: CLI engine `{}` cannot set baseURL",
                         engine.engine_id
                     )));
                 }
                 if engine.key_ref.is_some() {
                     return Err(EngineConfigError::new(format!(
-                        "引擎配置有误：CLI 引擎 `{}` 免 key，不能配置 keyRef",
+                        "Invalid engine config: CLI engine `{}` does not use an API key and cannot set keyRef",
                         engine.engine_id
                     )));
                 }
@@ -280,7 +280,7 @@ pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigE
                 let base = engine.base_url.as_deref().unwrap_or("").trim();
                 if base.is_empty() {
                     return Err(EngineConfigError::new(format!(
-                        "引擎配置有误：api 引擎 `{}` 的 baseURL 不能为空",
+                        "Invalid engine config: API engine `{}` baseURL cannot be empty",
                         engine.engine_id
                     )));
                 }
@@ -297,24 +297,24 @@ pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigE
 /// unsafe URLs out of the config file.
 pub(crate) fn validate_base_url(raw: &str) -> Result<(), String> {
     if raw.is_empty() {
-        return Err("baseURL 不能为空".into());
+        return Err("baseURL cannot be empty".into());
     }
-    let parsed = url::Url::parse(raw).map_err(|err| format!("baseURL 无法解析：{err}"))?;
+    let parsed = url::Url::parse(raw).map_err(|err| format!("Failed to parse baseURL: {err}"))?;
     match parsed.scheme() {
         "https" => {}
         "http" => {}
-        other => return Err(format!("baseURL 协议不支持：{other}")),
+        other => return Err(format!("Unsupported baseURL scheme: {other}")),
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("baseURL 不能携带用户名或密码（URL 凭据禁止）".into());
+        return Err("baseURL cannot include username or password".into());
     }
     if let Some(fragment) = parsed.fragment() {
         if !fragment.is_empty() {
-            return Err("baseURL 不能携带 fragment".into());
+            return Err("baseURL cannot include a fragment".into());
         }
     }
     if parsed.host_str().unwrap_or("").trim().is_empty() {
-        return Err("baseURL 缺少主机名".into());
+        return Err("baseURL is missing a hostname".into());
     }
     Ok(())
 }
@@ -349,32 +349,32 @@ pub fn save_engine_entry(
     params: &EngineConfigSaveParams,
 ) -> Result<EngineEntry, EngineError> {
     if params.engine_id.trim().is_empty() {
-        return Err(EngineError::InvalidParam("engineId 不能为空".into()));
+        return Err(EngineError::InvalidParam("engineId cannot be empty".into()));
     }
     validate_price_per_call(params.price_per_call_usd)
         .map_err(EngineError::InvalidParam)?;
     if params.kind == EngineKind::Cli {
         if params.command.as_deref().unwrap_or("").trim().is_empty() {
             return Err(EngineError::InvalidParam(format!(
-                "CLI 引擎 `{}` 的 command 不能为空",
+                "CLI engine `{}` command cannot be empty",
                 params.engine_id
             )));
         }
         if params.price_per_call_usd.is_some() {
             return Err(EngineError::InvalidParam(format!(
-                "CLI 引擎 `{}` 是本地命令，免计费，不能配置 pricePerCallUsd",
+                "CLI engine `{}` is a local command and cannot set pricePerCallUsd",
                 params.engine_id
             )));
         }
         if params.base_url.is_some() {
             return Err(EngineError::InvalidParam(format!(
-                "CLI 引擎 `{}` 不能配置 baseURL",
+                "CLI engine `{}` cannot set baseURL",
                 params.engine_id
             )));
         }
         if params.key_ref.is_some() {
             return Err(EngineError::InvalidParam(format!(
-                "CLI 引擎 `{}` 免 key，不能配置 keyRef",
+                "CLI engine `{}` does not use an API key and cannot set keyRef",
                 params.engine_id
             )));
         }
@@ -383,7 +383,7 @@ pub fn save_engine_entry(
         let base = params.base_url.as_deref().unwrap_or("").trim();
         if base.is_empty() {
             return Err(EngineError::InvalidParam(format!(
-                "api 引擎 `{}` 的 baseURL 不能为空",
+                "API engine `{}` baseURL cannot be empty",
                 params.engine_id
             )));
         }
@@ -398,7 +398,7 @@ pub fn save_engine_entry(
     {
         if existing.kind != params.kind {
             return Err(EngineError::InvalidParam(format!(
-                "引擎 `{}` 已存在且类型不同（{}），请换 engineId",
+                "Engine `{}` already exists with a different kind ({}); choose another engineId",
                 params.engine_id,
                 existing.kind.as_str()
             )));
@@ -579,7 +579,7 @@ pub fn delete_engine_entry(
     engine_id: &str,
 ) -> Result<DeleteEngineResult, EngineError> {
     if engine_id.trim().is_empty() {
-        return Err(EngineError::InvalidParam("engine_id 不能为空".into()));
+        return Err(EngineError::InvalidParam("engine_id cannot be empty".into()));
     }
     let mut config = load_engine_config(root)?;
     let before = config.engines.len();
@@ -624,13 +624,13 @@ pub fn engine_secret_set(
     params: &EngineSecretSetParams,
 ) -> Result<serde_json::Value, EngineError> {
     if params.passphrase.is_empty() {
-        return Err(EngineError::InvalidParam("口令不能为空".into()));
+        return Err(EngineError::InvalidParam("Passphrase cannot be empty".into()));
     }
     let engine = find_engine(root, &params.engine_id)?
         .ok_or_else(|| EngineError::NotConfigured(params.engine_id.clone()))?;
     if engine.kind != EngineKind::Api {
         return Err(EngineError::InvalidParam(format!(
-            "引擎 `{}` 是 CLI 引擎，免 key",
+            "Engine `{}` is a CLI engine and does not use an API key",
             params.engine_id
         )));
     }

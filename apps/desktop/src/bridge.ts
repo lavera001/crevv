@@ -19,7 +19,7 @@ export type BridgeResult = {
 export type BridgeInvoke = (command: string, args?: Record<string, unknown>) => Promise<BridgeResult>;
 
 let invoke: BridgeInvoke = async () => {
-  throw new Error("bridge 未接入：桌面宿主未注入 invoke");
+  throw new Error("Bridge unavailable: desktop host did not inject invoke");
 };
 
 /// Install the real bridge (the Tauri host injects it at startup).
@@ -92,35 +92,35 @@ export type CrevvMethod =
 export function errorHint(code: number | undefined, message?: string, method?: CrevvMethod): string {
   switch (code) {
     case -32602:
-      return "参数无效：请检查请求参数";
+      return "Invalid parameters: check request fields";
     case -32001:
       switch (method) {
         case "draft.generate":
-          return "引擎未配置或请求无效";
+          return "Engine not configured or invalid request";
         case "draft.cancel":
-          return "请求 ID 无效或已结束";
+          return "Request ID is invalid or already finished";
         case "draft.status":
         case "draft.progress":
-          return "请求 ID 无效或已过期";
+          return "Request ID is invalid or expired";
         case "draft.read":
         case "draft.save":
         case "draft.delete":
-          return "草稿未找到";
+          return "Draft not found";
         case "engine.secret.set":
-          return "请先配置引擎";
+          return "Configure the engine first";
         case "engine.secret.unlock":
-          return "未找到该引擎的密钥文件，请前往 Settings 配置 API Key";
+          return "No secret file found for this engine; configure an API key in Settings";
         case "plugin.video_gen":
         case "plugin.video_gen.status":
         case "plugin.video_gen.cancel":
-          return "引擎未配置或请检查模型/key";
+          return "Engine not configured, or check model/API key";
         default:
-          return "CLI 未就绪：请先在工具页完成接入";
+          return "CLI is not ready: connect it on the Tools page first";
       }
     case -32002:
-      return "MCP 会话未就绪：请先在工具页完成接入";
+      return "MCP session is not ready: connect it on the Tools page first";
     case -32003:
-      return "MCP 对端协议错误：请查看对端返回详情";
+      return "MCP peer protocol error: check peer response details";
     case -32000:
       if (
         method === "publish.preflight" ||
@@ -136,13 +136,13 @@ export function errorHint(code: number | undefined, message?: string, method?: C
       ) {
         return message?.trim() ? message : "Backup request failed. Please try again.";
       }
-      return "核心请求失败：请重试或重启核心";
+      return "Core request failed: retry or restart the core";
     case -32004:
-      return "核心不可达：请确认 crevv-core 正在运行";
+      return "Core unreachable: make sure crevv-core is running";
     case -32005:
-      return "工具探测失败：请检查配置或先在工具页接入";
+      return "Tool probe failed: check configuration or connect on the Tools page";
     default:
-      return message ?? "核心请求失败：未知错误";
+      return message ?? "Core request failed: unknown error";
   }
 }
 

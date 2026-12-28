@@ -12,7 +12,9 @@
  * 卡的按钮移到标题下方；里程碑与各项计数随 mock 对齐原型默认态。
  */
 
-import { MOCK_WORKBENCH, type Project, type StudioState } from "../../bridge-contract.draft";
+import { type Project, type StudioState } from "../../bridge-contract.draft";
+import { readAuthState } from "../AuthGate";
+import { createInitialWorkbenchData } from "../state/initial";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   useWorkbenchDataOptional,
@@ -43,7 +45,7 @@ import {
 import { suggestHashtagsForContext } from "./studio";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "项目工作台加载失败：请重试或重启核心";
+const ERROR = "Failed to load project workbench: retry or restart the core";
 
 /// 原型 typeLabel()：资产类型的展示名。
 function typeLabel(kind: string): string {
@@ -83,7 +85,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
@@ -223,7 +226,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                 });
               })
               .catch((err) => {
-                setCopilotError(err instanceof Error ? err.message : "写回草稿失败");
+                setCopilotError(err instanceof Error ? err.message : "Failed to save draft");
               });
           } else if (snap.draftId) {
             const targetId = snap.draftId;
@@ -243,9 +246,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             void readSyncedDraft(targetId).catch(() => {});
           }
         } else if (snap.phase === "cancelled") {
-          setCopilotError(`已停止，保留 ${snap.keptChars} 字前缀`);
+          setCopilotError(`Stopped; kept ${snap.keptChars} characters`);
         } else if (snap.phase === "failed") {
-          setCopilotError(snap.error ?? "生成失败：请重试或检查引擎配置");
+          setCopilotError(snap.error ?? "Generation failed. Retry or check engine settings.");
         }
       },
     });
@@ -292,7 +295,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <div className="project-head-main">
               <div className="od-cluster project-badges">
                 <span className="badge-pill badge-sky"><UiIcon name={projectIcon(prj)} size={12} /> In Progress</span>
-                <span className="badge-pill badge-neutral">{per.name}</span>
+                <span className="badge-pill badge-neutral">{per?.name ?? "No persona"}</span>
                 <span className="badge-pill badge-active">{board?.nodes?.length ?? 0} Canvas nodes · {lockedNodesCount} locked</span>
                 <span className={`badge-pill ${preflightBadge.cls}`}>{preflightBadge.label}</span>
               </div>
@@ -439,14 +442,14 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
           {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => (
             <div key={m.id} className={`copilot-msg ${m.role}`}>
-              <div className="copilot-msg-author">{m.role === "user" ? (MOCK_WORKBENCH.auth?.user?.name ?? "You") : (eng?.name ?? "Assistant")}</div>
+              <div className="copilot-msg-author">{m.role === "user" ? (readAuthState().user?.name || "You") : (eng?.name ?? "Assistant")}</div>
               <div className="copilot-msg-text">{m.text}</div>
             </div>
           ))}
         </div>
         {noEngineNotice ? (
           <div className="od-cluster" data-testid="prjNoEngineNotice" style={{ fontSize: "12px", color: "var(--ink-muted)", gap: "8px" }}>
-            <span>尚未配置写作引擎，请先前往 Settings 添加引擎。</span>
+            <span>No writing engine configured yet. Add an engine in Settings.</span>
             <button
               type="button"
               className="pill-btn pill-light pill-sm"
@@ -456,13 +459,13 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                 go("settings");
               }}
             >
-              前往 Settings
+              Open Settings
             </button>
           </div>
         ) : null}
         {(copilotInFlight || copilotStream || copilotError) ? (
           <div className="od-cluster" data-testid="prjCopilotStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", gap: "8px" }}>
-            {copilotInFlight ? <span data-testid="prjCopilotPhase">{copilotPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+            {copilotInFlight ? <span data-testid="prjCopilotPhase">{copilotPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
             {copilotStream ? <span data-testid="prjCopilotStream">{copilotStream.slice(-120)}</span> : null}
             {copilotError ? <span data-testid="prjCopilotError">{copilotError}</span> : null}
           </div>
@@ -508,8 +511,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="project" title={prj.name} subtitle="Brief, deliverables, linked assets, Calendar slots & synced Copilot" badge={prj.name}>
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="这个项目还没有简报"
-        emptyBody="在 Home 发起一个项目，或直接在 Project Brief 里写下创作方向。"
+        emptyTitle="This project does not have a brief yet"
+        emptyBody="Start a project from Home, or write your creative direction in Project Brief."
         skeleton={<SkeletonProject />}
       >
         {populated}

@@ -99,10 +99,10 @@ pub fn load(root: &Path) -> Result<AdapterConfig, ConfigError> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(AdapterConfig::default())
         }
-        Err(err) => return Err(ConfigError::new(format!("工具配置读取失败：{}", err))),
+        Err(err) => return Err(ConfigError::new(format!("Failed to read tool config: {err}"))),
     };
     let config: AdapterConfig = serde_json::from_str(&text)
-        .map_err(|err| ConfigError::new(format!("工具配置损坏，请检查 {CONFIG_FILE}：{err}")))?;
+        .map_err(|err| ConfigError::new(format!("Tool config is corrupted. Check {CONFIG_FILE}: {err}")))?;
     validate(&config)?;
     Ok(config)
 }
@@ -114,7 +114,7 @@ pub fn load(root: &Path) -> Result<AdapterConfig, ConfigError> {
 pub fn validate(config: &AdapterConfig) -> Result<(), ConfigError> {
     if config.version != CONFIG_VERSION {
         return Err(ConfigError::new(format!(
-            "工具配置版本不支持：当前版本 {}，支持版本 {CONFIG_VERSION}",
+            "Unsupported tool config version: got {}, expected {CONFIG_VERSION}",
             config.version
         )));
     }
@@ -125,12 +125,12 @@ pub fn validate(config: &AdapterConfig) -> Result<(), ConfigError> {
             || engine.command.trim().is_empty()
         {
             return Err(ConfigError::new(
-                "工具配置有误：CLI 引擎的 id、名称、命令不能为空",
+                "Invalid tool config: CLI engine id, name, and command cannot be empty",
             ));
         }
         if !ids.insert(engine.id.clone()) {
             return Err(ConfigError::new(format!(
-                "工具配置有误：重复的工具 id `{}`",
+                "Invalid tool config: duplicate tool id `{}`",
                 engine.id
             )));
         }
@@ -138,12 +138,12 @@ pub fn validate(config: &AdapterConfig) -> Result<(), ConfigError> {
     for server in &config.mcp_servers {
         if server.id.trim().is_empty() || server.name.trim().is_empty() {
             return Err(ConfigError::new(
-                "工具配置有误：MCP 服务的 id、名称不能为空",
+                "Invalid tool config: MCP server id and name cannot be empty",
             ));
         }
         if !ids.insert(server.id.clone()) {
             return Err(ConfigError::new(format!(
-                "工具配置有误：重复的工具 id `{}`",
+                "Invalid tool config: duplicate tool id `{}`",
                 server.id
             )));
         }
@@ -154,13 +154,13 @@ pub fn validate(config: &AdapterConfig) -> Result<(), ConfigError> {
         let has_url = server.url.as_deref().is_some_and(|s| !s.trim().is_empty());
         if has_command && has_url {
             return Err(ConfigError::new(format!(
-                "工具配置有误：MCP 服务 `{}` 不能同时配置 stdio 命令和 HTTP 地址",
+                "Invalid tool config: MCP server `{}` cannot set both stdio command and HTTP URL",
                 server.id
             )));
         }
         if !has_command && !has_url {
             return Err(ConfigError::new(format!(
-                "工具配置有误：MCP 服务 `{}` 需要配置 stdio 命令或 HTTP 地址",
+                "Invalid tool config: MCP server `{}` must set either a stdio command or an HTTP URL",
                 server.id
             )));
         }
@@ -174,15 +174,15 @@ pub fn validate(config: &AdapterConfig) -> Result<(), ConfigError> {
 pub fn save(root: &Path, config: &AdapterConfig) -> Result<(), ConfigError> {
     validate(config)?;
     std::fs::create_dir_all(root)
-        .map_err(|err| ConfigError::new(format!("工具配置目录创建失败：{err}")))?;
+        .map_err(|err| ConfigError::new(format!("Failed to create tool config directory: {err}")))?;
     let text = serde_json::to_string_pretty(config)
-        .map_err(|err| ConfigError::new(format!("工具配置序列化失败：{err}")))?;
+        .map_err(|err| ConfigError::new(format!("Failed to serialize tool config: {err}")))?;
     let path = config_path(root);
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, text)
-        .map_err(|err| ConfigError::new(format!("工具配置写入失败：{err}")))?;
+        .map_err(|err| ConfigError::new(format!("Failed to write tool config: {err}")))?;
     std::fs::rename(&temp, &path)
-        .map_err(|err| ConfigError::new(format!("工具配置落盘失败：{err}")))?;
+        .map_err(|err| ConfigError::new(format!("Failed to finalize tool config: {err}")))?;
     Ok(())
 }
 
@@ -273,7 +273,7 @@ mod tests {
         let dir = tempdir().unwrap();
         std::fs::write(config_path(dir.path()), "{not-json").unwrap();
         let err = load(dir.path()).unwrap_err();
-        assert!(err.message.contains("工具配置损坏"), "{}", err.message);
+        assert!(err.message.contains("corrupted"), "{}", err.message);
     }
 
     #[test]
@@ -287,7 +287,7 @@ mod tests {
         )
         .unwrap();
         let err = load(dir.path()).unwrap_err();
-        assert!(err.message.contains("版本不支持"), "{}", err.message);
+        assert!(err.message.contains("Unsupported"), "{}", err.message);
     }
 
     #[test]
@@ -297,7 +297,7 @@ mod tests {
         cfg.mcp_servers[0].url = None;
         cfg.mcp_servers[0].command = Some("npx".into());
         let err = validate(&cfg).unwrap_err();
-        assert!(err.message.contains("重复"), "{}", err.message);
+        assert!(err.message.contains("duplicate"), "{}", err.message);
     }
 
     #[test]
@@ -305,7 +305,7 @@ mod tests {
         let mut cfg = sample();
         cfg.mcp_servers[0].url = Some("http://127.0.0.1:8080/mcp".into());
         let err = validate(&cfg).unwrap_err();
-        assert!(err.message.contains("不能同时"), "{}", err.message);
+        assert!(err.message.contains("cannot set both"), "{}", err.message);
     }
 
     #[test]

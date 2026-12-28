@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, click, flushEffects, render } from "./render-utils";
 import { App } from "../src/App";
 // CV-48: the sidebar reads the workbench store, so <App/>/<Sidebar/> renders need the provider.
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { HomePage } from "../src/components/pages";
 import { Sidebar } from "../src/components/Sidebar";
 import { Logo } from "../src/components/Logo";
@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe("v4 sidebar navigation (AC-DSK-3)", () => {
   it("renders all three groups and their items", () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     for (const group of NAV_GROUPS) {
       expect(getByTestId(`nav-group-${group.id}`), group.id).toBeTruthy();
       for (const item of group.items) {
@@ -43,13 +43,13 @@ describe("v4 sidebar navigation (AC-DSK-3)", () => {
   });
 
   it("renders the bottom block labels", () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     expect(getByTestId("nav-projects").textContent).toBe(NAV_BOTTOM.projects);
     expect(getByTestId("nav-workspace").textContent).toBe(NAV_BOTTOM.workspace);
   });
 
   it("navigates on click to the ported canvas page", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
     // Canvas is ported in batch 2a: assert the real stage instead of the
@@ -75,7 +75,7 @@ describe("Home four steps (AC-DSK-3)", () => {
   it("shows core status from ping and adapter status", async () => {
     const { getByTestId } = render(<HomePage />);
     await flushEffects();
-    expect(getByTestId("home-status").textContent).toContain("本地核心已连接");
+    expect(getByTestId("home-status").textContent).toContain("Local core connected");
   });
 
   it("warms MCP via ensure, then tools and list_changed (AC-DSK-5 F2)", async () => {
@@ -95,7 +95,7 @@ describe("Home four steps (AC-DSK-3)", () => {
       "bridge_adapter_mcp_tools",
       "bridge_adapter_mcp_list_changed",
     ]);
-    expect(getByTestId("home-status").textContent).toContain("MCP 工具 2 个");
+    expect(getByTestId("home-status").textContent).toContain("2 MCP tools");
   });
 
   it("retries ping while the core is unreachable, then warms MCP (F2 first launch)", async () => {
@@ -123,14 +123,14 @@ describe("Home four steps (AC-DSK-3)", () => {
       "bridge_adapter_mcp_tools",
       "bridge_adapter_mcp_list_changed",
     ]);
-    expect(getByTestId("home-status").textContent).toContain("本地核心已连接");
+    expect(getByTestId("home-status").textContent).toContain("Local core connected");
   });
 
   it("maps a bridge failure to its readable Chinese hint", async () => {
     setInvoke(async () => ({ ok: false, code: -32002, message: "raw" }));
     const { getByTestId } = render(<HomePage />);
     await flushEffects();
-    expect(getByTestId("home-status").textContent).toContain("MCP 会话未就绪");
+    expect(getByTestId("home-status").textContent).toContain("MCP session is not ready");
   });
 });
 
@@ -164,7 +164,7 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
   it("renders the mascot", () => {
     const { getByTestId } = render(<Logo />);
     // Logo exports only the logo; the mascot is rendered by the sidebar.
-    const { getByTestId: sidebarIds } = render(<WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>);
+    const { getByTestId: sidebarIds } = render(<SampleWorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></SampleWorkbenchProvider>);
     expect(sidebarIds("mascot")).toBeTruthy();
     void getByTestId;
   });

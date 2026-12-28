@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "vitest run",
+    "test": "node scripts/check-english-ui.mjs && vitest run",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"
   },

@@ -96,8 +96,8 @@ impl VideoGenError {
 impl fmt::Display for VideoGenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.reason {
-            Some(reason) => write!(f, "{}（{}）：{}", self.code, reason, self.message),
-            None => write!(f, "{}：{}", self.code, self.message),
+            Some(reason) => write!(f, "{} ({}): {}", self.code, reason, self.message),
+            None => write!(f, "{}: {}", self.code, self.message),
         }
     }
 }
@@ -183,34 +183,34 @@ pub fn parse_video_gen_request(
     value: &serde_json::Value,
 ) -> Result<VideoGenRequest, VideoGenError> {
     let map = value.as_object().ok_or_else(|| {
-        VideoGenError::new(ERR_INVALID_PARAMS, "请求参数必须是 JSON 对象")
+        VideoGenError::new(ERR_INVALID_PARAMS, "Request params must be a JSON object")
     })?;
 
     for key in map.keys() {
         if FORBIDDEN_CALL_FIELDS.contains(&key.as_str()) {
             return Err(VideoGenError::new(
                 ERR_INVALID_PARAMS,
-                format!("禁止字段 `{key}` 不得出现在生成调用面"),
+                format!("Forbidden field `{key}` is not allowed in generation calls"),
             ));
         }
         if !ALLOWED_FIELDS.contains(&key.as_str()) {
             return Err(VideoGenError::new(
                 ERR_INVALID_PARAMS,
-                format!("未列出字段 `{key}` 不在封闭白名单内"),
+                format!("Field `{key}` is not in the closed allowlist"),
             ));
         }
     }
     if contains_key_shaped_value(value) {
         return Err(VideoGenError::new(
             ERR_INVALID_PARAMS,
-            "生成调用面不得出现 key 形态的字符串",
+            "Key-shaped strings are not allowed in generation calls",
         ));
     }
 
     let req: VideoGenRequest = serde_json::from_value(value.clone()).map_err(|err| {
         VideoGenError::new(
             ERR_INVALID_PARAMS,
-            format!("请求参数反序列化失败：{err}"),
+            format!("Failed to deserialize request params: {err}"),
         )
     })?;
     validate_request(&req)?;
@@ -222,13 +222,13 @@ pub fn parse_video_gen_request(
 /// the params object (spec §3.2 second ban list).
 pub fn validate_params_face(value: &serde_json::Value) -> Result<(), VideoGenError> {
     let map = value.as_object().ok_or_else(|| {
-        VideoGenError::new(ERR_INVALID_PARAMS, "params 必须是 JSON 对象")
+        VideoGenError::new(ERR_INVALID_PARAMS, "params must be a JSON object")
     })?;
     for key in map.keys() {
         if FORBIDDEN_CALL_FIELDS.contains(&key.as_str()) || INPUT_ONLY_FIELDS.contains(&key.as_str()) {
             return Err(VideoGenError::new(
                 ERR_INVALID_PARAMS,
-                format!("params 面禁止字段 `{key}`"),
+                format!("Forbidden field `{key}` in params"),
             ));
         }
         if !ALLOWED_FIELDS.contains(&key.as_str())
@@ -236,7 +236,7 @@ pub fn validate_params_face(value: &serde_json::Value) -> Result<(), VideoGenErr
         {
             return Err(VideoGenError::new(
                 ERR_INVALID_PARAMS,
-                format!("params 面未列出字段 `{key}`"),
+                format!("Unexpected field `{key}` in params"),
             ));
         }
     }
@@ -255,20 +255,20 @@ pub fn validate_request(req: &VideoGenRequest) -> Result<(), VideoGenError> {
         if value.trim().is_empty() {
             return Err(VideoGenError::new(
                 ERR_INVALID_PARAMS,
-                format!("`{name}` 不能为空"),
+                format!("`{name}` cannot be empty"),
             ));
         }
     }
     if !is_valid_aspect(&req.aspect) {
         return Err(VideoGenError::new(
             ERR_INVALID_PARAMS,
-            "`aspect` 仅允许 16:9 / 9:16 / 1:1",
+            "`aspect` must be one of 16:9 / 9:16 / 1:1",
         ));
     }
     if !(1..=30).contains(&req.duration_s) {
         return Err(VideoGenError::new(
             ERR_INVALID_PARAMS,
-            "`duration_s` 必须是 1..=30 的整数",
+            "`duration_s` must be an integer between 1 and 30",
         ));
     }
     validate_cost_cap(req.cost_cap_usd)?;
@@ -281,7 +281,7 @@ pub fn validate_cost_cap(cap: f64) -> Result<(), VideoGenError> {
     if !cap.is_finite() || cap <= 0.0 || cap > COST_CAP_HARD_LIMIT {
         return Err(VideoGenError::new(
             ERR_INVALID_PARAMS,
-            "`cost_cap_usd` 必须是 0 < n <= 5.00 的有限数值",
+            "`cost_cap_usd` must be a finite number with 0 < n <= 5.00",
         ));
     }
     Ok(())
@@ -320,7 +320,7 @@ pub fn validate_model_id(raw: &str) -> Result<(), VideoGenError> {
     if id.is_empty() || id.chars().count() > 128 {
         return Err(VideoGenError::new(
             ERR_INVALID_MODEL_ID,
-            "模型 ID 长度必须在 1..128",
+            "Model ID length must be 1..128",
         ));
     }
     let mut chars = id.chars();
@@ -328,34 +328,34 @@ pub fn validate_model_id(raw: &str) -> Result<(), VideoGenError> {
     if !is_model_char(first, true) {
         return Err(VideoGenError::new(
             ERR_INVALID_MODEL_ID,
-            format!("模型 ID 首字符不合法：`{id}`"),
+            format!("Invalid leading character in model ID: `{id}`"),
         ));
     }
     for c in chars {
         if !is_model_char(c, false) || c.is_control() {
             return Err(VideoGenError::new(
                 ERR_INVALID_MODEL_ID,
-                format!("模型 ID 含非法字符：`{id}`"),
+                format!("Invalid character in model ID: `{id}`"),
             ));
         }
     }
     if id.contains("..") {
         return Err(VideoGenError::new(
             ERR_INVALID_MODEL_ID,
-            format!("模型 ID 不得含 `..`：`{id}`"),
+            format!("Model ID must not contain `..`: `{id}`"),
         ));
     }
     if id.contains("://") || (id.contains('@') && id.contains(':')) {
         return Err(VideoGenError::new(
             ERR_INVALID_MODEL_ID,
-            format!("模型 ID 不得是 URL 或携带 userinfo：`{id}`"),
+            format!("Model ID must not be a URL or contain userinfo: `{id}`"),
         ));
     }
     let lowered = id.to_ascii_lowercase();
     if PLACEHOLDER_MODEL_VALUES.contains(&lowered.as_str()) {
         return Err(VideoGenError::new(
             ERR_INVALID_MODEL_ID,
-            format!("模型 ID 是占位值：`{id}`"),
+            format!("Model ID is a placeholder value: `{id}`"),
         ));
     }
     Ok(())
@@ -398,7 +398,7 @@ pub fn estimate_cost_micro(
             if !price.is_finite() || price < 0.0 {
                 return Err(VideoGenError::new(
                     ERR_INVALID_PARAMS,
-                    "`price_per_call_usd` 必须是非负有限数",
+                    "`price_per_call_usd` must be a non-negative finite number",
                 ));
             }
             let estimate_micro = usd_to_micro(price);
@@ -406,7 +406,7 @@ pub fn estimate_cost_micro(
                 return Err(VideoGenError::with_reason(
                     ERR_COST_CAP_EXCEEDED,
                     format!(
-                        "预估 {} micro-USD 超过本次上限 {} micro-USD",
+                        "Estimated {} micro-USD exceeds cap of {} micro-USD",
                         estimate_micro, cap_micro
                     ),
                     "estimate_gt_cap",
@@ -423,7 +423,7 @@ pub fn estimate_cost_micro(
             if !confirm_unknown_price {
                 return Err(VideoGenError::with_reason(
                     ERR_COST_CAP_EXCEEDED,
-                    format!("未知价，且上限 {} micro-USD；请显式确认后继续", cap_micro),
+                    format!("Price unknown with cap of {} micro-USD; confirm explicitly to continue", cap_micro),
                     "price_unknown",
                 ));
             }
@@ -562,7 +562,7 @@ pub fn apply_action(
         Err(VideoGenError::new(
             ERR_INVALID_PARAMS,
             format!(
-                "非法状态跃迁：{} → {}",
+                "Invalid state transition: {} -> {}",
                 from.as_str(),
                 to.as_str()
             ),
@@ -751,13 +751,13 @@ impl VideoTransport for FakeTransport {
             }
             FakeOutcome::Fail(code) => {
                 state.statuses.insert(call_id.clone(), "failed".to_string());
-                Err(VideoGenError::new(code, "fake provider 拒绝"))
+                Err(VideoGenError::new(code, "fake provider rejected"))
             }
             FakeOutcome::Hang => {
                 state.statuses.insert(call_id.clone(), "calling".to_string());
                 Err(VideoGenError::new(
                     ERR_TIMEOUT,
-                    format!("超过宿主预算 {VIDEO_GEN_BUDGET_MS}ms"),
+                    format!("Exceeded host budget of {VIDEO_GEN_BUDGET_MS}ms"),
                 ))
             }
         }
@@ -769,7 +769,7 @@ impl VideoTransport for FakeTransport {
             .statuses
             .get(call_id)
             .cloned()
-            .ok_or_else(|| VideoGenError::new(ERR_INVALID_PARAMS, "未知 call_id"))?;
+            .ok_or_else(|| VideoGenError::new(ERR_INVALID_PARAMS, "Unknown call_id"))?;
         let phase = if state.cancelled.contains(call_id) {
             "cancelled"
         } else {

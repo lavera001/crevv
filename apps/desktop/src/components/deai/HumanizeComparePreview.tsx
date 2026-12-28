@@ -103,28 +103,28 @@ export function HumanizeComparePreview({ preview, onAccept, onDiscard }: Humaniz
   return (
     <section data-testid="deai-compare-preview">
       <DiffBlock
-        title="原稿"
+        title="Original"
         testId="deai-original"
         segments={[{ op: "Equal", text: preview.original }]}
         showDiffStyles={false}
       />
       <DiffBlock
-        title="改写稿"
+        title="Rewrite"
         testId="deai-rewritten"
         segments={preview.segments}
         showDiffStyles
       />
       <div style={{ marginTop: spacing.sm }}>
-        <FlagList title="改写稿新增数字（请核对）：" testId="deai-added-numbers" flags={preview.added_numbers} />
-        <FlagList title="改写稿新增人名（请核对）：" testId="deai-added-names" flags={preview.added_names} />
-        <FlagList title="改写稿新增结论句（请核对）：" testId="deai-added-claims" flags={preview.added_claims} />
+        <FlagList title="Numbers added in rewrite (please verify):" testId="deai-added-numbers" flags={preview.added_numbers} />
+        <FlagList title="Names added in rewrite (please verify):" testId="deai-added-names" flags={preview.added_names} />
+        <FlagList title="Claims added in rewrite (please verify):" testId="deai-added-claims" flags={preview.added_claims} />
       </div>
       <div style={{ marginTop: spacing.sm, display: "flex", gap: spacing.sm }}>
         <button type="button" data-testid="deai-accept" onClick={onAccept}>
-          采用改写稿
+          Use rewrite
         </button>
         <button type="button" data-testid="deai-discard" onClick={onDiscard}>
-          放弃，保留原稿
+          Discard, keep original
         </button>
       </div>
     </section>

@@ -125,16 +125,16 @@ function fieldProblem(field: string, value: unknown): string | undefined {
     case "rendered":
     case "alpha_channel":
     case "timecode_preserved":
-      return value === true ? undefined : `${field} 必须为 true`;
+      return value === true ? undefined : `${field} must be true`;
     case "audit_passed":
     case "fallback_used":
     case "qr_code_detected":
-      return typeof value === "boolean" ? undefined : `${field} 必须为 boolean`;
+      return typeof value === "boolean" ? undefined : `${field} must be a boolean`;
     case "dimensions": {
-      if (!isRecord(value)) return "dimensions 必须为 {width,height} 对象";
+      if (!isRecord(value)) return "dimensions must be a {width,height} object";
       const { width, height } = value;
       if (!Number.isFinite(width) || (width as number) <= 0 || !Number.isFinite(height) || (height as number) <= 0) {
-        return "dimensions.width/height 必须为正数";
+        return "dimensions.width/height must be positive numbers";
       }
       return undefined;
     }
@@ -142,29 +142,29 @@ function fieldProblem(field: string, value: unknown): string | undefined {
     case "font_stack":
     case "languages":
     case "entries":
-      return Array.isArray(value) ? undefined : `${field} 必须为数组`;
+      return Array.isArray(value) ? undefined : `${field} must be an array`;
     case "edge_opacity_max":
       return typeof value === "number" && Number.isFinite(value) && value < 1.0
         ? undefined
-        : "edge_opacity_max 必须为 <1.0 的数值";
+        : "edge_opacity_max must be a number less than 1.0";
     case "duration_ms":
       return typeof value === "number" && Number.isFinite(value) && value >= 0
         ? undefined
-        : "duration_ms 必须为非负数值";
+        : "duration_ms must be a non-negative number";
     case "variant_index":
       return Number.isInteger(value) && (value as number) >= 0
         ? undefined
-        : "variant_index 必须为非负整数";
+        : "variant_index must be a non-negative integer";
     case "pages":
-      return Number.isInteger(value) && (value as number) >= 1 ? undefined : "pages 必须为正整数";
+      return Number.isInteger(value) && (value as number) >= 1 ? undefined : "pages must be a positive integer";
     case "type":
       return typeof value === "string" && ARTIFACT_TYPES.includes(value as ArtifactType)
         ? undefined
-        : "type 必须为合法产物类型";
+        : "type must be a valid artifact type";
     default:
       return typeof value === "string" && value.trim().length > 0
         ? undefined
-        : `${field} 必须为非空字符串`;
+        : `${field} must be a non-empty string`;
   }
 }
 
@@ -174,7 +174,7 @@ export function validateArtifactMeta(meta: unknown, category: ArtifactCategory):
     return {
       ok: false,
       missingFields: [...COMMON_FIELDS, ...CATEGORY_FIELDS[category]],
-      errors: ["metadata 必须为对象"],
+      errors: ["metadata must be an object"],
     };
   }
   // 审计失败是硬门禁：任何类别都不得生成产物节点。
@@ -182,7 +182,7 @@ export function validateArtifactMeta(meta: unknown, category: ArtifactCategory):
     return {
       ok: false,
       missingFields: ["audit_passed"],
-      errors: ["audit_passed=false：审计失败，不得生成产物节点"],
+      errors: ["audit_passed=false: audit failed; artifact node cannot be created"],
     };
   }
   const required = [...COMMON_FIELDS, ...CATEGORY_FIELDS[category]];
@@ -191,7 +191,7 @@ export function validateArtifactMeta(meta: unknown, category: ArtifactCategory):
   for (const field of required) {
     if (!Object.prototype.hasOwnProperty.call(meta, field)) {
       missingFields.push(field);
-      errors.push(`缺少必填字段：${field}`);
+      errors.push(`Missing required field: ${field}`);
       continue;
     }
     const problem = fieldProblem(field, meta[field]);
@@ -209,7 +209,7 @@ export class ArtifactValidationError extends Error {
   readonly errors: string[];
 
   constructor(result: Extract<ArtifactValidation, { ok: false }>) {
-    super(`产物 metadata 校验失败：${result.errors.join("；")}`);
+    super(`Artifact metadata validation failed: ${result.errors.join("; ")}`);
     this.name = "ArtifactValidationError";
     this.missingFields = result.missingFields;
     this.errors = result.errors;

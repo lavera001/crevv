@@ -101,7 +101,7 @@ export function toMaterialNode(
   const fields = new Set([...Object.keys(item.raw_metrics), ...missingMetricFields]);
   for (const field of fields) {
     // resolveMetricValue 决定缺字段是对象还是值（M1 真红锚点）。
-    const value = resolveMetricValue(item.raw_metrics, field, `指标 ${field} 读取失败`);
+    const value = resolveMetricValue(item.raw_metrics, field, `Failed to read metric ${field}`);
     raw = { ...raw, [field]: value };
   }
   const gaps: DataGap[] = [];
@@ -130,7 +130,7 @@ export async function fetchTrends(
 ): Promise<readonly TopicMaterialNode[]> {
   const preset = platformPreset(input.platform);
   if (!preset) {
-    throw new TopicScriptError("unknown_platform", `平台 ${input.platform} 未在 §3.1 声明，不可抓取`);
+    throw new TopicScriptError("unknown_platform", `Platform ${input.platform} is not supported for collection`);
   }
   // 无 key：明确提示 + 零网络请求 + 不调 fetcher（AC-G-2）。
   if (!input.userKey.trim()) {
@@ -140,9 +140,9 @@ export async function fetchTrends(
       params: { key: preset.key, key_channel: "user_direct", network_requests: 0 },
     });
     if (networkSpy.requests() !== 0) {
-      throw new TopicScriptError("no_key", "无 key 时不得发起网络请求");
+      throw new TopicScriptError("no_key", "Cannot send network request without a key");
     }
-    throw new TopicScriptError("no_key", `需配置 ${preset.key} key：${input.platform} 未检测到有效用户 key，未发起网络请求`);
+    throw new TopicScriptError("no_key", `Configure a ${preset.key} key: no valid user key found for ${input.platform}; no network request sent`);
   }
   // 需登录态平台：本批不碰真实会话；无注入会话标记则标缺口，不出网（AC-G-6）。
   if (preset.requires_session) {
@@ -151,7 +151,7 @@ export async function fetchTrends(
       input: { platform: input.platform, time_window: input.timeWindow },
       params: { key: preset.key, session_available: false, network_requests: 0 },
     });
-    throw new TopicScriptError("no_session", `${input.platform} 需登录态；无有效会话，标缺口、不绕过、未发起网络请求`);
+    throw new TopicScriptError("no_session", `${input.platform} requires sign-in; no active session found, marked as gap without bypass, no network request sent`);
   }
 
   await runner({
@@ -173,18 +173,18 @@ export function attachCandidate(input: {
   unverified?: boolean;
 }): TopicCandidateNode {
   if (!input.rationale.trim()) {
-    throw new TopicScriptError("no_brand_mapping", "rationale 为空，无有效业务映射");
+    throw new TopicScriptError("no_brand_mapping", "rationale is empty; no valid brand mapping");
   }
   if (!input.brandPackageRef.trim()) {
-    throw new TopicScriptError("no_brand_mapping", "模型 rationale 非空但 brand_package_ref 缺失，不算有效映射");
+    throw new TopicScriptError("no_brand_mapping", "Model rationale without brand_package_ref is not a valid mapping");
   }
   const brand = input.resolveBrand(input.brandPackageRef);
   if (!brand) {
-    throw new TopicScriptError("invalid_brand_ref", `brand_package_ref 指向的文件不存在：${input.brandPackageRef}`);
+    throw new TopicScriptError("invalid_brand_ref", `File referenced by brand_package_ref does not exist: ${input.brandPackageRef}`);
   }
   const fieldsUsed = brandFieldNames(brand);
   if (fieldsUsed.length === 0) {
-    throw new TopicScriptError("invalid_brand_ref", `brand_package_ref 引用字段全空：${input.brandPackageRef}`);
+    throw new TopicScriptError("invalid_brand_ref", `All fields referenced by brand_package_ref are empty: ${input.brandPackageRef}`);
   }
   return createCandidateNode({
     id: `candidate-${input.material.id}`,
@@ -212,12 +212,12 @@ function brandFieldNames(brand: BrandPackage): readonly string[] {
 
 /** mark_data_gap：确定性标注；无缺失返回空数组，不调模型。 */
 export function markDataGap(missing: readonly string[]): readonly DataGap[] {
-  return missing.map((field) => dataGap(field, `${field} 数据源未返回`));
+  return missing.map((field) => dataGap(field, `${field} not returned by data source`));
 }
 
 /** manifest 声明：热点抓取只用 hotspot/account，image/video 用于抓取判 FAIL（AC-TD-2）。 */
 export function topicManifest(platform: string) {
   const preset = platformPreset(platform);
-  if (!preset) throw new TopicScriptError("unknown_platform", `未声明平台：${platform}`);
+  if (!preset) throw new TopicScriptError("unknown_platform", `Undeclared platform: ${platform}`);
   return makeManifest({ id: `fetch_trends:${platform}`, key: preset.key, requires_session: preset.requires_session });
 }

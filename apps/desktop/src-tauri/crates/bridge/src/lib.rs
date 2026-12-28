@@ -54,7 +54,7 @@ pub const BRIDGE_METHODS: [&str; 28] = [
     "plugin.video_gen.cancel",
 ];
 
-/// Readable Chinese hint for a JSON-RPC error code, rendered by the UI.
+/// Readable hint for a JSON-RPC error code, rendered by the UI.
 ///
 /// `-32602` invalid params, `-32002` MCP session not ready, `-32003` MCP
 /// peer protocol error; `-32000`/`-32004` are the bridge's own transport
@@ -65,26 +65,26 @@ pub const BRIDGE_METHODS: [&str; 28] = [
 /// adapter-era wording. Unknown codes return `None` and the raw message shows.
 pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
     match code {
-        -32602 => Some("参数无效：请检查请求参数"),
+        -32602 => Some("Invalid parameters: check request fields"),
         -32001 => match method {
-            Some("draft.generate") => Some("引擎未配置或请求无效"),
-            Some("draft.cancel") => Some("请求 ID 无效或已结束"),
-            Some("draft.status") | Some("draft.progress") => Some("请求 ID 无效或已过期"),
-            Some("draft.read") | Some("draft.save") | Some("draft.delete") => Some("草稿未找到"),
-            Some("engine.secret.set") => Some("请先配置引擎"),
-            Some("engine.secret.unlock") => Some("未找到该引擎的密钥文件，请前往 Settings 配置 API Key"),
+            Some("draft.generate") => Some("Engine not configured or invalid request"),
+            Some("draft.cancel") => Some("Request ID is invalid or already finished"),
+            Some("draft.status") | Some("draft.progress") => Some("Request ID is invalid or expired"),
+            Some("draft.read") | Some("draft.save") | Some("draft.delete") => Some("Draft not found"),
+            Some("engine.secret.set") => Some("Configure the engine first"),
+            Some("engine.secret.unlock") => Some("No secret file found for this engine; configure an API key in Settings"),
             Some("plugin.video_gen")
             | Some("plugin.video_gen.status")
             | Some("plugin.video_gen.cancel") => {
-                Some("引擎未配置或请检查模型/key")
+                Some("Engine not configured, or check model/API key")
             }
-            _ => Some("CLI 未就绪：请先在工具页完成接入"),
+            _ => Some("CLI is not ready: connect it on the Tools page first"),
         },
-        -32002 => Some("MCP 会话未就绪：请先在工具页完成接入"),
-        -32003 => Some("MCP 对端协议错误：请查看对端返回详情"),
-        -32000 => Some("核心请求失败：请重试或重启核心"),
-        -32004 => Some("核心不可达：请确认 crevv-core 正在运行"),
-        -32005 => Some("工具探测失败：请检查配置或先在工具页接入"),
+        -32002 => Some("MCP session is not ready: connect it on the Tools page first"),
+        -32003 => Some("MCP peer protocol error: check peer response details"),
+        -32000 => Some("Core request failed: retry or restart the core"),
+        -32004 => Some("Core unreachable: make sure crevv-core is running"),
+        -32005 => Some("Tool probe failed: check configuration or connect on the Tools page"),
         _ => None,
     }
 }
@@ -565,18 +565,18 @@ pub fn serve_artifact_request(
     let clean = artifact_id.trim().trim_start_matches('/');
     let (entry, path) = match crevv_core::draft::media::resolve_artifact_path(data_root, clean) {
         Ok(pair) => pair,
-        Err(msg) => {
-            let status = if msg.contains("非法") || msg.contains("越界") {
-                403
-            } else {
-                404
+        Err(err) => {
+            let status = match err.kind {
+                crevv_core::draft::media::ArtifactPathErrorKind::Invalid
+                | crevv_core::draft::media::ArtifactPathErrorKind::OutOfBounds => 403,
+                crevv_core::draft::media::ArtifactPathErrorKind::NotFound => 404,
             };
             return ArtifactHttpResponse {
                 status,
                 content_type: "text/plain; charset=utf-8".into(),
                 content_range: None,
                 accept_ranges: false,
-                body: msg.into_bytes(),
+                body: err.message.into_bytes(),
             };
         }
     };
@@ -798,21 +798,24 @@ mod tests {
     #[test]
     fn error_codes_map_to_readable_chinese_hints() {
         for (code, hint) in [
-            (-32602, "参数无效：请检查请求参数"),
-            (-32002, "MCP 会话未就绪：请先在工具页完成接入"),
-            (-32003, "MCP 对端协议错误：请查看对端返回详情"),
+            (-32602, "Invalid parameters: check request fields"),
+            (-32002, "MCP session is not ready: connect it on the Tools page first"),
+            (-32003, "MCP peer protocol error: check peer response details"),
         ] {
             let mapped = error_hint(code, None).expect("known code must map");
             assert_eq!(mapped, hint);
         }
-        assert_eq!(error_hint(-32000, None), Some("核心请求失败：请重试或重启核心"));
+        assert_eq!(
+            error_hint(-32000, None),
+            Some("Core request failed: retry or restart the core")
+        );
         assert_eq!(
             error_hint(-32004, None),
-            Some("核心不可达：请确认 crevv-core 正在运行")
+            Some("Core unreachable: make sure crevv-core is running")
         );
         assert_eq!(
             error_hint(-32005, None),
-            Some("工具探测失败：请检查配置或先在工具页接入")
+            Some("Tool probe failed: check configuration or connect on the Tools page")
         );
         assert_eq!(
             error_hint(-32601, None),
@@ -906,37 +909,46 @@ mod tests {
         // -32001 means a different thing per method face (SPEC §3.4).
         assert_eq!(
             error_hint(-32001, Some("draft.generate")),
-            Some("引擎未配置或请求无效")
+            Some("Engine not configured or invalid request")
         );
         assert_eq!(
             error_hint(-32001, Some("draft.cancel")),
-            Some("请求 ID 无效或已结束")
+            Some("Request ID is invalid or already finished")
         );
         assert_eq!(
             error_hint(-32001, Some("draft.status")),
-            Some("请求 ID 无效或已过期")
+            Some("Request ID is invalid or expired")
         );
         assert_eq!(
             error_hint(-32001, Some("draft.progress")),
-            Some("请求 ID 无效或已过期")
+            Some("Request ID is invalid or expired")
         );
-        assert_eq!(error_hint(-32001, Some("draft.read")), Some("草稿未找到"));
-        assert_eq!(error_hint(-32001, Some("draft.save")), Some("草稿未找到"));
-        assert_eq!(error_hint(-32001, Some("draft.delete")), Some("草稿未找到"));
+        assert_eq!(error_hint(-32001, Some("draft.read")), Some("Draft not found"));
+        assert_eq!(error_hint(-32001, Some("draft.save")), Some("Draft not found"));
+        assert_eq!(error_hint(-32001, Some("draft.delete")), Some("Draft not found"));
         assert_eq!(
             error_hint(-32001, Some("engine.secret.set")),
-            Some("请先配置引擎")
+            Some("Configure the engine first")
         );
-        assert_eq!(error_hint(-32001, Some("adapter.probe")), Some("CLI 未就绪：请先在工具页完成接入"));
+        assert_eq!(
+            error_hint(-32001, Some("adapter.probe")),
+            Some("CLI is not ready: connect it on the Tools page first")
+        );
         // No method keeps the adapter-era wording (backward compatible).
         assert_eq!(
             error_hint(-32001, None),
-            Some("CLI 未就绪：请先在工具页完成接入")
+            Some("CLI is not ready: connect it on the Tools page first")
         );
-        assert_eq!(error_hint(-32001, Some("ping")), Some("CLI 未就绪：请先在工具页完成接入"));
+        assert_eq!(
+            error_hint(-32001, Some("ping")),
+            Some("CLI is not ready: connect it on the Tools page first")
+        );
         // draft.list has no -32001 semantics, but if one ever surfaces the
         // generic draft wording is still safer than the MCP face.
-        assert_eq!(error_hint(-32001, Some("draft.list")), Some("CLI 未就绪：请先在工具页完成接入"));
+        assert_eq!(
+            error_hint(-32001, Some("draft.list")),
+            Some("CLI is not ready: connect it on the Tools page first")
+        );
     }
 
     #[test]

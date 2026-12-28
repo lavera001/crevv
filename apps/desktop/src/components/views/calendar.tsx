@@ -13,7 +13,8 @@
  */
 
 import { useEffect, useState } from "react";
-import { MOCK_CALENDAR, MOCK_DESTINATIONS, MOCK_WORKBENCH, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, getLocalTodayParts, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import {
   MARKETING_CALENDAR_DEFAULT_SELECTION,
   MARKETING_CALENDAR_STORAGE_KEY,
@@ -37,7 +38,7 @@ import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "日历数据加载失败：请确认 crevv-core 正在运行";
+const ERROR = "Failed to load calendar data: make sure crevv-core is running";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -54,7 +55,7 @@ function planTimes(plan: Campaign): string[] {
 /// 原型 planDateList()：startDate 起逐日 ISO 列表。
 function planDateList(plan: Campaign): string[] {
   const days = Math.max(1, Number(plan.days) || 1);
-  const [y, m, d] = (plan.startDate || MOCK_CALENDAR.todayIso).split("-").map(Number);
+  const [y, m, d] = (plan.startDate || getLocalTodayParts().todayIso).split("-").map(Number);
   return Array.from({ length: days }, (_, i) => {
     const dt = new Date(y, m - 1, d);
     dt.setDate(dt.getDate() + i);
@@ -225,10 +226,11 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const cal = wb.calendar;
-  const plans = store?.plans ?? MOCK_WORKBENCH.campaigns;
+  const plans = store?.plans ?? [];
   const stamp = () => Date.now().toString(36);
   const [publishEventTarget, setPublishEventTarget] = useState<CalendarEventWithDraft | null>(null);
   const [publishPlanSlots, setPublishPlanSlots] = useState<PublishSlotItem[] | null>(null);
@@ -713,9 +715,9 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="calendar" title="Calendar" subtitle="Month, dynamic Week & Agenda queue · publishes need your confirmation">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="当前筛选下没有排期。"
-        emptyBody="Month 视图保留日历格；Agenda 视图在筛选无结果时显示本空态。"
-        emptyActions={<ActionButton id="cal-reset-filters">重置筛选</ActionButton>}
+        emptyTitle="No scheduled items match the current filters."
+        emptyBody="Month view keeps the calendar grid; Agenda view shows this empty state when filters match nothing."
+        emptyActions={<ActionButton id="cal-reset-filters">Reset filters</ActionButton>}
         skeleton={<SkeletonCalendar />}
       >
         {populated}

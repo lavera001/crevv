@@ -16,7 +16,7 @@ import { CalendarView } from "../src/components/views/calendar";
 import { NAV_BOTTOM } from "../src/nav";
 // CV-48: the sidebar reads the workbench store, so direct <App/>/<Sidebar/>
 // renders must sit inside the provider (AppWithAuth does this in production).
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { addDaysLocalIso, getLocalTodayParts } from "../src/bridge-contract.draft";
 import { currentInvoke, setInvoke } from "../src/bridge";
 import { resetEnginesCacheForTests } from "../src/lib/engines";
@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe("m1 visual — canvas wires and inspector", () => {
   it("draws one bezier path per mock wire with arrow markers", () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const svg = getByTestId("canvas-wires");
     const paths = svg.querySelectorAll("path.wire-line");
     expect(paths.length).toBe(4);
@@ -40,7 +40,7 @@ describe("m1 visual — canvas wires and inspector", () => {
   });
 
   it("shows the frame, ports and every mock node", () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     expect(document.querySelectorAll(".canvas-frame").length).toBe(1);
     expect(getByTestId("canvas-node-cn-mem")).toBeTruthy();
     expect(getByTestId("canvas-node-cn-write")).toBeTruthy();
@@ -52,7 +52,7 @@ describe("m1 visual — canvas wires and inspector", () => {
   });
 
   it("starts with the mock-selected node in the inspector", () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     expect(getByTestId("canvas-node-cn-write").className).toContain("selected");
     expect((getByTestId("canvas-inspector-title") as HTMLInputElement).value).toBe("35mm Morning Essay v1");
     expect(getByTestId("canvas-inspector-target").textContent).toBe("35mm Morning Essay v1");
@@ -62,7 +62,7 @@ describe("m1 visual — canvas wires and inspector", () => {
   });
 
   it("moves the inspector to whichever node is clicked", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     await click(getByTestId("canvas-node-cn-vid"));
     expect(getByTestId("canvas-node-cn-vid").className).toContain("selected");
     expect(getByTestId("canvas-node-cn-write").className).not.toContain("selected");
@@ -72,7 +72,7 @@ describe("m1 visual — canvas wires and inspector", () => {
   });
 
   it("keeps the canvas contract hooks and toggles the inspector", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const queryByTestId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
     expect(getByTestId("page-canvas")).toBeTruthy();
     expect(getByTestId("canvas-stage")).toBeTruthy();
@@ -88,7 +88,7 @@ describe("m1 visual — canvas wires and inspector", () => {
   });
 
   it("zoom controls update the world transform variables", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage") as HTMLElement;
     expect(stage.style.getPropertyValue("--cv-zoom")).toBe("0.9");
     expect(document.querySelector(".hud-zoom-badge")?.textContent).toBe("90%");
@@ -101,7 +101,7 @@ describe("m1 visual — canvas wires and inspector", () => {
 
 describe("m1 visual — topbar and sidebar chrome", () => {
   it("renders the prototype topbar per page (title, sub, persona pill, + Studio)", () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     expect(getByTestId("page-home").querySelector("header.topbar")).toBeTruthy();
     expect(getByTestId("page-title").textContent).toBe("Home");
     expect(getByTestId("page-subtitle").textContent).toContain("Connect your tools");
@@ -113,22 +113,22 @@ describe("m1 visual — topbar and sidebar chrome", () => {
   });
 
   it("+ Studio in the topbar navigates to the studio page", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("topbarQuickStudioBtn"));
     expect(getByTestId("page-studio")).toBeTruthy();
   });
 
   it("project and canvas carry the project badge in the topbar", () => {
-    const { getByTestId } = render(<ProjectView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><ProjectView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-project").querySelector(".topbar-project-badge")?.textContent).toContain("Morning Pour & 35mm");
     cleanup();
-    const canvas = render(<CanvasView />);
+    const canvas = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     expect(canvas.getByTestId("page-canvas").querySelector(".view-wrap.canvas-mode")).toBeTruthy();
   });
 
   it("sidebar keeps every nav testid and the prototype structure", () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></SampleWorkbenchProvider>,
     );
     expect(getByTestId("sidebar").className).toBe("sidebar");
     expect(getByTestId("sidebar").querySelector("canvas.brand-lockup")).toBeTruthy();
@@ -157,7 +157,7 @@ describe("m1 visual — topbar and sidebar chrome", () => {
 
   it("sidebar collapse toggles the prototype collapsed class", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Sidebar active="home" onNavigate={() => {}} /></SampleWorkbenchProvider>,
     );
     const btn = getByTestId("sidebar").querySelector(".sidebar-collapse-btn") as HTMLElement;
     await click(btn);
@@ -168,7 +168,7 @@ describe("m1 visual — topbar and sidebar chrome", () => {
 
   it("marking a recent project as active follows the mock active project", () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><Sidebar active="project" onNavigate={() => {}} /></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Sidebar active="project" onNavigate={() => {}} /></SampleWorkbenchProvider>,
     );
     expect(getByTestId("nav-project").className).toContain("active");
     expect(getByTestId("nav-home").className).not.toContain("active");
@@ -177,7 +177,7 @@ describe("m1 visual — topbar and sidebar chrome", () => {
 
 describe("m1 visual — home and project structure", () => {
   it("home renders the prototype path nodes, chat stream and composer", () => {
-    const { getByTestId } = render(<HomeView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><HomeView /></SampleWorkbenchProvider>);
     for (const step of ["tools", "draft", "destinations", "finalise"]) {
       expect(getByTestId(`home-step-${step}`).className).toContain("home-path-node");
     }
@@ -200,7 +200,7 @@ describe("m1 visual — home and project structure", () => {
       return { ok: true, result: {} };
     });
     try {
-      const { getByTestId } = render(<HomeView />);
+      const { getByTestId } = render(<SampleWorkbenchProvider><HomeView /></SampleWorkbenchProvider>);
       await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
       const queryByTestId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
       expect(queryByTestId("homePickLibraryBtn")).toBeNull();
@@ -216,7 +216,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("project renders the head card, bundle grid and copilot", () => {
-    const { getByTestId } = render(<ProjectView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><ProjectView /></SampleWorkbenchProvider>);
     expect(getByTestId("project-space-grid").querySelector(".project-head-card")).toBeTruthy();
     expect(getByTestId("project-bundle-grid").querySelectorAll(".card").length).toBe(4);
     expect(getByTestId("project-copilot-panel").querySelector(".project-copilot-stream")?.textContent).toContain("Workbench ready");
@@ -227,7 +227,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("fix1 — home composer carries the linked-tool attachment row and the prototype placeholder", () => {
-    const { getByTestId } = render(<HomeView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><HomeView /></SampleWorkbenchProvider>);
     const row = getByTestId("home-attach-row");
     expect(row.textContent).toContain("Crevv Local Workspace MCP");
     expect(row.querySelectorAll(".attach-chip.home-linked-tool").length).toBe(1);
@@ -244,7 +244,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("fix1 — home quick chips and destination footnote follow the prototype default state", () => {
-    const { getByTestId } = render(<HomeView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><HomeView /></SampleWorkbenchProvider>);
     const chips = Array.from(document.querySelectorAll(".home-studio-quick .pill-btn")).map((b) => b.textContent?.trim());
     expect(chips).toEqual(["Draft", "Images", "Video", "Audio"]);
     expect(getByTestId("home-step-destinations").querySelectorAll(".home-path-chips .plat-mark").length).toBe(0);
@@ -254,7 +254,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("fix1 — project carousel button sits directly under the card title; readiness follows the mock", () => {
-    const { getByTestId } = render(<ProjectView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><ProjectView /></SampleWorkbenchProvider>);
     const carousel = Array.from(getByTestId("project-bundle-grid").querySelectorAll(".card")).find((c) => c.textContent?.includes("Image carousel"))!;
     const order = Array.from(carousel.children).map((el) => el.className.split(" ")[0]);
     expect(order).toEqual(["od-row", "pill-btn", "prj-carousel-img"]);
@@ -264,7 +264,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("fix1 — canvas default state selects the draft node and opens its attached composer with removable lock tags", () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     expect(getByTestId("canvas-node-cn-write").className).toContain("selected");
     const composer = document.querySelector(".node-attached-composer")!;
     expect(composer.textContent).toContain('Craft "35mm Morning Essay v1"');
@@ -280,7 +280,7 @@ describe("m1 visual — home and project structure", () => {
   });
 
   it("project page buttons navigate inside the frozen shell", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-project"));
     expect(getByTestId("page-project")).toBeTruthy();
     await click(getByTestId("prjOpenCanvasBtn"));
@@ -293,7 +293,7 @@ describe("m1 visual — home and project structure", () => {
 /// 派生值（habit 条、分发摘要、排期徽章、KPI 计数）与 mock 对齐原型取值。
 describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () => {
   it("studio default state: write pills, habit bar, article stage and distribute panel mirror the prototype", () => {
-    const { getByTestId } = render(<StudioView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><StudioView /></SampleWorkbenchProvider>);
     // 顶部模式条：5 枚 pill、write 激活、picture 计数、层数摘要
     const pills = getByTestId("studio-mode-pills").querySelectorAll("button[data-testid^='studio-mode-']");
     expect(pills.length).toBe(5);
@@ -313,14 +313,14 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     // 右卡：Distribute tab 激活、连接摘要、3 行 Preview only、Coming soon (29)
     const tabs = getByTestId("studio-seg-tabs");
     expect(tabs.querySelector(".seg-tab.active")?.textContent).toBe("Distribute");
-    expect(page).toContain("0 connected · 4 ready to connect · 29 coming soon");
+    expect(page).toContain("0 connected · 5 ready to connect · 36 coming soon");
     expect(page).toContain("Local note only · unverified");
-    expect(page).toContain("Coming soon (29)");
+    expect(page).toContain("Coming soon (36)");
     expect(page).toContain("Manual approval");
   });
 
   it("library default state: mode counts, category tabs, schedule badges and card faces mirror the prototype", () => {
-    render(<LibraryView />);
+    render(<SampleWorkbenchProvider><LibraryView /></SampleWorkbenchProvider>);
     expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Assets (8)");
     expect(document.querySelector('[data-testid="lib-mode-card"]')?.textContent).toContain("Workflow & adapter setups (5)");
     const toolbar = document.querySelector('[data-testid="lib-toolbar"]')?.textContent ?? "";
@@ -350,7 +350,7 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
   });
 
   it("calendar default state: plan strip, KPI counts, December grid with today badge and event chips mirror the prototype", () => {
-    const { getByTestId } = render(<CalendarView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CalendarView /></SampleWorkbenchProvider>);
     // 计划条：两条 campaign、slot 汇总与渠道确认
     const plans = document.querySelector('[data-testid="cal-plan-strip"]')?.textContent ?? "";
     expect(plans).toContain("Autumn 35mm Essay Run");
@@ -387,7 +387,7 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
   });
 
   it("fix1 (B2-F2) — failed library media falls back to the prototype img-missing / media-missing structure", async () => {
-    render(<LibraryView />);
+    render(<SampleWorkbenchProvider><LibraryView /></SampleWorkbenchProvider>);
     const img = document.querySelector('[data-testid="lib-card-0"] img');
     expect(img).toBeTruthy();
     expect(img!.className).not.toContain("img-missing");

@@ -9,16 +9,16 @@
 //   后重新挂载读回（不只看内存 state，也不走 localStorage 工作台 fallback）。
 // - 真机 p95 归 CV-54，本卡不测、不伪造、不写成已测；全程零真实 key / 零真实网络。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
   useWorkbenchHotkeys,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import { workbenchReducer } from "../src/components/state/reducer";
 import { STORAGE_KEY } from "../src/components/AuthGate";
@@ -108,14 +108,14 @@ function mount(opts: { view: React.ReactNode; patch?: Patch; hydrate?: Workbench
   containers.push(container);
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={opts.patch} hydrate={opts.hydrate} hotkeys={opts.hotkeys}>
           <Probe />
           <DialogHost>
             <div data-testid="view-root">{opts.view}</div>
           </DialogHost>
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   const q = (tid: string) => container.querySelector<HTMLElement>(`[data-testid="${tid}"]`);

@@ -52,17 +52,17 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export const NAV_BOTTOM = {
   projects: "Projects in space",
-  workspace: "工作空间与账号",
+  workspace: "Workspace & Account",
 } as const;
 
 export type PageId = (typeof NAV_GROUPS)[number]["items"][number]["id"];
 
 /// Home's four middle steps (AC-DSK-3).
 export const HOME_STEPS = [
-  { id: "tools", label: "Your tools", detail: "接入本机 CLI 与 MCP 工具" },
-  { id: "draft", label: "Draft", detail: "起草内容与素材" },
-  { id: "destinations", label: "Destinations", detail: "选择发布目的地" },
-  { id: "finalise", label: "Finalise", detail: "核对并定稿（发送始终需人工确认）" },
+  { id: "tools", label: "Your tools", detail: "Connect local CLI and MCP tools" },
+  { id: "draft", label: "Draft", detail: "Draft content and media assets" },
+  { id: "destinations", label: "Destinations", detail: "Choose publishing destinations" },
+  { id: "finalise", label: "Finalise", detail: "Review and finalize (sending always requires confirmation)" },
 ] as const;
 
 export function findNavItem(id: string): NavItem | undefined {

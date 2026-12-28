@@ -14,7 +14,7 @@
 
 import type { ReactNode } from "react";
 import { colors, fonts, radius, shadow, spacing, type as typeTokens } from "../../tokens";
-import { MOCK_WORKBENCH } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
@@ -65,7 +65,7 @@ export function PageFrame({
   // CV-72 控 topbarPersonaBtn 点击去向（S09）、CV-71 控 Save Draft（S14），三卡分区、串行 rebase。
   // 纯视觉单测可能不挂 Provider；这里用可选读法降级，不抛错。
   const store = useWorkbenchStoreOptional();
-  const personaSource = store?.data ?? MOCK_WORKBENCH;
+  const personaSource = store?.data ?? createInitialWorkbenchData();
   const persona = personaSource.personas.find((p) => p.id === personaSource.activePersonaId) ?? personaSource.personas[0];
   const ui = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
@@ -129,8 +129,8 @@ export function PageFrame({
               dispatch?.({ type: "nav/set", nav: "persona" });
             }}
           >
-            <span className="persona-chip-dot">{persona.initial ?? persona.name.slice(0, 1)}</span>
-            <span>{persona.name}</span>
+            <span className="persona-chip-dot">{persona ? (persona.initial ?? persona.name.slice(0, 1)) : "+"}</span>
+            <span>{persona?.name ?? "No persona"}</span>
           </button>
           {showHistory && store ? (
             <>

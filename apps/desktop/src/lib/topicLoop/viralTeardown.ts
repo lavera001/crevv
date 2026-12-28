@@ -70,14 +70,14 @@ export interface SchemaInput {
 export function storeSchema(input: SchemaInput, status: GateState = "已选中"): TeardownSchemaNode {
   const dims = input.dimensions;
   for (const field of ["hook", "structure", "pacing", "layout"] as const) {
-    if (!dims[field]?.trim()) throw new TeardownError("missing_dimensions", `拆解维度 ${field} 缺失`);
+    if (!dims[field]?.trim()) throw new TeardownError("missing_dimensions", `Missing teardown dimension: ${field}`);
   }
   const composed = `${dims.hook} ${dims.structure} ${dims.pacing} ${dims.layout}`;
   const overlap = ngramOverlap(composed, input.originalText);
   if (overlap > TEARDOWN_MAX_NGRAM_OVERLAP) {
     throw new TeardownError(
       "overlap_too_high",
-      `与原帖重复度 ${overlap.toFixed(3)} > 阈值 ${TEARDOWN_MAX_NGRAM_OVERLAP}，疑似逐句复制`,
+      `Overlap with original (${overlap.toFixed(3)}) exceeds threshold ${TEARDOWN_MAX_NGRAM_OVERLAP}; possible copy`,
     );
   }
   return createSchemaNode({
@@ -103,7 +103,7 @@ export function assertSelected(upstream: GatedNode): void {
     }
   })();
   if (!result) {
-    throw new TeardownError("gate_denied", "未通过 human_pick：非人类显式选定的节点不得拆解");
+    throw new TeardownError("gate_denied", "human_pick required: nodes not explicitly picked by a human cannot be torn down");
   }
 }
 
@@ -117,7 +117,7 @@ export interface PatternReviewInput {
 
 export function toPatternReview(input: PatternReviewInput): PatternReviewNode {
   if (input.patterns.length === 0 || input.stopDoing.length === 0) {
-    throw new TeardownError("missing_dimensions", "Saves/Shares 复盘须含 5 模式 + 3 停做");
+    throw new TeardownError("missing_dimensions", "Saves/Shares review requires 5 patterns and 3 stop-doing items");
   }
   return {
     type: "pattern_review",
@@ -139,7 +139,7 @@ export function toRecommendation(input: {
 }): RecommendationNode {
   if (!input.evidenceRef.trim()) {
     // 无证据不得产出；标 unverified 由调用方显式决定。
-    if (!input.unverified) throw new TeardownError("missing_dimensions", "推荐无证据且未标 unverified");
+    if (!input.unverified) throw new TeardownError("missing_dimensions", "Recommendation lacks evidence and is not marked unverified");
   }
   return {
     type: "recommendation",
@@ -159,7 +159,7 @@ export function makeQmnCheck(input: {
   items: readonly QmnItem[];
 }): QmnCheckNode {
   if (input.items.length !== 5 || input.items.some((i) => !i.reason.trim())) {
-    throw new TeardownError("qmn_incomplete", "qmn_check 须含 5 项且每项有理由");
+    throw new TeardownError("qmn_incomplete", "qmn_check must include 5 items, each with a reason");
   }
   return {
     type: "qmn_check",

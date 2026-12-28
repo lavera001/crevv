@@ -35,7 +35,7 @@ export function SecretUnlockModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!passphrase) {
-      setError("请输入本地口令");
+      setError("Enter your local passphrase");
       return;
     }
     setSubmitting(true);
@@ -55,7 +55,7 @@ export function SecretUnlockModal({
       if (err instanceof BridgeCallError) {
         setError(err.rawMessage || err.message);
       } else {
-        setError("本地口令不正确或密钥文件已损坏，请重试");
+        setError("Incorrect local passphrase or corrupted key file. Please try again");
       }
     }
   };
@@ -63,15 +63,15 @@ export function SecretUnlockModal({
   return (
     <Modal
       id="secretUnlockModal"
-      title={targetKind === "media" ? `解锁媒体密钥 · ${engineId}` : `解锁 API 密钥 · ${engineId}`}
+      title={targetKind === "media" ? `Unlock media key · ${engineId}` : `Unlock API key · ${engineId}`}
       onClose={handleClose}
     >
       <form data-testid="secretUnlockModal" className="od-stack" onSubmit={(e) => { void handleSubmit(e); }} style={{ gap: "12px" }}>
         <p className="section-sub" style={{ margin: 0, fontSize: "12.5px" }}>
-          应用重启后，本地加密密钥需要口令解锁一次；本次会话解锁后不再重复询问。
+          After restarting the app, locally encrypted keys must be unlocked once with your passphrase. You will not be prompted again this session.
         </p>
         <div>
-          <label className="field-label" htmlFor="secretUnlockInput">本地口令</label>
+          <label className="field-label" htmlFor="secretUnlockInput">Local passphrase</label>
           <input
             id="secretUnlockInput"
             data-testid="secretUnlockInput"
@@ -80,7 +80,7 @@ export function SecretUnlockModal({
             autoComplete="off"
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="输入保存 API Key 时设置的本地口令"
+            placeholder="Enter the local passphrase used when saving this API key"
             autoFocus
           />
         </div>
@@ -97,7 +97,7 @@ export function SecretUnlockModal({
             onClick={handleClose}
             disabled={submitting}
           >
-            取消
+            Cancel
           </button>
           <button
             type="submit"
@@ -105,7 +105,7 @@ export function SecretUnlockModal({
             data-testid="secretUnlockSubmit"
             disabled={submitting}
           >
-            {submitting ? "解锁中…" : "解锁并生成"}
+            {submitting ? "Unlocking..." : "Unlock & Generate"}
           </button>
         </div>
       </form>

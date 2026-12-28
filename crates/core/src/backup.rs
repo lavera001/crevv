@@ -27,7 +27,7 @@ pub const MAX_WORKBENCH_BYTES: usize = 5 * 1024 * 1024;
 pub const BACKUP_DIR: &str = "backup";
 pub const PRE_IMPORT_PREFIX: &str = "pre-import-";
 pub const PRE_RESET_PREFIX: &str = ".pre-reset-";
-pub const CONTENT_SECRET_WARNING: &str = "备份中有内容看起来像密钥，请自行检查";
+pub const CONTENT_SECRET_WARNING: &str = "Some backup content looks like an API key or credential; please review it";
 
 const REQUIRED_WORKBENCH_KEYS: &[&str] = &[
     "activeNav",
@@ -310,27 +310,27 @@ pub(crate) fn strip_workbench_secrets(envelope: &mut Value) {
 
 fn validate_workbench_envelope(envelope: &Value) -> Result<(), BackupError> {
     let Some(obj) = envelope.as_object() else {
-        return Err(BackupError::new("备份格式错误：workbench 必须是对象"));
+        return Err(BackupError::new("Invalid backup format: workbench must be an object"));
     };
     let Some(version) = obj.get("schemaVersion").and_then(Value::as_i64) else {
         return Err(BackupError::new(
-            "备份格式错误：workbench.schemaVersion 必须是数字",
+            "Invalid backup format: workbench.schemaVersion must be a number",
         ));
     };
     if version > WORKBENCH_SCHEMA_VERSION {
         return Err(BackupError::new(format!(
-            "备份版本不兼容：workbench.schemaVersion {version} 高于当前支持版本 {WORKBENCH_SCHEMA_VERSION}"
+            "Incompatible backup version: workbench.schemaVersion {version} is newer than supported version {WORKBENCH_SCHEMA_VERSION}"
         )));
     }
     let Some(data) = obj.get("data").and_then(Value::as_object) else {
         return Err(BackupError::new(
-            "备份格式错误：workbench.data 必须是对象",
+            "Invalid backup format: workbench.data must be an object",
         ));
     };
     for key in REQUIRED_WORKBENCH_KEYS {
         if !data.contains_key(*key) || data.get(*key).is_some_and(Value::is_null) {
             return Err(BackupError::new(format!(
-                "备份内容损坏：workbench.data 缺少必需字段 {key}"
+                "Corrupted backup content: workbench.data is missing required field {key}"
             )));
         }
     }
@@ -339,7 +339,7 @@ fn validate_workbench_envelope(envelope: &Value) -> Result<(), BackupError> {
 
 fn parse_hydrateable_workbench_slot(raw: &str) -> Result<Value, BackupError> {
     let value: Value = serde_json::from_str(raw)
-        .map_err(|err| BackupError::new(format!("工作台存档 JSON 解析失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to parse workbench archive JSON: {err}")))?;
     validate_workbench_envelope(&value)?;
     Ok(value)
 }
@@ -350,13 +350,13 @@ fn read_drafts_readonly(root: &Path) -> Result<Vec<DraftRecord>, BackupError> {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(BackupError::new(format!("草稿读取失败：{err}"))),
+        Err(err) => return Err(BackupError::new(format!("Failed to read drafts: {err}"))),
     };
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
     serde_json::from_str(&text)
-        .map_err(|err| BackupError::new(format!("草稿文件损坏，请检查 drafts.json：{err}")))
+        .map_err(|err| BackupError::new(format!("Draft file is corrupted. Check drafts.json: {err}")))
 }
 
 /// Read raw publish history JSON without creating directories or modifying disk.
@@ -368,11 +368,11 @@ fn read_publish_history_raw_readonly(root: &Path) -> Result<(bool, Value), Backu
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok((false, Value::Array(Vec::new())));
         }
-        Err(err) => return Err(BackupError::new(format!("发布历史读取失败：{err}"))),
+        Err(err) => return Err(BackupError::new(format!("Failed to read publish history: {err}"))),
     };
     let value: Value = serde_json::from_str(&text).map_err(|err| {
         BackupError::new(format!(
-            "发布历史文件损坏，请检查 publish/history.json：{err}"
+            "Publish history file is corrupted. Check publish/history.json: {err}"
         ))
     })?;
     Ok((true, value))
@@ -384,40 +384,40 @@ fn validate_publish_history_raw(
 ) -> Result<Vec<PublishHistoryRecord>, BackupError> {
     if !value.is_array() {
         return Err(BackupError::new(
-            "发布历史格式错误：publishHistory 必须是数组",
+            "Invalid publish history format: publishHistory must be an array",
         ));
     }
     let hits = scan_key_shapes(value, "$.publishHistory", true);
     if !hits.is_empty() {
         return Err(BackupError::new(format!(
-            "{include_history_keys_err_prefix}（字段路径：{}）",
+            "{include_history_keys_err_prefix} (field paths: {})",
             hits.join(", ")
         )));
     }
     let records: Vec<PublishHistoryRecord> = serde_json::from_value(value.clone())
-        .map_err(|err| BackupError::new(format!("发布历史记录格式错误：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Invalid publish history record format: {err}")))?;
     let mut record_ids = BTreeSet::new();
     let mut idemp_keys = BTreeSet::new();
     for (idx, rec) in records.iter().enumerate() {
         if rec.record_id.trim().is_empty() {
             return Err(BackupError::new(format!(
-                "发布历史记录格式错误：$.publishHistory[{idx}].record_id 不能为空"
+                "Invalid publish history record: $.publishHistory[{idx}].record_id cannot be empty"
             )));
         }
         if !record_ids.insert(rec.record_id.as_str()) {
             return Err(BackupError::new(format!(
-                "发布历史校验失败：record_id 重复（{}）",
+                "Publish history validation failed: duplicate record_id ({})",
                 rec.record_id
             )));
         }
         if rec.idempotency_key.trim().is_empty() {
             return Err(BackupError::new(format!(
-                "发布历史记录格式错误：$.publishHistory[{idx}].idempotency_key 不能为空"
+                "Invalid publish history record: $.publishHistory[{idx}].idempotency_key cannot be empty"
             )));
         }
         if !idemp_keys.insert(rec.idempotency_key.as_str()) {
             return Err(BackupError::new(format!(
-                "发布历史校验失败：idempotency_key 重复（{}）",
+                "Publish history validation failed: duplicate idempotency_key ({})",
                 rec.idempotency_key
             )));
         }
@@ -445,7 +445,7 @@ pub fn export_backup(
                 .and_then(|s| parse_hydrateable_workbench_slot(s).ok())
         })
         .ok_or_else(|| {
-            BackupError::new("工作台主档与备份都无法读取或已损坏，导出已中止")
+            BackupError::new("Both main workbench archive and backup are unreadable or corrupted; export aborted")
         })?;
     strip_workbench_secrets(&mut workbench);
 
@@ -464,7 +464,7 @@ pub fn export_backup(
             let (file_exists, raw_history) = read_publish_history_raw_readonly(root)?;
             let _ = validate_publish_history_raw(
                 &raw_history,
-                "发布历史中有一项看起来包含密钥或凭据，导出已中止",
+                "An entry in publish history appears to contain a key or credential; export aborted",
             )?;
             let loaded = if file_exists {
                 PublishHistoryStore::open(root)
@@ -475,7 +475,7 @@ pub fn export_backup(
             };
             Some(
                 serde_json::to_value(&loaded)
-                    .map_err(|err| BackupError::new(format!("发布历史序列化失败：{err}")))?,
+                    .map_err(|err| BackupError::new(format!("Failed to serialize publish history: {err}")))?,
             )
         } else {
             None
@@ -484,27 +484,27 @@ pub fn export_backup(
     };
 
     let engines_val = serde_json::to_value(&engines)
-        .map_err(|err| BackupError::new(format!("引擎配置序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize engine config: {err}")))?;
     let adapters_val = serde_json::to_value(&adapters)
-        .map_err(|err| BackupError::new(format!("工具配置序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize tool config: {err}")))?;
 
     let engine_hits = scan_key_shapes(&engines_val, "$.config.engines", false);
     if !engine_hits.is_empty() {
         return Err(BackupError::new(format!(
-            "引擎配置中有一项看起来包含密钥，导出已中止（字段路径：{}）",
+            "An entry in engine config appears to contain a key; export aborted (field paths: {})",
             engine_hits.join(", ")
         )));
     }
     let adapter_hits = scan_key_shapes(&adapters_val, "$.config.adapters", false);
     if !adapter_hits.is_empty() {
         return Err(BackupError::new(format!(
-            "工具配置中有一项看起来包含密钥，导出已中止（字段路径：{}）",
+            "An entry in tool config appears to contain a key; export aborted (field paths: {})",
             adapter_hits.join(", ")
         )));
     }
 
     let drafts_val = serde_json::to_value(&drafts)
-        .map_err(|err| BackupError::new(format!("草稿序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize drafts: {err}")))?;
 
     let mut warnings = Vec::new();
     if !scan_key_shapes(&workbench, "$.workbench", false).is_empty()
@@ -558,35 +558,35 @@ pub fn parse_draft_id_counter(id: &str) -> Option<u64> {
 fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError> {
     if payload.len() > MAX_BACKUP_BYTES {
         return Err(BackupError::new(format!(
-            "备份文件过大（{} 字节），超过 20 MB 上限",
+            "Backup file is too large ({} bytes); limit is 20 MB",
             payload.len()
         )));
     }
     let root_val: Value = serde_json::from_str(payload)
-        .map_err(|err| BackupError::new(format!("备份文件不是有效的 JSON：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Backup file is not valid JSON: {err}")))?;
     let Some(obj) = root_val.as_object() else {
-        return Err(BackupError::new("备份格式错误：顶层必须是 JSON 对象"));
+        return Err(BackupError::new("Invalid backup format: top level must be a JSON object"));
     };
     match obj.get("format").and_then(Value::as_str) {
         Some(BACKUP_FORMAT) => {}
         _ => {
             return Err(BackupError::new(
-                "备份格式错误：缺少或不支持的 format 字段（应为 crevv-backup）",
+                "Invalid backup format: missing or unsupported format field (expected crevv-backup)",
             ));
         }
     }
     let Some(version) = obj.get("backupVersion").and_then(Value::as_u64) else {
         return Err(BackupError::new(
-            "备份格式错误：backupVersion 必须是正整数",
+            "Invalid backup format: backupVersion must be a positive integer",
         ));
     };
     if version > u64::from(BACKUP_VERSION) {
         return Err(BackupError::new(format!(
-            "备份版本不兼容：backupVersion {version} 高于当前支持版本 {BACKUP_VERSION}"
+            "Incompatible backup version: backupVersion {version} is newer than supported version {BACKUP_VERSION}"
         )));
     }
     if version == 0 {
-        return Err(BackupError::new("备份格式错误：backupVersion 无效"));
+        return Err(BackupError::new("Invalid backup format: invalid backupVersion"));
     }
 
     let data_profile = obj
@@ -596,13 +596,13 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
         .to_string();
 
     let Some(workbench_raw) = obj.get("workbench") else {
-        return Err(BackupError::new("备份格式错误：缺少 workbench 字段"));
+        return Err(BackupError::new("Invalid backup format: missing workbench field"));
     };
     let raw_wb_bytes = serde_json::to_vec(workbench_raw)
-        .map_err(|err| BackupError::new(format!("workbench 序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize workbench: {err}")))?;
     if raw_wb_bytes.len() > MAX_WORKBENCH_BYTES {
         return Err(BackupError::new(format!(
-            "备份中的工作台数据超过 5 MB 上限（{} 字节）",
+            "Workbench data in backup exceeds 5 MB limit ({} bytes)",
             raw_wb_bytes.len()
         )));
     }
@@ -610,27 +610,27 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
     let mut workbench_value = workbench_raw.clone();
     strip_workbench_secrets(&mut workbench_value);
     let workbench_bytes = serde_json::to_vec(&workbench_value)
-        .map_err(|err| BackupError::new(format!("workbench 序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize workbench: {err}")))?;
 
     let Some(drafts_val) = obj.get("drafts") else {
-        return Err(BackupError::new("备份格式错误：缺少 drafts 字段"));
+        return Err(BackupError::new("Invalid backup format: missing drafts field"));
     };
     if !drafts_val.is_array() {
-        return Err(BackupError::new("备份格式错误：drafts 必须是数组"));
+        return Err(BackupError::new("Invalid backup format: drafts must be an array"));
     }
     let drafts: Vec<DraftRecord> = serde_json::from_value(drafts_val.clone())
-        .map_err(|err| BackupError::new(format!("备份内容损坏：drafts 记录格式错误：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Corrupted backup content: invalid drafts record: {err}")))?;
     let mut seen_draft_ids = BTreeSet::new();
     let mut max_imported_counter = 0u64;
     for (idx, draft) in drafts.iter().enumerate() {
         if draft.draft_id.trim().is_empty() {
             return Err(BackupError::new(format!(
-                "备份内容损坏：$.drafts[{idx}].draft_id 不能为空"
+                "Corrupted backup content: $.drafts[{idx}].draft_id cannot be empty"
             )));
         }
         if !seen_draft_ids.insert(draft.draft_id.as_str()) {
             return Err(BackupError::new(format!(
-                "备份内容损坏：draft_id 重复（{}）",
+                "Corrupted backup content: duplicate draft_id ({})",
                 draft.draft_id
             )));
         }
@@ -646,7 +646,7 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
                 None | Some(Value::Null) => None,
                 Some(v) => {
                     let parsed: EngineConfig = serde_json::from_value(v.clone()).map_err(|err| {
-                        BackupError::new(format!("备份内容损坏：engines 配置格式错误：{err}"))
+                        BackupError::new(format!("Corrupted backup content: invalid engines config: {err}"))
                     })?;
                     engine::validate_config(&parsed)
                         .map_err(|err| BackupError::new(err.message))?;
@@ -657,7 +657,7 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
                 None | Some(Value::Null) => None,
                 Some(v) => {
                     let parsed: AdapterConfig = serde_json::from_value(v.clone()).map_err(|err| {
-                        BackupError::new(format!("备份内容损坏：adapters 配置格式错误：{err}"))
+                        BackupError::new(format!("Corrupted backup content: invalid adapters config: {err}"))
                     })?;
                     adapter_config::validate(&parsed)
                         .map_err(|err| BackupError::new(err.message))?;
@@ -667,7 +667,7 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
             (eng, adp)
         }
         Some(_) => {
-            return Err(BackupError::new("备份格式错误：config 必须是对象"));
+            return Err(BackupError::new("Invalid backup format: config must be an object"));
         }
     };
 
@@ -675,7 +675,7 @@ fn parse_and_validate_backup(payload: &str) -> Result<ParsedBackup, BackupError>
     {
         let records = validate_publish_history_raw(
             history_val,
-            "备份中的发布历史包含密钥或凭据字段，导入已中止",
+            "Publish history in backup contains key or credential fields; import aborted",
         )?;
         (true, records)
     } else {
@@ -791,7 +791,7 @@ pub(crate) fn merge_publish_history(
                 continue;
             }
             return Err(BackupError::new(format!(
-                "发布历史合并冲突：record_id `{}` 对应不同的 idempotency_key",
+                "Publish history merge conflict: record_id `{}` maps to a different idempotency_key",
                 imp_raw.record_id
             )));
         }
@@ -805,7 +805,7 @@ pub(crate) fn merge_publish_history(
                 || existing.text_sha256 != imp.text_sha256
             {
                 return Err(BackupError::new(format!(
-                    "发布历史合并冲突：idempotency_key `{}` 对应的草稿、账号或内容摘要不一致",
+                    "Publish history merge conflict: idempotency_key `{}` has mismatched draft, account, or content digest",
                     imp.idempotency_key
                 )));
             }
@@ -837,7 +837,7 @@ fn snapshot_files(
     rel_paths: &[&str],
 ) -> Result<SnapshotManifest, BackupError> {
     std::fs::create_dir_all(snap_dir)
-        .map_err(|err| BackupError::new(format!("创建快照目录失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to create snapshot directory: {err}")))?;
     let mut entries = BTreeMap::new();
     for rel in rel_paths {
         let src = root.join(rel);
@@ -845,22 +845,22 @@ fn snapshot_files(
             Ok(bytes) => {
                 let dst = snap_dir.join(rel);
                 write_atomic(&dst, &bytes)
-                    .map_err(|err| BackupError::new(format!("写入快照文件 {rel} 失败：{err}")))?;
+                    .map_err(|err| BackupError::new(format!("Failed to write snapshot file {rel}: {err}")))?;
                 entries.insert((*rel).to_string(), true);
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 entries.insert((*rel).to_string(), false);
             }
             Err(err) => {
-                return Err(BackupError::new(format!("读取待备份文件 {rel} 失败：{err}")));
+                return Err(BackupError::new(format!("Failed to read file to back up {rel}: {err}")));
             }
         }
     }
     let manifest = SnapshotManifest { entries };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|err| BackupError::new(format!("快照清单序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize snapshot manifest: {err}")))?;
     write_atomic(&snap_dir.join("manifest.json"), &manifest_bytes)
-        .map_err(|err| BackupError::new(format!("写入快照清单失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to write snapshot manifest: {err}")))?;
     Ok(manifest)
 }
 
@@ -916,7 +916,7 @@ fn normalize_imported_drafts(mut drafts: Vec<DraftRecord>) -> Vec<DraftRecord> {
         if matches!(row.status, DraftStatus::Running | DraftStatus::Queued) {
             row.status = DraftStatus::Failed;
             row.interrupted = Some(true);
-            row.error = Some("导入时原草稿处于生成中，已标记为已中断".into());
+            row.error = Some("Original draft was generating during import and has been marked interrupted".into());
         }
     }
     drafts
@@ -962,11 +962,11 @@ pub(crate) fn execute_import_inner(
     let merged_history_bytes = if will_import_history {
         let local_history = PublishHistoryStore::open(root)
             .load_all()
-            .map_err(|err| BackupError::new(format!("本机发布历史读取失败或已损坏：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to read local publish history or file is corrupted: {err}")))?;
         let merged = merge_publish_history(local_history, parsed.publish_history)?;
         Some(
             serde_json::to_vec_pretty(&merged)
-                .map_err(|err| BackupError::new(format!("发布历史序列化失败：{err}")))?,
+                .map_err(|err| BackupError::new(format!("Failed to serialize publish history: {err}")))?,
         )
     } else {
         None
@@ -977,19 +977,19 @@ pub(crate) fn execute_import_inner(
     let new_counter = current_counter.max(parsed.max_imported_counter);
     let normalized_drafts = normalize_imported_drafts(parsed.drafts);
     let drafts_bytes = serde_json::to_vec_pretty(&normalized_drafts)
-        .map_err(|err| BackupError::new(format!("草稿序列化失败：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Failed to serialize drafts: {err}")))?;
 
     let engines_bytes = match &parsed.engines {
         Some(cfg) => Some(
             serde_json::to_vec_pretty(cfg)
-                .map_err(|err| BackupError::new(format!("引擎配置序列化失败：{err}")))?,
+                .map_err(|err| BackupError::new(format!("Failed to serialize engine config: {err}")))?,
         ),
         None => None,
     };
     let adapters_bytes = match &parsed.adapters {
         Some(cfg) => Some(
             serde_json::to_vec_pretty(cfg)
-                .map_err(|err| BackupError::new(format!("工具配置序列化失败：{err}")))?,
+                .map_err(|err| BackupError::new(format!("Failed to serialize tool config: {err}")))?,
         ),
         None => None,
     };
@@ -1019,7 +1019,7 @@ pub(crate) fn execute_import_inner(
 
     let maybe_fail = |step: usize| -> Result<(), BackupError> {
         if fail_at_step == Some(step) {
-            return Err(BackupError::new(format!("模拟写入失败（步骤 {step}）")));
+            return Err(BackupError::new(format!("Simulated write failure (step {step})")));
         }
         Ok(())
     };
@@ -1027,41 +1027,41 @@ pub(crate) fn execute_import_inner(
     let write_res = (|| -> Result<(), BackupError> {
         maybe_fail(0)?;
         write_atomic(&workbench_store::archive_path(root), &parsed.workbench_bytes)
-            .map_err(|err| BackupError::new(format!("写入工作台失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to write workbench: {err}")))?;
 
         maybe_fail(1)?;
         write_atomic(&workbench_store::backup_path(root), &parsed.workbench_bytes)
-            .map_err(|err| BackupError::new(format!("同步工作台备份失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to sync workbench backup: {err}")))?;
 
         maybe_fail(2)?;
         let corrupt = workbench_store::corrupt_path(root);
         if corrupt.exists() {
             std::fs::remove_file(&corrupt)
-                .map_err(|err| BackupError::new(format!("清理损坏备份文件失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to remove corrupted backup file: {err}")))?;
         }
 
         maybe_fail(3)?;
         write_atomic(&draft_store.path(), &drafts_bytes)
-            .map_err(|err| BackupError::new(format!("写入草稿失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to write drafts: {err}")))?;
 
         maybe_fail(4)?;
         write_atomic(&draft_store.counter_path(), new_counter.to_string().as_bytes())
-            .map_err(|err| BackupError::new(format!("写入草稿计数器失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to write draft counter: {err}")))?;
 
         if let Some(bytes) = &engines_bytes {
             maybe_fail(5)?;
             write_atomic(&engine::engine_config_path(root), bytes)
-                .map_err(|err| BackupError::new(format!("写入引擎配置失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to write engine config: {err}")))?;
         }
         if let Some(bytes) = &adapters_bytes {
             maybe_fail(6)?;
             write_atomic(&adapter_config::config_path(root), bytes)
-                .map_err(|err| BackupError::new(format!("写入工具配置失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to write tool config: {err}")))?;
         }
         if let Some(bytes) = &merged_history_bytes {
             maybe_fail(7)?;
             write_atomic(PublishHistoryStore::open(root).path(), bytes)
-                .map_err(|err| BackupError::new(format!("写入发布历史失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to write publish history: {err}")))?;
         }
         Ok(())
     })();
@@ -1069,30 +1069,163 @@ pub(crate) fn execute_import_inner(
     if let Err(err) = write_res {
         rollback_from_snapshot(root, &snap_dir, &manifest);
         return Err(BackupError::new(format!(
-            "导入失败，已恢复到导入前状态：{err}"
+            "Import failed; restored pre-import state: {err}"
         )));
     }
 
     Ok(ImportWriteOutcome { engines_replaced })
 }
 
-fn minimal_initial_workbench_bytes() -> Vec<u8> {
+pub fn minimal_initial_workbench_bytes() -> Vec<u8> {
+    let mut data = Map::new();
+    data.insert("activeNav".into(), Value::String("home".into()));
+    data.insert("sidebarCollapsed".into(), Value::Bool(false));
+    data.insert("recentExpanded".into(), Value::Bool(true));
+    data.insert("workspaces".into(), Value::Array(Vec::new()));
+    data.insert("projects".into(), Value::Array(Vec::new()));
+    data.insert("personas".into(), Value::Array(Vec::new()));
+    data.insert("activeWorkspaceId".into(), Value::String(String::new()));
+    data.insert("activeProjectId".into(), Value::String(String::new()));
+    data.insert("activePersonaId".into(), Value::String(String::new()));
+    data.insert("chatThreads".into(), Value::Array(Vec::new()));
+    data.insert("activeThreadId".into(), Value::String(String::new()));
+    data.insert("homeComposerDraft".into(), Value::String(String::new()));
+    data.insert("homeComposerIntent".into(), Value::String("quick".into()));
+    data.insert("homeEngineId".into(), Value::String("cli-crevv".into()));
+    data.insert("homeLinkedTools".into(), Value::Array(Vec::new()));
+    data.insert("chatAttachedIds".into(), Value::Array(Vec::new()));
+    data.insert("homeLocalFiles".into(), Value::Array(Vec::new()));
+    data.insert(
+        "studio".into(),
+        serde_json::json!({
+            "videoShots": [],
+            "musicBpm": 88,
+            "audioTranscript": "",
+            "musicPrompt": "",
+            "mode": "write",
+            "writeScenario": "article",
+            "postHabit": "text-pics",
+            "bundleLayers": { "write": true, "picture": true, "video": false, "audio": false, "music": false },
+            "title": "",
+            "body": "",
+            "hashtags": [],
+            "pictureGallery": [],
+            "selectedPlatforms": [],
+            "rightTab": "distribute",
+            "genPrompts": { "write": "", "picture": "", "video": "", "audio": "", "music": "" },
+            "formatPinned": false,
+            "formatsOpen": false,
+            "writeCraftOpen": false,
+            "lastChecks": null
+        }),
+    );
+    data.insert("studioByProject".into(), Value::Object(Map::new()));
+    data.insert(
+        "canvas".into(),
+        serde_json::json!({
+            "activeBoardId": "",
+            "sideTab": "craft",
+            "inspectorOpen": true,
+            "searchQuery": "",
+            "nodeComposerPreset": "",
+            "skills": [],
+            "boards": []
+        }),
+    );
+    data.insert("library".into(), Value::Array(Vec::new()));
+    data.insert("libraryProjectFilter".into(), Value::String("all".into()));
+    data.insert("libraryViewMode".into(), Value::String("grid".into()));
+    data.insert("libraryFilter".into(), Value::String("all".into()));
+    data.insert("libraryScheduleFilter".into(), Value::String("any".into()));
+    data.insert("libraryPinnedOnly".into(), Value::Bool(false));
+    data.insert("librarySearch".into(), Value::String(String::new()));
+    data.insert("librarySelectedIds".into(), Value::Array(Vec::new()));
+    data.insert("libraryPlayingId".into(), Value::Null);
+    data.insert(
+        "calendar".into(),
+        serde_json::json!({
+            "year": 2026,
+            "month": 0,
+            "todayIso": "2026-01-01",
+            "focusedDate": "2026-01-01",
+            "viewMode": "month",
+            "agendaScope": "all",
+            "personaFilter": "all",
+            "platformFilter": "all",
+            "statusFilter": "all",
+            "searchQuery": "",
+            "events": []
+        }),
+    );
+    data.insert("plans".into(), Value::Array(Vec::new()));
+    data.insert("activePlanId".into(), Value::String(String::new()));
+    data.insert("workflows".into(), Value::Array(Vec::new()));
+    data.insert("activeWorkflowId".into(), Value::String(String::new()));
+    data.insert("workflowRunStep".into(), Value::from(0));
+    data.insert(
+        "closedLoop".into(),
+        serde_json::json!({
+            "activeStageTab": "all",
+            "selectedSignalId": "",
+            "signals": [],
+            "analytics": []
+        }),
+    );
+    data.insert("community".into(), Value::Array(Vec::new()));
+    data.insert("communityFilter".into(), Value::String("all".into()));
+    data.insert("communitySearch".into(), Value::String(String::new()));
+    data.insert("communitySavedOnly".into(), Value::Bool(false));
+    data.insert("communitySort".into(), Value::String("remixes".into()));
+    data.insert("plugins".into(), Value::Array(Vec::new()));
+    data.insert(
+        "settings".into(),
+        serde_json::json!({
+            "section": "models",
+            "activeCliId": "",
+            "providerTab": "local-cli",
+            "selectedProviderId": "anthropic",
+            "showAvailableClis": true,
+            "cliSearch": "",
+            "rescanMessage": "",
+            "memoryModel": "",
+            "selectedMediaProviderId": "aihubmix",
+            "showComingSoonMedia": true,
+            "showMediaDefaults": false,
+            "memoryEnabled": true,
+            "memorySearch": "",
+            "platformClis": [],
+            "memoryEntries": [],
+            "installedClis": [],
+            "apiKeys": [],
+            "general": {
+                "language": "en",
+                "defaultMode": "write",
+                "timezone": "Asia/Taipei (UTC+8)",
+                "dateFormat": "24-hour (YYYY-MM-DD)",
+                "density": "standard",
+                "fontScale": "standard",
+                "autoSave": true
+            },
+            "instructions": "",
+            "mediaEngines": {
+                "picture": "",
+                "pictureRatio": "4:5 Portrait",
+                "video": "",
+                "videoLockStrictness": "High (Outfit + Face Lock)",
+                "audio": "",
+                "audioLufs": "-16 LUFS (Podcast Standard)",
+                "music": "",
+                "fallbackProvider": true
+            },
+            "mcpServers": []
+        }),
+    );
+    data.insert("notifications".into(), Value::Array(Vec::new()));
+
     let envelope = serde_json::json!({
         "schemaVersion": WORKBENCH_SCHEMA_VERSION,
         "savedAt": adapter_config::rfc3339_now(),
-        "data": {
-            "activeNav": "home",
-            "activeProjectId": "",
-            "activePersonaId": "",
-            "projects": [],
-            "personas": [],
-            "studio": {},
-            "canvas": { "boards": [] },
-            "library": [],
-            "calendar": { "events": [] },
-            "workflows": [],
-            "settings": {}
-        }
+        "data": Value::Object(data)
     });
     serde_json::to_vec(&envelope).expect("minimal initial workbench serializes")
 }
@@ -1103,16 +1236,16 @@ fn prepare_reset_workbench_bytes(workbench_payload: Option<&str>) -> Result<Vec<
     };
     if raw.len() > MAX_WORKBENCH_BYTES {
         return Err(BackupError::new(format!(
-            "初始工作台数据超过 5 MB 上限（{} 字节）",
+            "Initial workbench data exceeds 5 MB limit ({} bytes)",
             raw.len()
         )));
     }
     let mut envelope: Value = serde_json::from_str(raw)
-        .map_err(|err| BackupError::new(format!("初始工作台数据格式错误：{err}")))?;
+        .map_err(|err| BackupError::new(format!("Invalid initial workbench data format: {err}")))?;
     validate_workbench_envelope(&envelope)?;
     strip_workbench_secrets(&mut envelope);
     serde_json::to_vec(&envelope)
-        .map_err(|err| BackupError::new(format!("初始工作台序列化失败：{err}")))
+        .map_err(|err| BackupError::new(format!("Failed to serialize initial workbench data: {err}")))
 }
 
 /// Reset workspace data (workbench + `.bak` + `.corrupt` + drafts + pre-import
@@ -1155,7 +1288,7 @@ pub(crate) fn execute_reset_inner(
     if clear_publish_history {
         PublishHistoryStore::open(root)
             .load_all()
-            .map_err(|err| BackupError::new(format!("发布历史文件损坏，重置已中止：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Publish history file is corrupted; reset aborted: {err}")))?;
     }
 
     let draft_store = DraftStore::open(root).map_err(|err| BackupError::new(err.to_string()))?;
@@ -1176,7 +1309,7 @@ pub(crate) fn execute_reset_inner(
 
     let maybe_fail = |step: usize| -> Result<(), BackupError> {
         if fail_at_step == Some(step) {
-            return Err(BackupError::new(format!("模拟重置写入失败（步骤 {step}）")));
+            return Err(BackupError::new(format!("Simulated reset write failure (step {step})")));
         }
         Ok(())
     };
@@ -1185,30 +1318,30 @@ pub(crate) fn execute_reset_inner(
         maybe_fail(0)?;
         // Direct write_atomic — never write_archive(..., repair = true), which copies main to .corrupt.
         write_atomic(&workbench_store::archive_path(root), &workbench_bytes)
-            .map_err(|err| BackupError::new(format!("重置工作台失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to reset workbench: {err}")))?;
 
         maybe_fail(1)?;
         write_atomic(&draft_store.path(), b"[]")
-            .map_err(|err| BackupError::new(format!("清空草稿失败：{err}")))?;
+            .map_err(|err| BackupError::new(format!("Failed to clear drafts: {err}")))?;
 
         if clear_publish_history {
             maybe_fail(2)?;
             write_atomic(PublishHistoryStore::open(root).path(), b"[]")
-                .map_err(|err| BackupError::new(format!("清空发布历史失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to clear publish history: {err}")))?;
         }
 
         maybe_fail(3)?;
         let bak = workbench_store::backup_path(root);
         if bak.exists() {
             std::fs::remove_file(&bak)
-                .map_err(|err| BackupError::new(format!("删除工作台备份失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to delete workbench backup: {err}")))?;
         }
 
         maybe_fail(4)?;
         let corrupt = workbench_store::corrupt_path(root);
         if corrupt.exists() {
             std::fs::remove_file(&corrupt)
-                .map_err(|err| BackupError::new(format!("删除损坏存档文件失败：{err}")))?;
+                .map_err(|err| BackupError::new(format!("Failed to delete corrupted archive file: {err}")))?;
         }
         Ok(())
     })();
@@ -1217,7 +1350,7 @@ pub(crate) fn execute_reset_inner(
         rollback_from_snapshot(root, &snap_dir, &manifest);
         let _ = std::fs::remove_dir_all(&snap_dir);
         return Err(BackupError::new(format!(
-            "重置失败，已恢复到重置前状态：{err}"
+            "Reset failed; restored pre-reset state: {err}"
         )));
     }
 
@@ -1572,7 +1705,7 @@ mod tests {
 
         // Fail at step 7 (history write) => rollback everything; history stays absent.
         let err = execute_import_inner(tmp.path(), &payload, true, &dlock, &plock, Some(7)).unwrap_err();
-        assert!(err.message.contains("已恢复到导入前状态"), "{}", err.message);
+        assert!(err.message.contains("restored pre-import state"), "{}", err.message);
         assert_eq!(std::fs::read(workbench_store::archive_path(tmp.path())).unwrap(), orig_wb);
         assert_eq!(std::fs::read(tmp.path().join("drafts/drafts.json")).unwrap(), orig_drafts);
         assert!(!hist_path.exists());
@@ -1616,7 +1749,7 @@ mod tests {
 
         // Fail mid-reset => restore original workbench, drafts, history, and remove temp snap dir.
         let err = execute_reset_inner(tmp.path(), true, None, &dlock, &plock, Some(3)).unwrap_err();
-        assert!(err.message.contains("已恢复到重置前状态"), "{}", err.message);
+        assert!(err.message.contains("restored pre-reset state"), "{}", err.message);
         assert_eq!(std::fs::read(workbench_store::archive_path(tmp.path())).unwrap(), orig_wb);
         assert_eq!(std::fs::read(hist_store.path()).unwrap(), orig_hist);
         assert!(workbench_store::backup_path(tmp.path()).exists());
@@ -1646,5 +1779,74 @@ mod tests {
         let wb_before = std::fs::read(workbench_store::archive_path(tmp.path())).unwrap();
         assert!(execute_reset(tmp.path(), true, None, &dlock, &plock).is_err());
         assert_eq!(std::fs::read(workbench_store::archive_path(tmp.path())).unwrap(), wb_before);
+    }
+
+    #[test]
+    fn minimal_initial_workbench_contains_all_frontend_field_checks() {
+        let bytes = minimal_initial_workbench_bytes();
+        let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+        let data = envelope["data"].as_object().unwrap();
+
+        let expected: &[(&str, &str)] = &[
+            ("activeNav", "string"),
+            ("sidebarCollapsed", "bool"),
+            ("recentExpanded", "bool"),
+            ("workspaces", "array"),
+            ("projects", "array"),
+            ("personas", "array"),
+            ("activeWorkspaceId", "string"),
+            ("activeProjectId", "string"),
+            ("activePersonaId", "string"),
+            ("chatThreads", "array"),
+            ("activeThreadId", "string"),
+            ("homeComposerDraft", "string"),
+            ("homeComposerIntent", "string"),
+            ("homeEngineId", "string"),
+            ("homeLinkedTools", "array"),
+            ("chatAttachedIds", "array"),
+            ("homeLocalFiles", "array"),
+            ("studio", "object"),
+            ("studioByProject", "object"),
+            ("canvas", "object"),
+            ("library", "array"),
+            ("libraryProjectFilter", "string"),
+            ("libraryViewMode", "string"),
+            ("libraryFilter", "string"),
+            ("libraryScheduleFilter", "string"),
+            ("libraryPinnedOnly", "bool"),
+            ("librarySearch", "string"),
+            ("librarySelectedIds", "array"),
+            ("libraryPlayingId", "string_or_null"),
+            ("calendar", "object"),
+            ("plans", "array"),
+            ("activePlanId", "string"),
+            ("workflows", "array"),
+            ("activeWorkflowId", "string"),
+            ("workflowRunStep", "number"),
+            ("closedLoop", "object"),
+            ("community", "array"),
+            ("communityFilter", "string"),
+            ("communitySearch", "string"),
+            ("communitySavedOnly", "bool"),
+            ("communitySort", "string"),
+            ("plugins", "array"),
+            ("settings", "object"),
+            ("notifications", "array"),
+        ];
+
+        assert_eq!(expected.len(), 44);
+        for (key, kind) in expected {
+            let val = data.get(*key).unwrap_or_else(|| panic!("missing key {key}"));
+            let ok = match *kind {
+                "string" => val.is_string(),
+                "bool" => val.is_boolean(),
+                "number" => val.is_number(),
+                "array" => val.is_array(),
+                "object" => val.is_object(),
+                "string_or_null" => val.is_string() || val.is_null(),
+                _ => unreachable!(),
+            };
+            assert!(ok, "field {key} expected {kind}, got {val:?}");
+        }
     }
 }

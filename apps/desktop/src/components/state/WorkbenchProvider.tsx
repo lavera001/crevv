@@ -32,19 +32,31 @@ const UiContext = createContext<WorkbenchUi | null>(null);
 const StoreContext = createContext<WorkbenchStore | null>(null);
 const DispatchContext = createContext<React.Dispatch<WorkbenchAction> | null>(null);
 
-function createInitialStore() {
+function createInitialStore(init?: { data?: WorkbenchData; hydrated?: boolean }) {
   return {
-    data: createInitialWorkbenchData(),
+    data: init?.data ?? createInitialWorkbenchData(),
     ui: createInitialWorkbenchUi(),
     past: [],
     future: [],
     dirty: false,
-    hydrated: false,
+    hydrated: init?.hydrated ?? false,
   };
 }
 
-export function WorkbenchProvider({ children }: { children: ReactNode }) {
-  const [store, dispatch] = useReducer(workbenchReducer, undefined, createInitialStore);
+export function WorkbenchProvider({
+  children,
+  initialData,
+  initialHydrated,
+}: {
+  children: ReactNode;
+  initialData?: WorkbenchData;
+  initialHydrated?: boolean;
+}) {
+  const [store, dispatch] = useReducer(
+    workbenchReducer,
+    { data: initialData, hydrated: initialHydrated },
+    createInitialStore,
+  );
   const dataValue = useMemo(() => store.data, [store.data]);
   const uiValue = useMemo(() => store.ui, [store.ui]);
   return (

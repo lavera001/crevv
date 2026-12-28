@@ -7,12 +7,13 @@
  * - 覆盖三类状态机：H26 Quick Post 编辑控件、H08/H27 两段确认、S14/Z03 Save Draft 状态机。
  */
 import { act, useEffect, useState } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
 import { AccountFlyout } from "../src/components/AccountFlyout";
 import { HomeView } from "../src/components/views/home";
 import type { WorkbenchAction } from "../src/components/state/actions";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   resetLocalSaveForTests,
   WORKBENCH_READ_COMMAND,
@@ -22,7 +23,6 @@ import { WorkbenchLocalSave } from "../src/components/state/localSaveHooks";
 import {
   useWorkbenchDispatch,
   useWorkbenchStore,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
@@ -89,13 +89,13 @@ function mount(opts: { patch?: (d: WorkbenchData) => void; withLocalSave?: boole
     );
   }
   const utils = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <SocialStatusProvider>
         <Capture />
         {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
         <Inner />
       </SocialStatusProvider>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return {
     ...utils,
@@ -113,7 +113,9 @@ async function flushMicrotasks(n = 6): Promise<void> {
 
 describe(`CV-71 Property tests (seed=0x${SEED.toString(16)})`, () => {
   beforeEach(() => {
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
     localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {

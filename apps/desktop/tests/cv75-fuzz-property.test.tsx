@@ -17,10 +17,10 @@
 //
 // 口径：全程 mock，零真实网络 / 零真实凭据；真机 p95 归 CV-54，本卡不测不伪造。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
@@ -227,13 +227,13 @@ function mountFuzz(view: ViewName): HTMLElement {
   const View = VIEWS[view];
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <div data-testid="fuzz-probe-wrap"><FuzzProbe /></div>
         <DialogHost>
           <div data-testid="fuzz-root"><View /></div>
           <DialogLaunchers />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return container;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult, type CliScanRow } from "../src/bridge";
@@ -9,7 +10,6 @@ import { StudioView } from "../src/components/views/studio";
 import { HomeView } from "../src/components/views/home";
 import { SocialAuthDialog } from "../src/components/dialogs/socialAuthDialog";
 import {
-  WorkbenchProvider,
   useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
@@ -17,7 +17,7 @@ import {
   LOCAL_NOTE_BADGE,
   SocialStatusProvider,
 } from "../src/components/state/socialStatus";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { buildEnvelope, stringifyEnvelope } from "../src/components/state/localSave";
 import { workbenchReducer } from "../src/components/state/reducer";
 import type { WorkbenchStore } from "../src/components/state/types";
@@ -165,9 +165,9 @@ describe("Core wiring: Settings Local CLI", () => {
     });
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <SettingsView />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await flush();
 
@@ -269,10 +269,10 @@ describe("Core wiring: BYOK secret leak protection & engine.list", () => {
     });
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreSpy onStore={(s) => { latestStore = s; }} />
         <SettingsView />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await flush();
 
@@ -406,7 +406,7 @@ describe("Core wiring: site-wide social connection state", () => {
     }
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <SocialStatusProvider>
           <SeedLocalNote>
             <PersonaView />
@@ -416,7 +416,7 @@ describe("Core wiring: site-wide social connection state", () => {
             <SocialAuthDialog onClose={() => {}} payload={{ platformId: "bluesky", personaId: "per-maya" }} />
           </SeedLocalNote>
         </SocialStatusProvider>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await flush();
 

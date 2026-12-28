@@ -81,7 +81,7 @@ export class GateError extends Error {
   readonly nodeId: string;
 
   constructor(reason: GateDenyReason, from: GateState, to: GateState, nodeId: string, detail: string) {
-    super(`[gate] ${from}→${to} 拒绝（node=${nodeId}, reason=${reason}）：${detail}`);
+    super(`[gate] ${from} -> ${to} denied (node=${nodeId}, reason=${reason}): ${detail}`);
     this.name = "GateError";
     this.reason = reason;
     this.from = from;
@@ -124,24 +124,24 @@ export function assertGate(
 ): { ok: true; signature: HumanActionSignature } {
   const transition = transitionFor(from, to);
   if (!transition) {
-    deny("unknown_transition", upstream, to, `无此跃迁 ${from}→${to}`);
+    deny("unknown_transition", upstream, to, `Unknown transition ${from} -> ${to}`);
   }
   if (upstream.status !== from) {
-    deny("wrong_status", upstream, to, `上游状态=${upstream.status}，期望 ${from}`);
+    deny("wrong_status", upstream, to, `Upstream status=${upstream.status}, expected ${from}`);
   }
   if (upstream.human_gate_passed !== true) {
-    deny("gate_not_passed", upstream, to, "human_gate_passed 必须为 true");
+    deny("gate_not_passed", upstream, to, "human_gate_passed must be true");
   }
   const signature = upstream.human_action_signature;
   if (!isHumanActionSignature(signature)) {
-    deny("missing_signature", upstream, to, "human_action_signature 缺失或 ts/action_type/operator_id 不全");
+    deny("missing_signature", upstream, to, "human_action_signature is missing or incomplete (ts/action_type/operator_id required)");
   }
   if (transition.requiresHumanAction && transition.actionType && signature.action_type !== transition.actionType) {
     deny(
       "wrong_action_type",
       upstream,
       to,
-      `动作类型=${signature.action_type}，期望 ${transition.actionType}`,
+      `action_type=${signature.action_type}, expected ${transition.actionType}`,
       signature,
     );
   }

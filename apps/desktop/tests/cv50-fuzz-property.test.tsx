@@ -12,9 +12,10 @@
 //
 // 无 Provider 的纯视觉单测由 m1-ui-visual.test.tsx 覆盖；这里必须有 WorkbenchProvider。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { WorkbenchProvider, useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import { HomeView } from "../src/components/views/home";
 import { ProjectView } from "../src/components/views/project";
@@ -86,10 +87,10 @@ function mountView(view: ViewName) {
   const View = VIEWS[view];
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <FuzzProbe testid="fuzz-probe" />
         <div data-testid="fuzz-root"><View /></div>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return container;

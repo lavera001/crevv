@@ -4,10 +4,11 @@
 // 多个"视图"得到同一结果；外壳的换页（Sidebar onNavigate → PAGE_RENDERERS）与
 // 弹窗打开入口（useOpenDialog / ⌘K）在 Provider 挂载后仍可用（不回归）。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSampleWorkbenchData, SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, click, flushEffects, render } from "./render-utils";
 import { AppWithAuth } from "../src/components/AppWithAuth";
-import { WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../src/components/state/WorkbenchProvider";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 
 function signIn() {
@@ -61,11 +62,11 @@ function Switcher({ projectId, personaId }: { projectId?: string; personaId?: st
 describe("跨视图一致性", () => {
   it("project/switch 后两个视图看到同一当前项目", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <ProjectProbe testid="probe-a" />
         <ProjectProbe testid="probe-b" />
         <Switcher projectId="prj-2" />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(getByTestId("probe-a").textContent).toBe("Morning Pour & 35mm|home");
     expect(getByTestId("probe-b").textContent).toBe("Morning Pour & 35mm|home");
@@ -76,11 +77,11 @@ describe("跨视图一致性", () => {
 
   it("persona/setActive 后两个视图看到同一当前人设", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <PersonaProbe testid="persona-a" />
         <PersonaProbe testid="persona-b" />
         <Switcher personaId="per-noir" />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(getByTestId("persona-a").textContent).toBe("Maya Creates");
     await click(getByTestId("switch-btn"));
@@ -92,7 +93,7 @@ describe("跨视图一致性", () => {
 describe("外壳不回归（Provider 挂载后）", () => {
   it("登录后外壳渲染：侧栏 + Home 页 + 换页入口可用", async () => {
     signIn();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await flushEffects();
     expect(getByTestId("auth-shell")).toBeTruthy();
     expect(getByTestId("sidebar")).toBeTruthy();
@@ -105,7 +106,7 @@ describe("外壳不回归（Provider 挂载后）", () => {
 
   it("⌘K 打开命令面板的入口仍可用", async () => {
     signIn();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await flushEffects();
     await click(getByTestId("openCmdkBtn"));
     expect(getByTestId("dialog-cmdkDialog")).toBeTruthy();
@@ -125,10 +126,10 @@ describe("外壳不回归（Provider 挂载后）", () => {
       );
     }
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <UiProbe />
         <Opener />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(getByTestId("ui-probe").textContent).toBe("none");
     await act(async () => {

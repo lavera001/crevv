@@ -35,7 +35,7 @@ describe("T3 checkpoint 与幂等去重", () => {
     expect(store.size()).toBe(1);
     // 上游已确认节点重跑零改动断言。
     expect(() => store.assertUnchanged(key, material)).not.toThrow();
-    expect(() => store.assertUnchanged(key, { ...material, raw_metrics: { views: 999 } })).toThrow(/被改动/);
+    expect(() => store.assertUnchanged(key, { ...material, raw_metrics: { views: 999 } })).toThrow(/was modified/);
     // 不同平台是不同节点。
     const otherKey = topicKey({ platform: "reddit", source_url: material.source_url, time_window: "24h" });
     expect(dedup.add(otherKey)).toBe(true);

@@ -12,17 +12,17 @@
  * D1–D7 全按选项 A 执行，待 Victoria 裁定（见代码注释与报告）。
  */
 import { useEffect, useState } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, click, render } from "./render-utils";
 import { HomeView } from "../src/components/views/home";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import type { WorkbenchData } from "../src/components/state/types";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
@@ -105,11 +105,11 @@ function mount(seed?: WorkbenchData) {
     </>
   );
   const ui = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <DialogHost>
         {seed ? <Seed data={seed}>{children}</Seed> : children}
       </DialogHost>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return {
     ...ui,

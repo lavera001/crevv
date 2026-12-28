@@ -15,9 +15,10 @@
 // 口径：真机 p95 归 CV-54，本卡不测、不伪造、不写成已测。
 
 import { act } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { WorkbenchProvider, useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import { HomeView } from "../src/components/views/home";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
@@ -98,12 +99,12 @@ function mountHome() {
   containers.push(container);
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <FuzzProbe testid="fuzz-probe" />
         <DialogHost>
           <div data-testid="fuzz-root"><HomeView /></div>
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return container;

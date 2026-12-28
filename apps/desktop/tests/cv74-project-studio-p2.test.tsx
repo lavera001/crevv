@@ -1,13 +1,14 @@
 // cv74-project-studio-p2.test.tsx — CV-74 项目页与 Studio 写作分发 20 条 P2 行为 AC（37 条）
 //
-// 口径（规格 §7）：写回类 AC 走生产同构组件树 <WorkbenchProvider> + <WorkbenchLocalSave/>，
+// 口径（规格 §7）：写回类 AC 走生产同构组件树 <SampleWorkbenchProvider> + <WorkbenchLocalSave/>，
 // 真实 DOM 事件驱动 → vi.useFakeTimers 推进 250ms 触发真实 mock bridge 写盘 → 断言
 // bridge_workbench_write 的 args 顶层键恰为 ["params"]（CV-65）→ 卸载重挂 hydrateWorkbench 读回。
 // 禁止仅直调 reducer 判 PASS；零真实网络 / 零真实 key。
 import { act } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   WORKBENCH_READ_COMMAND,
   WORKBENCH_WRITE_COMMAND,
@@ -19,7 +20,6 @@ import {
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
@@ -125,13 +125,13 @@ function mountView(view: View, seed?: (d: WorkbenchData) => void): void {
   if (seed) seed(data);
   installDisk({ main: validArchiveText(data) });
   render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <SocialStatusProvider>
         <WorkbenchLocalSave />
         <Probe />
         {view === "project" ? <ProjectView /> : <StudioView />}
       </SocialStatusProvider>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 
@@ -484,11 +484,11 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
     });
     void prevSetInvoke;
     render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <WorkbenchLocalSave />
         <Probe />
         <StudioView />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await settle();
     const pastBefore = store().past.length;
@@ -749,13 +749,13 @@ describe("T5 Studio 产物/发布（T22/T24/T25）", () => {
       return { ok: true, result: {} };
     });
     render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <SocialStatusProvider>
           <WorkbenchLocalSave />
           <Probe />
           <StudioView />
         </SocialStatusProvider>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await settle();
     const evBefore = data().calendar.events.length;

@@ -3,13 +3,13 @@
 // Source Canvas targeting, Send to Canvas, and draft deletion cleanup.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { workbenchReducer } from "../src/components/state/reducer";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
@@ -124,7 +124,7 @@ describe("draft media helpers and session framing", () => {
         queued_frames: 0,
         done: true,
         form: "image",
-        error: "请在 Settings 检查 MIME 配置（expected image/*）",
+        error: "Check MIME configuration in Settings (expected image/*)",
       }),
       cancel: async () => ({ cancelled: true, kept_chars: 0, status: "cancelled" }),
     };
@@ -198,7 +198,7 @@ describe("graph cycle detection, promotion, and workflow DAG execution", () => {
     store = workbenchReducer(store, { type: "canvas/addWire", boardId: bid, wireId: "w2", from: "b", to: "c" });
     const afterCycle = workbenchReducer(store, { type: "canvas/addWire", boardId: bid, wireId: "w3", from: "c", to: "a" });
     expect(afterCycle.data.canvas.boards[0].wires).toHaveLength(2);
-    expect(afterCycle.ui.toast?.text).toContain("循环");
+    expect(afterCycle.ui.toast?.text).toContain("cycle");
     expect(wouldCreateCycle(store.data.canvas.boards[0].wires ?? [], "c", "a")).toBe(true);
     expect(findCycleNodes(["a", "b", "c"], [{ from: "a", to: "b" }, { from: "b", to: "a" }])).toEqual(["a", "b"]);
   });
@@ -214,9 +214,9 @@ describe("graph cycle detection, promotion, and workflow DAG execution", () => {
     const preview = compileCanvasPreview(nodes, [{ from: "w", to: "outside" }, { from: "w", to: "p" }]);
     expect(preview.frozenLocks).toHaveLength(2);
     expect(preview.dynamicSlots).toEqual([
-      "Copy (v1) · 文字",
-      "Poster (v1) · 图片",
-      "Compliance (v1) · 检查",
+      "Copy (v1) · Text",
+      "Poster (v1) · Image",
+      "Compliance (v1) · Check",
     ]);
     expect(preview.ignoredWireCount).toBe(1);
   });
@@ -509,12 +509,12 @@ describe("Send to Canvas, draft deletion cleanup, persistence, and PublishConfir
     }
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed>
           <HomeView />
           <Probe />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     const selector = view.getByTestId("homeFormSelector") as HTMLSelectElement;
@@ -587,10 +587,10 @@ async function mountWithData(seed: ReturnType<typeof createInitialWorkbenchData>
   let view!: ReturnType<typeof render>;
   await act(async () => {
     view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed />
         <Probe />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await new Promise((r) => setTimeout(r, 15));
   });
@@ -636,7 +636,7 @@ describe("media settings security, error surfacing, Suno base URL, and multi-for
       ui.getByTestId("setMediaSave").click();
       await new Promise((r) => setTimeout(r, 15));
     });
-    expect(ui.getByTestId("setMediaError").textContent).toContain("口令");
+    expect(ui.getByTestId("setMediaError").textContent).toContain("passphrase");
     expect(calls.some((c) => c.command === "bridge_media_secret_set")).toBe(false);
     expect(ui.data().settings.mediaConfigs?.openai).toBeUndefined();
 
@@ -928,7 +928,7 @@ describe("missing acceptance coverage: zero boards, promotion clicks, cross-work
     let closed = false;
     const ui = await mountWithData(seed, <PromoteWorkflowDialog onClose={() => { closed = true; }} />);
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    expect(ui.getByTestId("promote-selection-note").textContent).toContain("已选 1 个节点");
+    expect(ui.getByTestId("promote-selection-note").textContent).toContain("1 selected nodes");
 
     // Clicking "Freeze & promote whole board" must compile ALL board nodes & frozen rules.
     await act(async () => {

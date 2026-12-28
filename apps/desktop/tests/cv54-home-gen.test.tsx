@@ -5,6 +5,7 @@
 // 取消幂等）、AC-16（失败保草稿 + 重试新 attempt_id）、AC-20（不碰 CV-71 发布/
 // quick-post 分区）。全程 mock invoke，网络 spy=0；无真实 key/账号/AI 调用。
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { setInvoke, type BridgeResult } from "../src/bridge";
 import { resetEnginesCacheForTests } from "../src/lib/engines";
@@ -13,9 +14,10 @@ import { cleanup, render } from "./render-utils";
 import homeSource from "../src/components/views/home.tsx?raw";
 import { HomeView } from "../src/components/views/home";
 import {
-  WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch,
+  useWorkbenchData,
+  useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 
 afterEach(() => {
   cleanup();
@@ -53,12 +55,12 @@ function Seed({ children }: { children: React.ReactNode }) {
 
 function mount() {
   return render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <Seed>
         <HomeView />
         <StoreProbe testid="home-store-probe" />
       </Seed>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 
@@ -160,7 +162,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       await settle(60);
     });
     expect(captured.filter((c) => c.command === "bridge_draft_cancel")).toHaveLength(1);
-    expect(view.getByTestId("homeGenError")?.textContent ?? "").toContain("保留");
+    expect(view.getByTestId("homeGenError")?.textContent ?? "").toContain("kept");
   });
 
   it("失败展示 method-aware 文案，保留输入草稿，提供重试入口", async () => {
@@ -171,7 +173,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       view.getByTestId("homeSendBtn").click();
       await settle(120);
     });
-    expect(view.getByTestId("homeGenError")?.textContent).toContain("引擎未配置或请求无效");
+    expect(view.getByTestId("homeGenError")?.textContent).toContain("Engine not configured or invalid request");
     expect(view.getByTestId("homeGenRetry")).toBeTruthy();
     const store = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
     expect(store.messages.some((m: string) => m.includes("raw"))).toBe(false);

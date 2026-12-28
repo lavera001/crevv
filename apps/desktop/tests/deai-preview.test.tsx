@@ -99,8 +99,8 @@ describe("HumanizeComparePreview", () => {
       <HumanizeComparePreview preview={makePreview()} onAccept={() => {}} onDiscard={() => {}} />,
     );
     const text = getByTestId("deai-compare-preview").textContent ?? "";
-    expect(text).toContain("采用改写稿");
-    expect(text).toContain("放弃");
+    expect(text).toContain("Use rewrite");
+    expect(text).toContain("Discard");
     expect(text).not.toContain("判定");
     expect(text).not.toContain("AI 概率");
     expect(text).not.toContain("通过检测");
@@ -113,7 +113,7 @@ describe("AiMarkerHints", () => {
       <AiMarkerHints hints={makeHints()} ignored={new Set()} onAccept={() => {}} onIgnore={() => {}} />,
     );
     const root = getByTestId("deai-marker-hints");
-    expect(root.textContent).toContain("提示");
+    expect(root.textContent).toContain("Editorial hints");
     expect(root.textContent).toContain("delve");
     expect(root.textContent).toContain("templated writing");
     expect(root.textContent).not.toContain("判定");
@@ -127,7 +127,7 @@ describe("AiMarkerHints", () => {
     const { getByTestId } = render(
       <AiMarkerHints hints={[]} ignored={new Set()} onAccept={() => {}} onIgnore={() => {}} />,
     );
-    expect(getByTestId("deai-hints-empty").textContent).toContain("暂无提示");
+    expect(getByTestId("deai-hints-empty").textContent).toContain("No suggestions yet");
   });
 
   it("accept and ignore fire per hint id", async () => {

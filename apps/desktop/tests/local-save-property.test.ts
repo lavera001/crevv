@@ -8,7 +8,7 @@
 // 环境：全部 mock callBridge 的内存盘，无真 fs / HOME / 网络 / 密钥打印。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   buildEnvelope,
   hydrateFromEnvelope,

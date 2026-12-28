@@ -112,7 +112,7 @@ pub fn run_generation(
             // dispatch layer (T2b wiring); the worker receives the full text
             // through `run_cli_full_text`.
             Err(DraftError::EngineCold(
-                "CLI 引擎须由 dispatch 会话层调用（T2b 接线）".into(),
+                "CLI engine must be invoked through the dispatch session layer".into(),
             ))
         }
     }
@@ -129,7 +129,7 @@ fn run_api_generation(
     sink: &mut dyn FrameSink,
 ) -> Result<(), DraftError> {
     if key.is_empty() {
-        return Err(DraftError::EngineCold("引擎密钥未设置".into()));
+        return Err(DraftError::EngineCold("Engine key is not set".into()));
     }
     let endpoint: DraftEndpoint =
         validate_draft_endpoint(base_url, allow_private).map_err(DraftError::InvalidParam)?;
@@ -150,7 +150,7 @@ fn run_api_generation(
         return Err(DraftError::Cancelled);
     }
     if sink.text().is_empty() {
-        return Err(DraftError::Peer("引擎未返回任何内容".into()));
+        return Err(DraftError::Peer("Engine returned no content".into()));
     }
     Ok(())
 }
@@ -179,7 +179,7 @@ pub fn run_cli_full_text(full_text: String, sink: &mut dyn FrameSink) -> Result<
 pub fn cli_placeholder_frame() -> DraftFrame {
     DraftFrame {
         kind: FrameKind::Progress,
-        text: Some("生成中".into()),
+        text: Some("Generating".into()),
         finish: None,
     }
 }

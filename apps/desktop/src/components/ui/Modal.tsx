@@ -91,7 +91,7 @@ export function Modal({ id, title, wide, onClose, children }: ModalProps) {
           className="close-x"
           data-close-dialog=""
           data-testid="modal-close"
-          aria-label="关闭"
+          aria-label="Close"
           onClick={onClose}
         >
           ×

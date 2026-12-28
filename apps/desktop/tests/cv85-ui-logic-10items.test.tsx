@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { shellCss } from "../src/components/shell.css";
 import { workflowsCss } from "../src/components/views/workflows.css";
 import { studioCss } from "../src/components/views/studio.css";
 import { canvasCss } from "../src/components/views/canvas.css";
-import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../src/components/state/initial";
+import {  createInitialWorkbenchUi } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { workbenchReducer } from "../src/components/state/reducer";
 import type { WorkbenchStore } from "../src/components/state/types";
-import { WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
 import { resetLocalSaveForTests } from "../src/components/state/localSave";
 import { AccountFlyout } from "../src/components/AccountFlyout";
@@ -54,12 +56,12 @@ function withWorkbench(node: React.ReactNode, seedData?: WorkbenchStore["data"])
     return null;
   }
   const view = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <DialogHost>
         {node}
         <Probe />
       </DialogHost>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   if (seedData) {
     act(() => {

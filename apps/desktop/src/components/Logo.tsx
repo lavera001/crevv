@@ -31,7 +31,7 @@ export function Mascot() {
       height={106}
       style={{ width: 53, height: 53 }}
       role="img"
-      aria-label="Crevv 机器人吉祥物"
+      aria-label="Crevv robot mascot"
       data-testid="mascot"
     />
   );

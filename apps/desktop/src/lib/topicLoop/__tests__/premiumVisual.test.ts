@@ -90,9 +90,9 @@ describe("C 段 premium 视觉", () => {
     expect(dedupCPages(["p1", "p2", "p1"], "s1")).toEqual(["p1", "p2"]);
   });
 
-  it("AC-PV-5 画布内 + 英文市场：尺寸白名单 + 无中文平台硬编码", () => {
+  it("AC-PV-5 画布内 + 英文市场：尺寸allowed dimension list + 无中文平台硬编码", () => {
     expect(() => assertPresetDimensions(1080, 1350)).not.toThrow();
-    expect(() => assertPresetDimensions(1080, 1440)).toThrow(/白名单/);
+    expect(() => assertPresetDimensions(1080, 1440)).toThrow(/allowed dimension list/);
     expect(isPresetDimensions(1080, 1440)).toBe(false);
     // 禁用词在测试源码中用 Unicode 转义拼装，避免本测试文件自身被 S3 静态扫描命中（自指门禁问题）。
     const banned = ["\u6625\u8282", "6" + "1" + "8", "\u53cc11", "\u6296\u97f3", "\u5c0f\u7ea2\u4e66"];
@@ -148,14 +148,14 @@ describe("C 段 premium 视觉", () => {
     expect(() => assertExecutorCalls(inpt.ledger, artifact)).not.toThrow();
     // 对照：伪造一个 rendered:true 节点，但 ledger 为空（模型直出/宿主代理直出）→ 必须真红。
     const emptyLedger = createMemoryLedger();
-    expect(() => assertExecutorCalls(emptyLedger, artifact)).toThrow(/执行器侧无/);
+    expect(() => assertExecutorCalls(emptyLedger, artifact)).toThrow(/No render_card\/card_audit record/);
   });
 
   it("AC-PV-12 生成调用 BYOK 自付：缺 key 不出网、录屏零网络、metadata 标通道", () => {
     const artifact = renderPremiumVisual(input());
     expect(artifact.key_channel_used).toBe("user_direct");
     const ledger = createMemoryLedger();
-    expect(() => renderPremiumVisual(input({ userKey: "", ledger }))).toThrow(/需配置 image\/video key/);
+    expect(() => renderPremiumVisual(input({ userKey: "", ledger }))).toThrow(/Configure an image\/video key/);
     const scripts = ledger.all().map((r) => r.script_name);
     // 缺 key 时只记 call_image_gen failed，未触发 render_card（零出网）。
     expect(scripts).toEqual(["call_image_gen"]);

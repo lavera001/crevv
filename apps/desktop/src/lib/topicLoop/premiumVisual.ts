@@ -84,7 +84,7 @@ export function skeletonHash(skeleton: VideoSkeleton): string {
 // ── 尺寸白名单校验（英文市场优先，AC-PV-5）──────────────────────────────────
 export function assertPresetDimensions(width: number, height: number): void {
   if (!isPresetDimensions(width, height)) {
-    throw new PremiumVisualError("invalid_dimensions", `${width}x${height} 不在 §3.2 尺寸白名单内`);
+    throw new PremiumVisualError("invalid_dimensions", `${width}x${height} is not in the allowed dimension list`);
   }
 }
 
@@ -147,13 +147,13 @@ export function renderPremiumVisual(input: RenderInput): RenderedArtifact {
   // + model_id:"" + model_missing:true，零出网、不写假 ID。
   if (!input.modelId || !input.modelId.trim()) {
     logCall(input.ledger, "call_image_gen", "failed", "", true);
-    throw new PremiumVisualError("no_model", "缺失模型 ID：未指定 modelId，未发起网络请求");
+    throw new PremiumVisualError("no_model", "Missing model ID: no modelId specified; no network request sent");
   }
 
   // BYOK 门禁：3D 视觉生成只走用户 key，缺 key 不出网、不调 call_image_gen。
   if (!input.userKey.trim()) {
     logCall(input.ledger, "call_image_gen", "failed", input.modelId);
-    throw new PremiumVisualError("no_key", "需配置 image/video key：3D 视觉生成未检测到有效用户 key，未发起网络请求");
+    throw new PremiumVisualError("no_key", "Configure an image/video key: no valid user key found for 3D visual generation; no network request sent");
   }
   logCall(input.ledger, "call_image_gen", "ok", input.modelId);
 
@@ -164,7 +164,7 @@ export function renderPremiumVisual(input: RenderInput): RenderedArtifact {
   logCall(input.ledger, "render_card", "ok", input.modelId);
   logCall(input.ledger, "card_audit", input.auditPass ? "ok" : "failed", input.modelId);
   if (!input.auditPass) {
-    throw new PremiumVisualError("audit_failed", "card_audit 失败：audit_passed=false，不得产出 PNG 节点");
+    throw new PremiumVisualError("audit_failed", "card_audit failed: audit_passed=false; PNG node cannot be created");
   }
   logCall(input.ledger, "write_audit", "ok", input.modelId);
 
@@ -191,7 +191,7 @@ export function renderPremiumVisual(input: RenderInput): RenderedArtifact {
 
 function expectSkeletonComplete(skeleton: VideoSkeleton): void {
   for (const value of Object.values(skeleton)) {
-    if (!value.trim()) throw new PremiumVisualError("not_editable", "#49 骨架三段不完整");
+    if (!value.trim()) throw new PremiumVisualError("not_editable", "Skeleton three-part structure is incomplete");
   }
 }
 
@@ -200,7 +200,7 @@ export function writeAndReadBack<T extends object>(meta: T): T {
   const written = JSON.stringify(meta);
   const readBack = JSON.parse(written) as T;
   if (JSON.stringify(readBack) !== written) {
-    throw new PremiumVisualError("audit_failed", "质检回写读回不一致");
+    throw new PremiumVisualError("audit_failed", "Audit write-back read mismatch");
   }
   return readBack;
 }
@@ -209,10 +209,10 @@ export function writeAndReadBack<T extends object>(meta: T): T {
 export function assertExecutorCalls(ledger: PremiumCallLedger, artifact: RenderedArtifact): void {
   const scripts = ledger.all().map((r) => r.script_name);
   if (!scripts.includes("render_card") || !scripts.includes("card_audit")) {
-    throw new PremiumVisualError("no_executor_record", "执行器侧无 render_card/card_audit 调用记录，节点 rendered:true 为伪造");
+    throw new PremiumVisualError("no_executor_record", "No render_card/card_audit record in executor; rendered:true is forged");
   }
   if (artifact.rendered !== true || !artifact.script_name) {
-    throw new PremiumVisualError("no_executor_record", "产物节点缺宿主执行标记");
+    throw new PremiumVisualError("no_executor_record", "Artifact node is missing host execution marker");
   }
 }
 

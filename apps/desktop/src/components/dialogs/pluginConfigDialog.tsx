@@ -93,7 +93,7 @@ export function PluginConfigDialog({ onClose, payload }: DialogProps) {
         <div data-testid="plugin-config-ping-result" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
           {pingResult || `Last ping: ${plugin.lastPing ?? "never"}`}
         </div>
-        <DialogNote id="plugin-config-note">Crevv 不代下载 CLI，也不代为创建账号。</DialogNote>
+        <DialogNote id="plugin-config-note">Crevv does not download CLIs or create accounts on your behalf.</DialogNote>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.lg }}>
         <button

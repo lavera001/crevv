@@ -71,16 +71,16 @@ describe("A 段热点选题", () => {
     expect(() => topicManifest("no-such-platform")).toThrow(TopicScriptError);
   });
 
-  it("AC-TD-3 业务映射：rationale 非空但 ref 缺/路径不存在/字段空一律 FAIL", () => {
+  it("AC-TD-3 业务映射：rationale 非空但 ref 缺/路径does not exist/字段空一律 FAIL", () => {
     const material = toMaterialNode(
       { source_url: "u", captured_at: "t", raw_metrics: { views: 1 } },
       { platform: "youtube", timeWindow: "24h", userKey: "uk" }, 0,
     );
     const base = { material, rationale: "r", modelId: "m", resolveBrand: brandResolver };
     expect(() => attachCandidate({ ...base, brandPackageRef: "" })).toThrow(TopicScriptError);
-    expect(() => attachCandidate({ ...base, brandPackageRef: "nope.json" })).toThrow(/不存在/);
+    expect(() => attachCandidate({ ...base, brandPackageRef: "nope.json" })).toThrow(/does not exist/);
     const emptyResolver: BrandPackageResolver = () => ({});
-    expect(() => attachCandidate({ ...base, brandPackageRef: "brand.json", resolveBrand: emptyResolver })).toThrow(/全空/);
+    expect(() => attachCandidate({ ...base, brandPackageRef: "brand.json", resolveBrand: emptyResolver })).toThrow(/are empty/);
     const ok = attachCandidate({ ...base, brandPackageRef: "brand.json", resolveBrand: brandResolver });
     expect(ok.brand_fields_used).toContain("tone");
     expect(ok.rationale).toBe("r");
@@ -116,7 +116,7 @@ describe("A 段热点选题", () => {
     const net = spyNetwork();
     await expect(fetchTrends(
       { platform: "instagram", timeWindow: "24h", userKey: "uk" }, FETCHER, rec.runner, net,
-    )).rejects.toThrow(/需登录态/);
+    )).rejects.toThrow(/requires sign-in/);
     expect(net.requests()).toBe(0);
     const call = rec.calls().find((c) => c.script_name === "fetch_trends");
     expect(call?.params.session_available).toBe(false);
@@ -164,7 +164,7 @@ describe("A 段热点选题", () => {
     const net = spyNetwork();
     await expect(fetchTrends(
       { platform: "youtube", timeWindow: "24h", userKey: "" }, FETCHER, rec.runner, net,
-    )).rejects.toThrow(/需配置 hotspot key/);
+    )).rejects.toThrow(/Configure a hotspot key/);
     expect(net.requests()).toBe(0);
   });
 });

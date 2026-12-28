@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult, type DraftRecordWire, type EngineListRow } from "../src/bridge";
@@ -13,11 +14,10 @@ import { StudioView } from "../src/components/views/studio";
 import { ProjectView } from "../src/components/views/project";
 import { CanvasView } from "../src/components/views/canvas";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 
 afterEach(() => {
   cleanup();
@@ -215,11 +215,11 @@ describe("writing main loop & cross-page sync", () => {
   it("empty engine list shows Settings guidance and never calls draft.generate", async () => {
     const { calls } = makeFakeCore([]);
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={(d) => { d.homeComposerDraft = "hello world"; }}>
           <HomeView />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 10)); });
     await act(async () => { ui.getByTestId("homeSendBtn").click(); });
@@ -233,11 +233,11 @@ describe("writing main loop & cross-page sync", () => {
       { kind: "api", engine_id: "byok-openai", name: "OpenAI API", key_configured: true, model: "gpt-4o" },
     ]);
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={(d) => { d.homeEngineId = "byok-openai"; }}>
           <StudioView />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 20)); });
     await act(async () => {
@@ -275,12 +275,12 @@ describe("writing main loop & cross-page sync", () => {
       { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
     ]);
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={(d) => { d.studio.body = ""; d.studio.title = ""; }}>
           <StudioView />
           <Probe />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 20)); });
     const beforeProbe = JSON.parse(ui.getByTestId("sync-probe").textContent ?? "{}");
@@ -362,11 +362,11 @@ describe("writing main loop & cross-page sync", () => {
       ],
     );
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={(d) => { d.studio.draftId = "d-int-1"; }}>
           <StudioView />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 30)); });
     expect(ui.getByTestId("studioDraftInterrupted")).toBeTruthy();
@@ -380,12 +380,12 @@ describe("writing main loop & cross-page sync", () => {
       { kind: "cli", engine_id: "cli-crevv", name: "Crevv CLI", installed: true },
     ]);
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed>
           <CanvasView />
           <Probe />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 20)); });
     await act(async () => {
@@ -405,14 +405,14 @@ describe("writing main loop & cross-page sync", () => {
       updated_at: "2026-12-26T15:00:00Z",
     });
     const projUi = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={(d) => {
           d.studio.draftId = sharedDraftId;
           d.studioByProject[d.activeProjectId] = { ...d.studio, draftId: sharedDraftId };
         }}>
           <ProjectView />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 30)); });
     expect(document.body.textContent).toContain("Shared draft edited across pages");

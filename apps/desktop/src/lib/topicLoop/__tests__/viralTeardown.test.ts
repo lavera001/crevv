@@ -53,7 +53,7 @@ describe("B 段爆款拆解", () => {
     expect(() => assertSelected(picked)).not.toThrow();
   });
 
-  it("AC-VT-2 结构拆解非抄文案：四维度齐全 + 重复度 ≤0.18，超阈值 FAIL", () => {
+  it("AC-VT-2 结构拆解非抄文案：四维度齐全 + Overlap with original ≤0.18，超阈值 FAIL", () => {
     const schema = storeSchema(schemaInput());
     expect(Object.keys(schema.teardown_dimensions).sort()).toEqual(["hook", "layout", "pacing", "structure"]);
     expect(schema.overlap_score).toBeLessThanOrEqual(TEARDOWN_MAX_NGRAM_OVERLAP);
@@ -67,7 +67,7 @@ describe("B 段爆款拆解", () => {
         layout: "Three steps to ship faster",
       },
     });
-    expect(() => storeSchema(copied)).toThrow(/重复度/);
+    expect(() => storeSchema(copied)).toThrow(/Overlap with original/);
     // 缺维度 FAIL。
     const missing = schemaInput({ dimensions: { ...schemaInput().dimensions, hook: "" } });
     expect(() => storeSchema(missing)).toThrow(/hook/);
@@ -106,7 +106,7 @@ describe("B 段爆款拆解", () => {
     const check = makeQmnCheck({ sourceNodeId: "c1", items: QMN });
     expect(check.qmn_check).toHaveLength(5);
     expect(check.qmn_check.every((q) => typeof q.pass === "boolean" && q.reason.length > 0)).toBe(true);
-    expect(() => makeQmnCheck({ sourceNodeId: "c1", items: QMN.slice(0, 4) })).toThrow(/5 项/);
+    expect(() => makeQmnCheck({ sourceNodeId: "c1", items: QMN.slice(0, 4) })).toThrow(/5 items/);
     // 四道 I1 结果存在性由 Rust run_batch2_lint 断言（cargo test batch2_tests），此处断言 TS 侧不另造 lint 模块。
     expect(check.generation_mode).toBe("host_script");
   });
@@ -155,7 +155,7 @@ describe("B 段爆款拆解", () => {
     expect(generatePremiumVisual(control).ok).toBe(true);
   });
 
-  it("重复度规范化：去标点/空白/小写，英文市场口径", () => {
+  it("Overlap with original规范化：去标点/空白/小写，英文市场口径", () => {
     expect(normalizeText("Hello,  WORLD!")).toBe("hello world");
     expect(ngramOverlap("a b c d e f g h i j", "a b c d e f g h i j")).toBe(1);
     expect(ngramOverlap("x y z", "a b c")).toBe(0);

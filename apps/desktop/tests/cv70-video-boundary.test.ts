@@ -1,3 +1,4 @@
+import { SampleWorkbenchProvider } from "./sample-fixture";
 // CV-70 · video boundary + BYOK model id acceptance tests.
 //
 // 元门禁：npm test -- -t 'AC-[VM]-[0-9]' 命中必须 AC-V ≥12 / AC-M ≥8，
@@ -201,7 +202,7 @@ describe("CV-70 / AC-V · I24 video call boundary", () => {
       }
       return { ok: true, result: {} } satisfies BridgeResult;
     });
-    const { getByTestId } = render(createElement(CanvasView));
+    const { getByTestId } = render(createElement(SampleWorkbenchProvider, null, createElement(CanvasView)));
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     const select = getByTestId("canvas-plugin-select") as HTMLSelectElement;
     await act(async () => {

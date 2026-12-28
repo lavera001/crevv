@@ -9,7 +9,7 @@ import { spacing } from "../../tokens";
 import { useAvailableEngines } from "../../lib/engines";
 import {
   effectiveNodeForm,
-  formLabelZh,
+  formLabel,
   isMediaForm,
 } from "../../lib/draftMedia";
 import { findFirstRunnableEngine } from "../../lib/workflowRunner";
@@ -38,7 +38,7 @@ export function compileCanvasPreview(
     .map((n) => `${n.title}: ${n.body.slice(0, 48)}`);
   const dynamicNodes = nodes.filter((n) => !n.locked && n.kind !== "memory");
   const dynamicSlots = dynamicNodes.map((n) => {
-    const label = n.kind === "compliance" ? formLabelZh("check") : formLabelZh(effectiveNodeForm(n));
+    const label = n.kind === "compliance" ? formLabel("check") : formLabel(effectiveNodeForm(n));
     return `${n.title} (${n.version || "v1"}) · ${label}`;
   });
   const idSet = new Set(nodes.map((n) => n.id));
@@ -75,7 +75,7 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
         : nodes;
 
     if (scope === "selection" && scopedNodes.length === 0) {
-      dispatch({ type: "ui/toast", text: "选区为空或已失效，请重新选择节点后再提升" });
+      dispatch({ type: "ui/toast", text: "Selection is empty or stale. Select nodes again before promoting." });
       return;
     }
 
@@ -112,7 +112,7 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
         id: `cs-n-${idx}`,
         kind: isCheck ? "check" : "craft",
         title: `${node.title} (${node.version || "v1"})`,
-        tool: isCheck ? "Local step" : isMediaForm(form) ? `Draft ${formLabelZh(form)}` : "Draft engine",
+        tool: isCheck ? "Local step" : isMediaForm(form) ? `Draft ${formLabel(form)}` : "Draft engine",
         provider,
         detail: (node.locks ?? []).join(", ") || node.body.slice(0, 64),
         enabled: true,
@@ -155,9 +155,9 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
         <DialogInput id="promote-wf-name" label="Workflow name" value={name} onChange={setName} />
         {hasSelection ? (
           <div data-testid="promote-selection-note" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-            预览：已选 {selectedNodes.length} 个节点
+            Preview: {selectedNodes.length} selected nodes
             {preview.ignoredWireCount > 0
-              ? ` · 已忽略 ${preview.ignoredWireCount} 条跨选区连线依赖`
+              ? ` · ignored ${preview.ignoredWireCount} cross-selection wire dependencies`
               : ""}
           </div>
         ) : null}
