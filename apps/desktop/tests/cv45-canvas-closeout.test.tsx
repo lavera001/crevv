@@ -3,15 +3,15 @@
 // composer tools, context menu, drag-and-drop import, shortcuts, and wires.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import { workbenchReducer } from "../src/components/state/reducer";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
@@ -74,14 +74,14 @@ function mount(opts: { patch?: Patch; hydrate?: WorkbenchData; nav?: WorkbenchDa
   containers.push(container);
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed patch={opts.patch} hydrate={opts.hydrate} nav={opts.nav}>
           <DialogHost>
             <CanvasView />
           </DialogHost>
           <Probe />
         </Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return {

@@ -78,10 +78,10 @@ export class CheckpointStore {
   /** 上游已确认节点重跑零改动断言：内容 hash 必须与 checkpoint 记录一致。 */
   assertUnchanged(key: string, node: unknown): void {
     const record = this.records.get(key);
-    if (!record) throw new Error(`[checkpoint] 无此 checkpoint：${key}`);
+    if (!record) throw new Error(`[checkpoint] Checkpoint not found: ${key}`);
     const hash = hashContent(node);
     if (hash !== record.node_hash) {
-      throw new Error(`[checkpoint] 上游已确认节点被改动：${key}（${record.node_hash} → ${hash}）`);
+      throw new Error(`[checkpoint] Confirmed upstream node was modified: ${key} (${record.node_hash} -> ${hash})`);
     }
   }
 

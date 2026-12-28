@@ -4,6 +4,7 @@
 // 全部在 WorkbenchProvider 挂载下走真实 store / reducer / 全局键盘监听，
 // 不用 mock 代替行为；每条都能被针对该条实现的单点 mutation 打成真红。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, click, flushEffects, render } from "./render-utils";
 import { Sidebar } from "../src/components/Sidebar";
@@ -11,7 +12,6 @@ import { PageFrame } from "../src/components/views/shared";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import shellCssSource from "../src/components/shell.css.ts?raw";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchHotkeys,
@@ -76,9 +76,9 @@ function Harness() {
 
 function mount() {
   return render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <Harness />
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 

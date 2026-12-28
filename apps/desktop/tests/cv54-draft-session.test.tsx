@@ -166,11 +166,11 @@ describe("AC-CV54-15 流式首进度与占位", () => {
   });
 
   it("识别 CLI 生成中占位帧（cli_placeholder_frame 契约）", async () => {
-    expect(isPlaceholderFrame({ kind: "progress", text: "生成中" })).toBe(true);
-    expect(isPlaceholderFrame({ kind: "token", text: "生成中" })).toBe(false);
+    expect(isPlaceholderFrame({ kind: "progress", text: "Generating" })).toBe(true);
+    expect(isPlaceholderFrame({ kind: "token", text: "Generating" })).toBe(false);
     expect(isPlaceholderFrame({ kind: "progress", text: "别的" })).toBe(false);
 
-    const h = harness([{ frames: [{ kind: "progress", text: "生成中" }] }]);
+    const h = harness([{ frames: [{ kind: "progress", text: "Generating" }] }]);
     let firstSeen = false;
     const session = createDraftSession({
       engine: "cli",
@@ -186,7 +186,7 @@ describe("AC-CV54-15 流式首进度与占位", () => {
     expect(firstSeen).toBe(true);
     // Progress frames update stage display only and must not enter result text.
     expect(session.snapshot().text).toBe("");
-    expect(session.snapshot().progressHint).toBe("生成中");
+    expect(session.snapshot().progressHint).toBe("Generating");
   });
 
   it(">3s 无进度触发一次事故告警，不静默转圈", async () => {
@@ -262,7 +262,7 @@ describe("AC-CV54-16 失败保留草稿、脱敏文案与重试", () => {
     session.dispose();
 
     expect(snap.phase).toBe("failed");
-    expect(errors).toEqual(["生成失败：请重试或检查引擎配置"]);
+    expect(errors).toEqual(["Generation failed. Retry or check engine settings."]);
     expect(JSON.stringify(snap)).not.toContain(CANARY);
     expect(JSON.stringify(snap)).not.toContain("Bearer");
     expect(h.calls[0]).toEqual({

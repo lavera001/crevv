@@ -54,23 +54,23 @@ pub enum StoreError {
     UserBuildRefusesDevData,
     /// `draft.save` saw a concurrent edit: the caller's `updatedAt` no longer
     /// matches the stored row (last write wins only through the check).
-    #[error("草稿已被其他修改更新，请刷新后重试（updatedAt 不匹配）")]
+    #[error("Draft was updated elsewhere. Refresh and try again (updatedAt mismatch).")]
     DraftUpdatedAtMismatch,
-    #[error("草稿不存在：{0}")]
+    #[error("Draft not found: {0}")]
     DraftNotFound(String),
-    #[error("草稿存储读取失败：{0}")]
+    #[error("Failed to read draft store: {0}")]
     DraftReadFailed(String),
-    #[error("草稿存储写入失败：{0}")]
+    #[error("Failed to write draft store: {0}")]
     DraftWriteFailed(String),
-    #[error("草稿存储数据损坏，请检查 drafts.json：{0}")]
+    #[error("Draft store data is corrupted. Check drafts.json: {0}")]
     DraftCorrupted(String),
-    #[error("草稿参数有误：{0}")]
+    #[error("Invalid draft parameter: {0}")]
     DraftInvalidParam(String),
-    #[error("发布历史读取失败：{0}")]
+    #[error("Failed to read publish history: {0}")]
     PublishHistoryReadFailed(String),
-    #[error("发布历史写入失败：{0}")]
+    #[error("Failed to write publish history: {0}")]
     PublishHistoryWriteFailed(String),
-    #[error("发布历史文件损坏，请检查 publish/history.json：{0}")]
+    #[error("Publish history file is corrupted. Check publish/history.json: {0}")]
     PublishHistoryCorrupted(String),
 }
 
@@ -153,13 +153,13 @@ impl DraftForm {
         }
     }
 
-    pub fn label_zh(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            DraftForm::Text => "文字",
-            DraftForm::Image => "图片",
-            DraftForm::Video => "视频",
-            DraftForm::Audio => "音频",
-            DraftForm::Music => "音乐",
+            DraftForm::Text => "Text",
+            DraftForm::Image => "Image",
+            DraftForm::Video => "Video",
+            DraftForm::Audio => "Audio",
+            DraftForm::Music => "Music",
         }
     }
 }
@@ -325,11 +325,11 @@ impl DraftStore {
     pub fn insert(&self, record: DraftRecord) -> Result<(), StoreError> {
         let mut drafts = self.load()?;
         if record.draft_id.trim().is_empty() {
-            return Err(StoreError::DraftInvalidParam("draftId 不能为空".into()));
+            return Err(StoreError::DraftInvalidParam("draftId cannot be empty".into()));
         }
         if drafts.iter().any(|d| d.draft_id == record.draft_id) {
             return Err(StoreError::DraftWriteFailed(format!(
-                "草稿已存在：{}",
+                "Draft already exists: {}",
                 record.draft_id
             )));
         }
@@ -430,7 +430,7 @@ impl DraftStore {
             if matches!(row.status, DraftStatus::Running | DraftStatus::Queued) {
                 row.status = DraftStatus::Failed;
                 row.interrupted = Some(true);
-                row.error = Some("生成在应用重启时被中断，已保留已有内容".into());
+                row.error = Some("Generation was interrupted when the app restarted. Existing content was kept.".into());
                 row.updated_at = now.to_string();
                 recovered += 1;
             }
@@ -464,7 +464,7 @@ impl DraftStore {
                     .iter()
                     .position(|d| &d.draft_id == id)
                     .ok_or_else(|| {
-                        StoreError::DraftInvalidParam(format!("cursor 指向的草稿不存在：{id}"))
+                        StoreError::DraftInvalidParam(format!("Draft referenced by cursor not found: {id}"))
                     })?;
                 pos + 1
             }

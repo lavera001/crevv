@@ -2,6 +2,8 @@
 // 每条断言「点下去之后状态真的变了、过滤/徽标随之更新」，不是只断言按钮存在。
 // 离线 jsdom，无 bridge、无网络、无真实凭据。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MOCK_SETTINGS } from "../src/bridge-contract.draft";
+import { createSampleWorkbenchData } from "./sample-fixture";
 import { act, useEffect } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { WorkbenchProvider, useWorkbenchDispatch, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
@@ -32,8 +34,13 @@ function DialogProbe() {
 }
 
 async function renderPlugins(state: "populated" | "empty" = "populated") {
+  const seed = createSampleWorkbenchData();
+  seed.settings = {
+    ...seed.settings,
+    apiKeys: structuredClone(MOCK_SETTINGS.apiKeys),
+  };
   const utils = await render(
-    <WorkbenchProvider>
+    <WorkbenchProvider initialData={seed}>
       <StoreProbe />
       <DialogProbe />
       <PluginsView state={state} />

@@ -3,6 +3,7 @@
 // ~600ms simulated delay. Interactions use a local click helper because the
 // shared click() awaits a real setTimeout, which never fires under fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSampleWorkbenchData } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, render } from "./render-utils";
 import { AppWithAuth } from "../src/components/AppWithAuth";
@@ -54,7 +55,7 @@ async function completeSignIn() {
 
 describe("authGate visual and fake sign-in (§4)", () => {
   it("renders the gate with prototype fields and hides the shell", () => {
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     expect(getByTestId("auth-gate")).toBeTruthy();
     expect(getByTestId("auth-card")).toBeTruthy();
     expect(getByTestId("auth-badge").textContent).toBe("Creator Studio");
@@ -67,7 +68,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
 
   it("entry A falls back to Maya Lin when both fields are empty", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await setInput(getByTestId("auth-email-input") as HTMLInputElement, "");
     await setInput(getByTestId("auth-name-input") as HTMLInputElement, "");
     await submitForm(getByTestId("auth-form"));
@@ -81,7 +82,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
 
   it("entry A keeps a custom identity", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await setInput(getByTestId("auth-email-input") as HTMLInputElement, " Custom Lin ");
     await setInput(getByTestId("auth-name-input") as HTMLInputElement, "Custom Lin");
     await submitForm(getByTestId("auth-form"));
@@ -93,7 +94,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
 
   it("entry B signs in as Demo Alex with no network", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-demo-alex"));
     await completeSignIn();
     expect(storedAuth()?.user.name).toBe("Alex Chen");
@@ -108,7 +109,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("storage denied");
     });
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-demo-alex"));
     await completeSignIn();
     expect(getByTestId("auth-storage-toast").textContent).toContain(STORAGE_TOAST);
@@ -118,7 +119,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
 
   it("signs out from the account dialog back to the gate and persists it", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-demo-alex"));
     await completeSignIn();
     // CV-48: the login chip opens the account flyout; "Profile & Plan Details"
@@ -137,7 +138,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
       STORAGE_KEY,
       JSON.stringify({ auth: { signedIn: true, user: { name: "Alex Chen", email: "alex@crevv.studio", initial: "A" } } }),
     );
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -150,7 +151,7 @@ describe("authGate visual and fake sign-in (§4)", () => {
 describe("authGate three-state fake sign-in (batch4)", () => {
   it("signing-in state disables both entries, shows Entering… and stays on the gate", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-sign-in"));
     const submitBtn = getByTestId("auth-sign-in") as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);
@@ -163,7 +164,7 @@ describe("authGate three-state fake sign-in (batch4)", () => {
 
   it("advancing the fake delay completes sign-in, exits the gate and persists auth", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-sign-in"));
     await completeSignIn();
     expect(() => getByTestId("auth-gate")).toThrow();
@@ -174,7 +175,7 @@ describe("authGate three-state fake sign-in (batch4)", () => {
 
   it("demo entry follows the same signing-in path (disabled then Alex session)", async () => {
     vi.useFakeTimers();
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await clickEl(getByTestId("auth-demo-alex"));
     const submitBtn = getByTestId("auth-sign-in") as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);

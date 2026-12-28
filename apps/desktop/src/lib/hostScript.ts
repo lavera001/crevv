@@ -161,7 +161,7 @@ async function runScriptOnce(
     throw new HostScriptError(
       scriptName,
       "no_key",
-      "需配置 image key：ai-image-gen 未检测到有效 image key，未发起网络请求",
+      "Configure an image key: no valid image key found for ai-image-gen; no network request sent",
     );
   }
 
@@ -169,7 +169,7 @@ async function runScriptOnce(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
-      () => reject(new HostScriptError(scriptName, "timeout", `宿主脚本执行超时（${timeoutMs}ms）`)),
+      () => reject(new HostScriptError(scriptName, "timeout", `Host script timed out (${timeoutMs}ms)`)),
       timeoutMs,
     );
   });
@@ -182,7 +182,7 @@ async function runScriptOnce(
     ]);
   } catch (error) {
     if (error instanceof HostScriptError) throw error;
-    throw new HostScriptError(scriptName, "bridge_error", `宿主调用异常：${errorText(error)}`);
+    throw new HostScriptError(scriptName, "bridge_error", `Host call error: ${errorText(error)}`);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -192,18 +192,18 @@ async function runScriptOnce(
     throw new HostScriptError(
       scriptName,
       "nonzero_exit",
-      `宿主脚本执行失败（exit=${exit}）：${reply.message ?? reply.stderr ?? "无错误信息"}`,
+      `Host script failed (exit=${exit}): ${reply.message ?? reply.stderr ?? "no error details"}`,
     );
   }
   if (!String(reply.output_path ?? "").trim()) {
-    throw new HostScriptError(scriptName, "missing_artifact", "宿主脚本未产出产物：output_path 缺失");
+    throw new HostScriptError(scriptName, "missing_artifact", "Host script did not produce an artifact: output_path is missing");
   }
   if (!String(reply.script_version ?? "").trim()) {
-    throw new HostScriptError(scriptName, "missing_version", "宿主脚本未回报 script_version");
+    throw new HostScriptError(scriptName, "missing_version", "Host script did not report script_version");
   }
   if (isRecord(reply.metadata) && reply.metadata.audit_passed === false) {
     const details = JSON.stringify(reply.metadata.overflow_details ?? []);
-    throw new HostScriptError(scriptName, "audit_failed", `审计失败，未生成产物节点：${details}`);
+    throw new HostScriptError(scriptName, "audit_failed", `Audit failed; no artifact node created: ${details}`);
   }
 
   // 公共字段由执行器回填，禁止脚本回包覆盖（防伪造 rendered / script_name）。
@@ -230,14 +230,14 @@ async function runScriptOnce(
   if (spec.category === "byok-image" && params.n !== undefined) {
     const expected = Number(params.n);
     if (!Number.isInteger(expected) || expected < 1) {
-      throw new HostScriptError(scriptName, "invalid_variants", `变体数必须为正整数，实际收到 ${params.n}`);
+      throw new HostScriptError(scriptName, "invalid_variants", `Variant count must be a positive integer; got ${params.n}`);
     }
     const actual = variants?.length ?? 1;
     if (actual !== expected) {
       throw new HostScriptError(
         scriptName,
         "invalid_variants",
-        `变体数量不符：期望 ${expected}，实际 ${actual}${variants ? "" : "（回包缺少 variants 数组）"}`,
+        `Variant count mismatch: expected ${expected}, got ${actual}${variants ? "" : " (missing variants array in response)"}`,
       );
     }
   }
@@ -251,7 +251,7 @@ async function runScriptOnce(
       };
       const checked = validateArtifactMeta(candidate, "byok-image");
       if (!checked.ok) {
-        throw new HostScriptError(scriptName, "invalid_variants", `变体 ${index} metadata 非法：${checked.errors.join("；")}`);
+        throw new HostScriptError(scriptName, "invalid_variants", `Invalid metadata for variant ${index}: ${checked.errors.join("; ")}`);
       }
       return { output_path: variant.output_path, metadata: checked.meta };
     });
@@ -260,7 +260,7 @@ async function runScriptOnce(
   if (!validate) return result;
   const checked = validateArtifactMeta(metadata, params.category ?? spec.category);
   if (!checked.ok) {
-    throw new HostScriptError(scriptName, "invalid_metadata", `产物 metadata 校验失败：${checked.errors.join("；")}`);
+    throw new HostScriptError(scriptName, "invalid_metadata", `Artifact metadata validation failed: ${checked.errors.join("; ")}`);
   }
   result.metadata = checked.meta;
   return result;
@@ -274,7 +274,7 @@ export async function runHostScript(
 ): Promise<HostScriptResult> {
   const spec = specForScript(scriptName);
   if (!spec) {
-    throw new HostScriptError(scriptName, "unknown_script", "未知宿主脚本：不在宿主脚本映射清单内");
+    throw new HostScriptError(scriptName, "unknown_script", "Unknown host script: not in the registered host script map");
   }
   return runScriptOnce(scriptName, spec, input, params, true);
 }
@@ -286,12 +286,12 @@ export async function runPluginScript(
   params: HostScriptParams = {},
 ): Promise<HostScriptResult> {
   const spec = specForPlugin(pluginId);
-  if (!spec) throw new HostScriptError(pluginId, "unknown_script", "插件未声明宿主脚本");
+  if (!spec) throw new HostScriptError(pluginId, "unknown_script", "Plugin does not declare a host script");
   let last: HostScriptResult | undefined;
   for (const scriptName of spec.scripts) {
     last = await runScriptOnce(scriptName, spec, input, params, scriptName === spec.scripts[spec.scripts.length - 1]);
   }
-  if (!last) throw new HostScriptError(spec.scripts[0] ?? pluginId, "missing_artifact", "宿主脚本执行链为空");
+  if (!last) throw new HostScriptError(spec.scripts[0] ?? pluginId, "missing_artifact", "Host script chain is empty");
   return {
     ...last,
     metadata: { ...last.metadata, script_name: spec.scripts.join("+") },

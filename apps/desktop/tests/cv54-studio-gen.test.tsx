@@ -5,6 +5,7 @@
 // 终态一次提交）、AC-CV54-15/16（可取消、保前缀、失败/取消可重试）。
 // 全程 mock invoke，网络 spy=0；无真实 key / 真实账号 / 真实 AI 调用。
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult } from "../src/bridge";
@@ -12,9 +13,10 @@ import { resetEnginesCacheForTests } from "../src/lib/engines";
 import { resetDraftSyncForTests } from "../src/lib/draftSync";
 import { StudioView } from "../src/components/views/studio";
 import {
-  WorkbenchProvider, useWorkbenchData, useWorkbenchDispatch,
+  useWorkbenchData,
+  useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 
 afterEach(() => {
   cleanup();
@@ -55,12 +57,12 @@ function Seed({ children, mode }: { children: React.ReactNode; mode?: string }) 
 
 function mount(mode?: string) {
   return render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <Seed mode={mode}>
         <StudioView />
         <StoreProbe testid="studio-store-probe" />
       </Seed>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 
@@ -180,7 +182,7 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
       view.getByTestId("studioGenerateDraftBtn").click();
       await new Promise<void>((r) => setTimeout(r, 20));
     });
-    expect(view.getByTestId("studioDraftError").textContent).toBe("引擎未配置或请求无效");
+    expect(view.getByTestId("studioDraftError").textContent).toBe("Engine not configured or invalid request");
     expect(view.getByTestId("studioRetryBtn")).toBeTruthy();
     // 失败不清空原输入：输入框保持点击前的值，且 one_liner 仍带着原草稿文案。
     expect((view.getByTestId("studioWriteGenPrompt") as HTMLInputElement).value).toBe("");

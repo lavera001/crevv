@@ -6,7 +6,7 @@ import { canvasCss } from "../src/components/views/canvas.css";
 import { projectCss } from "../src/components/views/project.css";
 import { homeCss } from "../src/components/views/home.css";
 import { campaignsCss } from "../src/components/views/campaigns.css";
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
 import { resetLocalSaveForTests } from "../src/components/state/localSave";
 import { PluginConfigDialog } from "../src/components/dialogs/pluginConfigDialog";
@@ -39,11 +39,11 @@ afterEach(() => {
 describe("CV-84 1. Sidebar full-height pinning and seamless surface", () => {
   it("App constrains shell to 100vh with overflow hidden and scrolls only main", () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <App />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const app = view.getByTestId("app") as HTMLElement;
     const main = app.querySelector("main") as HTMLElement;
@@ -91,11 +91,11 @@ describe("CV-84 3. Sticky chat panels and composers", () => {
     expect(projectCss).toMatch(/\.copilot-input-row\s*\{[^}]*flex-shrink:\s*0;/);
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <ProjectView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const panel = view.getByTestId("project-copilot-panel");
     expect(panel.querySelector(".project-copilot-stream")).toBeTruthy();
@@ -108,11 +108,11 @@ describe("CV-84 3. Sticky chat panels and composers", () => {
     expect(campaignsCss).toMatch(/\.campaign-list\s*\{\s*position:\s*sticky;\s*top:\s*84px;\s*\}/);
 
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <HomeView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(view.getByTestId("composer-card").className).toContain("composer-card");
   });
@@ -127,11 +127,11 @@ describe("CV-84 4. High-contrast platform icons on lime selected pills", () => {
 
   it("renders SVG platform marks with fill=currentColor inside Studio and Calendar Dialog pills", async () => {
     const studio = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <StudioView />
         </DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(studio.getByTestId("studioTab-checks"));
     expect(studio.getByTestId("studioComplianceProfile").className).toContain("select");
@@ -145,9 +145,9 @@ describe("CV-84 4. High-contrast platform icons on lime selected pills", () => {
     cleanup();
 
     const cal = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <CalendarDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const calSelected = cal.getByTestId("calendar-channels").querySelectorAll<HTMLButtonElement>("button.pill-dark");
     expect(calSelected.length).toBe(0);
@@ -165,9 +165,9 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
 
   it("normalizes Configure Plugin selects and footer buttons", () => {
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <PluginConfigDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(view.getByTestId("plugin-config-key").className).toContain("select");
     expect(view.getByTestId("plugin-config-mode").className).toContain("select");
@@ -200,36 +200,36 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
     expect(hoverBody).toMatch(/border-color:\s*rgba\(255,\s*255,\s*255,\s*0\.28\);/);
 
     const ws = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <WorkspaceDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(ws.getByTestId("createWorkspaceBtn").closest("dialog.modal")).toBeTruthy();
     expect(ws.getByTestId("createWorkspaceBtn").className).toContain("pill-light");
     cleanup();
 
     const notify = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <NotifyDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(notify.getByTestId("markAllNotifyReadBtn").closest("dialog.modal")).toBeTruthy();
     expect(notify.getByTestId("markAllNotifyReadBtn").className).toContain("pill-light");
     cleanup();
 
     const cal = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <CalendarDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(cal.getByTestId("calendar-import-studio").closest("dialog.modal")).toBeTruthy();
     expect(cal.getByTestId("calendar-import-studio").className).toContain("pill-light");
     cleanup();
 
     const detail = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <AssetDetailDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(detail.getByTestId("asset-detail-duplicate").closest("dialog.modal")).toBeTruthy();
     expect(detail.getByTestId("asset-detail-duplicate").className).toContain("pill-light");
@@ -239,9 +239,9 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
 
   it("normalizes Workflow details, Asset, Promote, Workflow, Cmdk, and Picker dialogs", () => {
     const community = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <CommunityDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(community.getByTestId("community-remix").className).toBe("pill-btn pill-dark pill-sm");
     expect(community.getByTestId("community-fork").className).toBe("pill-btn pill-outline pill-sm");
@@ -249,9 +249,9 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
     cleanup();
 
     const asset = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <AssetDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(asset.getByTestId("asset-type-select").className).toContain("select");
     expect(asset.getByTestId("asset-project").className).toContain("select");
@@ -261,35 +261,35 @@ describe("CV-84 5. Custom dark selects and normalized dialog buttons", () => {
     cleanup();
 
     const promote = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <PromoteWorkflowDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(promote.getByTestId("promote-submit").className).toBe("pill-btn pill-dark pill-sm");
     expect(promote.getByTestId("promote-cancel").className).toBe("pill-btn pill-outline pill-sm");
     cleanup();
 
     const wf = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <WorkflowDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(wf.getByTestId("workflow-create").className).toBe("pill-btn pill-dark pill-sm");
     cleanup();
 
     const cmdk = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <CmdkDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(cmdk.getByTestId("cmdk-query").className).toBe("input");
     expect(document.querySelector('[data-testid^="cmdk-action-"]')?.className).toBe("cmdk-result-btn");
     cleanup();
 
     render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <PickerDialog onClose={() => {}} />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const firstAsset = document.querySelector('[data-testid="picker-asset-0"]');
     if (firstAsset) expect(firstAsset.className).toBe("picker-asset-btn");

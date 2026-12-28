@@ -6,6 +6,7 @@
 // + 固定 seed LCG property + SELFCHECK 证明 harness 真能抓红。
 // 全程 mock，无真实网络 / 无真实凭据；不写 localStorage。
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import {
@@ -14,9 +15,11 @@ import {
 } from "../src/components/views/canvas";
 import { CanvasView } from "../src/components/views/canvas";
 import {
-  WorkbenchProvider, useWorkbenchData, useWorkbenchStore, useWorkbenchDispatch,
+  useWorkbenchData,
+  useWorkbenchStore,
+  useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { workbenchReducer } from "../src/components/state/reducer";
 import type { WorkbenchStore } from "../src/components/state/types";
 
@@ -166,7 +169,7 @@ describe("AC-CV51 canvas gesture math（照原型公式，精确等值）", () =
 // ═══ DOM 事件驱动（可失败断言：断言 DOM transform / store 真变） ═════════════
 describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   it("AC-CV51-3 裸滚轮 = 平移：panX-30/panY+20、zoom 不变", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const z0 = zoomOf(stage), x0 = panXOf(stage), y0 = panYOf(stage);
     await fire(stage, "wheel", { clientX: 300, clientY: 200, deltaX: 30, deltaY: -20 });
@@ -176,7 +179,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-1b Ctrl+滚轮 = 以指针为中心缩放（手势数学已在纯函数测，DOM 接线验证）", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const z0 = zoomOf(stage);
     await fire(stage, "wheel", { clientX: 300, clientY: 200, ctrlKey: true, deltaY: -1 });
@@ -184,7 +187,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-7 select + 空白拖 = marquee 框选，pan 不变（D1 照原型）", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const x0 = panXOf(stage);
     const rect = stage.getBoundingClientRect();
@@ -195,7 +198,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-8 Space+拖 / hand 工具 = 平移，zoom 不变、不框选", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const x0 = panXOf(stage), z0 = zoomOf(stage);
     // 切 hand 工具（H 键）
@@ -209,7 +212,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-9 V/H 切工具，输入态不劫持", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const rail = getByTestId("canvas-tool-rail");
     const hBtn = rail.querySelectorAll("button")[1]; // hand tool
     await fire(window, "keydown", { key: "h", code: "KeyH" });
@@ -225,7 +228,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-11 手势中 Escape = 落地当前值不回滚、class 复原", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     await fire(window, "keydown", { key: "h", code: "KeyH" });
     const rect = stage.getBoundingClientRect();
@@ -240,7 +243,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-21 pointercancel = 落地当前值、无卡死、class 复原", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     await fire(window, "keydown", { key: "h", code: "KeyH" });
     await fire(stage, "pointerdown", { clientX: 20, clientY: 20, button: 0 });
@@ -254,7 +257,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-4 节点右键记录世界坐标正解（菜单本体归 CV-53）", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const node = document.querySelector("[data-node-id]") as HTMLElement;
     expect(node).toBeTruthy();
@@ -263,14 +266,14 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-5 空白右键记录 blank 标记，同一时刻仅一处上下文", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     await fire(stage, "contextmenu", { clientX: 10, clientY: 10 });
     expect(stage.getAttribute("data-context-blank")).toBe("true");
   });
 
   it("AC-CV51-20 minimap 点击平移：zoom 不变、pan 改变", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const mini = getByTestId("canvas-minimap");
     const z0 = zoomOf(stage), x0 = panXOf(stage);
@@ -280,7 +283,7 @@ describe("AC-CV51 canvas gestures（DOM 事件驱动）", () => {
   });
 
   it("AC-CV51-26b HUD + 按钮写 DOM +1.05（步长 0.15）", async () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     const stage = getByTestId("canvas-stage");
     const plus = document.querySelector('[aria-label="Zoom in"]') as HTMLElement;
     const z0 = zoomOf(stage);
@@ -302,7 +305,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       );
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     storeProbe = ui.getByTestId("store-probe");
     const before = JSON.parse(storeProbe.textContent ?? "{}");
@@ -321,7 +324,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-2" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-2");
     const before = JSON.parse(probe.textContent ?? "{}");
@@ -338,7 +341,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-3" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-3");
     const before = JSON.parse(probe.textContent ?? "{}");
@@ -360,7 +363,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-frame-drag" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-frame-drag");
     const before = JSON.parse(probe.textContent ?? "{}");
@@ -394,7 +397,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-frame-resize" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-frame-resize");
     const before = JSON.parse(probe.textContent ?? "{}");
@@ -429,7 +432,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-reset" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-reset");
     const before = JSON.parse(probe.textContent ?? "{}");
@@ -456,7 +459,7 @@ describe("AC-CV51 生产路径写共享 store", () => {
       return <><CanvasView /><StoreProbe testid="store-probe-d6" /></>;
     }
     const ui = render(
-      <WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>,
+      <SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>,
     );
     const probe = ui.getByTestId("store-probe-d6");
     const stage = ui.getByTestId("canvas-stage");
@@ -690,7 +693,7 @@ describe("P1..P7 canvas gesture properties（固定 seed）", () => {
     function Harness() {
       return <><CanvasView /><StoreProbe testid="store-probe-p4" /></>;
     }
-    const ui = render(<WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>);
+    const ui = render(<SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>);
     const probe = ui.getByTestId("store-probe-p4");
     const before = JSON.parse(probe.textContent ?? "{}");
     const stage = ui.getByTestId("canvas-stage");
@@ -740,7 +743,7 @@ describe("P1..P7 canvas gesture properties（固定 seed）", () => {
     function Harness() {
       return <><CanvasView /><StoreProbe testid="store-probe-p7" /></>;
     }
-    const ui = render(<WorkbenchProvider><Seed><Harness /></Seed></WorkbenchProvider>);
+    const ui = render(<SampleWorkbenchProvider><Seed><Harness /></Seed></SampleWorkbenchProvider>);
     const probe = ui.getByTestId("store-probe-p7");
     const before = JSON.parse(probe.textContent ?? "{}");
     const stage = ui.getByTestId("canvas-stage");

@@ -73,7 +73,7 @@ export function PickerDialog({ onClose, empty, payload }: DialogProps) {
           ))}
         </div>
       ) : (
-        <DialogEmpty id="picker-empty">素材库为空，请先新建素材</DialogEmpty>
+        <DialogEmpty id="picker-empty">Your library is empty. Add an asset first.</DialogEmpty>
       )}
     </Modal>
   );

@@ -100,20 +100,20 @@ export function effectiveStepForm(step: { form?: DraftForm }): DraftForm {
   return normalizeDraftForm(step.form);
 }
 
-export function formLabelZh(form: DraftForm | "check"): string {
+export function formLabel(form: DraftForm | "check"): string {
   switch (form) {
     case "image":
-      return "图片";
+      return "Image";
     case "video":
-      return "视频";
+      return "Video";
     case "audio":
-      return "音频";
+      return "Audio";
     case "music":
-      return "音乐";
+      return "Music";
     case "check":
-      return "检查";
+      return "Check";
     default:
-      return "文字";
+      return "Text";
   }
 }
 
@@ -137,7 +137,7 @@ export function formLabelEn(form: DraftForm | "auto" | "check"): string {
 }
 
 export function unconfiguredMediaMessage(form: MediaForm): string {
-  return `请在 Settings 配置${formLabelZh(form)}供应商`;
+  return `Configure a ${formLabel(form)} provider in Settings`;
 }
 
 /** Validate an artifact id and resolve the restricted custom protocol URL. */

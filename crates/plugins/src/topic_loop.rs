@@ -125,7 +125,7 @@ pub fn assert_user_key(script: &str, key: &str, key_name: &str) -> Result<(), To
     if key.trim().is_empty() {
         return Err(TopicLoopError::NoKey {
             script: script.to_string(),
-            detail: format!("需配置 {key_name} key：未检测到有效用户 key，未发起网络请求"),
+            detail: format!("Configure a {key_name} key: no valid user key found, no network request sent"),
         });
     }
     Ok(())
@@ -136,7 +136,7 @@ pub fn assert_session(script: &str, session_available: bool, platform: &str) -> 
     if !session_available {
         return Err(TopicLoopError::NoSession {
             script: script.to_string(),
-            detail: format!("{platform} 需登录态；无有效会话，标缺口、不绕过、未发起网络请求"),
+            detail: format!("{platform} requires sign-in; no active session found, marked as gap without bypass, no network request sent"),
         });
     }
     Ok(())
@@ -148,14 +148,14 @@ pub fn validate_brand_mapping(
     brand: Option<&BrandPackage>,
 ) -> Result<Vec<String>, TopicLoopError> {
     if rationale.trim().is_empty() {
-        return Err(TopicLoopError::NoBrandMapping { detail: "rationale 为空".to_string() });
+        return Err(TopicLoopError::NoBrandMapping { detail: "rationale is empty".to_string() });
     }
     let brand = brand.ok_or_else(|| TopicLoopError::InvalidBrandRef {
-        detail: "brand_package_ref 指向的文件不存在".to_string(),
+        detail: "File referenced by brand_package_ref does not exist".to_string(),
     })?;
     if !brand.is_valid() {
         return Err(TopicLoopError::InvalidBrandRef {
-            detail: "brand_package_ref 引用字段全空".to_string(),
+            detail: "All fields referenced by brand_package_ref are empty".to_string(),
         });
     }
     Ok(brand.used_fields())
@@ -200,7 +200,7 @@ mod tests {
     fn no_key_gives_concrete_prompt_without_network() {
         let err = assert_user_key("fetch_trends", "  ", "hotspot").unwrap_err();
         assert!(err.to_string().contains("hotspot"));
-        assert!(err.to_string().contains("未发起网络请求"));
+        assert!(err.to_string().contains("no network request sent"));
         assert!(assert_user_key("fetch_trends", "user-key", "hotspot").is_ok());
     }
 
@@ -208,7 +208,7 @@ mod tests {
     fn no_session_is_explicit_not_bypassed() {
         let err = assert_session("fetch_trends", false, "instagram").unwrap_err();
         assert!(err.to_string().contains("instagram"));
-        assert!(err.to_string().contains("不绕过"));
+        assert!(err.to_string().contains("without bypass"));
     }
 
     #[test]

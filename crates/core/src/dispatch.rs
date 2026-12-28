@@ -983,7 +983,7 @@ impl Core {
                 error(
                     request.id,
                     -32000,
-                    "当前有草稿生成、视频生成或发布正在进行，请完成后再导入备份",
+                    "A draft generation, video generation, or publish is currently in progress. Wait for it to finish before importing a backup",
                 ),
                 AfterResponse::Continue,
             );
@@ -1050,7 +1050,7 @@ impl Core {
                 error(
                     request.id,
                     -32000,
-                    "当前有草稿生成、视频生成或发布正在进行，请完成后再重置数据",
+                    "A draft generation, video generation, or publish is currently in progress. Wait for it to finish before resetting data",
                 ),
                 AfterResponse::Continue,
             );
@@ -1284,7 +1284,7 @@ impl Core {
             Some(value) => value,
             None => {
                 return (
-                    error(request.id, -32602, "缺少 config 参数"),
+                    error(request.id, -32602, "Missing config parameter"),
                     AfterResponse::Continue,
                 )
             }
@@ -1293,7 +1293,7 @@ impl Core {
             Ok(config) => config,
             Err(err) => {
                 return (
-                    error(request.id, -32602, format!("工具配置格式错误：{err}")),
+                    error(request.id, -32602, format!("Invalid tool config format: {err}")),
                     AfterResponse::Continue,
                 )
             }
@@ -1325,7 +1325,7 @@ impl Core {
             Some(id) if !id.trim().is_empty() => id,
             _ => {
                 return (
-                    error(request.id, -32602, "缺少或非法的 tool_id 参数"),
+                    error(request.id, -32602, "Missing or invalid tool_id parameter"),
                     AfterResponse::Continue,
                 )
             }
@@ -2074,9 +2074,10 @@ impl Core {
                     error_with_data(
                         request.id,
                         -32000,
-                        "媒体供应商密钥已锁定，请输入本地口令解锁",
+                        "Media provider key is locked. Enter your local passphrase to unlock",
                         serde_json::json!({
                             "kind": "secret_locked",
+                            "scope": "media",
                             "form": form.as_str(),
                             "engine_id": provider.provider_id,
                         }),
@@ -2110,7 +2111,7 @@ impl Core {
                 Ok(Some(entry)) => entry,
                 Ok(None) => {
                     return (
-                        error(request.id, -32001, "引擎未配置或请求无效"),
+                        error(request.id, -32001, "Engine not configured or invalid request"),
                         AfterResponse::Continue,
                     )
                 }
@@ -2128,7 +2129,7 @@ impl Core {
             };
             if entry.kind != expected_kind {
                 return (
-                    error(request.id, -32602, "engine 与已配置引擎的类型不符"),
+                    error(request.id, -32602, "engine does not match the configured engine kind"),
                     AfterResponse::Continue,
                 );
             }
@@ -2142,9 +2143,10 @@ impl Core {
                                     error_with_data(
                                         request.id,
                                         -32000,
-                                        "引擎密钥已锁定，请输入本地口令解锁",
+                                        "Engine key is locked. Enter your local passphrase to unlock",
                                         serde_json::json!({
                                             "kind": "secret_locked",
+                                            "scope": "engine",
                                             "engine_id": entry.engine_id,
                                         }),
                                     ),
@@ -2155,7 +2157,7 @@ impl Core {
                                 error_with_data(
                                     request.id,
                                     -32000,
-                                    "引擎密钥未设置，请前往 Settings 配置密钥",
+                                    "Engine key is not set. Configure a key in Settings",
                                     serde_json::json!({
                                         "kind": "secret_missing",
                                         "engine_id": entry.engine_id,
@@ -2200,7 +2202,7 @@ impl Core {
             Some(shared) => shared,
             None => {
                 return (
-                    error(request.id, -32000, "生成任务登记失败"),
+                    error(request.id, -32000, "Failed to register generation task"),
                     AfterResponse::Continue,
                 )
             }
@@ -2371,7 +2373,7 @@ impl Core {
                                 .map_err(adapter_to_draft_error);
                             let _ = tx.send(result);
                         })
-                        .map_err(|_| DraftError::EngineCold("CLI 线程启动失败".into()))?;
+                        .map_err(|_| DraftError::EngineCold("Failed to start CLI thread".into()))?;
                     loop {
                         match rx.recv_timeout(std::time::Duration::from_millis(10)) {
                             Ok(Ok(stats)) => {
@@ -2387,7 +2389,7 @@ impl Core {
                                 }
                             }
                             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(DraftError::EngineCold("CLI 线程异常结束".into()))
+                                return Err(DraftError::EngineCold("CLI thread exited unexpectedly".into()))
                             }
                         }
                     }
@@ -2484,14 +2486,14 @@ impl Core {
         };
         let Some(record) = self.drafts.attempts.get(&params.request_id) else {
             return (
-                error(request.id, -32001, "请求 ID 无效或已过期"),
+                error(request.id, -32001, "Request ID is invalid or expired"),
                 AfterResponse::Continue,
             );
         };
         if let Some(attempt_id) = params.attempt_id {
             if attempt_id != record.attempt_id {
                 return (
-                    error(request.id, -32001, "请求 ID 无效或已过期"),
+                    error(request.id, -32001, "Request ID is invalid or expired"),
                     AfterResponse::Continue,
                 );
             }
@@ -2564,7 +2566,7 @@ impl Core {
         };
         let Some(record) = self.drafts.attempts.get(&params.request_id) else {
             return (
-                error(request.id, -32001, "请求 ID 无效或已过期"),
+                error(request.id, -32001, "Request ID is invalid or expired"),
                 AfterResponse::Continue,
             );
         };
@@ -2641,7 +2643,7 @@ impl Core {
         };
         if params.draft_id.trim().is_empty() {
             return (
-                error(request.id, -32602, "draft_id 不能为空"),
+                error(request.id, -32602, "draft_id cannot be empty"),
                 AfterResponse::Continue,
             );
         }
@@ -2672,7 +2674,7 @@ impl Core {
         };
         if params.draft_id.trim().is_empty() {
             return (
-                error(request.id, -32602, "draft_id 不能为空"),
+                error(request.id, -32602, "draft_id cannot be empty"),
                 AfterResponse::Continue,
             );
         }
@@ -2763,7 +2765,7 @@ impl Core {
         };
         if params.draft_id.trim().is_empty() {
             return (
-                error(request.id, -32602, "draft_id 不能为空"),
+                error(request.id, -32602, "draft_id cannot be empty"),
                 AfterResponse::Continue,
             );
         }
@@ -2826,7 +2828,7 @@ impl Core {
             Ok(cfg) => cfg,
             Err(err) => {
                 return (
-                    error(request.id, -32602, format!("media.provider.save 参数错误：{err}")),
+                    error(request.id, -32602, format!("Invalid media.provider.save params: {err}")),
                     AfterResponse::Continue,
                 );
             }
@@ -2853,7 +2855,7 @@ impl Core {
             Ok(p) => p,
             Err(_) => {
                 return (
-                    error(request.id, -32602, "media.provider.delete 参数错误（需要 provider_id）"),
+                    error(request.id, -32602, "Invalid media.provider.delete params (provider_id required)"),
                     AfterResponse::Continue,
                 );
             }
@@ -2888,7 +2890,7 @@ impl Core {
             Ok(p) => p,
             Err(_) => {
                 return (
-                    error(request.id, -32602, "media.secret.set 参数格式错误（需要 provider_id、key、passphrase）"),
+                    error(request.id, -32602, "Invalid media.secret.set params (provider_id, key, passphrase required)"),
                     AfterResponse::Continue,
                 );
             }
@@ -2926,7 +2928,7 @@ impl Core {
             Ok(p) => p,
             Err(_) => {
                 return (
-                    error(request.id, -32602, "media.secret.unlock 参数格式错误（需要 provider_id、passphrase）"),
+                    error(request.id, -32602, "Invalid media.secret.unlock params (provider_id, passphrase required)"),
                     AfterResponse::Continue,
                 );
             }
@@ -2945,7 +2947,7 @@ impl Core {
                 error_with_data(
                     request.id,
                     -32000,
-                    "本地口令不正确或密钥文件已损坏，请重试",
+                    "Incorrect local passphrase or corrupted key file. Please try again",
                     serde_json::json!({ "kind": "wrong_passphrase" }),
                 ),
                 AfterResponse::Continue,
@@ -2965,7 +2967,7 @@ impl Core {
             Ok(p) => p,
             Err(_) => {
                 return (
-                    error(request.id, -32602, "artifact.read 参数错误（需要 artifact_id）"),
+                    error(request.id, -32602, "Invalid artifact.read params (artifact_id required)"),
                     AfterResponse::Continue,
                 );
             }
@@ -2988,7 +2990,7 @@ impl Core {
                 ),
                 AfterResponse::Continue,
             ),
-            Err(msg) => (error(request.id, -32001, msg), AfterResponse::Continue),
+            Err(err) => (error(request.id, -32001, err.message), AfterResponse::Continue),
         }
     }
 
@@ -3008,14 +3010,14 @@ impl Core {
             Ok(p) => p,
             Err(err) => {
                 return (
-                    error(request.id, -32602, format!("plugin.host_script.run 参数错误：{err}")),
+                    error(request.id, -32602, format!("Invalid plugin.host_script.run params: {err}")),
                     AfterResponse::Continue,
                 );
             }
         };
         if !media::is_safe_identifier(&parsed.script) {
             return (
-                error(request.id, -32602, "script 名称非法"),
+                error(request.id, -32602, "Invalid script name"),
                 AfterResponse::Continue,
             );
         }
@@ -3072,7 +3074,7 @@ impl Core {
                     error(
                         request.id,
                         -32602,
-                        format!("engine.cli.scan 参数格式错误：{err}"),
+                        format!("Invalid engine.cli.scan params: {err}"),
                     ),
                     AfterResponse::Continue,
                 );
@@ -3109,7 +3111,7 @@ impl Core {
                     error(
                         request.id,
                         -32602,
-                        "engine.config.delete 参数格式错误（需要 engine_id）",
+                        "Invalid engine.config.delete params (engine_id required)",
                     ),
                     AfterResponse::Continue,
                 );
@@ -4546,7 +4548,7 @@ impl Core {
                     error(
                         request.id,
                         -32602,
-                        format!("engine.config.save 参数格式错误：{err}"),
+                        format!("Invalid engine.config.save params: {err}"),
                     ),
                     AfterResponse::Continue,
                 )
@@ -4580,7 +4582,7 @@ impl Core {
                     error(
                         request.id,
                         -32602,
-                        "engine.secret.set 参数格式错误（需要 engine_id、key、passphrase）",
+                        "Invalid engine.secret.set params (engine_id, key, passphrase required)",
                     ),
                     AfterResponse::Continue,
                 );
@@ -4615,7 +4617,7 @@ impl Core {
                     error(
                         request.id,
                         -32602,
-                        "engine.secret.unlock 参数格式错误（需要 engine_id、passphrase）",
+                        "Invalid engine.secret.unlock params (engine_id, passphrase required)",
                     ),
                     AfterResponse::Continue,
                 );
@@ -4624,7 +4626,7 @@ impl Core {
         let engine_id = params.engine_id.trim();
         if engine_id.is_empty() || params.passphrase.is_empty() {
             return (
-                error(request.id, -32602, "engine_id 和 passphrase 不能为空"),
+                error(request.id, -32602, "engine_id and passphrase cannot be empty"),
                 AfterResponse::Continue,
             );
         }
@@ -4651,14 +4653,14 @@ impl Core {
                         error_with_data(
                             request.id,
                             -32001,
-                            "未找到该引擎的密钥文件，请先前往 Settings 配置 API Key",
+                            "No secret file found for this engine; configure an API key in Settings",
                             serde_json::json!({ "kind": "secret_missing" }),
                         ),
                         AfterResponse::Continue,
                     )
                 } else {
                     (
-                        error(request.id, -32000, "密钥文件读取失败"),
+                        error(request.id, -32000, "Failed to read secret file"),
                         AfterResponse::Continue,
                     )
                 }
@@ -4667,13 +4669,13 @@ impl Core {
                 error_with_data(
                     request.id,
                     -32000,
-                    "本地口令不正确或密钥文件已损坏，请重试",
+                    "Incorrect local passphrase or corrupted key file. Please try again",
                     serde_json::json!({ "kind": "wrong_passphrase" }),
                 ),
                 AfterResponse::Continue,
             ),
             Err(_) => (
-                error(request.id, -32000, "密钥解锁失败，请重试"),
+                error(request.id, -32000, "Failed to unlock secret. Please try again"),
                 AfterResponse::Continue,
             ),
         }
@@ -4705,7 +4707,7 @@ impl Core {
             Ok(None) => {
                 let err = VideoGenError::with_reason(
                     ERR_NO_MODEL,
-                    format!("需在引擎配置选择模型：`{}`", params.model_ref),
+                    format!("Select a model in engine settings: `{}`", params.model_ref),
                     "engine_not_found",
                 );
                 let response =
@@ -4733,13 +4735,13 @@ impl Core {
             let (code, message) = match evaluation.state {
                 VideoGenState::ModelMissing => (
                     ERR_NO_MODEL,
-                    format!("需在引擎配置选择模型：`{}`", engine.engine_id),
+                    format!("Select a model in engine settings: `{}`", engine.engine_id),
                 ),
                 VideoGenState::KeyMissing => (
                     ERR_NO_KEY,
-                    format!("需配置视频 key：`{}`", engine.engine_id),
+                    format!("Configure a video API key: `{}`", engine.engine_id),
                 ),
-                _ => (ERR_INVALID_PARAMS, "引擎状态不可发起".to_string()),
+                _ => (ERR_INVALID_PARAMS, "Engine state cannot start generation".to_string()),
             };
             let err = VideoGenError::with_reason(code, message, evaluation.reason);
             let ledger_model = if evaluation.reason == "invalid_model_id" {
@@ -4845,7 +4847,7 @@ impl Core {
         let record = match self.video.calls.get(&call_id) {
             Some(record) => record,
             None => {
-                let err = VideoGenError::new(ERR_INVALID_PARAMS, "未知 call_id");
+                let err = VideoGenError::new(ERR_INVALID_PARAMS, "Unknown call_id");
                 let response = self.video_domain_error(request.id, &err, "", "", "");
                 return (response, AfterResponse::Continue);
             }
@@ -4905,14 +4907,14 @@ impl Core {
                     )
                 }
                 None => {
-                    let err = VideoGenError::new(ERR_INVALID_PARAMS, "未知 call_id");
+                    let err = VideoGenError::new(ERR_INVALID_PARAMS, "Unknown call_id");
                     let response = self.video_domain_error(request.id, &err, "", "", "");
                     return (response, AfterResponse::Continue);
                 }
             }
         };
         if !already_cancelled {
-            let err = VideoGenError::new("cancelled", format!("用户取消：`{call_id}`"));
+            let err = VideoGenError::new("cancelled", format!("Cancelled by user: `{call_id}`"));
             self.video_domain_error(request.id, &err, &engine_id, &model_id, &idem);
         }
         (
@@ -4990,7 +4992,7 @@ fn video_call_id(value: &serde_json::Value) -> Result<String, VideoGenError> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .ok_or_else(|| VideoGenError::new(ERR_INVALID_PARAMS, "`call_id` 不能为空"))
+        .ok_or_else(|| VideoGenError::new(ERR_INVALID_PARAMS, "`call_id` cannot be empty"))
 }
 
 /// ADR-6 success body. `rendered` is deliberately **not** asserted here: no
@@ -5030,7 +5032,7 @@ fn parse_params<T: DeserializeOwned>(
     serde_json::from_value(request.params.clone()).map_err(|_| {
         // Never echo serde's error text: malformed secret-bearing params
         // must not leak values into error messages.
-        Box::new(error(request.id, -32602, format!("{method} 参数格式错误")))
+        Box::new(error(request.id, -32602, format!("Invalid {method} params")))
     })
 }
 
@@ -5068,7 +5070,7 @@ fn engine_error_response(id: u64, method: &str, err: EngineError) -> JsonRpcResp
 fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
     let message = err.to_string();
     match err {
-        StoreError::DraftNotFound(_) => error(id, -32001, "草稿未找到"),
+        StoreError::DraftNotFound(_) => error(id, -32001, "Draft not found"),
         StoreError::DraftInvalidParam(_) => error(id, -32602, message),
         StoreError::DraftUpdatedAtMismatch => error_with_data(
             id,
@@ -5082,9 +5084,9 @@ fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
 
 fn adapter_to_draft_error(err: AdapterError) -> DraftError {
     match err {
-        AdapterError::CliCold => DraftError::EngineCold("CLI 引擎未就绪".into()),
-        AdapterError::McpCold => DraftError::EngineCold("MCP 会话未就绪".into()),
-        AdapterError::CliStopped => DraftError::EngineCold("CLI 引擎已停止".into()),
+        AdapterError::CliCold => DraftError::EngineCold("CLI engine is not ready".into()),
+        AdapterError::McpCold => DraftError::EngineCold("MCP session is not ready".into()),
+        AdapterError::CliStopped => DraftError::EngineCold("CLI engine has stopped".into()),
         AdapterError::McpToolError(peer) => DraftError::Peer(peer.to_string()),
     }
 }
@@ -8927,7 +8929,7 @@ for raw in sys.stdin:
             serde_json::json!({}),
         ));
         let body = list.0.result.unwrap();
-        assert!(body["error"].as_str().unwrap().contains("工具配置损坏"));
+        assert!(body["error"].as_str().unwrap().contains("corrupted"));
         assert_eq!(body["engines"].as_array().unwrap().len(), 0);
     }
 
@@ -8945,7 +8947,7 @@ for raw in sys.stdin:
         ));
         let err = resp.0.error.expect("invalid config must error");
         assert_eq!(err.code, -32602);
-        assert!(err.message.contains("不能同时"));
+        assert!(err.message.contains("cannot set both"));
         assert!(!crate::adapter_config::config_path(dir.path()).exists());
     }
 
@@ -9181,7 +9183,7 @@ for raw in sys.stdin:
         let frames = progress["frames"].as_array().unwrap();
         let mut saw_placeholder = false;
         for f in frames {
-            if f["kind"] == "progress" && f["text"] == "生成中" {
+            if f["kind"] == "progress" && f["text"] == "Generating" {
                 saw_placeholder = true;
             }
         }

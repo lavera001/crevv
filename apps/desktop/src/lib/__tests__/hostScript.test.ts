@@ -164,7 +164,7 @@ describe("BYOK image_gen（唯一 key: image）", () => {
       const typed = error as HostScriptError;
       expect(typed.code).toBe("no_key");
       expect(typed.message).toContain("image key");
-      expect(typed.message).toContain("未发起网络请求");
+      expect(typed.message).toContain("no network request sent");
       expect(called).toBe(false);
     }
   });
@@ -209,7 +209,7 @@ describe("BYOK image_gen（唯一 key: image）", () => {
     const typed = caught as HostScriptError;
     expect(typed.code).toBe("invalid_variants");
     expect(typed.message).toContain("image_gen");
-    expect(typed.message).toContain("期望 2");
+    expect(typed.message).toContain("expected 2");
   });
 
   it("n=1 且回包无 variants 数组：正常返回恰好 1 个节点", async () => {

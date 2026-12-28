@@ -3,9 +3,10 @@
 // Offline mocks only: no real network, no real keys, no real user data dirs.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, type ReactNode } from "react";
 import { BridgeCallError, currentInvoke, setInvoke, type BridgeResult } from "../src/bridge";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   CORRUPTION_NOTICE,
   loadWorkbench,
@@ -20,7 +21,6 @@ import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import {
   useWorkbenchData,
   useWorkbenchDispatch,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import type { WorkbenchData, WorkbenchStore, WorkflowRunRecord, WorkflowWithRun } from "../src/components/state/types";
@@ -81,13 +81,13 @@ function Harness({
   onState?: (data: WorkbenchData, dispatch: React.Dispatch<WorkbenchAction>) => void;
 }) {
   return (
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <SocialStatusProvider autoLoad={false}>
         <SeedAndSpy seed={seed} onState={onState}>
           {children}
         </SeedAndSpy>
       </SocialStatusProvider>
-    </WorkbenchProvider>
+    </SampleWorkbenchProvider>
   );
 }
 
@@ -255,7 +255,7 @@ describe("CV-90 reducer & persistence rules", () => {
     expect(rec.status).toBe("failed");
     expect(rec.finishedAt).toBeTruthy();
     expect(rec.steps[1].status).toBe("failed");
-    expect(rec.steps[1].error).toBe("应用在运行中退出，这一步没有完成");
+    expect(rec.steps[1].error).toBe("The app exited while running; this step did not finish");
     expect(rec.pendingPublish?.idempotencyKey).toBe("pub-unk-1");
   });
 
@@ -305,7 +305,7 @@ describe("CV-90 pure helpers & v0.9 unknown_outcome rules", () => {
   });
 
   it("checkDraftLocally rejects empty and warns over 300 graphemes", () => {
-    expect(checkDraftLocally("   ")).toEqual({ ok: false, error: "草稿为空" });
+    expect(checkDraftLocally("   ")).toEqual({ ok: false, error: "Draft is empty" });
     const longRes = checkDraftLocally("a".repeat(305));
     expect(longRes.ok).toBe(true);
     expect(longRes.warning).toContain("305/300");
@@ -581,7 +581,7 @@ describe("CV-90 sequential runner", () => {
       dispatch,
     });
     expect(emptyRes.ok).toBe(false);
-    if (!emptyRes.ok) expect(emptyRes.reason).toBe("这个工作流没有可执行的步骤");
+    if (!emptyRes.ok) expect(emptyRes.reason).toBe("This workflow has no runnable steps");
 
     // Unavailable engine fails without silent switch.
     const unavailWf: WorkflowWithRun = {
@@ -602,7 +602,7 @@ describe("CV-90 sequential runner", () => {
     expect(unavailRes.ok).toBe(true);
     if (unavailRes.ok) {
       expect(unavailRes.record.steps[1].status).toBe("failed");
-      expect(unavailRes.record.steps[1].error).toBe("所选写作引擎不可用，请改选可用引擎");
+      expect(unavailRes.record.steps[1].error).toBe("Selected writing engine is unavailable. Choose another engine.");
     }
 
     // Empty topic fails collect.
@@ -622,7 +622,7 @@ describe("CV-90 sequential runner", () => {
     expect(noTopicRes.ok).toBe(true);
     if (noTopicRes.ok) {
       expect(noTopicRes.record.steps[0].status).toBe("failed");
-      expect(noTopicRes.record.steps[0].error).toBe("没有可用的话题");
+      expect(noTopicRes.record.steps[0].error).toBe("No topics available");
     }
 
     // Disabled step marked cancelled with 步骤已暂停; publish stops at waiting_confirmation.
@@ -675,7 +675,7 @@ describe("CV-90 sequential runner", () => {
     if (fullRes.ok) {
       expect(fullRes.record.status).toBe("waiting_confirmation");
       expect(fullRes.record.steps[1].status).toBe("cancelled");
-      expect(fullRes.record.steps[1].error).toBe("步骤已暂停");
+      expect(fullRes.record.steps[1].error).toBe("Step paused");
       expect(fullRes.record.steps[2].draftId).toBe("dr-launch");
       expect(fullRes.record.steps[3].status).toBe("succeeded");
       expect(fullRes.record.pendingPublish?.draftId).toBe("dr-launch");
@@ -949,7 +949,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
     });
     await click(view.getByTestId("wfOpenPublishConfirmBtn"));
     await vi.waitFor(() => {
-      expect(view.getByTestId("wfPublishNotice-error").textContent).toContain("发布历史已损坏");
+      expect(view.getByTestId("wfPublishNotice-error").textContent).toContain("Publish history is corrupted");
     });
     expect(() => view.getByTestId("publishConfirmSubmit")).toThrow();
     expect(getData().workflows[0].platforms).toEqual(["x"]);
@@ -963,7 +963,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
     });
     let dispatchRef: React.Dispatch<WorkbenchAction> | null = null;
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <SocialStatusProvider autoLoad={true}>
           <SeedAndSpy
             onState={(_d, disp) => {
@@ -973,13 +973,13 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
             <WorkflowsView />
           </SeedAndSpy>
         </SocialStatusProvider>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => {
       dispatchRef!({ type: "persist/hydrate", data: createInitialWorkbenchData() });
     });
     await vi.waitFor(() => {
-      expect(view.getByTestId("wfBlueskyStatusBadge").textContent).toBe("连接状态暂时无法确认");
+      expect(view.getByTestId("wfBlueskyStatusBadge").textContent).toBe("Connection status could not be confirmed");
     });
   });
 
@@ -1117,7 +1117,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
     const { view } = await mountWithSeed(seed, <WorkflowsView />);
     await vi.waitFor(() => {
       const sel = view.getByTestId("wfStepProvider-st-3") as HTMLSelectElement;
-      expect(sel.textContent).toContain("old-removed-cli（已不可用）");
+      expect(sel.textContent).toContain("old-removed-cli (unavailable)");
     });
   });
 
@@ -1144,10 +1144,10 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
       throw new Error(`unexpected ${cmd}`);
     });
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <WorkbenchLocalSave />
         <WorkflowsView />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await vi.waitFor(() => {
       expect(view.getByTestId("workflows-skeleton")).toBeTruthy();
@@ -1188,7 +1188,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
         secondHistory: async () => ({ ok: false, code: -32000, message: "corrupt", data: { kind: "history_corrupt" } }),
         expectModal: false,
         expectNoticeTestId: "wfPublishNotice-error",
-        expectText: "发布历史已损坏",
+        expectText: "Publish history is corrupted",
       },
       {
         name: "sending",
@@ -1209,7 +1209,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
         }),
         expectModal: false,
         expectNoticeTestId: "wfPublishNotice-sending",
-        expectText: "正在发布中",
+        expectText: "Publishing is in progress",
       },
       {
         name: "now_published",
@@ -1221,7 +1221,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
         }),
         expectModal: false,
         expectNoticeTestId: "wfPublishNotice-error",
-        expectText: "已发布成功",
+        expectText: "is now published",
       },
       {
         name: "no_longer_unknown",
@@ -1233,7 +1233,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
         }),
         expectModal: false,
         expectNoticeTestId: "wfPublishNotice-error",
-        expectText: "不再对应当前未解决的未知结果记录",
+        expectText: "no longer matches an unresolved record",
       },
       {
         name: "still_unknown_opens_with_original_key",
@@ -1556,9 +1556,9 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
   it("Gap 3: shows skeleton on first paint when WorkbenchProvider store is unhydrated and hydrationStatus is idle", () => {
     resetWorkbenchReadErrorForTests(); // leaves hydrationStatus === "idle"
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <WorkflowsView />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(view.getByTestId("workflows-skeleton")).toBeTruthy();
     expect(() => view.getByTestId("wf-steps")).toThrow();

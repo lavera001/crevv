@@ -827,7 +827,7 @@ fn m3_draft_store_crud_over_the_real_core() {
         serde_json::json!({ "draft_id": "d_absent" }),
     );
     assert_eq!(code, -32001);
-    assert_eq!(message, "草稿未找到");
+    assert_eq!(message, "Draft not found");
 
     // draft.delete on an absent id: same method-aware face.
     let (code, _) = m3_error(
@@ -958,7 +958,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
         for frame in progress["frames"].as_array().expect("frames") {
             match frame["kind"].as_str() {
                 Some("progress") => {
-                    if frame["text"] == "生成中" {
+                    if frame["text"] == "Generating" {
                         saw_placeholder = true;
                     }
                 }
@@ -981,7 +981,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
         last_progress = progress.clone();
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(saw_placeholder, "the 生成中 placeholder frame must arrive");
+    assert!(saw_placeholder, "the Generating placeholder frame must arrive");
     assert!(
         saw_terminal,
         "the generation must settle to succeeded; last drain: {last_progress}"
@@ -1212,5 +1212,46 @@ fn bridge_forwards_engine_cli_scan_and_config_delete_and_maps_errors() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while !handle.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn serve_artifact_request_maps_error_kinds_to_403_and_404_with_english_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    let traversal = crevv_desktop_bridge::serve_artifact_request(root, "../secret", None);
+    assert_eq!(traversal.status, 403);
+    let traversal_body = String::from_utf8(traversal.body).unwrap();
+    assert!(traversal_body.is_ascii(), "expected English body: {traversal_body}");
+
+    let missing = crevv_desktop_bridge::serve_artifact_request(root, "art-missing", None);
+    assert_eq!(missing.status, 404);
+    let missing_body = String::from_utf8(missing.body).unwrap();
+    assert!(missing_body.is_ascii(), "expected English body: {missing_body}");
+
+    #[cfg(unix)]
+    {
+        let artifacts_dir = root.join("artifacts");
+        std::fs::create_dir_all(&artifacts_dir).unwrap();
+        let outside = root.join("outside.png");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, artifacts_dir.join("escape.png")).unwrap();
+        let index = serde_json::json!([{
+            "artifact_id": "art-escape",
+            "rel_path": "escape.png",
+            "form": "image",
+            "mime": "image/png",
+            "bytes": 6,
+            "provider": "openai",
+            "model": "gpt-image-1",
+            "created_at": "2026-12-28T00:00:00Z"
+        }]);
+        std::fs::write(artifacts_dir.join("artifacts.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+
+        let escaped = crevv_desktop_bridge::serve_artifact_request(root, "art-escape", None);
+        assert_eq!(escaped.status, 403);
+        let escaped_body = String::from_utf8(escaped.body).unwrap();
+        assert!(escaped_body.contains("out of bounds"), "{escaped_body}");
     }
 }

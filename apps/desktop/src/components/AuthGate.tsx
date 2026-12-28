@@ -55,7 +55,7 @@ const DEFAULT_USER: AuthUser = {
   quotaLimit: 0,
 };
 
-export const STORAGE_TOAST = "本地存储不可用：本次登录仅在当前会话生效";
+export const STORAGE_TOAST = "Local storage is unavailable: this sign-in applies only to the current session";
 
 /// 假登录延迟（ms）：登录中态的最短停留，测试用 vi.advanceTimersByTime 推进。
 export const SIGN_IN_DELAY_MS = 600;

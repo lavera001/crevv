@@ -4,18 +4,18 @@
 // 可观察变化（或守卫确实拦截）。禁止只断言按钮存在 / 文案可搜 / DOM 可查。
 // 无 Provider 的纯视觉单测由 m1-ui-visual.test.tsx 覆盖；这里必须有 Provider。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { HomeView } from "../src/components/views/home";
 import { CommunityView } from "../src/components/views/community";
 import { SettingsView } from "../src/components/views/settings";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import { setInvoke } from "../src/bridge";
 import { resetEnginesCacheForTests } from "../src/lib/engines";
@@ -145,10 +145,10 @@ function StoreProbe({ testid }: { testid: string }) {
 
 function mount() {
   const ui = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <StoreProbe testid="probe" />
       <HomeView />
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return {
     ...ui,
@@ -401,7 +401,7 @@ describe("CV-50 B1 Home：可证伪接线", () => {
 
   it("H17 Quick Post 回复动作把新消息写入线程（caller 生成 id）", async () => {
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
@@ -418,7 +418,7 @@ describe("CV-50 B1 Home：可证伪接线", () => {
         >
           <HomeView />
         </SeedPatch>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const probe = () => JSON.parse(ui.getByTestId("probe").textContent || "{}");
     const before = probe();
@@ -446,7 +446,7 @@ describe("CV-50 B1 Home：可证伪接线", () => {
     // fix1-r2：MOCK 线程默认无 quickPost（冻结 mock 不改），改为 persist/hydrate
     // 种子注入 m-1.quickPost，断言真实 DOM 输入事件写回 store。
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
@@ -463,7 +463,7 @@ describe("CV-50 B1 Home：可证伪接线", () => {
         >
           <HomeView />
         </SeedPatch>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const state = () => JSON.parse(ui.getByTestId("probe").textContent ?? "{}");
     const titleInput = await vi.waitFor(() => {
@@ -491,10 +491,10 @@ import { WorkflowsView } from "../src/components/views/workflows";
 
 function mountView(view: "project" | "studio" | "library" | "calendar" | "campaigns" | "persona" | "workflows" | "community" | "settings") {
   const ui = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <StoreProbe testid="probe" />
       {view === "project" ? <ProjectView /> : view === "studio" ? <StudioView /> : view === "library" ? <LibraryView /> : view === "calendar" ? <CalendarView /> : view === "campaigns" ? <CampaignsView /> : view === "persona" ? <PersonaView /> : view === "community" ? <CommunityView /> : view === "settings" ? <SettingsView /> : <SeedPatch patch={() => {}}><WorkflowsView /></SeedPatch>}
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return {
     ...ui,
@@ -1025,7 +1025,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     const before = (ui.state().closedLoop.signals as unknown[]).length;
     await click(ui.getByTestId("wfPullSignalsBtn"));
     expect((ui.state().closedLoop.signals as unknown[]).length).toBe(before);
-    expect(ui.state().toast).toContain("手动添加");
+    expect(ui.state().toast).toContain("add them manually");
   });
 
   it("W04 Pick 信号写回 selectedSignalId", async () => {
@@ -1040,7 +1040,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(an).toBeTruthy();
     await click(ui.getByTestId(`wfApplyInsight-${an!.id}`));
     expect((ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => a.id === an!.id)?.applied).toBe(false);
-    expect(ui.state().toast).toContain("不写入 Memory");
+    expect(ui.state().toast).toContain("does not write to Memory");
   });
 
   it("W05 阶段页签写回 closedLoop.activeStageTab 并过滤步骤", async () => {
@@ -1067,7 +1067,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     const before = (ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused;
     await click(btn);
     expect((ui.state().workflows as Array<{ id: string; paused: boolean }>).find((w) => w.id === "wf-1")?.paused).toBe(!before);
-    expect(ui.state().toast).toContain("已暂停");
+    expect(ui.state().toast).toContain("paused");
   });
 
   it("W07b More 菜单开合写回 UI 临时态（不入撤销栈）", async () => {
@@ -1114,7 +1114,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
       };
     };
     const ui = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
@@ -1123,7 +1123,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
         >
           <WorkflowsView />
         </SeedPatch>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const state = () => JSON.parse(ui.getByTestId("probe").textContent ?? "{}");
     await vi.waitFor(() => {
@@ -1136,7 +1136,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     cleanup();
 
     const ui2 = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <StoreProbe testid="probe" />
         <SeedPatch
           patch={(d) => {
@@ -1145,7 +1145,7 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
         >
           <WorkflowsView />
         </SeedPatch>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     const state2 = () => JSON.parse(ui2.getByTestId("probe").textContent ?? "{}");
     await vi.waitFor(() => {
@@ -1362,10 +1362,10 @@ describe("CV-50 B5 Settings：可证伪接线（E05–E14）", () => {
     const ui = mountView("settings");
     await go(ui, "general");
     const before = (ui.state().settings.general as { language: string }).language;
-    await choose(ui.getByTestId("setGeneralLang"), "简体中文 (Simplified Chinese)");
+    await choose(ui.getByTestId("setGeneralLang"), "zh-Hans");
     const after = (ui.state().settings.general as { language: string }).language;
     expect(after).not.toBe(before);
-    expect(after).toBe("简体中文 (Simplified Chinese)");
+    expect(after).toBe("zh-Hans");
   });
 
   it("E13 Save Rules 写回 instructions", async () => {

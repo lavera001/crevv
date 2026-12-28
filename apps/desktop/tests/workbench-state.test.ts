@@ -6,7 +6,8 @@
 // 合并）；§7 serialize/hydrate 往返与坏输入。
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { UNDO_LIMIT, workbenchReducer } from "../src/components/state/reducer";
-import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../src/components/state/initial";
+import {  createInitialWorkbenchUi } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { hydrateWorkbench, serializeWorkbench, WORKBENCH_SCHEMA_VERSION } from "../src/components/state/persist";
 import { canRedo, canUndo, selectCurrentPersona, selectCurrentProject, selectLibraryForProject } from "../src/components/state/selectors";
 import type { WorkbenchStore } from "../src/components/state/types";

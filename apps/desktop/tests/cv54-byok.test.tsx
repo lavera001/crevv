@@ -6,6 +6,7 @@
 // 零真实凭据、禁 fixture 充数）、AC-CV54-12（未授权真跑一律 mock）。
 // 全程 setInvoke mock；无真实 key / 账号 / 公网出网。
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { setInvoke, type BridgeResult } from "../src/bridge";
@@ -14,9 +15,9 @@ import {
 } from "../src/components/views/settings";
 import { SettingsView } from "../src/components/views/settings";
 import {
-  WorkbenchProvider, useWorkbenchDispatch,
+  useWorkbenchDispatch,
 } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 
 afterEach(() => {
   cleanup();
@@ -128,16 +129,16 @@ describe("AC-CV54-10 SSRF 前置门禁", () => {
     const actions: Array<Record<string, unknown>> = [];
     await saveApiProvider("x", "X", { baseUrl: "http://10.0.0.5/v1", secret: FAKE_KEY }, FAKE_PASS, () => {}, (a) => actions.push(a as unknown as Record<string, unknown>));
     expect(captured).toHaveLength(0);
-    expect(JSON.stringify(actions)).toContain("安全门禁");
+    expect(JSON.stringify(actions)).toContain("security check");
     expect(JSON.stringify(actions)).not.toContain(FAKE_KEY);
   });
 
-  it("有 key 但空口令：不调 secretSet，不给空口令过桥", async () => {
+  it("有 key 但空passphrase：不调 secretSet，不给空passphrase过桥", async () => {
     const captured = mockEngineBridge();
     const actions: Array<Record<string, unknown>> = [];
     await saveApiProvider("x", "X", { baseUrl: "https://api.example.test/v1", secret: FAKE_KEY }, "", () => {}, (a) => actions.push(a as unknown as Record<string, unknown>));
     expect(captured).toHaveLength(0);
-    expect(JSON.stringify(actions)).toContain("口令");
+    expect(JSON.stringify(actions)).toContain("passphrase");
   });
 });
 
@@ -147,7 +148,7 @@ describe("AC-CV54-11/12 全 mock 零凭据与失败友好", () => {
     mockEngineBridge({ secretSetFail: true });
     await saveApiProvider("x", "X", { baseUrl: "https://api.example.test/v1", secret: FAKE_KEY }, FAKE_PASS, () => {}, (a) => actions.push(a as unknown as Record<string, unknown>));
     const toast = actions.find((a) => a.type === "ui/toast") as { text?: string } | undefined;
-    expect(toast?.text).toBe("保存失败：请检查引擎配置与本地口令");
+    expect(toast?.text).toBe("Save failed: check engine configuration and local passphrase");
     expect(toast?.text).not.toContain("raw");
     expect(toast?.text).not.toContain(FAKE_KEY);
   });
@@ -155,9 +156,9 @@ describe("AC-CV54-11/12 全 mock 零凭据与失败友好", () => {
   it("UI：SettingsView 的 Save 按钮经 bridge 落 engineConfigSave（顶层键恰 params）", async () => {
     const captured = mockEngineBridge();
     const view = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <Seed><SettingsView /></Seed>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
     await act(async () => { view.getByTestId("setProviderTabApi").click(); });

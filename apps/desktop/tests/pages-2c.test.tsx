@@ -5,7 +5,7 @@ import { act, type ComponentType } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
 // CV-48: the sidebar reads the workbench store, so <App/> renders need the provider.
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { WorkflowsView } from "../src/components/views/workflows";
 import { CommunityView } from "../src/components/views/community";
 import { PluginsView } from "../src/components/views/plugins";
@@ -22,24 +22,24 @@ async function expectThreeStates(
   emptyTitle: string,
   errorPrefix: string,
 ) {
-  const empty = render(<View state="empty" />);
+  const empty = render(<SampleWorkbenchProvider><View state="empty" /></SampleWorkbenchProvider>);
   expect(empty.getByTestId("state-empty").textContent).toContain(emptyTitle);
   cleanup();
 
-  const loading = render(<View state="loading" />);
+  const loading = render(<SampleWorkbenchProvider><View state="loading" /></SampleWorkbenchProvider>);
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   });
   expect(loading.getByTestId(skeletonId)).toBeTruthy();
   cleanup();
 
-  const failed = render(<View state="error" />);
+  const failed = render(<SampleWorkbenchProvider><View state="error" /></SampleWorkbenchProvider>);
   expect(failed.getByTestId("state-error").textContent).toContain(errorPrefix);
 }
 
 describe("batch 2c — workflows", () => {
   it("renders signals, stepper and workflow steps", () => {
-    const { getByTestId } = render(<WorkflowsView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider hydrated><WorkflowsView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-workflows")).toBeTruthy();
     expect(getByTestId("workflow-chips")).toBeTruthy();
     expect(getByTestId("workflow-cards-2col")).toBeTruthy();
@@ -49,7 +49,7 @@ describe("batch 2c — workflows", () => {
 
   // m1-ui-visual-b3：populated 照搬原型后的关键默认态文案。
   it("matches the prototype default-state copy (b3)", () => {
-    const { getByTestId } = render(<WorkflowsView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider hydrated><WorkflowsView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-subtitle").textContent).toBe("01 Collect → 02 Analyze → 03 Draft (optional) → 04 Distribute (approval) → 05 Evolve");
     expect(getByTestId("workflow-chips").textContent).toContain("New Closed-Loop Workflow");
     expect(getByTestId("workflow-cards-2col").textContent).toContain("94/100");
@@ -62,24 +62,24 @@ describe("batch 2c — workflows", () => {
     expect(getByTestId("page-workflows").textContent).toContain("Not yet approved");
     expect(getByTestId("wf-stepper").textContent).toContain("You approve first");
     expect(getByTestId("wf-steps").children.length).toBe(7);
-    expect(getByTestId("wfStepProvider-st-1").textContent).toBe("本机步骤");
-    expect(getByTestId("wfStepProvider-st-4").textContent).toBe("本机步骤");
+    expect(getByTestId("wfStepProvider-st-1").textContent).toBe("Local step");
+    expect(getByTestId("wfStepProvider-st-4").textContent).toBe("Local step");
   });
 
   it("is reachable by clicking nav-workflows", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-workflows"));
     expect(getByTestId("page-workflows")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(WorkflowsView, "workflows-skeleton", "还没有闭环工作流", "工作流数据加载失败");
+    await expectThreeStates(WorkflowsView, "workflows-skeleton", "No workflows yet", "Failed to load workflow");
   });
 });
 
 describe("batch 2c — community", () => {
   it("renders filters and five community cards sorted by remixes", () => {
-    const { getByTestId } = render(<CommunityView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CommunityView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-community")).toBeTruthy();
     expect(getByTestId("community-filters")).toBeTruthy();
     expect(getByTestId("comCardsGrid")).toBeTruthy();
@@ -92,19 +92,19 @@ describe("batch 2c — community", () => {
   });
 
   it("is reachable by clicking nav-community", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-community"));
     expect(getByTestId("page-community")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(CommunityView, "community-skeleton", "当前筛选下没有匹配的社区工作流", "社区列表加载失败");
+    await expectThreeStates(CommunityView, "community-skeleton", "No community workflows match", "Failed to load community");
   });
 });
 
 describe("batch 2c — plugins", () => {
   it("renders category tabs and six plugin cards", () => {
-    const { getByTestId } = render(<PluginsView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><PluginsView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-plugins")).toBeTruthy();
     expect(getByTestId("plugins-filters")).toBeTruthy();
     expect(getByTestId("pluginsGridBox")).toBeTruthy();
@@ -115,19 +115,19 @@ describe("batch 2c — plugins", () => {
   });
 
   it("is reachable by clicking nav-plugins", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-plugins"));
     expect(getByTestId("page-plugins")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(PluginsView, "plugins-skeleton", "没有匹配的插件", "插件列表加载失败");
+    await expectThreeStates(PluginsView, "plugins-skeleton", "No matching plugins", "Failed to load plugins");
   });
 });
 
 describe("batch 2c — settings", () => {
   it("renders the fixed left nav and the models content card by default", () => {
-    const { getByTestId } = render(<SettingsView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><SettingsView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-settings")).toBeTruthy();
     expect(getByTestId("settings-shell")).toBeTruthy();
     expect(getByTestId("settings-nav-pane")).toBeTruthy();
@@ -138,19 +138,19 @@ describe("batch 2c — settings", () => {
   });
 
   it("is reachable by clicking nav-settings", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-settings"));
     expect(getByTestId("page-settings")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(SettingsView, "settings-skeleton", "这里还没有记录", "设置读取失败");
+    await expectThreeStates(SettingsView, "settings-skeleton", "Nothing here yet", "Failed to load settings");
   });
 });
 
 describe("batch 4 — settings section switching", () => {
   it("switches models → mcp → general, migrating the active nav item", async () => {
-    const { getByTestId } = render(<SettingsView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><SettingsView /></SampleWorkbenchProvider>);
     const navItem = (id: string) => getByTestId(`settings-nav-${id}`) as HTMLButtonElement;
     // default section: models, active on the nav item.
     expect(navItem("models").className).toContain("active");

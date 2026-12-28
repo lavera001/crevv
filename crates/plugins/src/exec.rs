@@ -113,25 +113,25 @@ impl fmt::Display for ExecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SpawnFailed { script, detail } => {
-                write!(f, "[{script}] 无法启动宿主脚本：{detail}")
+                write!(f, "[{script}] Failed to start host script: {detail}")
             }
             Self::NonZeroExit {
                 script,
                 code,
                 stderr,
             } => {
-                write!(f, "[{script}] 宿主脚本执行失败（exit={code}）：{stderr}")
+                write!(f, "[{script}] Host script failed (exit={code}): {stderr}")
             }
             Self::Timeout { script, timeout_ms } => {
-                write!(f, "[{script}] 宿主脚本执行超时（{timeout_ms}ms）")
+                write!(f, "[{script}] Host script timed out ({timeout_ms}ms)")
             }
             Self::MissingArtifact { script, path } => {
-                write!(f, "[{script}] 宿主脚本未产出产物：{path}")
+                write!(f, "[{script}] Host script did not produce artifact: {path}")
             }
             Self::MissingVersion { script } => {
-                write!(f, "[{script}] 宿主脚本未回报 script_version")
+                write!(f, "[{script}] Host script did not report script_version")
             }
-            Self::InvalidDate { input } => write!(f, "日期解析失败：{input}"),
+            Self::InvalidDate { input } => write!(f, "Failed to parse date: {input}"),
         }
     }
 }

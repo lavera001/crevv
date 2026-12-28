@@ -244,7 +244,7 @@ fn redirect_is_refused_and_key_never_replayed() {
         allow_private: false,
     };
     let err = run_generation(&config, "prompt", &mut sink).unwrap_err();
-    assert!(matches!(err, DraftError::Peer(ref msg) if msg.contains("重定向")));
+    assert!(matches!(err, DraftError::Peer(ref msg) if msg.contains("redirect")));
     // Exactly one dial: the redirect target was never contacted.
     assert_eq!(server.hits.load(Ordering::SeqCst), 1);
     assert!(!err.to_string().contains(CANARY));
@@ -367,5 +367,5 @@ fn cli_full_text_frames_as_one_token_with_finish() {
 fn cli_placeholder_frame_is_progress_with_text() {
     let frame = crevv_core::draft::engine::cli_placeholder_frame();
     assert_eq!(frame.kind, FrameKind::Progress);
-    assert_eq!(frame.text.as_deref(), Some("生成中"));
+    assert_eq!(frame.text.as_deref(), Some("Generating"));
 }

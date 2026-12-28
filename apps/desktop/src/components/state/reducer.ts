@@ -134,7 +134,7 @@ function finalizeInterruptedWorkflowRuns(
         ? {
             ...s,
             status: "failed" as const,
-            error: "应用在运行中退出，这一步没有完成",
+            error: "The app exited while running; this step did not finish",
             finishedAt: s.finishedAt ?? nowIso,
           }
         : s,
@@ -1051,7 +1051,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`canvas/addWire: cycle detected (${action.from} -> ${action.to})`);
         return {
           ...store,
-          ui: { ...store.ui, toast: { id: (store.ui.toast?.id ?? 0) + 1, text: "无法连接：该连线会形成循环" } },
+          ui: { ...store.ui, toast: { id: (store.ui.toast?.id ?? 0) + 1, text: "Cannot connect: this wire would create a cycle" } },
         };
       }
       const nextWires = [...wires, { id: action.wireId, from: action.from, to: action.to }];

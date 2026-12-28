@@ -97,7 +97,7 @@ export async function retryWorkbenchLoad(dispatch: React.Dispatch<WorkbenchActio
   setWorkbenchHydrationStatus("loading");
   const result = await loadWorkbench();
   if (result.source === "error") {
-    setWorkbenchReadError(result.readError ?? "无法读取本地工作台存档");
+    setWorkbenchReadError(result.readError ?? "Unable to read local workbench archive");
     setWorkbenchHydrationStatus("error");
     return false;
   }
@@ -158,7 +158,7 @@ export function useLocalSave(): void {
     void loadWorkbench().then((result) => {
       if (cancelled) return;
       if (result.source === "error") {
-        setWorkbenchReadError(result.readError ?? "无法读取本地工作台存档");
+        setWorkbenchReadError(result.readError ?? "Unable to read local workbench archive");
         setWorkbenchHydrationStatus("error");
         return;
       }

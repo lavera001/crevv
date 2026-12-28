@@ -22,7 +22,7 @@ declare global {
 }
 
 function forward(_command: string, _args?: Record<string, unknown>): never {
-  throw new Error("bridge 未接入：桌面宿主未注入 invoke");
+  throw new Error("Bridge unavailable: desktop host did not inject invoke");
 }
 
 if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {

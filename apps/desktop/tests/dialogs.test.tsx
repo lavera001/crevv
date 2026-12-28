@@ -5,7 +5,7 @@ import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { AppWithAuth } from "../src/components/AppWithAuth";
 import { STORAGE_KEY } from "../src/components/AuthGate";
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { createSampleWorkbenchData, SampleWorkbenchProvider } from "./sample-fixture";
 import { DialogHost, useOpenDialog } from "../src/components/dialogs/DialogHost";
 import { Sidebar } from "../src/components/Sidebar";
 import type { DialogId } from "../src/components/dialogs/ids";
@@ -28,9 +28,9 @@ function Trigger({ id }: { id: DialogId }) {
 async function openAndAssert(id: DialogId, title: string) {
   const { getByTestId } = render(
     // CV-48: the four rewritten dialogs read the workbench store.
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <DialogHost><Trigger id={id} /></DialogHost>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   await click(getByTestId(`trigger-${id}`));
   expect(getByTestId(`dialog-${id}`)).toBeTruthy();
@@ -70,7 +70,7 @@ describe("dialog internals and global shortcuts", () => {
   // covered by cv48-interaction.test.tsx.
   it("Cmd/Ctrl+K opens the command palette", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><DialogHost><Trigger id="notifyDialog" /></DialogHost></WorkbenchProvider>,
+      <SampleWorkbenchProvider><DialogHost><Trigger id="notifyDialog" /></DialogHost></SampleWorkbenchProvider>,
     );
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
@@ -81,14 +81,14 @@ describe("dialog internals and global shortcuts", () => {
   // CV-49：dialog 现在从 store 读候选，独立渲染需包 Provider（断言不变）。
   it("picker shows the empty-library note", () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><PickerDialog onClose={() => {}} empty /></WorkbenchProvider>,
+      <SampleWorkbenchProvider><PickerDialog onClose={() => {}} empty /></SampleWorkbenchProvider>,
     );
-    expect(getByTestId("picker-empty").textContent).toContain("素材库为空，请先新建素材");
+    expect(getByTestId("picker-empty").textContent).toContain("Your library is empty");
   });
 
   it("cmdk shows the no-match note", () => {
     const { getByTestId } = render(
-      <WorkbenchProvider><CmdkDialog onClose={() => {}} empty /></WorkbenchProvider>,
+      <SampleWorkbenchProvider><CmdkDialog onClose={() => {}} empty /></SampleWorkbenchProvider>,
     );
     expect(getByTestId("cmdk-empty").textContent).toBe("No matching commands.");
   });
@@ -102,16 +102,16 @@ describe("dialog internals and global shortcuts", () => {
       STORAGE_KEY,
       JSON.stringify({ auth: { signedIn: true, user: { name: "Maya Lin", email: "maya@crevv.studio", initial: "M" } } }),
     );
-    const { getByTestId } = render(<AppWithAuth />);
+    const { getByTestId } = render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
     await click(getByTestId("openCmdkBtn"));
     expect(getByTestId("dialog-cmdkDialog")).toBeTruthy();
   });
 
   it("the sidebar Space button opens the workspace dialog (O-1=A)", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost><Sidebar active="home" onNavigate={() => {}} /></DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     await click(getByTestId("sidebarSpaceBtn"));
     expect(getByTestId("dialog-workspaceDialog")).toBeTruthy();
@@ -119,9 +119,9 @@ describe("dialog internals and global shortcuts", () => {
 
   it("nav-projects only toggles recent expansion, never opens the workspace dialog (O-1=A)", async () => {
     const { getByTestId } = render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost><Sidebar active="home" onNavigate={() => {}} /></DialogHost>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
     expect(getByTestId("nav-projects").getAttribute("aria-expanded")).toBe("true");
     await click(getByTestId("nav-projects"));

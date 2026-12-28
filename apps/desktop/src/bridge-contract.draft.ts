@@ -719,7 +719,7 @@ export const MOCK_ADAPTER_STATUS: AdapterStatusResult = {
 };
 
 export const MOCK_MCP_TOOLS: McpToolsResult = {
-  output: [{ name: "read_canvas", description: "读取当前画布节点" }],
+  output: [{ name: "read_canvas", description: "Read current canvas nodes" }],
   nextCursor: "cursor-1",
 };
 
@@ -1182,8 +1182,8 @@ export const MOCK_PERSONA_HARBOR: Persona = {
     x: { connected: true, handle: "@harbornoir", followers: "11.2K", isDefault: true },
     youtube: { connected: true, handle: "Harbor Animatics", followers: "22.5K", isDefault: true },
     tiktok: { connected: true, handle: "@harbornoir", followers: "29.4K", isDefault: false },
-    douyin: { connected: true, handle: "Harbor Noir 剧场", followers: "12.8K", isDefault: false },
-    wechat: { connected: true, handle: "Harbor Noir 频道", followers: "7.3K", isDefault: false },
+    douyin: { connected: true, handle: "Harbor Noir Studio", followers: "12.8K", isDefault: false },
+    wechat: { connected: true, handle: "Harbor Noir Channel", followers: "7.3K", isDefault: false },
     linkedin: { connected: false, handle: "", followers: "", isDefault: false },
     threads: { connected: false, handle: "", followers: "", isDefault: false },
     spotify: { connected: true, handle: "Harbor Audio Drama", followers: "9.1K", isDefault: false },
@@ -1225,11 +1225,11 @@ export const MOCK_PERSONA: Persona = {
   // m1-ui-visual-b1 只增：原型 per-maya 的目的地账号（Home Destinations 计数）。
   accounts: {
     instagram: { connected: true, handle: "@mayacreates.studio", followers: "42.8K", isDefault: true },
-    rednote: { connected: true, handle: "@Maya日常胶片", followers: "68.2K", isDefault: true },
+    rednote: { connected: true, handle: "@mayafilm", followers: "68.2K", isDefault: true },
     x: { connected: true, handle: "@mayalin_craft", followers: "19.4K", isDefault: true },
     youtube: { connected: true, handle: "Maya Creates", followers: "31.0K", isDefault: false },
     tiktok: { connected: false, handle: "", followers: "", isDefault: false },
-    douyin: { connected: true, handle: "Maya 日常胶片", followers: "54.1K", isDefault: false },
+    douyin: { connected: true, handle: "Maya Film Notes", followers: "54.1K", isDefault: false },
     wechat: { connected: false, handle: "", followers: "", isDefault: false },
     linkedin: { connected: true, handle: "Maya Lin", followers: "8.7K", isDefault: false },
     threads: { connected: true, handle: "@mayacreates", followers: "14.1K", isDefault: false },
@@ -2469,18 +2469,18 @@ export type DraftEventKind = "token" | "thinking" | "progress" | "cancelled";
 // MCP 文案。-32005 仅属 adapter.probe（B7），不入本表。draft.list 无 -32001
 // 语义（空集非错误）。
 export const HINT_32001_BY_METHOD: Readonly<Record<string, string>> = {
-  "draft.generate": "引擎未配置或请求无效",
-  "draft.cancel": "请求 ID 无效或已结束",
-  "draft.status": "请求 ID 无效或已过期",
-  "draft.progress": "请求 ID 无效或已过期",
-  "draft.read": "草稿未找到",
-  "draft.save": "草稿未找到",
-  "draft.delete": "草稿未找到",
-  "engine.secret.set": "请先配置引擎",
+  "draft.generate": "Engine not configured or invalid request",
+  "draft.cancel": "Request ID is invalid or already finished",
+  "draft.status": "Request ID is invalid or expired",
+  "draft.progress": "Request ID is invalid or expired",
+  "draft.read": "Draft not found",
+  "draft.save": "Draft not found",
+  "draft.delete": "Draft not found",
+  "engine.secret.set": "Configure the engine first",
 };
 
-/// 未命中本表的 -32001（adapter 面）沿用既有文案。
-export const HINT_32001_ADAPTER_DEFAULT = "CLI 未就绪：请先在工具页完成接入";
+/// Default -32001 hint for adapter methods.
+export const HINT_32001_ADAPTER_DEFAULT = "CLI is not ready: connect it on the Tools page first";
 
 // ---------------------------------------------------------------------------
 // CV-58: marketing.calendar.list (只读营销日历，规格 r2 GO)

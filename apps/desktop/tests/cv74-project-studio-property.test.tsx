@@ -5,20 +5,21 @@
 // hashtag 无重复 / 纯 toast 控件必有状态变化 / 无 localStorage 工作台键写入 / 零真实 key 形态。
 // 失败输出 seed 与步骤轨迹。
 import { act } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   WORKBENCH_READ_COMMAND,
   WORKBENCH_WRITE_COMMAND,
   resetLocalSaveForTests,
 } from "../src/components/state/localSave";
+import { SAMPLE_MIGRATION_MARKER_KEY } from "../src/components/state/sampleMigration";
 import { WorkbenchLocalSave } from "../src/components/state/localSaveHooks";
 import {
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
 import { ProjectView } from "../src/components/views/project";
@@ -50,16 +51,16 @@ const bridgeCalls: string[] = [];
 function installDisk(): void {
   writes.length = 0; bridgeCalls.length = 0;
   const data = structuredClone(createInitialWorkbenchData());
+  const envelope = JSON.stringify({ schemaVersion: 1, savedAt: new Date().toISOString(), data });
   setInvoke(async (command, args) => {
     bridgeCalls.push(command);
-    if (command === WORKBENCH_READ_COMMAND) return { ok: true, result: { main: null, backup: null } };
+    if (command === WORKBENCH_READ_COMMAND) return { ok: true, result: { main: envelope, backup: null } };
     if (command === WORKBENCH_WRITE_COMMAND) {
       writes.push({ args: args as Record<string, unknown> });
       return { ok: true, result: { saved: true } };
     }
     throw new Error(`unexpected command: ${command}`);
   });
-  void data;
 }
 
 function Probe() {
@@ -72,11 +73,11 @@ function Probe() {
 function mount(view: "project" | "studio"): void {
   installDisk();
   render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <WorkbenchLocalSave />
       <Probe />
       {view === "project" ? <ProjectView /> : <StudioView />}
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 
@@ -176,7 +177,13 @@ function checkInvariants(seed: number, step: number, action: string, trace: stri
   ], `seed=${seed} step=${step} 真实网络命令 ${c}`).toContain(c);
 }
 
-beforeEach(() => { vi.useFakeTimers(); dataRef = null; storeRef = null; resetLocalSaveForTests(); });
+beforeEach(() => {
+  vi.useFakeTimers();
+  dataRef = null;
+  storeRef = null;
+  resetLocalSaveForTests();
+  try { localStorage.setItem(SAMPLE_MIGRATION_MARKER_KEY, "1"); } catch {}
+});
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); setInvoke(originalInvoke); resetLocalSaveForTests(); });
 
 describe("CV-74 property：固定种子随机点击（3 seed × 60 步）", () => {

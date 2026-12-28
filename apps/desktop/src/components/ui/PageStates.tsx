@@ -97,7 +97,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
             boxShadow: shadow.card,
           }}
         >
-          重试
+          Retry
         </button>
       ) : null}
     </div>
@@ -109,7 +109,7 @@ export function PageStates({
   error,
   loading,
   empty,
-  emptyTitle = "暂无数据",
+  emptyTitle = "No data yet",
   emptyBody,
   onRetry,
   children,

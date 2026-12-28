@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { currentInvoke, setInvoke } from "../src/bridge";
 import type { WorkbenchAction } from "../src/components/state/actions";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   flushOnClose,
   resetLocalSaveForTests,
@@ -149,7 +149,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
   it("AC-CV52-10 生产挂载静态门禁：AppWithAuth 在 WorkbenchProvider 子树内挂 WorkbenchLocalSave", () => {
     const source = appWithAuthSource as string;
     expect(source).toMatch(/import\s*\{\s*WorkbenchLocalSave\s*\}\s*from\s*["'][^"']*localSaveHooks["']/);
-    const providerOpen = source.indexOf("<WorkbenchProvider>");
+    const providerOpen = source.search(/<WorkbenchProvider\b/);
     const providerClose = source.indexOf("</WorkbenchProvider>", providerOpen);
     const mountIdx = source.indexOf("<WorkbenchLocalSave");
     expect(providerOpen).toBeGreaterThan(-1);
@@ -198,7 +198,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
 
   it("AC-CV52-12 生产挂载树：autoSave 关闭不自动写，Save Draft/关闭 flush 仍可写", async () => {
     const off = structuredClone(createInitialWorkbenchData());
-    off.settings.general.autoSave = false; // 深拷贝：createInitialWorkbenchData 共享 MOCK 引用，直改会污染后续用例
+    off.settings.general.autoSave = false;
     installDisk({ main: validArchiveText(off) });
     mountProductionTree();
     await settle();
@@ -219,6 +219,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     installDisk({ main: validArchiveText() });
     mountProductionTree();
     await settle();
+    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
     const beforeZoom = JSON.parse(disk.main!).data.canvas.boards[0].zoom;
 
@@ -235,6 +236,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     installDisk({ main: validArchiveText() });
     mountProductionTree();
     await settle();
+    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
 
     actDispatch({ type: "canvas/setViewport", boardId, zoom: 1.4, panX: 100, panY: 36 });
@@ -280,6 +282,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     mountProductionTree();
     await settle();
 
+    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
     actDispatch({ type: "canvas/setViewport", boardId, zoom: 1.3, panX: 55, panY: 66 });
     expect(disk.writes).toHaveLength(0); // 防抖窗口内未写

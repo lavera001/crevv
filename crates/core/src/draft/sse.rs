@@ -17,11 +17,11 @@ use super::{DraftFrame, FrameKind};
 /// size violations likewise (the peer sent too much).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SseError {
-    #[error("引擎连接中断")]
+    #[error("Engine connection closed")]
     ConnectionClosed,
-    #[error("引擎响应超过大小上限")]
+    #[error("Engine response exceeded size limit")]
     TooLarge,
-    #[error("引擎响应格式有误")]
+    #[error("Malformed engine response")]
     Malformed,
 }
 

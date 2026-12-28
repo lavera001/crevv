@@ -135,7 +135,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
 
         <div>
           <div className="field-label">
-            Projects in {activeWorkspace.name} ({wsProjects.length})
+            Projects in {activeWorkspace?.name ?? "workspace"} ({wsProjects.length})
           </div>
           <div className="od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
             {wsProjects.length === 0 ? (

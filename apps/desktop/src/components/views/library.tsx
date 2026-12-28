@@ -14,7 +14,8 @@
  */
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
-import { MOCK_CALENDAR, MOCK_WORKBENCH, type LibraryAsset } from "../../bridge-contract.draft";
+import { type CalendarEvent, type LibraryAsset } from "../../bridge-contract.draft";
+import { createInitialWorkbenchData } from "../state/initial";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -28,7 +29,7 @@ import { UiIcon } from "../icons";
 import { projectIcon } from "./project";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "素材库加载失败：请重试或重启核心";
+const ERROR = "Failed to load library: retry or restart the core";
 
 /// CV-75 L12（D-3 选项 A）：原型 formatSec()（`m:ss`）。
 function formatSec(sec: number): string {
@@ -103,7 +104,7 @@ function isoDayLabel(iso: string, todayIso: string): string {
 }
 
 /// 原型 assetSchedule()：资产是否已排期、何时、几个渠道。
-function assetSchedule(assetId: string, events: typeof MOCK_CALENDAR.events, todayIso: string) {
+function assetSchedule(assetId: string, events: CalendarEvent[], todayIso: string) {
   const evs = events.filter((e) => (e.assetIds || []).indexOf(assetId) >= 0);
   if (!evs.length) return { kind: "none", label: "Not scheduled", channels: 0, total: 0 };
   const byTime = (a: typeof evs[number], b: typeof evs[number]) => ((a.date + (a.time || "")) < (b.date + (b.time || "")) ? -1 : 1);
@@ -233,7 +234,8 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
-  const wb = (store ?? MOCK_WORKBENCH) as unknown as typeof store & object;
+  const emptyFallback = createInitialWorkbenchData();
+  const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const library = wb.library;
   /// CV-50 L12：试听状态在 store 顶层（libraryPlayingId，单实例）；未接线
@@ -702,12 +704,12 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="library" title="Library" subtitle="Full-frame assets, live audio audition & multi-asset Studio bundles">
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="素材库还是空的，上传文件或新建素材即可开始。"
-        emptyBody="当前筛选下没有匹配素材。"
+        emptyTitle="Your library is empty. Upload a file or add an asset to get started."
+        emptyBody="No assets match the current filters."
         emptyActions={
           <>
-            <ActionButton id="lib-empty-new">新建素材</ActionButton>
-            <ActionButton id="lib-reset-filters">清除筛选</ActionButton>
+            <ActionButton id="lib-empty-new">New asset</ActionButton>
+            <ActionButton id="lib-reset-filters">Clear filters</ActionButton>
           </>
         }
         skeleton={<SkeletonLibrary />}

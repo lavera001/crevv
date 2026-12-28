@@ -1,109 +1,186 @@
 /**
- * initial.ts — store 初始值（SPEC-DESKTOP-STATE-001 §4「初始值」）
+ * initial.ts — Clean empty default workspace state.
  *
- * 负责：从冻结 mock（MOCK_WORKBENCH 等）生成 WorkbenchData + WorkbenchUi，
- * 保证外观与当前 main 一致；补齐 WorkbenchData 相对 WorkbenchState 的新增
- * 字段默认值（composer 草稿、意图、附件、activeThreadId、plans/activePlanId、
- * activeWorkflowId 等）。不修改 mock 内容本身。
- * 不负责：reducer（reducer.ts）；持久化（CV-52）。
- * 存在理由：CV-48～CV-52 拿到的初始态必须与页面当前直读的 MOCK_* 完全一致，
- * 换数据源时外观零漂移。
+ * Production launches, corrupt-archive fallbacks, field repairs, and Settings
+ * Reset all start from an empty workspace with zero sample user content.
+ * Built-in catalogs (plugins and community templates) are preserved with no
+ * fabricated saved/installed/key/latency state.
  */
 
-import { MOCK_WORKBENCH, addDaysLocalIso, getLocalTodayParts } from "../../bridge-contract.draft";
+import {
+  MOCK_COMMUNITY,
+  MOCK_PLUGINS,
+  getLocalTodayParts,
+} from "../../bridge-contract.draft";
 import type { WorkbenchData, WorkbenchUi } from "./types";
 
-export function createInitialWorkbenchData(): WorkbenchData {
-  const wb = MOCK_WORKBENCH;
-  const localToday = getLocalTodayParts();
-  const sampleOffsets = [0, 2, -2, 4];
-  const calendar = {
-    ...wb.calendar,
+export function createDefaultPlugins() {
+  return MOCK_PLUGINS.map((p) => ({
+    ...p,
+    enabled: false,
+    installed: false,
+    status: "Not Installed",
+    keyId: "",
+    lastPing: "",
+  }));
+}
+
+export function createDefaultCommunity() {
+  return MOCK_COMMUNITY.map((tpl) => ({
+    ...tpl,
+    saved: false,
+  }));
+}
+
+export function createEmptyStudio() {
+  return {
+    videoShots: [],
+    musicBpm: 88,
+    audioTranscript: "",
+    musicPrompt: "",
+    mode: "write" as const,
+    writeScenario: "article",
+    postHabit: "text-pics",
+    bundleLayers: { write: true, picture: true, video: false, audio: false, music: false },
+    title: "",
+    body: "",
+    hashtags: [],
+    pictureGallery: [],
+    selectedPlatforms: [],
+    rightTab: "distribute" as const,
+    genPrompts: { write: "", picture: "", video: "", audio: "", music: "" },
+    formatPinned: false,
+    formatsOpen: false,
+    writeCraftOpen: false,
+    lastChecks: null,
+  };
+}
+
+export function createEmptyCanvas() {
+  return {
+    activeBoardId: "",
+    sideTab: "craft" as const,
+    inspectorOpen: true,
+    searchQuery: "",
+    nodeComposerPreset: "",
+    skills: [],
+    boards: [],
+  };
+}
+
+export function createEmptyCalendar(localToday = getLocalTodayParts()) {
+  return {
     year: localToday.year,
     month: localToday.month,
     todayIso: localToday.todayIso,
     focusedDate: localToday.todayIso,
-    events: wb.calendar.events.map((ev, idx) =>
-      idx < sampleOffsets.length ? { ...ev, date: addDaysLocalIso(localToday.todayIso, sampleOffsets[idx]) } : ev,
-    ),
+    viewMode: "month" as const,
+    agendaScope: "all" as const,
+    personaFilter: "all",
+    platformFilter: "all",
+    statusFilter: "all",
+    searchQuery: "",
+    events: [],
   };
-  const plans = wb.campaigns.map((plan, idx) => ({
-    ...plan,
-    startDate: addDaysLocalIso(localToday.todayIso, idx === 0 ? 1 : 3),
-  }));
+}
+
+export function createDefaultSettings() {
   return {
-    // 导航与外壳
+    section: "models",
+    activeCliId: "",
+    providerTab: "local-cli",
+    selectedProviderId: "anthropic",
+    showAvailableClis: true,
+    cliSearch: "",
+    rescanMessage: "",
+    memoryModel: "",
+    selectedMediaProviderId: "aihubmix",
+    showComingSoonMedia: true,
+    showMediaDefaults: false,
+    memoryEnabled: true,
+    memorySearch: "",
+    platformClis: [],
+    memoryEntries: [],
+    installedClis: [],
+    apiKeys: [],
+    general: {
+      language: "en",
+      defaultMode: "write",
+      timezone: "Asia/Taipei (UTC+8)",
+      dateFormat: "24-hour (YYYY-MM-DD)",
+      density: "standard",
+      fontScale: "standard",
+      autoSave: true,
+    },
+    instructions: "",
+    mediaEngines: {
+      picture: "",
+      pictureRatio: "4:5 Portrait",
+      video: "",
+      videoLockStrictness: "High (Outfit + Face Lock)",
+      audio: "",
+      audioLufs: "-16 LUFS (Podcast Standard)",
+      music: "",
+      fallbackProvider: true,
+    },
+    mcpServers: [],
+    privacyLocalFirst: true,
+    privacyRedactPii: true,
+  };
+}
+
+export function createInitialWorkbenchData(): WorkbenchData {
+  const localToday = getLocalTodayParts();
+  return {
     activeNav: "home",
     sidebarCollapsed: false,
     recentExpanded: true,
-    // 工作区 / 项目 / 人设（严格双向映射：Maya Creates ↔ Maya Space, Harbor Fiction Desk ↔ Editorial Lab）
-    workspaces: wb.workspaces.map((ws) => ({
-      ...ws,
-      personaId: ws.id === "ws-editorial" ? "per-noir" : "per-maya",
-    })),
-    projects: wb.projects.map((p) => {
-      if (p.id === "prj-2" || p.id === "prj-3") {
-        return { ...p, workspaceId: "ws-editorial", personaId: "per-noir" };
-      }
-      return { ...p, workspaceId: "ws-personal", personaId: "per-maya" };
-    }),
-    personas: wb.personas.map((per) => ({
-      ...per,
-      workspaceId: per.id === "per-noir" ? "ws-editorial" : "ws-personal",
-      accounts: {},
-    })),
-    activeWorkspaceId: wb.activeWorkspaceId,
-    activeProjectId: wb.activeProjectId,
-    activePersonaId: wb.activePersonaId,
-    // Home
-    chatThreads: wb.chatThreads ?? [],
-    activeThreadId: wb.chatThreads?.[0]?.id ?? "",
+    workspaces: [],
+    projects: [],
+    personas: [],
+    activeWorkspaceId: "",
+    activeProjectId: "",
+    activePersonaId: "",
+    chatThreads: [],
+    activeThreadId: "",
     homeComposerDraft: "",
     homeComposerIntent: "quick",
-    homeEngineId: wb.homeEngineId ?? "cli-crevv",
-    homeLinkedTools: wb.homeLinkedTools ?? [],
+    homeEngineId: "cli-crevv",
+    homeLinkedTools: [],
     chatAttachedIds: [],
-    homeLocalFiles: wb.homeLocalFiles,
-    // Studio / Canvas / Library
-    studio: wb.studio,
-    studioByProject: wb.studioByProject,
-    canvas: wb.canvas,
-    library: wb.library,
-    libraryProjectFilter: wb.libraryProjectFilter,
-    libraryViewMode: wb.libraryViewMode,
-    libraryFilter: wb.libraryFilter ?? "all",
+    homeLocalFiles: [],
+    studio: createEmptyStudio(),
+    studioByProject: {},
+    canvas: createEmptyCanvas(),
+    library: [],
+    libraryProjectFilter: "all",
+    libraryViewMode: "grid",
+    libraryFilter: "all",
     libraryScheduleFilter: "any",
-    libraryPinnedOnly: wb.libraryPinnedOnly ?? false,
-    librarySearch: wb.librarySearch ?? "",
-    librarySelectedIds: wb.librarySelectedIds ?? [],
+    libraryPinnedOnly: false,
+    librarySearch: "",
+    librarySelectedIds: [],
     libraryPlayingId: null,
-    // Calendar / Campaigns / Workflows
-    calendar,
-    plans,
-    activePlanId: wb.campaigns[0]?.id ?? "",
-    workflows: wb.workflows,
-    activeWorkflowId: wb.workflows[0]?.id ?? "",
-    workflowRunStep: wb.workflowRunStep ?? 0,
-    closedLoop: wb.closedLoop,
-    // Community / Plugins / Settings
-    community: wb.community,
+    calendar: createEmptyCalendar(localToday),
+    plans: [],
+    activePlanId: "",
+    workflows: [],
+    activeWorkflowId: "",
+    workflowRunStep: 0,
+    closedLoop: {
+      activeStageTab: "all",
+      selectedSignalId: "",
+      signals: [],
+      analytics: [],
+    },
+    community: createDefaultCommunity(),
     communityFilter: "all",
     communitySearch: "",
     communitySavedOnly: false,
     communitySort: "remixes",
-    plugins: wb.plugins,
-    settings: {
-      ...wb.settings,
-      activeCliId: "",
-      installedClis: [],
-      apiKeys: [],
-      platformClis: (wb.settings.platformClis ?? []).map((pc) => ({
-        ...pc,
-        ver: "",
-        status: "Not scanned",
-      })),
-    },
-    notifications: wb.notifications ?? [],
+    plugins: createDefaultPlugins(),
+    settings: createDefaultSettings(),
+    notifications: [],
   };
 }
 

@@ -27,9 +27,10 @@
  *   INV-76-12 反假绿/UI 稳定 → 四零守卫 + SELFCHECK + 33 mutation 真红还原复绿。
  */
 import { act } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { WorkbenchProvider, useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchData, useWorkbenchStore } from "../src/components/state/WorkbenchProvider";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
 import { STORAGE_KEY } from "../src/components/AuthGate";
 import { CampaignsView } from "../src/components/views/campaigns";
@@ -118,10 +119,10 @@ function mountView(view: ViewName) {
   const View = VIEWS[view];
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <FuzzProbe testid="fuzz-probe" />
         <div data-testid="fuzz-root"><View /></div>
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return container;

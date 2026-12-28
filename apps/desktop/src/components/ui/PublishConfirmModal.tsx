@@ -600,7 +600,7 @@ export function PublishConfirmModal({
       <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
         {pureMedia ? (
           <div className="badge-pill badge-amber" data-testid="publish-pure-media-notice">
-            纯媒体运行没有帖子正文，不会把提示词发到平台。您可以查看并保留下方产物。
+            Pure media runs have no post text; prompts will not be sent to the platform. You can inspect and keep the artifacts below.
           </div>
         ) : null}
         {mediaArtifacts.length > 0 ? (
@@ -625,7 +625,7 @@ export function PublishConfirmModal({
                       <audio src={url} controls />
                     )
                   ) : (
-                    <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>产物文件已丢失</span>
+                    <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Artifact file missing</span>
                   )}
                 </div>
               );

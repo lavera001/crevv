@@ -81,7 +81,7 @@ export function useAvailableEngines(): {
       return rows;
     } catch (err) {
       setEngines([]);
-      setError(err instanceof Error ? err.message : "无法读取引擎列表");
+      setError(err instanceof Error ? err.message : "Unable to load engine list");
       return [];
     } finally {
       setLoading(false);

@@ -2,6 +2,7 @@
 // 每条测试名标注 F 编号；离线 jsdom，无 bridge、无网络。
 // 弹层互斥（修重叠）在 F12 组：点外关闭 + Esc capture 优先 + 开弹窗先关浮层。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSampleWorkbenchData } from "./sample-fixture";
 import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { AppWithAuth } from "../src/components/AppWithAuth";
@@ -31,7 +32,7 @@ async function renderShell() {
     STORAGE_KEY,
     JSON.stringify({ auth: { signedIn: true, user: { name: "Maya Lin", email: "maya@crevv.studio", initial: "M" } } }),
   );
-  return render(<AppWithAuth />);
+  return render(<AppWithAuth initialWorkbenchData={createSampleWorkbenchData()} />);
 }
 
 async function setInputValue(input: HTMLInputElement, value: string) {

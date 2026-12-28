@@ -123,23 +123,23 @@ pub(crate) fn validate_draft_endpoint(
     allow_private: bool,
 ) -> Result<DraftEndpoint, String> {
     if raw_url.trim() != raw_url || raw_url.is_empty() || raw_url.chars().any(|c| c.is_control()) {
-        return Err("引擎 baseURL 有误".to_string());
+        return Err("Invalid engine baseURL".to_string());
     }
-    let parsed = url::Url::parse(raw_url).map_err(|_| "引擎 baseURL 有误".to_string())?;
+    let parsed = url::Url::parse(raw_url).map_err(|_| "Invalid engine baseURL".to_string())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("引擎 baseURL 不能携带用户名或密码".to_string());
+        return Err("Engine baseURL cannot include username or password".to_string());
     }
     if parsed.fragment().is_some() {
-        return Err("引擎 baseURL 不能携带 fragment".to_string());
+        return Err("Engine baseURL cannot include a fragment".to_string());
     }
     if let Some(query) = parsed.query() {
         if query.contains("key=") || query.contains("api_key=") {
-            return Err("引擎 baseURL 不能在查询参数中携带 key".to_string());
+            return Err("Engine baseURL cannot include a key in query parameters".to_string());
         }
     }
 
     if parsed.host_str().unwrap_or("").trim().is_empty() {
-        return Err("引擎 baseURL 缺少主机名".to_string());
+        return Err("Engine baseURL is missing a hostname".to_string());
     }
 
     let literal_ip = match parsed.host() {
@@ -159,15 +159,15 @@ pub(crate) fn validate_draft_endpoint(
         "https" => {}
         "http" if is_loopback_literal => {}
         "http" => {
-            return Err("明文 HTTP 仅允许 127.0.0.1 或 [::1] 的引擎地址".to_string());
+            return Err("Plaintext HTTP is only allowed for 127.0.0.1 or [::1] engine addresses".to_string());
         }
         other => {
-            return Err(format!("引擎 baseURL 协议不支持：{other}"));
+            return Err(format!("Unsupported engine baseURL scheme: {other}"));
         }
     }
 
     if parsed.port_or_known_default().is_none_or(|port| port == 0) {
-        return Err("引擎 baseURL 端口有误".to_string());
+        return Err("Invalid port in engine baseURL".to_string());
     }
 
     Ok(DraftEndpoint {
@@ -311,7 +311,7 @@ impl DraftHttpClient {
             .header("Authorization", format!("Bearer {auth_key}").as_str());
 
         let payload = serde_json::to_vec(body)
-            .map_err(|_| crate::draft::DraftError::Peer("引擎请求序列化失败".into()))?;
+            .map_err(|_| crate::draft::DraftError::Peer("Failed to serialize engine request".into()))?;
         let mut response = builder
             .send(payload.as_slice())
             .map_err(|_| crate::draft::DraftError::Network)?;
@@ -320,17 +320,17 @@ impl DraftHttpClient {
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             // Refuse redirects outright; never read or replay anything.
-            return Err(crate::draft::DraftError::Peer("引擎返回了重定向".into()));
+            return Err(crate::draft::DraftError::Peer("Engine returned a redirect".into()));
         }
         if status == 401 || status == 403 {
             return Err(crate::draft::DraftError::AuthFailed);
         }
         if status == 429 {
-            return Err(crate::draft::DraftError::Peer("引擎限流（429）".into()));
+            return Err(crate::draft::DraftError::Peer("Engine rate limited (429)".into()));
         }
         if !(200..300).contains(&status) {
             return Err(crate::draft::DraftError::Peer(format!(
-                "引擎返回状态 {status}"
+                "Engine returned status {status}"
             )));
         }
 
@@ -343,7 +343,7 @@ impl DraftHttpClient {
             .unwrap_or("")
             .to_ascii_lowercase();
         if content_type != "text/event-stream" {
-            return Err(crate::draft::DraftError::Peer("引擎响应不是 SSE 流".into()));
+            return Err(crate::draft::DraftError::Peer("Engine response is not an SSE stream".into()));
         }
 
         let reader = response
@@ -379,8 +379,8 @@ mod tests {
         assert!(validate_draft_endpoint("http://[::1]:8080/v1", false).is_ok());
         // Even with allowPrivate, plaintext http to a non-loopback host stays
         // refused (the loopback carve-out is literal-only).
-        assert!(err_of("http://192.168.1.9:8080/v1", true).contains("明文"));
-        assert!(err_of("http://api.example.com/v1", false).contains("明文"));
+        assert!(err_of("http://192.168.1.9:8080/v1", true).contains("Plaintext HTTP"));
+        assert!(err_of("http://api.example.com/v1", false).contains("Plaintext HTTP"));
     }
 
     #[test]
@@ -392,8 +392,8 @@ mod tests {
 
     #[test]
     fn userinfo_and_fragment_and_key_query_refused() {
-        assert!(err_of("https://user:pw@api.example.com/v1", false).contains("用户名或密码"));
-        assert!(err_of("https://user@api.example.com/v1", false).contains("用户名或密码"));
+        assert!(err_of("https://user:pw@api.example.com/v1", false).contains("username or password"));
+        assert!(err_of("https://user@api.example.com/v1", false).contains("username or password"));
         assert!(err_of("https://api.example.com/v1#frag", false).contains("fragment"));
         assert!(err_of("https://api.example.com/v1?key=abc", false).contains("key"));
         assert!(err_of("https://api.example.com/v1?api_key=abc", false).contains("key"));
@@ -403,7 +403,7 @@ mod tests {
     fn whitespace_control_and_bad_scheme_refused() {
         assert!(err_of(" https://api.example.com", false).contains("baseURL"));
         assert!(err_of("", false).contains("baseURL"));
-        assert!(err_of("ftp://api.example.com", false).contains("协议"));
+        assert!(err_of("ftp://api.example.com", false).contains("scheme"));
     }
 
     #[test]

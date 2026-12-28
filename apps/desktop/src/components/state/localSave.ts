@@ -23,6 +23,7 @@
 import { getLocalTodayParts } from "../../bridge-contract.draft";
 import { callBridge } from "../../bridge";
 import { createInitialWorkbenchData } from "./initial";
+import { maybeMigrateLegacySampleArchive, type MigrationMarkerStorage } from "./sampleMigration";
 import { hydrateWorkbench, serializeWorkbench, type PersistedWorkbench } from "./persist";
 import type { WorkbenchData, WorkbenchStore } from "./types";
 
@@ -39,9 +40,9 @@ export const WORKBENCH_WRITE_COMMAND = "bridge_workbench_write";
 export const WORKBENCH_METHOD_READ = "workbench.read";
 export const WORKBENCH_METHOD_WRITE = "workbench.write";
 
-export const CORRUPTION_NOTICE = "检测到存档损坏，已恢复到备份/初始状态；原损坏文件已保留供排查";
-export const OVERSIZE_NOTICE = "存档过大（>5MB），已暂停自动保存。请精简画布内容后手动保存";
-export const WRITE_FAILED_NOTICE = "存档写入失败，已保留内存中的改动";
+export const CORRUPTION_NOTICE = "Corrupted archive detected. Restored from backup or initial workspace; the original file was kept for inspection.";
+export const OVERSIZE_NOTICE = "Archive exceeds 5 MB; auto-save is paused. Trim canvas content and save manually.";
+export const WRITE_FAILED_NOTICE = "Failed to save archive; in-memory changes were kept.";
 
 /**
  * 密钥形态判据（规格 §2.5 O-1 / AC-17）：精确键名或 sk-/AIza 前缀。禁用裸子串。
@@ -480,7 +481,7 @@ export async function readDiskSlots(): Promise<DiskSlots> {
     return {
       main: null,
       backup: null,
-      error: err instanceof Error && err.message.trim() ? err.message : "无法读取本地工作台存档",
+      error: err instanceof Error && err.message.trim() ? err.message : "Unable to read local workbench archive",
     };
   }
 }
@@ -508,7 +509,9 @@ function syncCalendarToToday(data: WorkbenchData): WorkbenchData {
   };
 }
 
-export async function loadWorkbench(): Promise<LoadResult> {
+export async function loadWorkbench(options?: {
+  migrationStorage?: MigrationMarkerStorage | null;
+}): Promise<LoadResult> {
   const slots = await readDiskSlots();
 
   if (slots.error) {
@@ -526,7 +529,22 @@ export async function loadWorkbench(): Promise<LoadResult> {
 
   const fromMain = hydrateFromEnvelope(slots.main);
   if (fromMain) {
-    const syncedMain = syncCalendarToToday(fromMain.data);
+    const sampleCheck = maybeMigrateLegacySampleArchive(fromMain.data, {
+      storage: options?.migrationStorage,
+    });
+    const syncedMain = syncCalendarToToday(sampleCheck.data);
+    if (sampleCheck.migrated) {
+      // Preserve the previous main archive in .bak (repair: false).
+      await saveWorkbench(storeOf(syncedMain), { repair: false });
+      return {
+        data: syncedMain,
+        recovered: false,
+        source: "archive",
+        migrated: true,
+        repaired: fromMain.repaired,
+        notice: null,
+      };
+    }
     const result: LoadResult = {
       data: syncedMain,
       recovered: fromMain.repaired.length > 0 || fromMain.migrated,

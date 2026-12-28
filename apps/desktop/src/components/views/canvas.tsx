@@ -27,8 +27,8 @@ import {
   useWorkbenchDispatchOptional,
   useWorkbenchUiOptional,
 } from "../state/WorkbenchProvider";
+import { createInitialWorkbenchData } from "../state/initial";
 import {
-  MOCK_WORKBENCH,
   type CanvasBoard,
   type CanvasFrame,
   type CanvasNode,
@@ -62,7 +62,7 @@ import {
   canSwitchNodeForm,
   consumePendingFocusNode,
   effectiveNodeForm,
-  formLabelZh,
+  formLabel,
   isMediaForm,
   resolveArtifactUrl,
   sharedNodeHeight,
@@ -80,7 +80,7 @@ import { RailGrip, UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "画布加载失败：请重试或重启核心";
+const ERROR = "Failed to load canvas: retry or restart the core";
 
 let idSeq = 0;
 function uid(prefix: string): string {
@@ -368,10 +368,10 @@ const ADD_TOOLS: Array<{ kind: CanvasNodeKind; icon: UiIconName }> = [
 ];
 
 const STARTER_ITEMS: Array<{ label: string; kind: CanvasNodeKind }> = [
-  { label: "文案与脚本", kind: "write" },
-  { label: "图片帧", kind: "picture" },
-  { label: "视频镜头", kind: "video" },
-  { label: "音频与音乐", kind: "music" },
+  { label: "Copy & Scripts", kind: "write" },
+  { label: "Image Frames", kind: "picture" },
+  { label: "Video Shots", kind: "video" },
+  { label: "Audio & Music", kind: "music" },
 ];
 
 const FRAME_TINTS = ["sky", "mint", "amber"] as const;
@@ -435,7 +435,7 @@ function NodeAudioPlayer({ node, artifact }: { node: CanvasNodeWithDraft; artifa
             <span key={i} className="node-wave-bar" style={{ height: `${v}%` }}></span>
           ))}
         </div>
-        <span className="node-wave-label">{artifact?.form === "music" ? "音乐" : artifact?.form === "audio" ? "语音" : "-16 LUFS"}</span>
+        <span className="node-wave-label">{artifact?.form === "music" ? "Music" : artifact?.form === "audio" ? "Voice" : "-16 LUFS"}</span>
       </div>
       {src ? (
         <audio ref={audioRef} src={src} preload="metadata" data-testid={`canvas-node-audio-${node.id}`} />
@@ -457,7 +457,7 @@ function NodeBody({ node, previewSrc }: { node: CanvasNodeWithDraft; previewSrc?
         {artifactUrl ? (
           <img className="canvas-node-preview" src={artifactUrl} alt={node.title} data-testid={`canvas-node-preview-${node.id}`} />
         ) : (
-          <span className="badge-pill badge-neutral">产物文件已丢失</span>
+          <span className="badge-pill badge-neutral">Artifact file missing</span>
         )}
         {node.body ? <div className="od-clamp-2 node-body-note">{node.body}</div> : null}
       </>
@@ -469,7 +469,7 @@ function NodeBody({ node, previewSrc }: { node: CanvasNodeWithDraft; previewSrc?
         {artifactUrl ? (
           <video className="canvas-node-preview" src={artifactUrl} controls preload="metadata" data-testid={`canvas-node-video-${node.id}`} />
         ) : (
-          <span className="badge-pill badge-neutral">产物文件已丢失</span>
+          <span className="badge-pill badge-neutral">Artifact file missing</span>
         )}
         {node.body ? <div className="od-clamp-2 node-body-note">{node.body}</div> : null}
       </>
@@ -544,19 +544,35 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const sharedUi = useWorkbenchUiOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const hasProvider = !!sharedData && !!dispatch;
-  const wb = MOCK_WORKBENCH;
-  const canvas = sharedData?.canvas ?? wb.canvas;
-  const activeWorkspaceId = sharedData?.activeWorkspaceId ?? wb.activeWorkspaceId;
-  const activeProjectId = sharedData?.activeProjectId ?? wb.activeProjectId;
-  const projects = sharedData?.projects ?? wb.projects;
-  const library = sharedData?.library ?? wb.library;
+  const emptyFallback = createInitialWorkbenchData();
+  const canvas = sharedData?.canvas ?? emptyFallback.canvas;
+  const activeWorkspaceId = sharedData?.activeWorkspaceId ?? emptyFallback.activeWorkspaceId;
+  const activeProjectId = sharedData?.activeProjectId ?? emptyFallback.activeProjectId;
+  const projects = sharedData?.projects ?? emptyFallback.projects;
+  const library = sharedData?.library ?? emptyFallback.library;
 
   const wsBoards = canvas.boards.filter((b) => !b.workspaceId || b.workspaceId === activeWorkspaceId);
   const visibleBoards: CanvasBoardWithFrame[] = wsBoards.length ? wsBoards : canvas.boards;
 
+  const emptyBoard: CanvasBoardWithFrame = {
+    id: "",
+    workspaceId: activeWorkspaceId,
+    name: "Untitled board",
+    panX: 36,
+    panY: 36,
+    zoom: 1,
+    tool: "select",
+    snapToGrid: true,
+    nodes: [],
+    wires: [],
+    frames: [],
+    selectedNodeIds: [],
+  };
+
   const [localBoardId, setLocalBoardId] = useState(canvas.activeBoardId);
+  const hasBoard = visibleBoards.length > 0;
   const storeBoard: CanvasBoardWithFrame =
-    visibleBoards.find((b) => b.id === (hasProvider ? canvas.activeBoardId : localBoardId)) ?? visibleBoards[0];
+    visibleBoards.find((b) => b.id === (hasProvider ? canvas.activeBoardId : localBoardId)) ?? visibleBoards[0] ?? emptyBoard;
   const [localBoard, setLocalBoard] = useState<CanvasBoardWithFrame>(storeBoard);
   const board = hasProvider ? storeBoard : localBoard;
   const boardId = board.id;
@@ -680,7 +696,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     upstreamRefs?: UpstreamRefWire[];
   } | null>(null);
   const { engines } = useAvailableEngines();
-  const eng = selectActiveEngine(engines, sharedData?.homeEngineId ?? wb.homeEngineId);
+  const eng = selectActiveEngine(engines, sharedData?.homeEngineId ?? emptyFallback.homeEngineId);
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
   const composerPromptRef = useRef<HTMLTextAreaElement>(null);
@@ -1000,7 +1016,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           if (isMediaForm(form)) {
             const arts = snap.artifacts ?? [];
             if (arts.length === 0) {
-              dispatch?.({ type: "ui/toast", text: "媒体生成未产出有效文件（原内容已保留）" });
+              dispatch?.({ type: "ui/toast", text: "Media generation did not produce a valid file (previous content kept)" });
               return;
             }
             // Media success: attach artifact & draftId only; never overwrite node title or body.
@@ -1009,7 +1025,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
               form: snap.form ?? form,
               artifacts: arts,
             });
-            dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} ${formLabelZh(form)} artifact` });
+            dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} ${formLabel(form)} artifact` });
             return;
           }
           const nextText = snap.text || "";
@@ -1031,7 +1047,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
               })
               .catch((err) => {
-                dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "写回节点草稿失败" });
+                dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save node draft" });
               });
           } else {
             nodeDirtyRef.current = false;
@@ -1049,9 +1065,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} node · ${snap.attemptId ?? ""}` });
           }
         } else if (snap.phase === "cancelled") {
-          dispatch?.({ type: "ui/toast", text: `已停止，保留 ${snap.keptChars} 字前缀` });
+          dispatch?.({ type: "ui/toast", text: `Stopped; kept ${snap.keptChars} characters` });
         } else if (snap.phase === "failed") {
-          dispatch?.({ type: "ui/toast", text: `${snap.error ?? "生成失败：请重试或检查引擎配置"}（原内容已保留）` });
+          dispatch?.({ type: "ui/toast", text: `${snap.error ?? "Generation failed. Retry or check engine settings."} (previous content kept)` });
         }
       },
     });
@@ -1088,7 +1104,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       if (isMediaForm(upForm)) {
         const art = up.artifacts?.[0];
         if (!art) {
-          dispatch?.({ type: "ui/toast", text: `上游节点「${up.title}」尚未生成产物，请先生成上游` });
+          dispatch?.({ type: "ui/toast", text: `Upstream node "${up.title}" has not generated an artifact yet. Generate upstream first.` });
           return;
         }
         upstreamRefs.push({
@@ -1100,7 +1116,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         });
       } else {
         if (!up.body?.trim() && !up.draftId) {
-          dispatch?.({ type: "ui/toast", text: `上游节点「${up.title}」尚未就绪，请先生成上游` });
+          dispatch?.({ type: "ui/toast", text: `Upstream node "${up.title}" is not ready yet. Generate upstream first.` });
           return;
         }
         if (up.body?.trim()) {
@@ -1182,12 +1198,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       nodeDirtyRef.current = false;
       setNodeUpdatedAt(saved.updated_at);
       patchNode(selNode.id, { body: saved.text });
-      dispatch?.({ type: "ui/toast", text: "节点草稿已保存" });
+      dispatch?.({ type: "ui/toast", text: "Node draft saved" });
     } catch (err) {
       if (isDraftConflictError(err)) {
         setNodeDraftConflict(true);
       } else {
-        dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "节点草稿保存失败" });
+        dispatch?.({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save node draft" });
       }
     }
   }
@@ -2705,7 +2721,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     />
                     {nodeDraftConflict ? (
                       <div className="od-cluster" data-testid="canvasDraftConflict" style={{ fontSize: "11px", gap: "6px" }}>
-                        <span>草稿已被其他修改更新</span>
+                        <span>Draft was updated elsewhere</span>
                         <button
                           type="button"
                           className="pill-btn pill-light pill-sm"
@@ -2720,7 +2736,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                             }).catch(() => {});
                           }}
                         >
-                          加载最新
+                          Load latest
                         </button>
                         <button
                           type="button"
@@ -2735,7 +2751,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                             }).catch(() => {});
                           }}
                         >
-                          覆盖保存
+                          Overwrite
                         </button>
                       </div>
                     ) : null}
@@ -2754,7 +2770,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 ) : null}
                 {noEngineNotice ? (
                   <div className="od-cluster" data-testid="canvasNoEngineNotice" style={{ fontSize: "11px", gap: "6px" }}>
-                    <span>未配置写作引擎</span>
+                    <span>No writing engine configured</span>
                     <button
                       type="button"
                       className="pill-btn pill-light pill-sm"
@@ -2765,7 +2781,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                         navigateTo("settings");
                       }}
                     >
-                      前往 Settings
+                      Open Settings
                     </button>
                   </div>
                 ) : null}
@@ -2773,7 +2789,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
                   {genInFlight ? (
                     <>
-                      <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span>
+                      <span data-testid="canvasGenPhase">{genPhase === "queued" ? "Queued..." : "Generating..."}</span>
                       <button
                         type="button"
                         className="pill-btn pill-outline pill-sm composer-small"
@@ -2818,7 +2834,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                           }}
                         >
                           {ALL_DRAFT_FORMS.map((f) => (
-                            <option key={f} value={f}>{formLabelZh(f)}</option>
+                            <option key={f} value={f}>{formLabel(f)}</option>
                           ))}
                         </DarkSelect>
                         <DarkSelect
@@ -2837,18 +2853,18 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                         >
                           {isMediaForm(effectiveNodeForm(selNode)) ? (
                             <>
-                              <option value="">自动选择{formLabelZh(effectiveNodeForm(selNode))}供应商</option>
+                              <option value="">Auto-select {formLabel(effectiveNodeForm(selNode))} provider</option>
                               {Object.values(sharedData?.settings.mediaConfigs ?? {})
                                 .filter((c) => c.form === effectiveNodeForm(selNode))
                                 .map((c) => (
                                   <option key={c.provider_id} value={c.provider_id}>
-                                    {c.name || c.provider_id} ({c.model || "未设模型"})
+                                    {c.name || c.provider_id} ({c.model || "no model"})
                                   </option>
                                 ))}
                             </>
                           ) : engines.length ? engines.map((e) => (
                             <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {e.name}</option>
-                          )) : <option value="">未配置引擎</option>}
+                          )) : <option value="">No engine configured</option>}
                         </DarkSelect>
                       </>
                     ) : null}
@@ -2870,8 +2886,8 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         {nodes.length === 0 ? (
           <div className="canvas-empty-overlay" data-testid="canvasEmptyOverlay">
             <div className="canvas-empty-card">
-              <strong>在画布任意位置双击即可创建节点</strong>
-              <p className="section-sub">从空白卡片开始、拖入本地文件，或从下方 starter 生成一组相连节点。</p>
+              <strong>Double-click anywhere on the canvas to create a node</strong>
+              <p className="section-sub">Start with a blank card, drop a local file, or generate a connected starter flow below.</p>
               <div className="empty-starter-grid">
                 {STARTER_ITEMS.map((item) => (
                   <button
@@ -3054,9 +3070,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                         <input className="input" type="number" min={0.01} max={5} step={0.01} aria-label="Video cost cap" data-testid="canvas-video-cost-cap" value={videoCostCapUsd} onChange={(e) => setVideoCostCapUsd(Number(e.target.value) || 5)} />
                         <label className="field-label">
                           <input type="checkbox" aria-label="Confirm unknown price" data-testid="canvas-video-confirm-unknown" checked={videoConfirmUnknownPrice} onChange={(e) => setVideoConfirmUnknownPrice(e.target.checked)} />
-                          未知价按上限继续（费用自付）
+                          Continue with unknown price under cap (self-billed)
                         </label>
-                        <div className="section-sub" data-testid="canvas-video-prompt-preview">Prompt（只读确认）：{selNode.body}</div>
+                        <div className="section-sub" data-testid="canvas-video-prompt-preview">Prompt (read-only preview): {selNode.body}</div>
                         <div className="badge-pill badge-neutral" data-testid="canvas-video-state">{videoState?.state ?? "unconfigured"}</div>
                       </>
                     ) : null}
@@ -3081,7 +3097,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                         return (
                           <div key={art.artifact_id} className="od-stack" style={{ gap: "4px" }}>
                             <div className="od-cluster" style={{ gap: "6px", fontSize: "11px", color: "var(--ink-muted)" }}>
-                              <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : art.form === "audio" ? "语音" : formLabelZh(art.form)}</span>
+                              <span className="badge-pill badge-sky">{art.form === "music" ? "Music" : art.form === "audio" ? "Voice" : formLabel(art.form)}</span>
                               <span>{art.mime}</span>
                               <span>{formatBytes(art.bytes)}</span>
                             </div>
@@ -3094,7 +3110,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                                 <audio src={url} controls style={{ width: "100%" }} />
                               )
                             ) : (
-                              <span className="badge-pill badge-neutral">产物文件已丢失</span>
+                              <span className="badge-pill badge-neutral">Artifact file missing</span>
                             )}
                           </div>
                         );
@@ -3140,7 +3156,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                       <div className="od-stack" style={{ gap: "4px", marginTop: "4px" }}>
                         {nodeDraftConflict ? (
                           <div className="od-cluster" data-testid="canvasInspDraftConflict" style={{ fontSize: "11px", gap: "6px" }}>
-                            <span>草稿已被其他修改更新</span>
+                            <span>Draft was updated elsewhere</span>
                             <button
                               type="button"
                               className="pill-btn pill-light pill-sm"
@@ -3155,7 +3171,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                                 }).catch(() => {});
                               }}
                             >
-                              加载最新
+                              Load latest
                             </button>
                             <button
                               type="button"
@@ -3170,7 +3186,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                                 }).catch(() => {});
                               }}
                             >
-                              覆盖保存
+                              Overwrite
                             </button>
                           </div>
                         ) : null}
@@ -3265,12 +3281,51 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     </div>
   );
 
+  if (state === "populated" && !hasBoard) {
+    return (
+      <PageFrame id="canvas" title="Canvas" subtitle="Optional spatial board · sketch structure before it becomes a workflow" badge={projects.find((p) => p.id === activeProjectId)?.name} canvasMode>
+        <div className="card od-stack" data-testid="canvas-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px", margin: "24px" }}>
+          <strong style={{ fontSize: "16px" }}>No canvas boards yet</strong>
+          <p className="section-sub" style={{ margin: 0 }}>Create a board to sketch nodes, attach media assets, and promote flows into workflows.</p>
+          <button
+            type="button"
+            className="pill-btn pill-dark pill-sm"
+            data-testid="canvasCreateBoardBtn"
+            onClick={() => {
+              const id = `brd-${Date.now()}`;
+              dispatch?.({
+                type: "canvas/createBoard",
+                board: {
+                  id,
+                  workspaceId: activeWorkspaceId,
+                  name: "Untitled board",
+                  panX: 36,
+                  panY: 36,
+                  zoom: 1,
+                  tool: "select",
+                  snapToGrid: true,
+                  nodes: [],
+                  wires: [],
+                  frames: [],
+                  selectedNodeIds: [],
+                },
+              });
+              dispatch?.({ type: "canvas/setActiveBoard", boardId: id });
+            }}
+          >
+            <UiIcon name="plus" size={13} /> New board
+          </button>
+        </div>
+      </PageFrame>
+    );
+  }
+
   return (
     <PageFrame id="canvas" title="Canvas" subtitle="Optional spatial board · sketch structure before it becomes a workflow" badge={projects.find((p) => p.id === activeProjectId)?.name} canvasMode>
       <PageStates
         {...stateFlags(state, ERROR)}
-        emptyTitle="在画布任意位置双击即可创建节点"
-        emptyBody="从空白卡片开始、拖入本地文件，或从下方 starter 生成一组相连节点。"
+        emptyTitle="Double-click anywhere on the canvas to create a node"
+        emptyBody="Start with a blank card, drop a local file, or generate a connected starter flow below."
         emptyActions={
           <>
             {STARTER_ITEMS.map((item) => (

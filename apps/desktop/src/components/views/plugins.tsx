@@ -15,7 +15,8 @@
  * 接进 CV-47 store；不发网络、不持久化，全部同步本地状态。
  */
 
-import { MOCK_PLUGINS, MOCK_SETTINGS, type PluginEntry } from "../../bridge-contract.draft";
+import { type PluginEntry } from "../../bridge-contract.draft";
+import { createDefaultPlugins } from "../state/initial";
 import { PLUGIN_BY_ID } from "../../lib/plugins";
 import {
   useWorkbenchDataOptional,
@@ -26,7 +27,7 @@ import { PageStates } from "../ui/PageStates";
 import { UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
-const ERROR = "插件列表加载失败：请重试或重启核心";
+const ERROR = "Failed to load plugins: retry or restart the core";
 const CATS = ["all", "Social Publishing", "AI Creation", "Automation", "Analytics"];
 
 function SkeletonPlugins() {
@@ -50,9 +51,9 @@ function SkeletonPlugins() {
 /// keyObj 派生逐字：keyId 空串 find 不到 → 'No key bound — add your own'。
 function pluginsGrid(
   plugins: PluginEntry[],
+  apiKeys: Array<{ id: string; name: string; access?: string[] }>,
   dispatch: React.Dispatch<import("../state/actions").WorkbenchAction>,
 ) {
-  const apiKeys = MOCK_SETTINGS.apiKeys ?? [];
   return plugins.map((p: PluginEntry, idx: number) => {
     const keyObj = apiKeys.find((k) => k.id === p.keyId);
     const accessOk = !p.requiresAccess || (keyObj && (keyObj.access || []).includes(p.requiresAccess));
@@ -110,7 +111,8 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
   const uiOpt = useWorkbenchUiOptional();
   const dispatchOpt = useWorkbenchDispatchOptional();
   // 无 Provider 时（如纯视觉单测）降级到 mock 静态渲染，保持既有测试契约。
-  const plugins = dataOpt?.plugins ?? MOCK_PLUGINS;
+  const plugins = dataOpt?.plugins ?? createDefaultPlugins();
+  const apiKeys = dataOpt?.settings?.apiKeys ?? [];
   const dispatch = dispatchOpt ?? (() => {});
   const filter = uiOpt?.pluginsFilter || "all";
   const search = uiOpt?.pluginsSearch || "";
@@ -138,7 +140,7 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
           <input className="input" id="pluginSearchInput" type="search" data-testid="pluginSearchInput" placeholder="Search plugins..." value={search} onChange={(e) => dispatch({ type: "plugins/setSearch", text: e.target.value })} style={{ width: "200px", padding: "7px 11px" }} />
         </div>
       </div>
-      <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid(visible, dispatch)}</div>
+      <div className="cards-2col" id="pluginsGridBox" data-testid="pluginsGridBox">{pluginsGrid(visible, apiKeys, dispatch)}</div>
       {platformPlugins.length ? (
         <div className="card-subtle" data-testid="plugin-platform-capability" style={{ padding: "12px 16px" }}>
           <strong style={{ fontSize: "13px" }}>Platform capabilities</strong>
@@ -159,9 +161,9 @@ export function PluginsView({ state = "populated" }: { state?: ViewState }) {
     <PageFrame id="plugins" title="Plugins" subtitle="Channel adapters, AI tools & which of your keys each one runs on">
       <PageStates
         {...stateFlags(effectiveState, ERROR)}
-        emptyTitle="没有匹配的插件。"
-        emptyBody="还没有安装插件，到分类中挑一个安装。"
-        emptyActions={<><ActionButton id="plugin-clear-search" onClick={() => { dispatch({ type: "plugins/setSearch", text: "" }); dispatch({ type: "plugins/setFilter", filter: "all" }); }}>清除搜索</ActionButton><ActionButton id="plugin-browse" onClick={() => dispatch({ type: "plugins/setFilter", filter: "all" })}>浏览分类</ActionButton></>}
+        emptyTitle="No matching plugins."
+        emptyBody="No plugins installed yet. Pick one from a category to get started."
+        emptyActions={<><ActionButton id="plugin-clear-search" onClick={() => { dispatch({ type: "plugins/setSearch", text: "" }); dispatch({ type: "plugins/setFilter", filter: "all" }); }}>Clear search</ActionButton><ActionButton id="plugin-browse" onClick={() => dispatch({ type: "plugins/setFilter", filter: "all" })}>Browse categories</ActionButton></>}
         skeleton={<SkeletonPlugins />}
       >
         {populated}

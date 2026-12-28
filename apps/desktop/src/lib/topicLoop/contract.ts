@@ -385,6 +385,6 @@ export function createSchemaNode(input: {
 /** 全段零 rendered:true 断言；A/B 结构化节点统一走这里（AC-TD-7 / AC-VT-8）。 */
 export function assertNoRenderedTrue(node: { readonly rendered?: boolean }): void {
   if (node.rendered === true) {
-    throw new Error("A/B 段结构化节点不得写 rendered:true（第一批语义仅限宿主像素/文件产物）");
+    throw new Error("Structured stage A/B nodes cannot set rendered:true (reserved for host pixel/file artifacts)");
   }
 }

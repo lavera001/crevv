@@ -106,25 +106,25 @@ const PLACEHOLDER_MODEL_VALUES = new Set([
 export function validateModelId(raw: string): void {
   const id = raw.trim();
   if (!id || [...id].length > 128) {
-    throw new VideoGenError("invalid_model_id", "模型 ID 长度必须在 1..128");
+    throw new VideoGenError("invalid_model_id", "Model ID length must be 1..128");
   }
   const chars = [...id];
   if (!/[A-Za-z0-9]/.test(chars[0]) && chars[0] !== "@") {
-    throw new VideoGenError("invalid_model_id", `模型 ID 首字符不合法：${id}`);
+    throw new VideoGenError("invalid_model_id", `Invalid leading character in model ID: ${id}`);
   }
   for (const c of chars.slice(1)) {
     if (!/[A-Za-z0-9._:/@+-]/.test(c)) {
-      throw new VideoGenError("invalid_model_id", `模型 ID 含非法字符：${id}`);
+      throw new VideoGenError("invalid_model_id", `Invalid character in model ID: ${id}`);
     }
   }
   if (id.includes("..")) {
-    throw new VideoGenError("invalid_model_id", `模型 ID 不得含 \`..\`：${id}`);
+    throw new VideoGenError("invalid_model_id", `Model ID must not contain \`..\`: ${id}`);
   }
   if (id.includes("://") || (id.includes("@") && id.includes(":"))) {
-    throw new VideoGenError("invalid_model_id", `模型 ID 形态不合法：${id}`);
+    throw new VideoGenError("invalid_model_id", `Invalid model ID format: ${id}`);
   }
   if (PLACEHOLDER_MODEL_VALUES.has(id.toLowerCase())) {
-    throw new VideoGenError("invalid_model_id", `模型 ID 是占位值：${id}`);
+    throw new VideoGenError("invalid_model_id", `Model ID is a placeholder value: ${id}`);
   }
 }
 
@@ -136,22 +136,22 @@ export function validateVideoGenParams(
   const obj = params as unknown as Record<string, unknown>;
   for (const field of FORBIDDEN_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(obj, field)) {
-      throw new VideoGenError("invalid_params", `禁止字段 \`${field}\` 不得出现在生成调用面`);
+      throw new VideoGenError("invalid_params", `Forbidden field \`${field}\` is not allowed in generation calls`);
     }
   }
   for (const [field, value] of Object.entries(obj)) {
     if (typeof value === "string" && KEY_SHAPE.test(value)) {
-      throw new VideoGenError("invalid_params", `字段 \`${field}\` 是 key 形态，禁止传入`);
+      throw new VideoGenError("invalid_params", `Field \`${field}\` is key-shaped and cannot be passed`);
     }
   }
   if (!params.model_ref || !params.model_ref.trim()) {
-    throw new VideoGenError("invalid_params", "`model_ref` 不能为空");
+    throw new VideoGenError("invalid_params", "`model_ref` cannot be empty");
   }
   if (!["16:9", "9:16", "1:1"].includes(params.aspect)) {
-    throw new VideoGenError("invalid_params", "`aspect` 仅允许 16:9 / 9:16 / 1:1");
+    throw new VideoGenError("invalid_params", "`aspect` must be one of 16:9 / 9:16 / 1:1");
   }
   if (!Number.isInteger(params.duration_s) || params.duration_s < 1 || params.duration_s > 30) {
-    throw new VideoGenError("invalid_params", "`duration_s` 必须是 1..=30 的整数");
+    throw new VideoGenError("invalid_params", "`duration_s` must be an integer between 1 and 30");
   }
   if (
     typeof params.cost_cap_usd !== "number" ||
@@ -159,15 +159,15 @@ export function validateVideoGenParams(
     params.cost_cap_usd <= 0 ||
     params.cost_cap_usd > 5.0
   ) {
-    throw new VideoGenError("invalid_params", "`cost_cap_usd` 必须是 0 < n <= 5.00 的有限数值");
+    throw new VideoGenError("invalid_params", "`cost_cap_usd` must be a finite number with 0 < n <= 5.00");
   }
   if (!params.idempotency_key || !params.idempotency_key.trim()) {
-    throw new VideoGenError("invalid_params", "`idempotency_key` 不能为空");
+    throw new VideoGenError("invalid_params", "`idempotency_key` cannot be empty");
   }
   if (input) {
     for (const field of ["source_node_id", "prompt_source_node_id", "prompt"] as const) {
       if (!input[field] || !input[field].trim()) {
-        throw new VideoGenError("invalid_params", `\`${field}\` 不能为空`);
+        throw new VideoGenError("invalid_params", `\`${field}\` cannot be empty`);
       }
     }
   }
@@ -208,7 +208,7 @@ export async function runVideoGen(
   if (!body || body.ok === false) {
     throw new VideoGenError(
       typeof body?.error_code === "string" ? body.error_code : "unknown_error",
-      typeof body?.message === "string" ? body.message : "视频生成被拒绝",
+      typeof body?.message === "string" ? body.message : "Video generation rejected",
       typeof body?.reason === "string" ? body.reason : undefined,
     );
   }

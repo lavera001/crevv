@@ -12,6 +12,7 @@
  * 注记 M-4：权威规格 v0.1（sha f0f030dc）批准时间按派单口径 22:09。
  */
 import { act, useEffect, useState } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
 import { persistAuth, readAuthState } from "../src/components/AuthGate";
@@ -19,7 +20,7 @@ import { AccountFlyout } from "../src/components/AccountFlyout";
 import { CalendarDialog } from "../src/components/dialogs/calendarDialog";
 import { HomeView } from "../src/components/views/home";
 import type { WorkbenchAction } from "../src/components/state/actions";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import {
   normalizeForCompare,
@@ -32,7 +33,6 @@ import { LOCAL_SAVE_DEBOUNCE_MS, WorkbenchLocalSave } from "../src/components/st
 import {
   useWorkbenchDispatch,
   useWorkbenchStore,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchData, WorkbenchStore } from "../src/components/state/types";
 import { cleanup, click, render } from "./render-utils";
@@ -149,13 +149,13 @@ function mountApp(opts: {
   }
 
   const utils = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <SocialStatusProvider>
         <Capture />
         {opts.withLocalSave ? <WorkbenchLocalSave /> : null}
         <Inner />
       </SocialStatusProvider>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 
   return {
@@ -180,7 +180,9 @@ async function flushMicrotasks(turns = 5): Promise<void> {
 
 describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
   beforeEach(() => {
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
     localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -291,6 +293,7 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
 describe("CV-71 H26 Quick Post edit controls", () => {
   beforeEach(() => {
     localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -493,6 +496,7 @@ describe("CV-71 H26 Quick Post edit controls", () => {
 describe("CV-71 H27 Quick Post Publish & Schedule", () => {
   beforeEach(() => {
     localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -653,6 +657,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
 describe("CV-71 S14 & Z03 Save Draft and autoSave state machine", () => {
   beforeEach(() => {
     localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {

@@ -313,7 +313,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
         ) : null}
 
         <div data-testid="calendar-confirm-note" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-          最终发布仍需你人工确认。
+          Final publishing always requires your manual confirmation.
         </div>
 
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>

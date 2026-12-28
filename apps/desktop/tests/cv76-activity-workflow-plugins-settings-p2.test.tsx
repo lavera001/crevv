@@ -15,6 +15,7 @@
  *   以 store 层 dispatch workflow/delete 验证删除语义与往返，UI 层验证 wfDeleteBtn 打开对话框。
  */
 import { useEffect, useState } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, click, render } from "./render-utils";
@@ -24,13 +25,12 @@ import { CommunityView } from "../src/components/views/community";
 import { PluginsView } from "../src/components/views/plugins";
 import { SettingsView } from "../src/components/views/settings";
 import {
-  WorkbenchProvider,
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchStore,
 } from "../src/components/state/WorkbenchProvider";
 import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import type { WorkbenchData } from "../src/components/state/types";
 import { setInvoke, type BridgeResult } from "../src/bridge";
@@ -132,11 +132,11 @@ function mount(view: View, seed?: WorkbenchData) {
     </>
   );
   const ui = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <DialogHost>
         <Seed data={seed ?? createInitialWorkbenchData()}>{children}</Seed>
       </DialogHost>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return {
     ...ui,
@@ -424,7 +424,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     await click(ui.getByTestId("wfPullSignalsBtn"));
     const s = ui.state();
     expect(s.closedLoop.signals.length).toBe(before);
-    expect(s.toast).toContain("手动添加");
+    expect(s.toast).toContain("add them manually");
   });
   it("AC-76-W03-2 手动信号：Enter 写入、空/重复不新增", async () => {
     const ui = mount("workflows");
@@ -454,7 +454,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     const s = ui.state();
     expect(s.closedLoop.appliedInsightIds ?? []).not.toContain("an-1");
     expect(s.activeNav).not.toBe("settings");
-    expect(s.toast).toContain("不写入 Memory");
+    expect(s.toast).toContain("does not write to Memory");
   });
   it("AC-76-W04-2 幂等：重复点击不改状态不污染历史", async () => {
     const ui = mount("workflows");
@@ -506,7 +506,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     expect(btn.getAttribute("data-demo")).toBeNull();
     const before = ui.state().workflows.find((w: any) => w.id === "wf-1").paused;
     await click(btn);
-    expect(ui.state().toast).toContain("已暂停");
+    expect(ui.state().toast).toContain("paused");
     expect(ui.state().workflows.find((w: any) => w.id === "wf-1").paused).toBe(!before);
   });
   it("AC-76-W07-1 按钮+菜单：Pause 文案随 paused 切换、aria-expanded 翻转、role=menu 无死按钮", async () => {
@@ -545,7 +545,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     });
     const before = ui.state().workflowRunStep;
     await click(ui.getByTestId("wfDryRunBtn"));
-    expect(ui.state().toast).toBe("请直接运行，发布仍需确认");
+    expect(ui.state().toast).toBe("Run directly; publishing still requires confirmation");
     expect(ui.state().workflowRunStep).toBe(before);
     expect(ui.data().workflows.find((w) => w.id === "wf-1")?.lastRunRecord).toBeFalsy();
   });
@@ -885,8 +885,8 @@ describe("CV-76 T8 设置（E03–E18）", () => {
   it("AC-76-E12-1 通用设置：select 写回 settings.general.*、mkt-save 写地区", async () => {
     const ui = mount("settings");
     await goSection(ui, "general");
-    await choose(ui.getByTestId("setGeneralLang"), "简体中文 (Simplified Chinese)");
-    expect((ui.state().settings.general as any).language).toBe("简体中文 (Simplified Chinese)");
+    await choose(ui.getByTestId("setGeneralLang"), "zh-Hans");
+    expect((ui.state().settings.general as any).language).toBe("zh-Hans");
     await click(ui.getByTestId("settings-mkt-save"));
     expect((ui.state().settings.marketingRegions as any)).toBeTruthy();
     expect(q("settings-mkt-saved")).toBeTruthy();
@@ -894,10 +894,10 @@ describe("CV-76 T8 设置（E03–E18）", () => {
   it("AC-76-E12-2 持久化+no-op：general 与地区往返、重复 Save no-op", async () => {
     const ui = mount("settings");
     await goSection(ui, "general");
-    await choose(ui.getByTestId("setGeneralLang"), "繁體中文 (Traditional Chinese)");
+    await choose(ui.getByTestId("setGeneralLang"), "zh-Hant");
     await click(ui.getByTestId("settings-mkt-save"));
     const rt = roundTrip(ui.data()).settings;
-    expect((rt.general as any).language).toBe("繁體中文 (Traditional Chinese)");
+    expect((rt.general as any).language).toBe("zh-Hant");
     expect((rt as any).marketingRegions).toBeTruthy();
   });
 

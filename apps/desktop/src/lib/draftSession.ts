@@ -160,7 +160,7 @@ export type DraftSessionController = {
   dispose: () => void;
 };
 
-const GENERIC_HINT = "生成失败：请重试或检查引擎配置";
+const GENERIC_HINT = "Generation failed. Retry or check engine settings.";
 
 /** 只放行 bridge 已知友好文案，杜绝任何 raw peer 文本/key 回显。 */
 const KNOWN_HINTS: ReadonlySet<string> = new Set(
@@ -192,26 +192,26 @@ function sanitizeHint(value: unknown): string {
   if (/sk-|AIza|Bearer\s+|https?:\/\/|authorization|api_key/i.test(trimmed)) {
     return GENERIC_HINT;
   }
-  // 放行 core 自产中文提示以及包含 Settings / MIME 等可读说明的媒体提示。
-  const looksLikeSafeChinese = /^(?:[\u4e00-\u9fff]|[A-Za-z0-9_/*\-()（）【】[\]：:，,。！!；;.\s]){2,160}$/.test(trimmed);
-  const hasCjk = /[\u4e00-\u9fff]/.test(trimmed);
-  return looksLikeSafeChinese && (hasCjk || /\b(Settings|MIME|timeout|cancelled)\b/i.test(trimmed))
-    ? trimmed
-    : GENERIC_HINT;
+  // Allow concise safe English hints (zero credentials or URLs).
+  const looksLikeSafeText = /^[A-Za-z0-9_/*\-()[\]:,.'!?;\s]{2,180}$/.test(trimmed);
+  return looksLikeSafeText ? trimmed : GENERIC_HINT;
 }
 
 export function parseSecretLockedError(err: unknown): SecretLockedInfo | null {
   if (err instanceof BridgeCallError) {
-    const data = err.data as { kind?: unknown; engine_id?: unknown; form?: unknown } | undefined;
+    const data = err.data as { kind?: unknown; scope?: unknown; engine_id?: unknown; form?: unknown } | undefined;
     const locked =
       data?.kind === "secret_locked" ||
-      err.rawMessage?.includes("已锁定") ||
-      err.rawMessage?.includes("secret_locked");
+      err.rawMessage?.includes("secret_locked") ||
+      err.rawMessage?.toLowerCase().includes("key is locked");
     if (locked) {
       const form = typeof data?.form === "string" ? (data.form as DraftForm) : undefined;
       return {
         engineId: typeof data?.engine_id === "string" ? data.engine_id : "",
-        isMedia: Boolean(form && form !== "text") || Boolean(err.rawMessage?.includes("媒体供应商")),
+        isMedia:
+          data?.scope === "media" ||
+          Boolean(form && form !== "text") ||
+          Boolean(err.rawMessage?.toLowerCase().includes("media provider")),
         ...(form ? { form } : {}),
       };
     }
@@ -234,9 +234,9 @@ function safeHintFrom(err: unknown): string {
   return err instanceof Error ? sanitizeHint(err.message) : GENERIC_HINT;
 }
 
-/** CLI 首进度占位帧（core cli_placeholder_frame()）。 */
+/** CLI initial progress placeholder frame (core cli_placeholder_frame()). */
 export function isPlaceholderFrame(frame: DraftFrame): boolean {
-  return frame.kind === "progress" && typeof frame.text === "string" && frame.text.includes("生成中");
+  return frame.kind === "progress" && typeof frame.text === "string" && frame.text.includes("Generating");
 }
 
 let requestSeq = 0;
@@ -403,7 +403,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       if (timeoutMs > 0 && now() - startedAt >= timeoutMs) {
         clearTimer();
         terminalWire = "failed";
-        errorHintText = "生成超时，已保留已有内容，请重试";
+        errorHintText = "Generation timed out. Existing content was kept; please retry.";
         emitPhase("failed");
         options.onError?.(errorHintText, snap());
         options.onTerminal?.(snap());

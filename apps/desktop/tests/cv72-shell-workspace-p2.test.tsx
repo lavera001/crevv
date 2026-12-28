@@ -2,15 +2,17 @@
 //
 // 口径（规格 §6 持久化统一口径）：
 //   - 涉及 CV-52 往返的 AC 用 bridge.ts setInvoke mock 内存双槽，挂生产树
-//     <WorkbenchProvider><WorkbenchLocalSave/>...</WorkbenchProvider>（与
+//     <SampleWorkbenchProvider><WorkbenchLocalSave/>...</SampleWorkbenchProvider>（与
 //     AppWithAuth 同构），vi.useFakeTimers() 推进 250ms 触发真实写盘，校验
 //     invoke args 顶层键恰为 ["params"]（CV-65），卸载重挂完成水合断言。
 //   - 禁止直调 reducer 代替 UI 往返（纯 reducer 单测仅用于不可替代的僵尸键/空守卫断言）。
 //   - 禁止 localStorage 工作台 fallback；仅 auth 片段用 localStorage（signedIn）。
 import { act, type Dispatch } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentInvoke, setInvoke } from "../src/bridge";
-import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../src/components/state/initial";
+import {  createInitialWorkbenchUi } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import {
   resetLocalSaveForTests,
   WORKBENCH_READ_COMMAND,
@@ -22,7 +24,6 @@ import {
   useWorkbenchData,
   useWorkbenchDispatch,
   useWorkbenchUi,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import type { WorkbenchStore, WorkbenchData } from "../src/components/state/types";
@@ -107,9 +108,9 @@ function Shell({ withSave = true }: { withSave?: boolean }) {
 
 function mountShell(withSave = true): { getByTestId: GetByTestId } {
   const { getByTestId } = render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <Shell withSave={withSave} />
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
   return { getByTestId };
 }
@@ -168,6 +169,7 @@ function makeStore(data: WorkbenchData = createInitialWorkbenchData()): Workbenc
 }
 
 beforeEach(() => {
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   dispatchRef = null;
@@ -176,6 +178,7 @@ beforeEach(() => {
   resetLocalSaveForTests();
   installDisk();
   localStorage.clear();
+  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
 });
 
 afterEach(() => {

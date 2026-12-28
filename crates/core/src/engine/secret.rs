@@ -41,23 +41,23 @@ const LEN_PREFIX_LEN: usize = 4;
 /// Byte length of a persisted secret file.
 pub const SECRET_FILE_LEN: usize = SALT_LEN + NONCE_LEN + LEN_PREFIX_LEN + KEY_LEN + 16;
 
-/// Errors from the secret store. Every variant renders a Chinese hint safe to
+/// Errors from the secret store. Every variant renders a message safe to
 /// surface; none ever embeds key material or the passphrase.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
-    #[error("目录权限异常：{path} 权限为 {actual:o}，要求 {required:o}")]
+    #[error("Invalid directory permissions: {path} has mode {actual:o}, expected {required:o}")]
     BadPermission {
         path: String,
         actual: u32,
         required: u32,
     },
-    #[error("引擎 id 有误：不能为空或包含路径分隔符")]
+    #[error("Invalid engine ID: cannot be empty or contain path separators")]
     BadEngineId,
-    #[error("加密失败，密钥文件未写入")]
+    #[error("Encryption failed; secret file was not written")]
     EncryptFailed,
-    #[error("密钥文件读取失败")]
+    #[error("Failed to read secret file")]
     ReadFailed,
-    #[error("密钥文件损坏或口令不正确")]
+    #[error("Secret file is corrupted or passphrase is incorrect")]
     CorruptedOrWrongPassphrase,
 }
 

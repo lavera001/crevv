@@ -4,10 +4,11 @@
  */
 
 import { afterEach, describe, expect, it } from "vitest";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { act, useEffect, useState } from "react";
 import { cleanup, click, flushEffects, render } from "./render-utils";
 import { setInvoke, type BridgeInvoke, type BridgeResult } from "../src/bridge";
-import { WorkbenchProvider, useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
+import { useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
 import { SocialStatusProvider } from "../src/components/state/socialStatus";
 import { StudioView } from "../src/components/views/studio";
 import { CampaignsView } from "../src/components/views/campaigns";
@@ -16,7 +17,7 @@ import { CalendarView } from "../src/components/views/calendar";
 import { CalendarDialog } from "../src/components/dialogs/calendarDialog";
 import { PublishConfirmModal } from "../src/components/ui/PublishConfirmModal";
 import { readAuthState, persistAuth } from "../src/components/AuthGate";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createSampleWorkbenchData as createInitialWorkbenchData } from "./sample-fixture";
 import type { WorkbenchData } from "../src/components/state/types";
 
 const NOOP_INVOKE: BridgeInvoke = async () => ({ ok: true, result: {} });
@@ -46,11 +47,11 @@ function renderWithProviders(
   autoLoadSocial = true,
 ) {
   return render(
-    <WorkbenchProvider>
+    <SampleWorkbenchProvider>
       <SocialStatusProvider autoLoad={autoLoadSocial}>
         <Seed patch={patch}>{node}</Seed>
       </SocialStatusProvider>
-    </WorkbenchProvider>,
+    </SampleWorkbenchProvider>,
   );
 }
 

@@ -5,7 +5,7 @@ import { act, type ComponentType } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
 // CV-48: the sidebar reads the workbench store, so <App/> renders need the provider.
-import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { HomeView } from "../src/components/views/home";
 import { ProjectView } from "../src/components/views/project";
 import { CanvasView } from "../src/components/views/canvas";
@@ -22,24 +22,24 @@ async function expectThreeStates(
   emptyTitle: string,
   errorPrefix: string,
 ) {
-  const empty = render(<View state="empty" />);
+  const empty = render(<SampleWorkbenchProvider><View state="empty" /></SampleWorkbenchProvider>);
   expect(empty.getByTestId("state-empty").textContent).toContain(emptyTitle);
   cleanup();
 
-  const loading = render(<View state="loading" />);
+  const loading = render(<SampleWorkbenchProvider><View state="loading" /></SampleWorkbenchProvider>);
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   });
   expect(loading.getByTestId(skeletonId)).toBeTruthy();
   cleanup();
 
-  const failed = render(<View state="error" />);
+  const failed = render(<SampleWorkbenchProvider><View state="error" /></SampleWorkbenchProvider>);
   expect(failed.getByTestId("state-error").textContent).toContain(errorPrefix);
 }
 
 describe("batch 2a — home", () => {
   it("renders the four-step workbench with page-home hook", () => {
-    const { getByTestId } = render(<HomeView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><HomeView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-home")).toBeTruthy();
     expect(getByTestId("home-hero")).toBeTruthy();
     expect(getByTestId("home-path")).toBeTruthy();
@@ -48,19 +48,19 @@ describe("batch 2a — home", () => {
   });
 
   it("is reachable by clicking nav-home", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-home"));
     expect(getByTestId("page-home")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(HomeView, "home-skeleton", "还没有对话", "会话加载失败");
+    await expectThreeStates(HomeView, "home-skeleton", "No conversations yet", "Failed to load conversations");
   });
 });
 
 describe("batch 2a — project", () => {
   it("renders the project grid with its key hooks", () => {
-    const { getByTestId } = render(<ProjectView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><ProjectView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-project")).toBeTruthy();
     expect(getByTestId("project-space-grid")).toBeTruthy();
     expect(getByTestId("project-bundle-grid")).toBeTruthy();
@@ -68,19 +68,19 @@ describe("batch 2a — project", () => {
   });
 
   it("is reachable by clicking nav-project", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-project"));
     expect(getByTestId("page-project")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(ProjectView, "project-skeleton", "这个项目还没有简报", "项目工作台加载失败");
+    await expectThreeStates(ProjectView, "project-skeleton", "does not have a brief yet", "Failed to load project workbench");
   });
 });
 
 describe("batch 2a — canvas", () => {
   it("renders the canvas stage, HUD, rail and minimap", () => {
-    const { getByTestId } = render(<CanvasView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><CanvasView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-canvas")).toBeTruthy();
     expect(getByTestId("canvas-stage")).toBeTruthy();
     expect(getByTestId("canvas-hud")).toBeTruthy();
@@ -89,19 +89,19 @@ describe("batch 2a — canvas", () => {
   });
 
   it("is reachable by clicking nav-canvas", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-canvas"));
     expect(getByTestId("page-canvas")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(CanvasView, "canvas-skeleton", "在画布任意位置双击即可创建节点", "画布加载失败");
+    await expectThreeStates(CanvasView, "canvas-skeleton", "Double-click anywhere on the canvas", "Failed to load canvas");
   });
 });
 
 describe("batch 2a — studio", () => {
   it("renders mode pills, habit bar and studio grid", () => {
-    const { getByTestId } = render(<StudioView />);
+    const { getByTestId } = render(<SampleWorkbenchProvider><StudioView /></SampleWorkbenchProvider>);
     expect(getByTestId("page-studio")).toBeTruthy();
     expect(getByTestId("studio-mode-pills")).toBeTruthy();
     expect(getByTestId("studio-habit-bar")).toBeTruthy();
@@ -110,12 +110,12 @@ describe("batch 2a — studio", () => {
   });
 
   it("is reachable by clicking nav-studio", async () => {
-    const { getByTestId } = render(<WorkbenchProvider><App /></WorkbenchProvider>);
+    const { getByTestId } = render(<SampleWorkbenchProvider><App /></SampleWorkbenchProvider>);
     await click(getByTestId("nav-studio"));
     expect(getByTestId("page-studio")).toBeTruthy();
   });
 
   it("covers empty, skeleton and error states", async () => {
-    await expectThreeStates(StudioView, "studio-skeleton", "这里还没有创作层", "工作台草稿加载失败");
+    await expectThreeStates(StudioView, "studio-skeleton", "No content layers yet", "Failed to load studio drafts");
   });
 });

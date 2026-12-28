@@ -75,9 +75,9 @@ export function isDraftConflictError(err: unknown): boolean {
 
 export function isDraftNotFoundError(err: unknown): boolean {
   if (err instanceof BridgeCallError) {
-    return err.code === -32001 || (err.rawMessage?.includes("草稿未找到") ?? false);
+    return err.code === -32001 || (err.rawMessage?.includes("Draft not found") ?? false);
   }
-  return err instanceof Error && err.message.includes("草稿未找到");
+  return err instanceof Error && err.message.includes("Draft not found");
 }
 
 export function getSyncedDraft(draftId: string | undefined): SyncedDraftEntry | undefined {
@@ -121,7 +121,7 @@ export async function readSyncedDraft(draftId: string): Promise<DraftRecordWire>
   try {
     const record = await draftRead({ draft_id: draftId });
     if (!record || typeof record.draft_id !== "string" || typeof record.text !== "string") {
-      throw new Error("草稿数据格式无效");
+      throw new Error("Invalid draft data format");
     }
     const prev = drafts.get(draftId);
     const stillGenerating = prev?.generating && (record.status === "running" || record.status === "queued");
@@ -220,7 +220,7 @@ export function useSyncedDraft(draftId?: string): {
     try {
       return await readSyncedDraft(draftId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取草稿失败");
+      setError(err instanceof Error ? err.message : "Failed to read draft");
       return null;
     } finally {
       setLoading(false);
@@ -282,7 +282,7 @@ export function useDraftList(): {
       setRows(all);
       return all;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法读取草稿列表");
+      setError(err instanceof Error ? err.message : "Unable to load draft list");
       return [];
     } finally {
       setLoading(false);

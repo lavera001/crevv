@@ -18,7 +18,7 @@ function node(status: GateState, id = "n1"): GatedNode {
 describe("T2 状态机与人工门禁", () => {
   beforeEach(() => resetGateAuditLog());
 
-  it("AC-G-9 每段入口验 upstream 签名：缺签名/=false/动作类型错全拒，无下游产物", () => {
+  it("AC-G-9 每段入口验 upstream 签名：缺签名/=false/action_type错全拒，无下游产物", () => {
     // 缺签名 → 拒绝。
     const noSig = applyHumanGate(node("候选"), "human_pick", "u", "候选");
     const missing = { ...noSig, human_action_signature: undefined };
@@ -37,9 +37,9 @@ describe("T2 状态机与人工门禁", () => {
     const partial = { ...noSig, human_action_signature: { ts: "t", action_type: "human_pick" } as never };
     expect(() => assertGate(partial, "候选", "已选中")).toThrow(GateError);
 
-    // 动作类型不符（应 human_pick 却给 confirm_skeleton）→ 拒绝。
+    // action_type不符（应 human_pick 却给 confirm_skeleton）→ 拒绝。
     const wrongType = applyHumanGate(node("候选"), "human_confirm_skeleton", "u", "候选");
-    expect(() => assertGate(wrongType, "候选", "已选中")).toThrow(/动作类型/);
+    expect(() => assertGate(wrongType, "候选", "已选中")).toThrow(/action_type/);
 
     // 合法签名 → 放行。
     const good = applyHumanGate(node("候选"), "human_pick", "u", "候选");
@@ -61,7 +61,7 @@ describe("T2 状态机与人工门禁", () => {
     expect(transitionFor("成品草稿", "已发布")?.actionType).toBe("human_confirm_publish");
     expect(transitionFor("候选", "已发布")).toBeUndefined();
     const signed = applyHumanGate(node("候选"), "human_pick", "u", "候选");
-    expect(() => assertGate(signed, "候选", "已发布")).toThrow(/无此跃迁/);
+    expect(() => assertGate(signed, "候选", "已发布")).toThrow(/Unknown transition/);
   });
 
   it("AC-VT-1 仅人类显式选定的真爆款可拆解：未选定调用拒绝不产 schema", () => {

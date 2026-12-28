@@ -50,9 +50,9 @@ export function artifactToCanvasNode(
   index = 0,
 ): CanvasNode {
   const definition = PLUGIN_BY_ID[pluginId];
-  if (!definition) throw new Error(`未知插件：${pluginId}`);
+  if (!definition) throw new Error(`Unknown plugin: ${pluginId}`);
   const meta = assertArtifactMeta(result.metadata, definition.artifactCategory);
-  if (meta.rendered !== true) throw new Error(`[${pluginId}] 产物未由宿主脚本生成，不得插入节点`);
+  if (meta.rendered !== true) throw new Error(`[${pluginId}] Artifact was not rendered by the host script; node cannot be inserted`);
   artifactSeq += 1;
   return {
     id: `art-${pluginId}-${artifactSeq}`,
@@ -78,7 +78,7 @@ export async function runCanvasPlugin(
 ): Promise<CanvasPluginOutcome> {
   try {
     const definition = PLUGIN_BY_ID[pluginId];
-    if (!definition) return { ok: false, nodes: [], error: `未知插件：${pluginId}` };
+    if (!definition) return { ok: false, nodes: [], error: `Unknown plugin: ${pluginId}` };
     const input = { source_node_id: source.id };
     let results: HostScriptResult[];
     if (pluginId === "ai-image-gen") {
@@ -94,7 +94,7 @@ export async function runCanvasPlugin(
       // node until the host writes a real file (I3 / AC-V-10).
       const video = options.video;
       if (!video) {
-        return { ok: false, nodes: [], error: "视频生成缺少参数（modelRef/aspect/durationS/costCapUsd）" };
+        return { ok: false, nodes: [], error: "Video generation is missing required params (modelRef/aspect/durationS/costCapUsd)" };
       }
       const accepted = await runVideoGen(
         {
@@ -114,7 +114,7 @@ export async function runCanvasPlugin(
       return {
         ok: false,
         nodes: [],
-        error: `已受理 ${accepted.call_id}（${accepted.status}）；宿主落盘并校验 metadata 后才回流节点`,
+        error: `Accepted ${accepted.call_id} (${accepted.status}); node will appear after the host writes and verifies metadata`,
       };
     } else {
       results = [await runPluginScript(pluginId, input, { timeoutMs: options.timeoutMs })];

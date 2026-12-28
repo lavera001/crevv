@@ -49,7 +49,7 @@ export function InviteDialog({ onClose }: DialogProps) {
               type="text"
               readOnly
               data-testid="invite-link"
-              value={ws.inviteCode}
+              value={ws?.inviteCode ?? ""}
               style={{ fontFamily: "var(--font-mono)" } as CSSProperties}
             />
             <button type="button" className="pill-btn pill-dark pill-sm" id="copyInviteLinkBtn" data-testid="copyInviteLinkBtn" onClick={handleCopy}>

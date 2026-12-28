@@ -4,6 +4,7 @@
 // 每步查 INV-3 / INV-4 / INV-6 / INV-10，0 未捕获异常 / 0 白屏 / 0 重叠弹层 /
 // 0 卡死。失败输出 seed 与动作轨迹。
 import { act } from "react";
+import { SampleWorkbenchProvider } from "./sample-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
@@ -11,7 +12,6 @@ import { DialogHost } from "../src/components/dialogs/DialogHost";
 import {
   useWorkbenchData,
   useWorkbenchStore,
-  WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,12 +50,12 @@ function mountShell() {
   containers.push(container);
   act(() => {
     root.render(
-      <WorkbenchProvider>
+      <SampleWorkbenchProvider>
         <DialogHost>
           <App />
         </DialogHost>
         <Probe />
-      </WorkbenchProvider>,
+      </SampleWorkbenchProvider>,
     );
   });
   return container;

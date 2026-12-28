@@ -1,13 +1,13 @@
 import { HOME_STEPS } from "../nav";
 import { colors, fonts, glass } from "../tokens";
 import { useEffect, useState } from "react";
-import { callBridge } from "../bridge";
+import { BridgeCallError, callBridge } from "../bridge";
 
 /// Home: the four-step workbench (AC-DSK-3) plus live core status strip
 /// (AC-DSK-5): ping + adapter status + MCP tools/list_changed, each with a
 /// readable Chinese status line.
 export function HomePage() {
-  const [statusLine, setStatusLine] = useState("正在连接本地核心…");
+  const [statusLine, setStatusLine] = useState("Connecting to local core...");
   const [toolsCount, setToolsCount] = useState<number | null>(null);
 
   useEffect(() => {
@@ -22,13 +22,14 @@ export function HomePage() {
             break;
           } catch (error) {
             const unreachable =
-              error instanceof Error && error.message.includes("核心不可达");
+              (error instanceof BridgeCallError && error.code === -32004) ||
+              (error instanceof Error && error.message.includes("Core unreachable"));
             if (!unreachable || attempt >= 20 || cancelled) throw error;
             await new Promise((resolve) => setTimeout(resolve, 500));
           }
         }
         if (cancelled) return;
-        setStatusLine("本地核心已连接");
+        setStatusLine("Local core connected");
         // F2 wiring (AC-DSK-5): warm the MCP session, then read status,
         // tools, and pending list_changed notifications. ensure failing
         // (no adapter configured yet) must not hide the connected core.
@@ -71,7 +72,7 @@ export function HomePage() {
         style={{ color: colors.textSecondary, fontSize: 12, marginBottom: 16 }}
       >
         {statusLine}
-        {toolsCount !== null ? ` · MCP 工具 ${toolsCount} 个` : ""}
+        {toolsCount !== null ? ` · ${toolsCount} MCP tools` : ""}
       </div>
       <ol style={{ listStyle: "none", padding: 0, display: "grid", gap: 12, gridTemplateColumns: "repeat(4, 1fr)" }}>
         {HOME_STEPS.map((step, index) => (

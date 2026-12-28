@@ -33,14 +33,14 @@ export function AiMarkerHints({ hints, ignored, onAccept, onIgnore }: AiMarkerHi
   if (hints.length === 0) {
     return (
       <div data-testid="deai-hints-empty" style={{ color: colors.textSecondary }}>
-        暂无提示
+        No suggestions yet
       </div>
     );
   }
   return (
     <section data-testid="deai-marker-hints">
       <div style={{ color: colors.textSecondary, marginBottom: spacing.xs }}>
-        供参考的编辑提示（共 {hints.length} 条，可逐条接受或忽略，不影响发布）
+        Editorial hints ({hints.length} total; accept or dismiss individually without blocking publish)
       </div>
       {hints.map((hint) => {
         const isIgnored = ignored.has(hint.hint_id);
@@ -57,12 +57,12 @@ export function AiMarkerHints({ hints, ignored, onAccept, onIgnore }: AiMarkerHi
             <div style={{ marginTop: spacing.xs }}>
               {isIgnored ? (
                 <button type="button" data-testid={`deai-hint-restore-${hint.hint_id}`} onClick={() => onAccept(hint.hint_id)}>
-                  恢复这条提示
+                  Restore hint
                 </button>
               ) : (
                 <>
                   <button type="button" data-testid={`deai-hint-accept-${hint.hint_id}`} onClick={() => onAccept(hint.hint_id)}>
-                    接受
+                    Accept
                   </button>
                   <button
                     type="button"
@@ -70,7 +70,7 @@ export function AiMarkerHints({ hints, ignored, onAccept, onIgnore }: AiMarkerHi
                     style={{ marginLeft: spacing.xs }}
                     onClick={() => onIgnore(hint.hint_id)}
                   >
-                    忽略
+                    Dismiss
                   </button>
                 </>
               )}
