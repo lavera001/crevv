@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-adapters"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rustls",
  "serde",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "crevv-adapters",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-desktop"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crevv-desktop-bridge",
  "serde",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-desktop-bridge"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crevv-core",
  "crevv-ipc",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-ipc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-plugins"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "crevv-store"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rustls",
  "serde",

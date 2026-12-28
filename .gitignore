@@ -6,3 +6,5 @@ dist/
 .crevv-dev/
 .crevv-bench/
 *.sock
+apps/desktop/src-tauri/host/binaries/
+dist-release/
