@@ -116,6 +116,73 @@ impl DraftStatus {
     }
 }
 
+/// Content form produced by a draft generation request.
+/// Defaults to `Text` so older records and requests stay compatible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftForm {
+    #[default]
+    Text,
+    Image,
+    Video,
+    Audio,
+    Music,
+}
+
+impl DraftForm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DraftForm::Text => "text",
+            DraftForm::Image => "image",
+            DraftForm::Video => "video",
+            DraftForm::Audio => "audio",
+            DraftForm::Music => "music",
+        }
+    }
+
+    pub fn is_media(self) -> bool {
+        !matches!(self, DraftForm::Text)
+    }
+
+    pub fn expected_mime_prefix(self) -> Option<&'static str> {
+        match self {
+            DraftForm::Text => None,
+            DraftForm::Image => Some("image/"),
+            DraftForm::Video => Some("video/"),
+            DraftForm::Audio | DraftForm::Music => Some("audio/"),
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            DraftForm::Text => "文字",
+            DraftForm::Image => "图片",
+            DraftForm::Video => "视频",
+            DraftForm::Audio => "音频",
+            DraftForm::Music => "音乐",
+        }
+    }
+}
+
+/// Host-verified media artifact metadata persisted on a draft row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftArtifact {
+    pub artifact_id: String,
+    pub form: DraftForm,
+    pub mime: String,
+    pub file_ref: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub provider: String,
+    pub model: String,
+    pub created_at: String,
+}
+
 /// One draft row (SPEC-CREATE-DRAFT-001 §3.5 data model).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftRecord {
@@ -134,6 +201,17 @@ pub struct DraftRecord {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<DraftForm>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<DraftArtifact>,
+}
+
+impl DraftRecord {
+    /// Effective content form; legacy records missing `form` read as `Text`.
+    pub fn effective_form(&self) -> DraftForm {
+        self.form.unwrap_or(DraftForm::Text)
+    }
 }
 
 /// One page of `draft.list`, oldest first.
@@ -301,6 +379,20 @@ impl DraftStore {
         text: &str,
         new_updated_at: &str,
     ) -> Result<DraftRecord, StoreError> {
+        self.finalize_with_outcome(draft_id, status, text, new_updated_at, None, None)
+    }
+
+    /// Replace a draft's terminal state, text, sanitized error reason, and
+    /// verified media artifacts. `save_text` never overwrites `form`/`artifacts`.
+    pub fn finalize_with_outcome(
+        &self,
+        draft_id: &str,
+        status: DraftStatus,
+        text: &str,
+        new_updated_at: &str,
+        error: Option<&str>,
+        artifacts: Option<&[DraftArtifact]>,
+    ) -> Result<DraftRecord, StoreError> {
         let mut drafts = self.load()?;
         let row = drafts
             .iter_mut()
@@ -310,7 +402,20 @@ impl DraftStore {
         row.text = text.to_string();
         row.updated_at = new_updated_at.to_string();
         row.interrupted = None;
-        row.error = None;
+        row.error = if status == DraftStatus::Failed {
+            error.filter(|s| !s.trim().is_empty()).map(str::to_string)
+        } else {
+            None
+        };
+        if let Some(items) = artifacts {
+            row.artifacts = if status == DraftStatus::Succeeded {
+                items.to_vec()
+            } else {
+                Vec::new()
+            };
+        } else if status != DraftStatus::Succeeded {
+            row.artifacts.clear();
+        }
         let saved = row.clone();
         self.store(&drafts)?;
         Ok(saved)
@@ -510,6 +615,8 @@ mod tests {
             updated_at: "2026-12-16T00:00:00Z".into(),
             error: None,
             interrupted: None,
+            form: None,
+            artifacts: Vec::new(),
         }
     }
 

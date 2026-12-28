@@ -42,11 +42,26 @@ import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../
 import {
   defaultTitleFromText,
   deleteSyncedDraft,
+  getSyncedDraft,
   readSyncedDraft,
   setDraftGenerating,
   useDraftDeletion,
   useSyncedDraft,
 } from "../../lib/draftSync";
+import {
+  formLabelEn,
+  isMediaForm,
+  makeUniqueNodeId,
+  normalizeDraftForm,
+  resolveArtifactUrl,
+  resolveAutoForm,
+  setPendingFocusNode,
+  unconfiguredMediaMessage,
+  type DraftArtifactWire,
+  type DraftForm,
+  type HomeFormChoice,
+} from "../../lib/draftMedia";
+import { DarkSelect } from "../ui/DarkSelect";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "会话加载失败：请确认 crevv-core 正在运行";
@@ -234,6 +249,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   // CV-73：reply 序号 ref（INV-73-11 唯一 id 来源）。
   const replySeqRef = useRef(0);
+  // Lightweight content form selector (default "text"; "auto" resolves locally).
+  const [homeFormChoice, setHomeFormChoice] = useState<HomeFormChoice>("text");
+  const [lastResolvedForm, setLastResolvedForm] = useState<DraftForm>("text");
 
   // H16-1 / H21-2（INV-73-08）：三弹窗互斥由单一 popover 状态保证；Escape 关闭。
   useEffect(() => {
@@ -369,6 +387,31 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         threadId: thread.id,
       });
     }
+    // Resolve explicit target form locally (auto never invokes a model).
+    const resolvedForm: DraftForm = homeFormChoice === "auto"
+      ? resolveAutoForm(text, [])
+      : homeFormChoice;
+    setLastResolvedForm(resolvedForm);
+    // Media generation uses the media provider config; text uses writing engines.
+    if (isMediaForm(resolvedForm)) {
+      const mediaConfigs = wb.settings.mediaConfigs ?? {};
+      const mediaMatch = Object.values(mediaConfigs).find(
+        (c) => c.form === resolvedForm && c.configured && Boolean(c.key_mask),
+      );
+      if (!mediaMatch) {
+        const hint = unconfiguredMediaMessage(resolvedForm);
+        setGenError(hint);
+        setGenFinal(null);
+        setGenStream("");
+        act({ type: "ui/toast", text: hint });
+        return;
+      }
+      setNoEngineNotice(false);
+      genMessageIdRef.current = msg.id;
+      act({ type: "chat/updateMessage", messageId: msg.id, patch: { form: resolvedForm, genStatus: "running" } });
+      startHomeGeneration(text, "api", mediaMatch.provider_id, msg.id, resolvedForm);
+      return;
+    }
     // Only invoke draft.generate when a real engine from engine.list is configured.
     if (!eng || !eng.engine_id) {
       setNoEngineNotice(true);
@@ -379,10 +422,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     }
     setNoEngineNotice(false);
     genMessageIdRef.current = msg.id;
-    startHomeGeneration(text, eng.kind, eng.engine_id, msg.id);
+    startHomeGeneration(text, eng.kind, eng.engine_id, msg.id, "text");
   }
 
-  function startHomeGeneration(text: string, engine: "cli" | "api", engineId: string, msgId?: string | null) {
+  function startHomeGeneration(
+    text: string,
+    engine: "cli" | "api",
+    engineId: string,
+    msgId?: string | null,
+    form: DraftForm = "text",
+  ) {
     genInputRef.current = text;
     genStreamRef.current = "";
     setGenStream("");
@@ -392,7 +441,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       engine,
       engineId,
       oneLiner: text,
-      persona: per?.name,
+      persona: form === "text" ? per?.name : undefined,
+      form,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setGenPhase(p);
@@ -401,7 +451,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         }
       },
       onFrame: (frame) => {
-        if (typeof frame.text === "string" && frame.text.length) {
+        if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current); // 只写本地，绝不 dispatch reducer
         }
@@ -419,12 +469,23 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             setGenDraftId(snap.draftId);
             if (msgId) {
               act({ type: "chat/attachDraftId", messageId: msgId, draftId: snap.draftId });
+              act({
+                type: "chat/updateMessage",
+                messageId: msgId,
+                patch: {
+                  form: snap.form ?? form,
+                  genStatus: "succeeded",
+                  ...(snap.artifacts && snap.artifacts.length > 0 ? { artifacts: snap.artifacts } : {}),
+                },
+              });
             }
             void readSyncedDraft(snap.draftId).catch(() => {});
           }
         } else if (snap.phase === "cancelled") {
+          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "cancelled" } });
           setGenError(`已停止，保留 ${snap.keptChars} 字前缀`);
         } else if (snap.phase === "failed") {
+          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "failed" } });
           setGenError(snap.error ?? "生成失败：请重试或检查引擎配置");
         }
       },
@@ -1024,52 +1085,138 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     {ang.label} → Quick Post
                   </button>
                 )) ?? null}
-                {qp || msg.draft || (msg.angles && msg.angles.length) ? (
-                  <div className="od-cluster" style={{ "--od-gap": "8px", paddingTop: "4px" } as React.CSSProperties}>
-                    {/* H28-2：仅在包含 quickPost / draft / angles 的回复下渲染操作按钮；纯提示消息保持与参考一致。 */}
-                    <button
-                      type="button"
-                      className="pill-btn pill-light pill-sm"
-                      data-testid={`reply-to-project-${msg.id}`}
-                      onClick={() => {
-                        if (!dispatch) return;
-                        replySeqRef.current += 1;
-                        const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId, wb.activePersonaId);
-                        act({ type: "reply/toProject", messageId: msg.id, ...built });
-                        go("project");
-                        act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });
-                      }}
-                    >
-                      {qp ? "Open as Project" : "Start New Project"}
-                    </button>
-                    {/* H28-3：QP 卡 Expand in Studio 与非 QP 的 Draft in Studio 共用入口。 */}
-                    <button
-                      type="button"
-                      className="pill-btn pill-light pill-sm"
-                      data-testid={`reply-to-studio-${msg.id}`}
-                      onClick={() => {
-                        act({ type: "reply/toStudio", messageId: msg.id });
-                        go("studio");
-                      }}
-                    >
-                      {qp ? "Expand in Studio" : "Draft in Studio"}
-                    </button>
-                    {/* H28-4：Send to Canvas —— 建 write 节点并跳 canvas（caller 生成 nodeId）。 */}
-                    <button
-                      type="button"
-                      className="pill-btn pill-light pill-sm"
-                      data-testid={`reply-to-canvas-${msg.id}`}
-                      onClick={() => {
-                        if (!dispatch) return;
-                        replySeqRef.current += 1;
-                        act({ type: "reply/toCanvas", messageId: msg.id, nodeId: `canvas-write-${replySeqRef.current}` });
-                        go("canvas");
-                      }}
-                    >
-                      Send to Canvas
-                    </button>
-                  </div>
-                ) : null}
+                {(() => {
+                  const syncedRec = msg.draftId ? getSyncedDraft(msg.draftId)?.record : undefined;
+                  const msgArtifacts: DraftArtifactWire[] =
+                    (syncedRec?.artifacts && syncedRec.artifacts.length > 0 ? syncedRec.artifacts : msg.artifacts) ?? [];
+                  const effectiveStatus = syncedRec?.status ?? msg.genStatus;
+                  const isSucceededDraft = Boolean(msg.draftId && effectiveStatus === "succeeded");
+                  const hasMediaArtifacts = msgArtifacts.length > 0;
+                  const showActions = Boolean(
+                    qp || msg.draft || (msg.angles && msg.angles.length) || hasMediaArtifacts || isSucceededDraft,
+                  );
+                  const sendToCanvas = () => {
+                    if (!dispatch) return;
+                    if (effectiveStatus && effectiveStatus !== "succeeded") {
+                      act({ type: "ui/toast", text: "生成尚未成功，无法发送到 Canvas" });
+                      return;
+                    }
+                    const effectiveForm = normalizeDraftForm(msgArtifacts[0]?.form ?? syncedRec?.form ?? msg.form);
+                    if (isMediaForm(effectiveForm) && msgArtifacts.length === 0) {
+                      act({ type: "ui/toast", text: "媒体产物尚未生成完成，无法发送到 Canvas" });
+                      return;
+                    }
+                    // Ensure target board exists (fallback to first board; create default if zero boards).
+                    const boardsList = wb.canvas.boards ?? [];
+                    let targetBoard =
+                      boardsList.find((b) => b.id === wb.canvas.activeBoardId) ?? boardsList[0];
+                    if (!targetBoard) {
+                      const existingBoardIds = new Set(boardsList.map((b) => b.id));
+                      let newBoardId = `brd-${Date.now().toString(36)}`;
+                      if (existingBoardIds.has(newBoardId)) {
+                        newBoardId = `brd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                      }
+                      if (!newBoardId.trim()) {
+                        act({ type: "ui/toast", text: "无法创建默认画板，请先在 Canvas 创建画板" });
+                        return;
+                      }
+                      const createdBoard: CanvasBoard = {
+                        id: newBoardId,
+                        workspaceId: wb.activeWorkspaceId,
+                        name: "Main Board",
+                        panX: 36,
+                        panY: 36,
+                        zoom: 1,
+                        tool: "select",
+                        snapToGrid: true,
+                        nodes: [],
+                        wires: [],
+                        frames: [],
+                        selectedNodeIds: [],
+                      };
+                      act({ type: "canvas/createBoard", board: createdBoard });
+                      targetBoard = createdBoard;
+                    }
+                    const existingIds = new Set((targetBoard.nodes ?? []).map((n) => n.id));
+                    const nodeId = makeUniqueNodeId(existingIds);
+                    act({
+                      type: "reply/toCanvas",
+                      messageId: msg.id,
+                      nodeId,
+                      form: effectiveForm,
+                      targetBoardId: targetBoard.id,
+                      ...(msgArtifacts.length > 0 ? { artifacts: msgArtifacts } : {}),
+                    });
+                    setPendingFocusNode(targetBoard.id, nodeId);
+                    go("canvas");
+                  };
+                  return (
+                    <>
+                      {msgArtifacts.length > 0 ? (
+                        <div className="od-stack" data-testid={`chat-artifacts-${msg.id}`} style={{ "--od-gap": "6px", marginTop: "6px" } as React.CSSProperties}>
+                          {msgArtifacts.map((art) => {
+                            const url = resolveArtifactUrl(art);
+                            if (!url) return <span key={art.artifact_id} className="badge-pill badge-neutral">产物文件不可用</span>;
+                            if (art.form === "image") {
+                              return <img key={art.artifact_id} src={url} alt={msg.text || "Generated image"} data-testid={`chat-artifact-img-${art.artifact_id}`} style={{ maxWidth: "280px", borderRadius: "8px" }} />;
+                            }
+                            if (art.form === "video") {
+                              return <video key={art.artifact_id} src={url} controls data-testid={`chat-artifact-video-${art.artifact_id}`} style={{ maxWidth: "320px", borderRadius: "8px" }} />;
+                            }
+                            return (
+                              <div key={art.artifact_id} className="od-stack" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+                                <span className="badge-pill badge-sky">{art.form === "music" ? "音乐" : "语音"}</span>
+                                <audio src={url} controls data-testid={`chat-artifact-audio-${art.artifact_id}`} />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {showActions ? (
+                        <div className="od-cluster" style={{ "--od-gap": "8px", paddingTop: "4px" } as React.CSSProperties}>
+                          {qp || msg.draft || (msg.angles && msg.angles.length) ? (
+                            <>
+                              <button
+                                type="button"
+                                className="pill-btn pill-light pill-sm"
+                                data-testid={`reply-to-project-${msg.id}`}
+                                onClick={() => {
+                                  if (!dispatch) return;
+                                  replySeqRef.current += 1;
+                                  const built = buildProjectFromMessage(msg, replySeqRef.current, wb.activeWorkspaceId, wb.activePersonaId);
+                                  act({ type: "reply/toProject", messageId: msg.id, ...built });
+                                  go("project");
+                                  act({ type: "ui/toast", text: `Created & opened project: "${built.project.name}"` });
+                                }}
+                              >
+                                {qp ? "Open as Project" : "Start New Project"}
+                              </button>
+                              <button
+                                type="button"
+                                className="pill-btn pill-light pill-sm"
+                                data-testid={`reply-to-studio-${msg.id}`}
+                                onClick={() => {
+                                  act({ type: "reply/toStudio", messageId: msg.id });
+                                  go("studio");
+                                }}
+                              >
+                                {qp ? "Expand in Studio" : "Draft in Studio"}
+                              </button>
+                            </>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="pill-btn pill-light pill-sm"
+                            data-testid={`reply-to-canvas-${msg.id}`}
+                            onClick={sendToCanvas}
+                          >
+                            Send to Canvas
+                          </button>
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           );
@@ -1403,6 +1550,30 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
           <div className="od-cluster composer-send">
+            <DarkSelect
+              className="select"
+              data-testid="homeFormSelector"
+              aria-label="Output form"
+              style={{ width: "auto", padding: "3px 8px", fontSize: "11px" }}
+              value={homeFormChoice}
+              onChange={(e) => {
+                const next = e.target.value as HomeFormChoice;
+                setHomeFormChoice(next);
+                if (next !== "auto") setLastResolvedForm(next);
+              }}
+            >
+              <option value="text">Text</option>
+              <option value="image">Image</option>
+              <option value="video">Video</option>
+              <option value="audio">Audio</option>
+              <option value="music">Music</option>
+              <option value="auto">Auto</option>
+            </DarkSelect>
+            {homeFormChoice === "auto" ? (
+              <span className="badge-pill badge-neutral" data-testid="homeAutoResolvedForm">
+                → {formLabelEn(lastResolvedForm)}
+              </span>
+            ) : null}
             <span className="pop-anchor">
               <button type="button" className="pill-btn pill-outline pill-sm" data-testid="homeEnginePickerBtn" aria-expanded={popover === "engine"} onClick={() => setPopover(popover === "engine" ? null : "engine")}>
                 {eng ? (

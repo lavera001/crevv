@@ -274,6 +274,8 @@ mod tests {
                 updated_at: "2026-12-26T00:00:00Z".to_string(),
                 error: None,
                 interrupted: None,
+                form: None,
+                artifacts: Vec::new(),
             })
             .unwrap();
         let history = PublishHistoryStore::open(tmp.path());

@@ -1183,16 +1183,40 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
   // ---- Settings → Media pane（原型 buildMediaProvidersPaneHtml L6955-7062）----
   const mediaPane = () => {
-    const sel = s.selectedMediaProviderId || MEDIA_PROVIDERS[0].id;
-    const m = MEDIA_PROVIDERS.find((x) => x.id === sel) ?? MEDIA_PROVIDERS[0];
-    const cfg = (MOCK_WORKBENCH.mediaConfigs ?? []).find((c) => c.provider === sel);
-    const configuredCount = (MOCK_WORKBENCH.mediaConfigs ?? []).length;
+    const musicProvider = {
+      id: "suno",
+      name: "Suno",
+      sub: "Music generation",
+      kinds: ["music"],
+      cfg: "BYOK",
+      base: "",
+      models: ["suno-v4"],
+    };
+    const allMediaProviders = MEDIA_PROVIDERS.some((x) => x.id === "suno")
+      ? MEDIA_PROVIDERS
+      : [...MEDIA_PROVIDERS, musicProvider];
+    const remainingComingSoon = MEDIA_COMING_SOON.filter((cs) => cs.id !== "suno");
+    const sel = s.selectedMediaProviderId || allMediaProviders[0].id;
+    const m = allMediaProviders.find((x) => x.id === sel) ?? allMediaProviders[0];
+    const mediaConfigs = s.mediaConfigs ?? {};
+    const savedCfg = mediaConfigs[sel];
+    const cfg = savedCfg ?? (MOCK_WORKBENCH.mediaConfigs ?? []).find((c) => c.provider === sel);
+    const configuredCount =
+      Object.values(mediaConfigs).filter((c) => c.configured).length ||
+      (MOCK_WORKBENCH.mediaConfigs ?? []).length;
+    const providerForm = ((): "image" | "video" | "audio" | "music" => {
+      const k = (m.kinds ?? [])[0]?.toLowerCase() ?? "";
+      if (k.includes("video")) return "video";
+      if (k.includes("music")) return "music";
+      if (k.includes("audio") || k.includes("tts") || k.includes("voice")) return "audio";
+      return "image";
+    })();
     return (
       <>
         <div className="od-row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
           <div>
             <h2 style={{ fontSize: "17.5px", fontWeight: 700, marginBottom: "6px" }}>Media providers</h2>
-            <p className="section-sub" style={{ margin: 0 }}>Connect providers for image, video, audio, and search.</p>
+            <p className="section-sub" style={{ margin: 0 }}>Connect providers for image, video, audio, music, and search.</p>
           </div>
           <button type="button" className="pill-btn pill-light pill-sm"><UiIcon name="refresh" size={12} /> Refresh providers</button>
         </div>
@@ -1200,11 +1224,28 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="media-prov-row">
           <span className="media-prov-label">Providers</span>
           <div className="prov-chip-grid" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
-            {MEDIA_PROVIDERS.map((x) => (
-              <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setMediaProviderChip-${x.id}`} onClick={() => act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: x.id } })}>
+            {allMediaProviders.map((x) => (
+              <button type="button" className={`prov-chip${x.id === sel ? " active" : ""}`} key={x.id} data-testid={`setMediaProviderChip-${x.id}`} onClick={() => {
+                const nextCfg = mediaConfigs[x.id];
+                act({
+                  type: "settings/setMediaProvider",
+                  patch: {
+                    selectedMediaProviderId: x.id,
+                    mediaConfigured: Boolean(nextCfg?.configured),
+                    mediaKeyMask: nextCfg?.key_mask ?? "",
+                    mediaBaseUrl: nextCfg?.base_url ?? "",
+                    mediaModel: nextCfg?.model ?? "",
+                  },
+                });
+                setMediaDraft({
+                  apiKey: "",
+                  baseUrl: nextCfg?.base_url ?? x.base,
+                  model: nextCfg?.model ?? "",
+                });
+              }}>
                 <span className="media-chip-avatar">{x.name.slice(0, 1)}</span>
                 {x.name}
-                {(MOCK_WORKBENCH.mediaConfigs ?? []).some((c) => c.provider === x.id) ? <span className="media-chip-saved" title="Configured on this device" /> : null}
+                {mediaConfigs[x.id]?.configured || (MOCK_WORKBENCH.mediaConfigs ?? []).some((c) => c.provider === x.id) ? <span className="media-chip-saved" title="Configured on this device" /> : null}
               </button>
             ))}
           </div>
@@ -1225,7 +1266,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <input className="input" id="mediaApiKey" type={mediaKeyShown ? "text" : "password"} placeholder="Paste API key" value={mediaDraft.apiKey ?? ""} onChange={(e) => setMediaDraft((d) => ({ ...d, apiKey: e.target.value }))} style={{ paddingRight: "38px" }} autoComplete="off" spellCheck={false} aria-label={`${m.name} API key`} data-testid="setMediaApiKey" />
               <button type="button" className="key-eye" id="mediaKeyShowBtn" aria-label="Show key" data-testid="setMediaKeyShow" onClick={() => setMediaKeyShown((v) => !v)}><UiIcon name="eye" size={14} /></button>
             </div>
-            <div className="field-hint">{cfg ? `A key for ${m.name} is already on this device (${cfg.mask}) — saving again replaces it.` : "Stored on this device."}</div>
+            <div className="field-hint">{savedCfg?.key_mask ? `A key for ${m.name} is already on this device (${savedCfg.key_mask}) — saving again replaces it.` : cfg && "mask" in cfg ? `A key for ${m.name} is already on this device (${cfg.mask}) — saving again replaces it.` : "Stored encrypted on this device."}</div>
           </div>
 
           <div>
@@ -1253,24 +1294,77 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <span className="media-foot-note">Changes are not saved until you select Save.</span>
             <div className="od-cluster">
               <button type="button" className="pill-btn pill-light pill-sm" disabled={!s.mediaConfigured && !cfg} data-testid="setMediaClear" onClick={() => {
-                // CV-76 E11-2（D-2 A）：清配置同步清 masked 标记；明文只在内存，无需清 store。
-                act({ type: "settings/setMediaProvider", patch: { selectedMediaProviderId: sel, showMediaDefaults: false, mediaConfigured: false, mediaKeyMask: "" } });
+                const nextConfigs = { ...mediaConfigs };
+                delete nextConfigs[sel];
+                act({
+                  type: "settings/setMediaProvider",
+                  patch: {
+                    selectedMediaProviderId: sel,
+                    showMediaDefaults: false,
+                    mediaConfigured: false,
+                    mediaKeyMask: "",
+                    mediaConfigs: nextConfigs,
+                  },
+                });
                 setMediaDraft((d) => ({ ...d, apiKey: "" }));
+                void import("../../bridge").then(({ mediaProviderDelete }) =>
+                  mediaProviderDelete({ provider_id: sel }).catch(() => {}),
+                );
                 act({ type: "ui/toast", text: "Cleared media configuration" });
               }}>Clear configuration</button>
               <button type="button" className="pill-btn pill-dark pill-sm" data-testid="setMediaSave" onClick={() => {
-                // CV-76 E11（D-2 A，Victoria 裁定）：明文 mediaDraft.apiKey 只留组件内存；
-                // 派发 patch 绝不含明文，只写掩码尾号 + 配置标记 + 非敏感字段（INV-76-10）。
+                // Keep plaintext key strictly in component memory / write-only host secret channel;
+                // store only masked suffix + non-sensitive per-provider metadata in workbench store.
                 const key = mediaDraft.apiKey ?? "";
-                const mask = key ? `••••${key.slice(-4)}` : "";
-                act({ type: "settings/setMediaProvider", patch: {
-                  selectedMediaProviderId: sel,
-                  showMediaDefaults: true,
-                  mediaConfigured: true,
-                  mediaKeyMask: mask,
-                  mediaBaseUrl: mediaDraft.baseUrl ?? "",
-                  mediaModel: mediaDraft.model ?? "",
-                } });
+                const mask = key ? `••••${key.slice(-4)}` : (savedCfg?.key_mask ?? "");
+                const baseUrl = mediaDraft.baseUrl ?? m.base;
+                const model = mediaDraft.model ?? "";
+                const nextConfigs = {
+                  ...mediaConfigs,
+                  [sel]: {
+                    provider_id: sel,
+                    form: providerForm,
+                    name: m.name,
+                    configured: true,
+                    key_mask: mask,
+                    base_url: baseUrl,
+                    model,
+                  },
+                };
+                act({
+                  type: "settings/setMediaProvider",
+                  patch: {
+                    selectedMediaProviderId: sel,
+                    showMediaDefaults: true,
+                    mediaConfigured: true,
+                    mediaKeyMask: mask,
+                    mediaBaseUrl: baseUrl,
+                    mediaModel: model,
+                    mediaConfigs: nextConfigs,
+                  },
+                });
+                void import("../../bridge").then(async ({ mediaProviderSave, mediaSecretSet }) => {
+                  try {
+                    await mediaProviderSave({
+                      provider_id: sel,
+                      form: providerForm,
+                      name: m.name,
+                      base_url: baseUrl,
+                      model,
+                      key_mask: mask,
+                    });
+                    if (key) {
+                      await mediaSecretSet({
+                        provider_id: sel,
+                        key,
+                        passphrase: "local-device-default",
+                      });
+                    }
+                  } catch {
+                    // Ignore when running against tests without media RPC mock.
+                  }
+                });
+                setMediaDraft((d) => ({ ...d, apiKey: "" }));
                 act({ type: "ui/toast", text: `Saved ${m.name}` });
               }}>{s.mediaConfigured || cfg ? "Save changes" : "Save"}</button>
             </div>
@@ -1278,13 +1372,13 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </div>
 
         <button type="button" className="cli-provider-card od-row" style={{ justifyContent: "space-between", textAlign: "left", width: "100%", marginTop: "14px" }} data-testid="setMediaComingSoon" onClick={() => act({ type: "settings/setMediaProvider", patch: { showComingSoonMedia: !s.showComingSoonMedia } })}>
-          <strong style={{ fontSize: "13px" }}>{s.showComingSoonMedia ? "▾" : "▸"} Coming soon ({MEDIA_COMING_SOON.length})</strong>
+          <strong style={{ fontSize: "13px" }}>{s.showComingSoonMedia ? "▾" : "▸"} Coming soon ({remainingComingSoon.length})</strong>
           <span className="badge-pill badge-neutral">{s.showComingSoonMedia ? "Hide" : "Show"}</span>
         </button>
         {s.showComingSoonMedia ? (
           <div className="card-subtle od-stack" style={{ "--od-gap": 0, marginTop: "10px" } as CSSProperties}>
             <p className="section-sub" style={{ fontSize: "12px", marginBottom: "4px" }}>Planned adapters — nothing to configure yet. {configuredCount ? `${configuredCount} provider${configuredCount === 1 ? "" : "s"} configured on this device.` : "No media provider configured on this device yet."}</p>
-            {MEDIA_COMING_SOON.map((cs) => (
+            {remainingComingSoon.map((cs) => (
               <div className="cs-row" key={cs.id}>
                 <div>
                   <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}><strong style={{ fontSize: "12.5px" }}>{cs.name}</strong></div>

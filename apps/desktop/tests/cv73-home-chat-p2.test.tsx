@@ -69,7 +69,7 @@ function Projection({ testid }: { testid: string }) {
     projects: data.projects.map((pr) => ({ id: pr.id, name: pr.name, threadId: pr.threadId, boardId: pr.boardId, brief: pr.brief })),
     canvas: {
       activeBoardId: data.canvas.activeBoardId,
-      boards: data.canvas.boards.map((b) => ({ id: b.id, nodes: b.nodes ?? [] })),
+      boards: data.canvas.boards.map((b) => ({ id: b.id, nodes: b.nodes ?? [], selectedNodeIds: b.selectedNodeIds ?? [] })),
     },
     dirty: store.dirty,
     past: store.past.length,
@@ -1031,7 +1031,7 @@ describe("CV-73 H28 回复动作", () => {
     expect(s.dirty).toBe(true);
   });
 
-  it("H28-4 草稿送 Canvas：write 节点@(120,120)+past+1+nav=canvas（非假转发）", async () => {
+  it("H28-4 草稿送 Canvas：write 节点不与已有节点重叠+选中+past+1+nav=canvas", async () => {
     const ui = mount(seededWithMessages());
     const before = ui.state();
     await click(ui.getByTestId("reply-to-canvas-m-ai-2"));
@@ -1042,9 +1042,17 @@ describe("CV-73 H28 回复动作", () => {
     const node = board?.nodes.find((n: any) => n.title === "35mm tips");
     expect(node).toBeTruthy();
     expect(node.kind).toBe("write");
-    expect(node.x).toBe(120);
-    expect(node.y).toBe(120);
-    // 不转发 reply/toStudio（title 未被改写为草稿标题之外的值之外无副作用）。
+    // Ensure new node rectangle does not overlap any existing node fallback rectangle.
+    const others = (board?.nodes ?? []).filter((n: any) => n.id !== node.id);
+    const nw = node.w || 280;
+    const nh = 176;
+    for (const o of others) {
+      const ow = o.w || (o.kind === "write" || o.kind === "video" ? 280 : 260);
+      const oh = o.kind === "picture" ? 236 : o.kind === "video" ? 232 : 176;
+      const overlaps = node.x < o.x + ow && node.x + nw > o.x && node.y < o.y + oh && node.y + nh > o.y;
+      expect(overlaps).toBe(false);
+    }
+    expect(board?.selectedNodeIds).toContain(node.id);
     expect(after.dirty).toBe(true);
   });
 

@@ -27,6 +27,7 @@ import type {
   SettingsState,
   StudioState,
   Workflow,
+  WorkflowStep,
   Workspace,
 } from "../../bridge-contract.draft";
 import type { PageId } from "../../nav";
@@ -56,10 +57,20 @@ export interface StudioMediaState extends StudioState {
   customTitle?: string;
 }
 
-/** CanvasNode extended with optional draft binding and local image preview URL. */
+/** CanvasNode extended with optional draft binding, media form/engine, artifacts, and upstream refs. */
 export type CanvasNodeWithDraft = import("../../bridge-contract.draft").CanvasNode & {
   draftId?: string;
   localPreviewUrl?: string;
+  /** User-selected target content form; defaults to node kind's initial form when omitted. */
+  targetForm?: import("../../lib/draftMedia").DraftForm;
+  /** Node-local engine/provider id; never mutates global homeEngineId. */
+  engineId?: string;
+  /** Actual form of the latest succeeded artifact attached to this node. */
+  form?: import("../../lib/draftMedia").DraftForm;
+  /** Host-verified media artifacts attached to this node. */
+  artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
+  /** Referenced upstream node ids saved by composer @ mentions. */
+  referencedNodeIds?: string[];
 };
 
 /** CanvasBoard extended with optional selected frame id. */
@@ -101,6 +112,10 @@ export interface ChatMessageExtra {
   };
   // Bound core draft id for Home/Project messages.
   draftId?: string;
+  // Content form and verified media artifacts attached to this message.
+  form?: import("../../lib/draftMedia").DraftForm;
+  artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
+  genStatus?: "running" | "succeeded" | "failed" | "cancelled";
 }
 
 export type ChatMessageWithExtra = ChatMessage & ChatMessageExtra;
@@ -142,6 +157,8 @@ export interface SettingsStateExtra extends SettingsState {
   mediaKeyMask?: string;
   mediaBaseUrl?: string;
   mediaModel?: string;
+  /** Non-sensitive per-provider media configs (never stores plaintext keys). */
+  mediaConfigs?: Record<string, import("../../lib/draftMedia").MediaProviderConfigEntry>;
   /** CV-76 E12：营销地区选择 store 写回（含 saved 标记）。 */
   marketingRegions?: { defaultRegion: string; manualRegions: string[] };
 }
@@ -170,6 +187,14 @@ export type WorkflowRunStatus =
   | "cancelled"
   | "succeeded";
 
+/** WorkflowStep extended with optional media form, source lineage, and DAG upstreams. */
+export interface WorkflowStepWithMedia extends WorkflowStep {
+  form?: import("../../lib/draftMedia").DraftForm;
+  sourceNodeId?: string;
+  sourceBoardId?: string;
+  upstreamStepIds?: string[];
+}
+
 export interface WorkflowStepRunRecord {
   stepId: string;
   kind: string;
@@ -177,6 +202,9 @@ export interface WorkflowStepRunRecord {
   status: WorkflowStepStatus;
   error?: string;
   draftId?: string;
+  form?: import("../../lib/draftMedia").DraftForm;
+  artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
+  sourceNodeId?: string;
   startedAt?: string;
   finishedAt?: string;
   output?: string;
@@ -191,6 +219,10 @@ export interface WorkflowPendingPublish {
   draftId: string;
   platform: "bluesky";
   createdAt: string;
+  /** All succeeded media artifacts produced in this run (shown in confirmation, never uploaded as post body). */
+  artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
+  /** True when the run has succeeded media artifacts and zero text craft drafts. */
+  pureMedia?: boolean;
   recordId?: string;
   publishedUrl?: string;
   failureKind?: string;
@@ -207,8 +239,9 @@ export interface WorkflowRunRecord {
   approvedAt?: string;
 }
 
-/** Workflow extended with optional lastRunRecord (never modifies frozen contract). */
-export interface WorkflowWithRun extends Workflow {
+/** Workflow extended with optional lastRunRecord and media step extensions (never modifies frozen contract). */
+export interface WorkflowWithRun extends Omit<Workflow, "steps"> {
+  steps: WorkflowStepWithMedia[];
   lastRunRecord?: WorkflowRunRecord | null;
 }
 

@@ -13,7 +13,16 @@
  */
 
 import type { WorkbenchAction } from "./actions";
-import type { HistoryEntry, UndoSnapshot, WorkbenchStore } from "./types";
+import type { CanvasNodeWithDraft, HistoryEntry, UndoSnapshot, WorkbenchStore } from "./types";
+import {
+  defaultHeightForKind,
+  defaultWidthForKind,
+  findNonOverlappingPosition,
+  isMediaForm,
+  nodeKindForForm,
+  normalizeDraftForm,
+  wouldCreateCycle,
+} from "../../lib/draftMedia";
 
 type LibraryAssetT = WorkbenchStore["data"]["library"][number];
 type CanvasNodeT = NonNullable<WorkbenchStore["data"]["canvas"]["boards"][number]["nodes"]>[number];
@@ -1037,6 +1046,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`canvas/addWire: duplicate/empty wireId "${action.wireId}"`);
         return store;
       }
+      // Reject multi-node cycles on connection.
+      if (wouldCreateCycle(wires, action.from, action.to)) {
+        warnInvalid(`canvas/addWire: cycle detected (${action.from} -> ${action.to})`);
+        return {
+          ...store,
+          ui: { ...store.ui, toast: { id: (store.ui.toast?.id ?? 0) + 1, text: "无法连接：该连线会形成循环" } },
+        };
+      }
       const nextWires = [...wires, { id: action.wireId, from: action.from, to: action.to }];
       const boards = store.data.canvas.boards.map((b) => (b.id === action.boardId ? { ...b, wires: nextWires } : b));
       // AC-23 / INV-14：wire 按原型 pushHistory 进撤销栈。
@@ -1128,6 +1145,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       }));
       return { ...store, data: { ...store.data, chatThreads }, dirty: true };
     }
+    case "chat/updateMessage": {
+      if (!action.messageId) return store;
+      const chatThreads = store.data.chatThreads.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => (m.id === action.messageId ? { ...m, ...action.patch } : m)),
+      }));
+      return { ...store, data: { ...store.data, chatThreads }, dirty: true };
+    }
     case "draft/clearDeleted": {
       if (!action.draftId) return store;
       const target = action.draftId;
@@ -1145,19 +1170,33 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         ...t,
         messages: t.messages.map((m) => {
           if (m.draftId !== target) return m;
-          const { draftId: _drop, ...rest } = m;
+          const { draftId: _drop, form: _dropForm, artifacts: _dropArt, genStatus: _dropStatus, ...rest } = m;
           return rest;
         }),
       }));
       const boards = store.data.canvas.boards.map((b) => ({
         ...b,
         nodes: (b.nodes ?? []).map((n) => {
-          const nd = n as typeof n & { draftId?: string };
+          const nd = n as CanvasNodeWithDraft;
           if (nd.draftId !== target) return n;
-          const { draftId: _drop, ...rest } = nd;
+          const { draftId: _drop, form: _dropForm, artifacts: _dropArt, ...rest } = nd;
           return rest;
         }),
       }));
+      const workflows = store.data.workflows.map((wf) => {
+        if (!wf.lastRunRecord) return wf;
+        const rec = wf.lastRunRecord;
+        const nextSteps = rec.steps.map((sr) => {
+          if (sr.draftId !== target) return sr;
+          const { draftId: _drop, form: _dropForm, artifacts: _dropArt, ...rest } = sr;
+          return rest;
+        });
+        const nextPending = rec.pendingPublish?.draftId === target ? null : rec.pendingPublish;
+        return {
+          ...wf,
+          lastRunRecord: { ...rec, steps: nextSteps, pendingPublish: nextPending },
+        };
+      });
       return {
         ...store,
         data: {
@@ -1166,6 +1205,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           studioByProject,
           chatThreads,
           canvas: { ...store.data.canvas, boards },
+          workflows,
         },
         dirty: true,
       };
@@ -1598,36 +1638,67 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       };
     }
     case "reply/toCanvas": {
-      // H28-4：复用既有 canvas/createNode 纯 reducer 语义，在当前画板 (120,120)
-      // 新增 kind:"write" 节点；零改 canvas.tsx，id 由调用方生成（INV-73-11）。
-      // M-73-H28d：此处若恢复转发 reply/toStudio 则必红。
       const msgThread = store.data.chatThreads.find((t) => t.id === store.data.activeThreadId);
       const msg = msgThread?.messages.find((m) => m.id === action.messageId);
       if (!msg || !action.nodeId) return store;
-      const boardId = store.data.canvas.activeBoardId;
-      const board = store.data.canvas.boards.find((b) => b.id === boardId);
+      // Refuse half-finished, cancelled, or failed generations.
+      if (msg.genStatus && msg.genStatus !== "succeeded") return store;
+      const hasSendable = Boolean(
+        msg.quickPost || msg.draft || (msg.angles && msg.angles.length > 0) || (msg.artifacts && msg.artifacts.length > 0) || (action.artifacts && action.artifacts.length > 0) || msg.draftId,
+      );
+      if (!hasSendable) return store;
+
+      const resolvedArtifacts = action.artifacts && action.artifacts.length > 0 ? action.artifacts : (msg.artifacts ?? []);
+      const firstArtForm = resolvedArtifacts[0]?.form;
+      const resolvedForm = normalizeDraftForm(firstArtForm ?? action.form ?? msg.form);
+      // Media replies without an actual artifact file must not create a media node.
+      if (isMediaForm(resolvedForm) && resolvedArtifacts.length === 0) return store;
+
+      // Locate target board: explicit targetBoardId -> activeBoardId -> first existing board.
+      const boardsList = store.data.canvas.boards;
+      const board =
+        (action.targetBoardId ? boardsList.find((b) => b.id === action.targetBoardId) : undefined) ??
+        boardsList.find((b) => b.id === store.data.canvas.activeBoardId) ??
+        boardsList[0];
       if (!board) return store;
       if ((board.nodes ?? []).some((n) => n.id === action.nodeId)) return store;
+
+      const kind = nodeKindForForm(resolvedForm);
+      const w = defaultWidthForKind(kind);
+      const h = defaultHeightForKind(kind);
+      const pos = findNonOverlappingPosition(board.nodes ?? [], w, h, 120, 120);
       const src = msg.draft ?? msg.quickPost;
-      const node = {
+      const quickMediaId = msg.draft?.mediaId || msg.quickPost?.mediaId || "";
+
+      const node: CanvasNodeWithDraft = {
         id: action.nodeId,
-        kind: "write" as const,
-        title: src?.title ?? msg.text.slice(0, 40),
-        x: 120,
-        y: 120,
-        w: 320,
+        kind,
+        title: src?.title ?? (msg.text || resolvedForm).slice(0, 40),
+        x: pos.x,
+        y: pos.y,
+        w,
         locked: false,
         version: "v1",
         body: src?.body ?? msg.text,
         locks: [],
+        targetForm: resolvedForm,
         ...(msg.draftId ? { draftId: msg.draftId } : {}),
+        ...(resolvedArtifacts.length > 0 ? { form: resolvedForm, artifacts: [...resolvedArtifacts] } : {}),
+        ...(!isMediaForm(resolvedForm) && quickMediaId ? { assetId: quickMediaId } : {}),
       };
       const nodes = [...(board.nodes ?? []), node];
-      const boards = store.data.canvas.boards.map((b) => (b.id === boardId ? { ...b, nodes } : b));
+      const boards = boardsList.map((b) =>
+        b.id === board.id
+          ? { ...b, nodes, selectedNodeIds: [action.nodeId], selectedFrameId: undefined }
+          : b,
+      );
       return {
         ...store,
         ...pushHistory(store, "Create canvas node"),
-        data: { ...store.data, canvas: { ...store.data.canvas, boards } },
+        data: {
+          ...store.data,
+          canvas: { ...store.data.canvas, activeBoardId: board.id, boards },
+        },
         dirty: true,
       };
     }
@@ -2212,12 +2283,24 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const apiKeys = (store.data.settings.apiKeys ?? []).filter((p) => p.id !== action.providerId);
       return { ...store, data: { ...store.data, settings: { ...store.data.settings, apiKeys } }, dirty: true };
     }
-    case "settings/setMediaProvider":
+    case "settings/setMediaProvider": {
+      // Never persist plaintext key fields into workbench store.
+      const safePatch: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(action.patch ?? {})) {
+        if (k === "mediaApiKey" || k === "apiKey" || k === "api_key" || k === "key" || k === "secret" || k === "passphrase") {
+          continue;
+        }
+        if (k === "mediaKeyMask" && typeof v === "string" && v !== "" && !v.startsWith("••••")) {
+          continue;
+        }
+        safePatch[k] = v;
+      }
       return {
         ...store,
-        data: { ...store.data, settings: { ...store.data.settings, ...action.patch } },
+        data: { ...store.data, settings: { ...store.data.settings, ...safePatch } },
         dirty: true,
       };
+    }
     case "settings/setLocalMeta":
       return {
         ...store,
@@ -2459,7 +2542,13 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       }
       const drop = new Set(action.nodeIds ?? []);
       if (!drop.size || !(board.nodes ?? []).some((n) => drop.has(n.id))) return store;
-      const nodes = (board.nodes ?? []).filter((n) => !drop.has(n.id));
+      const nodes = (board.nodes ?? [])
+        .filter((n) => !drop.has(n.id))
+        .map((n) => {
+          const nd = n as CanvasNodeWithDraft;
+          if (!nd.referencedNodeIds?.some((rid) => drop.has(rid))) return n;
+          return { ...nd, referencedNodeIds: nd.referencedNodeIds.filter((rid) => !drop.has(rid)) };
+        });
       const wires = (board.wires ?? []).filter((w) => !drop.has(w.from) && !drop.has(w.to));
       const selectedNodeIds = (board.selectedNodeIds ?? []).filter((id) => !drop.has(id));
       const boards = store.data.canvas.boards.map((b) =>

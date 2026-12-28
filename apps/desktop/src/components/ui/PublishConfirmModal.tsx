@@ -22,6 +22,7 @@ import {
 } from "../../bridge";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
+import { formatBytes, resolveArtifactUrl, type DraftArtifactWire } from "../../lib/draftMedia";
 import { useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import { Modal } from "./Modal";
 
@@ -60,6 +61,10 @@ export interface PublishConfirmModalProps {
   usingPlatformOverride?: boolean;
   /** Single-post mode: optional existing idempotency key to reuse for NeedsReconcile. */
   idempotencyKey?: string;
+  /** Media artifacts produced in the workflow run (displayed for review, never uploaded as post body). */
+  mediaArtifacts?: DraftArtifactWire[];
+  /** True when the run contains only media drafts and no text craft draft. */
+  pureMedia?: boolean;
   /** Multi-slot mode (Campaigns). When provided, renders per-slot preflight & results. */
   slots?: PublishSlotItem[];
   onClose: () => void;
@@ -151,6 +156,8 @@ export function PublishConfirmModal({
   previewText = "",
   usingPlatformOverride = false,
   idempotencyKey,
+  mediaArtifacts = [],
+  pureMedia = false,
   slots,
   onClose,
   onPublished,
@@ -591,7 +598,41 @@ export function PublishConfirmModal({
   return (
     <Modal id={id} title={title} onClose={onClose}>
       <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
-        {normalizedSlots.map(renderSlotBody)}
+        {pureMedia ? (
+          <div className="badge-pill badge-amber" data-testid="publish-pure-media-notice">
+            纯媒体运行没有帖子正文，不会把提示词发到平台。您可以查看并保留下方产物。
+          </div>
+        ) : null}
+        {mediaArtifacts.length > 0 ? (
+          <div className="od-stack" data-testid="publish-media-artifacts" style={{ "--od-gap": "8px" } as CSSProperties}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>Generated media files ({mediaArtifacts.length})</div>
+            {mediaArtifacts.map((art) => {
+              const url = resolveArtifactUrl(art);
+              return (
+                <div key={art.artifact_id} className="od-stack" style={{ "--od-gap": "4px" } as CSSProperties} data-testid={`publish-media-item-${art.artifact_id}`}>
+                  <div className="od-cluster" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties}>
+                    <span className="badge-pill badge-sky">{art.form}</span>
+                    <span>{art.mime}</span>
+                    <span>{formatBytes(art.bytes)}</span>
+                    <span>{art.provider}</span>
+                  </div>
+                  {url ? (
+                    art.form === "image" ? (
+                      <img src={url} alt={art.artifact_id} style={{ maxWidth: "240px", borderRadius: "6px" }} />
+                    ) : art.form === "video" ? (
+                      <video src={url} controls style={{ maxWidth: "280px", borderRadius: "6px" }} />
+                    ) : (
+                      <audio src={url} controls />
+                    )
+                  ) : (
+                    <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>产物文件已丢失</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {!pureMedia ? normalizedSlots.map(renderSlotBody) : null}
 
         <div className="od-cluster" style={{ "--od-gap": "8px", justifyContent: "flex-end" } as CSSProperties}>
           {allSucceeded ? (
@@ -616,7 +657,7 @@ export function PublishConfirmModal({
               <button
                 type="button"
                 className="pill-btn pill-dark pill-sm"
-                disabled={anyPublishing || anyLoading || readyCount === 0}
+                disabled={pureMedia || anyPublishing || anyLoading || readyCount === 0}
                 data-testid="publishConfirmSubmit"
                 onClick={() => void publishReadySlots()}
               >

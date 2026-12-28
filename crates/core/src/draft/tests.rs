@@ -125,6 +125,9 @@ fn validate_request_shapes() {
         engine_id: "e1".into(),
         one_liner: "hi".into(),
         persona: None,
+        form: crevv_store::DraftForm::Text,
+        source_node_id: None,
+        upstream_refs: Vec::new(),
     };
     assert!(validate_request(&ok).is_ok());
     for (engine, engine_id, one_liner) in [
@@ -139,6 +142,9 @@ fn validate_request_shapes() {
             engine_id: engine_id.into(),
             one_liner: one_liner.into(),
             persona: None,
+            form: crevv_store::DraftForm::Text,
+            source_node_id: None,
+            upstream_refs: Vec::new(),
         };
         assert!(
             matches!(validate_request(&bad), Err(DraftError::InvalidParam(_))),
