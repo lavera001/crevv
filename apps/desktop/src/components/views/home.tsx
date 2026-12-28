@@ -235,11 +235,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const [genError, setGenError] = useState<string | null>(null);
   const [genDraftId, setGenDraftId] = useState<string | null>(null);
   const [noEngineNotice, setNoEngineNotice] = useState(false);
-  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const genStreamRef = useRef("");
   const genSessionRef = useRef<DraftSessionController | null>(null);
   const genInputRef = useRef("");
   const genMessageIdRef = useRef<string | null>(null);
+  const genFormRef = useRef<DraftForm>("text");
   const syncedGenDraft = useSyncedDraft(genDraftId ?? undefined);
   const handleDraftDeleted = useCallback((deletedId: string) => {
     setGenDraftId((prev) => (prev === deletedId ? null : prev));
@@ -433,6 +434,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     form: DraftForm = "text",
   ) {
     genInputRef.current = text;
+    genFormRef.current = form;
     genStreamRef.current = "";
     setGenStream("");
     setGenFinal(null);
@@ -456,8 +458,11 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           setGenStream(genStreamRef.current); // 只写本地，绝不 dispatch reducer
         }
       },
-      onSecretLocked: (lockedId) => {
-        setUnlockEngineId(lockedId || engineId);
+      onSecretLocked: (lockedId, info) => {
+        setUnlockTarget({
+          id: lockedId || engineId,
+          kind: info?.isMedia || isMediaForm(form) ? "media" : "engine",
+        });
       },
       onTerminal: (snap) => {
         if (snap.draftId) setDraftGenerating(snap.draftId, false);
@@ -1116,7 +1121,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       if (existingBoardIds.has(newBoardId)) {
                         newBoardId = `brd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
                       }
-                      if (!newBoardId.trim()) {
+                      if (!dispatch || !newBoardId.trim() || existingBoardIds.has(newBoardId)) {
                         act({ type: "ui/toast", text: "无法创建默认画板，请先在 Canvas 创建画板" });
                         return;
                       }
@@ -1628,13 +1633,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         </div>
       </div>
       <SecretUnlockModal
-        engineId={unlockEngineId}
-        onCancel={() => setUnlockEngineId(null)}
+        engineId={unlockTarget?.id ?? null}
+        targetKind={unlockTarget?.kind ?? "engine"}
+        onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
-          const targetEngineId = unlockEngineId;
-          setUnlockEngineId(null);
+          const targetEngineId = unlockTarget?.id;
+          setUnlockTarget(null);
           if (genInputRef.current && targetEngineId) {
-            startHomeGeneration(genInputRef.current, "api", targetEngineId, genMessageIdRef.current);
+            startHomeGeneration(genInputRef.current, "api", targetEngineId, genMessageIdRef.current, genFormRef.current);
           }
         }}
       />

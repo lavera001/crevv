@@ -33,6 +33,7 @@ import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/pe
 import { createInitialWorkbenchData } from "../src/components/state/initial";
 import type { WorkbenchAction } from "../src/components/state/actions";
 import type { WorkbenchData } from "../src/components/state/types";
+import { setInvoke, type BridgeResult } from "../src/bridge";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -191,7 +192,12 @@ async function dispatch(action: WorkbenchAction): Promise<void> {
 }
 
 beforeEach(() => { localStorage.clear(); });
-afterEach(() => { cleanup(); capturedDispatch = null; vi.restoreAllMocks(); });
+afterEach(() => {
+  setInvoke(async () => { throw new Error("bridge 未接入"); });
+  cleanup();
+  capturedDispatch = null;
+  vi.restoreAllMocks();
+});
 
 // ═══════════════════════════ T7 / 活动 G01–G08 ═══════════════════════════
 describe("CV-76 T7 活动（G01–G08）", () => {
@@ -792,14 +798,30 @@ describe("CV-76 T8 设置（E03–E18）", () => {
   });
 
   it("AC-76-E11-1 媒体 provider：masked-only 写回、key show 翻转、无明文（D-2 A）", async () => {
+    setInvoke(async (command, args) => {
+      if (command === "bridge_media_provider_save") {
+        return { ok: true, result: { saved: true } } satisfies BridgeResult;
+      }
+      if (command === "bridge_media_secret_set") {
+        const params = (args as { params?: { key?: string } } | undefined)?.params;
+        const tail = (params?.key ?? "").slice(-4);
+        return { ok: true, result: { stored: true, key_mask: `••••${tail}` } } satisfies BridgeResult;
+      }
+      if (command === "bridge_media_provider_delete") {
+        return { ok: true, result: { deleted: true } } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
     const ui = mount("settings");
     await goSection(ui, "media");
     await type(ui.getByTestId("setMediaApiKey"), "sk-test-secret-1234");
+    await type(ui.getByTestId("setMediaPassphrase"), "local-test-pass");
     expect((ui.getByTestId("setMediaApiKey") as HTMLInputElement).type).toBe("password");
     await click(ui.getByTestId("setMediaKeyShow"));
     expect((ui.getByTestId("setMediaApiKey") as HTMLInputElement).type).toBe("text");
     await type(ui.getByTestId("setMediaBaseUrl"), "https://x.example");
     await click(ui.getByTestId("setMediaSave"));
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 10)); });
     const s = ui.state().settings;
     expect(s.mediaConfigured).toBe(true);
     expect(s.mediaKeyMask).toBe("••••1234");
@@ -807,11 +829,28 @@ describe("CV-76 T8 设置（E03–E18）", () => {
     expect(s.mediaBaseUrl).toBe("https://x.example");
   });
   it("AC-76-E11-2 Clear：配置清除、输入清空、toast（真实点击证据）", async () => {
+    setInvoke(async (command, args) => {
+      if (command === "bridge_media_provider_save") {
+        return { ok: true, result: { saved: true } } satisfies BridgeResult;
+      }
+      if (command === "bridge_media_secret_set") {
+        const params = (args as { params?: { key?: string } } | undefined)?.params;
+        const tail = (params?.key ?? "").slice(-4);
+        return { ok: true, result: { stored: true, key_mask: `••••${tail}` } } satisfies BridgeResult;
+      }
+      if (command === "bridge_media_provider_delete") {
+        return { ok: true, result: { deleted: true } } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
     const ui = mount("settings");
     await goSection(ui, "media");
     await type(ui.getByTestId("setMediaApiKey"), "sk-test-9999");
+    await type(ui.getByTestId("setMediaPassphrase"), "local-test-pass");
     await click(ui.getByTestId("setMediaSave"));
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 10)); });
     await click(ui.getByTestId("setMediaClear"));
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 10)); });
     const s = ui.state().settings;
     expect(s.mediaConfigured).toBe(false);
     expect(s.mediaKeyMask).toBe("");
@@ -819,13 +858,27 @@ describe("CV-76 T8 设置（E03–E18）", () => {
     expect(ui.state().toast).toMatch(/Cleared/);
   });
   it("AC-76-E11-3 凭据红线：store/快照零明文 key（D-2 A）", async () => {
+    setInvoke(async (command, args) => {
+      if (command === "bridge_media_provider_save") {
+        return { ok: true, result: { saved: true } } satisfies BridgeResult;
+      }
+      if (command === "bridge_media_secret_set") {
+        const params = (args as { params?: { key?: string } } | undefined)?.params;
+        const tail = (params?.key ?? "").slice(-4);
+        return { ok: true, result: { stored: true, key_mask: `••••${tail}` } } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
     const ui = mount("settings");
     await goSection(ui, "media");
     await type(ui.getByTestId("setMediaApiKey"), "sk-test-secret-1234");
+    await type(ui.getByTestId("setMediaPassphrase"), "local-test-pass");
     await click(ui.getByTestId("setMediaSave"));
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 10)); });
     const snap = JSON.stringify(ui.data());
     expect(snap).not.toContain("sk-test-secret-1234");
     expect(snap).not.toContain("mediaApiKey");
+    expect(snap).not.toContain("local-test-pass");
     expect((ui.state().settings.mediaKeyMask as string)).toMatch(/^••••/);
   });
 

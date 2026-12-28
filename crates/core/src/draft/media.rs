@@ -1132,7 +1132,8 @@ pub struct MediaJobSpec {
 /// Optional HTTP POST helper for JSON endpoints (no redirect credential replay).
 fn post_json(
     endpoint: &DraftEndpoint,
-    auth_header: &str,
+    auth_header_name: &str,
+    auth_header_value: &str,
     body: &serde_json::Value,
     timeout: Duration,
 ) -> Result<(u16, String, Vec<u8>), DraftError> {
@@ -1145,7 +1146,7 @@ fn post_json(
         .timeout_global(Some(timeout))
         .build()
         .header("Content-Type", "application/json")
-        .header("Authorization", auth_header)
+        .header(auth_header_name, auth_header_value)
         .send(payload.as_slice())
         .map_err(|_| DraftError::Network)?;
     let status = resp.status().as_u16();
@@ -1212,6 +1213,124 @@ pub fn compose_media_prompt(prompt: &str, upstream_refs: &[UpstreamRef]) -> Stri
     }
 }
 
+/// Strip optional secondary form suffix (e.g. `openai-audio` -> `openai`).
+fn base_provider_id(provider_id: &str) -> &str {
+    for suffix in ["-image", "-video", "-audio", "-music"] {
+        if let Some(stem) = provider_id.strip_suffix(suffix) {
+            if !stem.is_empty() {
+                return stem;
+            }
+        }
+    }
+    provider_id
+}
+
+fn is_elevenlabs_provider(provider_id: &str, url: &str) -> bool {
+    if base_provider_id(provider_id).eq_ignore_ascii_case("elevenlabs") {
+        return true;
+    }
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.elevenlabs.io")))
+        .unwrap_or(false)
+}
+
+fn is_fishaudio_provider(provider_id: &str, url: &str) -> bool {
+    if base_provider_id(provider_id).eq_ignore_ascii_case("fishaudio") {
+        return true;
+    }
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.fish.audio")))
+        .unwrap_or(false)
+}
+
+fn is_api_root_path(path: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    matches!(
+        trimmed,
+        "" | "/v1" | "/v1beta" | "/api/v1" | "/api/v2" | "/api/v3" | "/api/rest/v1"
+    )
+}
+
+/// Resolve an API root `base_url` (e.g. `https://api.openai.com/v1`) to the
+/// concrete generation endpoint for `form` and provider protocol. Already
+/// specific endpoint URLs are returned unchanged.
+pub fn resolve_media_endpoint_url(
+    base_url: &str,
+    form: DraftForm,
+    provider_id: &str,
+    voice: Option<&str>,
+) -> Result<String, DraftError> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| DraftError::InvalidParam("媒体供应商 Base URL 无效".into()))?;
+    let path = parsed.path().trim_end_matches('/');
+    match form {
+        DraftForm::Image => {
+            if is_api_root_path(path) {
+                Ok(format!("{trimmed}/images/generations"))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        DraftForm::Audio => {
+            if is_elevenlabs_provider(provider_id, trimmed) {
+                if path.contains("/text-to-speech/") {
+                    Ok(trimmed.to_string())
+                } else {
+                    let chosen = voice
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("21m00Tcm4TlvDq8ikWAM");
+                    if !is_safe_identifier(chosen) {
+                        return Err(DraftError::InvalidParam("ElevenLabs voice 参数非法".into()));
+                    }
+                    Ok(format!("{trimmed}/text-to-speech/{chosen}"))
+                }
+            } else if is_fishaudio_provider(provider_id, trimmed) {
+                if is_api_root_path(path) {
+                    Ok(format!("{trimmed}/tts"))
+                } else {
+                    Ok(trimmed.to_string())
+                }
+            } else if is_api_root_path(path) {
+                Ok(format!("{trimmed}/audio/speech"))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        DraftForm::Video => {
+            if is_api_root_path(path) {
+                Ok(format!("{trimmed}/videos/generations"))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        DraftForm::Music => {
+            if is_api_root_path(path) {
+                Ok(format!("{trimmed}/music/generations"))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        DraftForm::Text => Ok(trimmed.to_string()),
+    }
+}
+
+/// Choose the provider authentication header name and value.
+pub fn auth_header_for_media_provider(
+    provider_id: &str,
+    url: &str,
+    key: &str,
+) -> (&'static str, String) {
+    if is_elevenlabs_provider(provider_id, url) {
+        ("xi-api-key", key.to_string())
+    } else {
+        ("Authorization", format!("Bearer {key}"))
+    }
+}
+
 /// Execute a media generation job and emit progress frames into `emit_frame`.
 /// Re-checks `is_cancelled()` before writing to disk and before returning.
 pub fn execute_media_job(
@@ -1235,10 +1354,18 @@ pub fn execute_media_job(
         )));
     }
 
-    let endpoint = validate_draft_endpoint(&spec.provider.base_url, spec.provider.allow_private)
+    let voice = spec.media_params.get("voice").and_then(|v| v.as_str());
+    let resolved_url = resolve_media_endpoint_url(
+        &spec.provider.base_url,
+        spec.form,
+        &spec.provider.provider_id,
+        voice,
+    )?;
+    let endpoint = validate_draft_endpoint(&resolved_url, spec.provider.allow_private)
         .map_err(DraftError::InvalidParam)?;
     let key_str = String::from_utf8_lossy(&spec.api_key).to_string();
-    let auth = format!("Bearer {key_str}");
+    let (auth_name, auth_value) =
+        auth_header_for_media_provider(&spec.provider.provider_id, &endpoint.url, &key_str);
     let full_prompt = compose_media_prompt(&spec.prompt, &spec.upstream_refs);
 
     emit_frame(DraftFrame {
@@ -1248,10 +1375,42 @@ pub fn execute_media_job(
     });
 
     match spec.form {
-        DraftForm::Image => execute_image_job(spec, &endpoint, &auth, &full_prompt, emit_frame, is_cancelled),
-        DraftForm::Video => execute_video_job(spec, &endpoint, &auth, &full_prompt, emit_frame, is_cancelled),
-        DraftForm::Audio => execute_audio_job(spec, &endpoint, &auth, &full_prompt, emit_frame, is_cancelled),
-        DraftForm::Music => execute_music_job(spec, &endpoint, &auth, &full_prompt, emit_frame, is_cancelled),
+        DraftForm::Image => execute_image_job(
+            spec,
+            &endpoint,
+            auth_name,
+            &auth_value,
+            &full_prompt,
+            emit_frame,
+            is_cancelled,
+        ),
+        DraftForm::Video => execute_video_job(
+            spec,
+            &endpoint,
+            auth_name,
+            &auth_value,
+            &full_prompt,
+            emit_frame,
+            is_cancelled,
+        ),
+        DraftForm::Audio => execute_audio_job(
+            spec,
+            &endpoint,
+            auth_name,
+            &auth_value,
+            &full_prompt,
+            emit_frame,
+            is_cancelled,
+        ),
+        DraftForm::Music => execute_music_job(
+            spec,
+            &endpoint,
+            auth_name,
+            &auth_value,
+            &full_prompt,
+            emit_frame,
+            is_cancelled,
+        ),
         DraftForm::Text => Err(DraftError::InvalidParam("text 不走媒体执行器".into())),
     }
 }
@@ -1302,7 +1461,8 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 fn execute_image_job(
     spec: &MediaJobSpec,
     endpoint: &DraftEndpoint,
-    auth: &str,
+    auth_name: &str,
+    auth_value: &str,
     prompt: &str,
     emit_frame: &mut dyn FnMut(DraftFrame),
     is_cancelled: &dyn Fn() -> bool,
@@ -1323,7 +1483,8 @@ fn execute_image_job(
         "n": 1,
         "size": size,
     });
-    let (status, content_type, raw) = post_json(endpoint, auth, &body, IMAGE_GEN_TIMEOUT)?;
+    let (status, content_type, raw) =
+        post_json(endpoint, auth_name, auth_value, &body, IMAGE_GEN_TIMEOUT)?;
     if is_cancelled() {
         return Err(DraftError::Cancelled);
     }
@@ -1423,7 +1584,8 @@ fn execute_image_job(
 fn execute_video_job(
     spec: &MediaJobSpec,
     endpoint: &DraftEndpoint,
-    auth: &str,
+    auth_name: &str,
+    auth_value: &str,
     prompt: &str,
     emit_frame: &mut dyn FnMut(DraftFrame),
     is_cancelled: &dyn Fn() -> bool,
@@ -1470,7 +1632,8 @@ fn execute_video_job(
         "aspect": aspect,
         "duration_s": duration_s,
     });
-    let (status, content_type, raw) = post_json(endpoint, auth, &body, Duration::from_secs(60))?;
+    let (status, content_type, raw) =
+        post_json(endpoint, auth_name, auth_value, &body, Duration::from_secs(60))?;
     if is_cancelled() {
         return Err(DraftError::Cancelled);
     }
@@ -1516,7 +1679,13 @@ fn execute_video_job(
         if is_cancelled() {
             if let Some(cu) = &cancel_url {
                 if let Ok(cep) = validate_draft_endpoint(cu, spec.provider.allow_private) {
-                    let _ = post_json(&cep, auth, &serde_json::json!({}), Duration::from_secs(10));
+                    let _ = post_json(
+                        &cep,
+                        auth_name,
+                        auth_value,
+                        &serde_json::json!({}),
+                        Duration::from_secs(10),
+                    );
                 }
             }
             return Err(DraftError::Cancelled);
@@ -1594,7 +1763,13 @@ fn execute_video_job(
         if is_cancelled() {
             if let Some(cu) = &cancel_url {
                 if let Ok(cep) = validate_draft_endpoint(cu, spec.provider.allow_private) {
-                    let _ = post_json(&cep, auth, &serde_json::json!({}), Duration::from_secs(10));
+                    let _ = post_json(
+                        &cep,
+                        auth_name,
+                        auth_value,
+                        &serde_json::json!({}),
+                        Duration::from_secs(10),
+                    );
                 }
             }
             return Err(DraftError::Cancelled);
@@ -1607,7 +1782,7 @@ fn execute_video_job(
             .config()
             .timeout_global(Some(Duration::from_secs(30)))
             .build()
-            .header("Authorization", auth)
+            .header(auth_name, auth_value)
             .call()
             .map_err(|_| DraftError::Network)?;
         let pstatus = resp.status().as_u16();
@@ -1623,10 +1798,12 @@ fn execute_video_job(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_audio_or_music_job(
     spec: &MediaJobSpec,
     endpoint: &DraftEndpoint,
-    auth: &str,
+    auth_name: &str,
+    auth_value: &str,
     prompt: &str,
     emit_frame: &mut dyn FnMut(DraftFrame),
     is_cancelled: &dyn Fn() -> bool,
@@ -1639,7 +1816,8 @@ fn execute_audio_or_music_job(
         text: Some(stage_label.to_string()),
         finish: None,
     });
-    let (status, content_type, raw) = post_json(endpoint, auth, body, AUDIO_GEN_TIMEOUT)?;
+    let (status, content_type, raw) =
+        post_json(endpoint, auth_name, auth_value, body, AUDIO_GEN_TIMEOUT)?;
     if is_cancelled() {
         return Err(DraftError::Cancelled);
     }
@@ -1713,7 +1891,8 @@ fn execute_audio_or_music_job(
 fn execute_audio_job(
     spec: &MediaJobSpec,
     endpoint: &DraftEndpoint,
-    auth: &str,
+    auth_name: &str,
+    auth_value: &str,
     prompt: &str,
     emit_frame: &mut dyn FnMut(DraftFrame),
     is_cancelled: &dyn Fn() -> bool,
@@ -1723,15 +1902,28 @@ fn execute_audio_job(
         .get("voice")
         .and_then(|v| v.as_str())
         .unwrap_or("alloy");
-    let body = serde_json::json!({
-        "model": spec.provider.model,
-        "input": prompt,
-        "voice": voice,
-    });
+    let body = if is_elevenlabs_provider(&spec.provider.provider_id, &endpoint.url) {
+        serde_json::json!({
+            "text": prompt,
+            "model_id": spec.provider.model,
+        })
+    } else if is_fishaudio_provider(&spec.provider.provider_id, &endpoint.url) {
+        serde_json::json!({
+            "text": prompt,
+            "model": spec.provider.model,
+        })
+    } else {
+        serde_json::json!({
+            "model": spec.provider.model,
+            "input": prompt,
+            "voice": voice,
+        })
+    };
     execute_audio_or_music_job(
         spec,
         endpoint,
-        auth,
+        auth_name,
+        auth_value,
         prompt,
         emit_frame,
         is_cancelled,
@@ -1743,7 +1935,8 @@ fn execute_audio_job(
 fn execute_music_job(
     spec: &MediaJobSpec,
     endpoint: &DraftEndpoint,
-    auth: &str,
+    auth_name: &str,
+    auth_value: &str,
     prompt: &str,
     emit_frame: &mut dyn FnMut(DraftFrame),
     is_cancelled: &dyn Fn() -> bool,
@@ -1761,7 +1954,8 @@ fn execute_music_job(
     execute_audio_or_music_job(
         spec,
         endpoint,
-        auth,
+        auth_name,
+        auth_value,
         prompt,
         emit_frame,
         is_cancelled,

@@ -664,7 +664,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
   const [genStream, setGenStream] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
-  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const [nodeDraftConflict, setNodeDraftConflict] = useState(false);
   const [nodeBodyDraft, setNodeBodyDraft] = useState("");
   const [nodeUpdatedAt, setNodeUpdatedAt] = useState<string | undefined>(undefined);
@@ -985,8 +985,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
           setGenStream(genStreamRef.current);
         }
       },
-      onSecretLocked: (lockedId) => {
-        setUnlockEngineId(lockedId || engineId);
+      onSecretLocked: (lockedId, info) => {
+        setUnlockTarget({
+          id: lockedId || engineId,
+          kind: info?.isMedia || isMediaForm(form) ? "media" : "engine",
+        });
       },
       onTerminal: (snap) => {
         const lockId = existingDraftId || snap.draftId;
@@ -2768,7 +2771,19 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                 ) : null}
                 <div className="od-row" data-testid="canvasGenStatus" style={{ fontSize: "11px", color: "var(--ink-muted)", minHeight: "14px" }}>
                   {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
-                  {genInFlight ? <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span> : null}
+                  {genInFlight ? (
+                    <>
+                      <span data-testid="canvasGenPhase">{genPhase === "queued" ? "排队中…" : "生成中…"}</span>
+                      <button
+                        type="button"
+                        className="pill-btn pill-outline pill-sm composer-small"
+                        data-testid="canvasNodeCancel"
+                        onClick={() => { void genSessionRef.current?.cancel(); }}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : null}
                 </div>
                 <div className="od-row composer-actions">
                   <div className="od-cluster composer-actions-left">
@@ -3225,11 +3240,12 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         </aside>
       ) : null}
       <SecretUnlockModal
-        engineId={unlockEngineId}
-        onCancel={() => setUnlockEngineId(null)}
+        engineId={unlockTarget?.id ?? null}
+        targetKind={unlockTarget?.kind ?? "engine"}
+        onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
-          const targetId = unlockEngineId;
-          setUnlockEngineId(null);
+          const targetId = unlockTarget?.id;
+          setUnlockTarget(null);
           const pending = pendingNodeGenRef.current;
           if (targetId && pending) {
             startNodeGeneration(

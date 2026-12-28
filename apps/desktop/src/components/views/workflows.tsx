@@ -196,7 +196,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
   const [activeRunWfId, setActiveRunWfId] = useState<string | null>(() => getActiveWorkflowRunId());
-  const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
+  const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const [publishChecking, setPublishChecking] = useState(false);
   const [publishNotice, setPublishNotice] = useState<PublishGateNotice | null>(null);
   const [publishModal, setPublishModal] = useState<PublishModalState | null>(null);
@@ -376,8 +376,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       activeProjectId,
       currentProjectHasBoundDraft,
       dispatch,
-      onSecretLocked: (engineId: string) => {
-        setUnlockEngineId(engineId);
+      onSecretLocked: (engineId: string, _stepId: string, info?: { isMedia: boolean; form?: DraftForm }) => {
+        setUnlockTarget({ id: engineId, kind: info?.isMedia ? "media" : "engine" });
       },
     };
   };
@@ -1309,11 +1309,24 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         </button>
                       </>
                     ) : null}
-                    {sr.failureKind === "secret_locked" && savedEngineRow ? (
-                      <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockEngineId(savedEngineRow.engine_id)}>
-                        解锁密钥
-                      </button>
-                    ) : null}
+                    {sr.failureKind === "secret_locked" && (() => {
+                      const isMediaStep = isMediaForm(sr.form ?? effectiveStepForm(st));
+                      if (isMediaStep && st.provider) {
+                        return (
+                          <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: st.provider!, kind: "media" })}>
+                            解锁密钥
+                          </button>
+                        );
+                      }
+                      if (!isMediaStep && savedEngineRow) {
+                        return (
+                          <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfUnlockKey-${st.id}`} onClick={() => setUnlockTarget({ id: savedEngineRow.engine_id, kind: "engine" })}>
+                            解锁密钥
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
                     {canRetry ? (
                       <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfStepRetry-${st.id}`} disabled={isThisWorkflowRunning} onClick={() => { void handleRetryStep(st); }}>
                         重试
@@ -1408,10 +1421,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       ) : null}
 
       <SecretUnlockModal
-        engineId={unlockEngineId}
-        onCancel={() => setUnlockEngineId(null)}
+        engineId={unlockTarget?.id ?? null}
+        targetKind={unlockTarget?.kind ?? "engine"}
+        onCancel={() => setUnlockTarget(null)}
         onUnlocked={() => {
-          setUnlockEngineId(null);
+          setUnlockTarget(null);
           act({ type: "ui/toast", text: "密钥已解锁，请点击步骤重试" });
         }}
       />

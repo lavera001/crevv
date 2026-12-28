@@ -11,8 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use crevv_core::draft::media::{
-    delete_media_provider, download_media_to_temp, execute_media_job, is_key_shaped_string,
-    list_media_providers, mime_matches_form, resolve_artifact_path, store_media_secret,
+    auth_header_for_media_provider, delete_media_provider, download_media_to_temp,
+    execute_media_job, is_key_shaped_string, list_media_providers, mime_matches_form,
+    resolve_artifact_path, resolve_media_endpoint_url, store_media_secret,
     store_verified_artifact, unlock_media_secret, upsert_media_provider,
     validate_draft_generate_raw_json, validate_upstream_refs, verify_artifact_file,
     MediaJobSpec, MediaProviderConfig, UpstreamRef, AUDIO_MAX_BYTES, IMAGE_MAX_BYTES,
@@ -525,4 +526,204 @@ fn video_job_polls_to_completion_and_cancel_writes_no_artifact() {
     let err = execute_media_job(&cancel_spec, &mut |_| {}, &|| true).unwrap_err();
     assert_eq!(err, DraftError::Cancelled);
     assert!(resolve_artifact_path(&data_root, "art-vid-cancelled").is_err());
+}
+
+#[test]
+fn endpoint_resolution_and_auth_headers_match_provider_protocols() {
+    assert_eq!(
+        resolve_media_endpoint_url("https://api.openai.com/v1", DraftForm::Image, "openai", None).unwrap(),
+        "https://api.openai.com/v1/images/generations"
+    );
+    assert_eq!(
+        resolve_media_endpoint_url("https://api.openai.com/v1", DraftForm::Audio, "openai-audio", Some("nova")).unwrap(),
+        "https://api.openai.com/v1/audio/speech"
+    );
+    assert_eq!(
+        resolve_media_endpoint_url("https://aihubmix.com/v1/", DraftForm::Audio, "aihubmix-audio", None).unwrap(),
+        "https://aihubmix.com/v1/audio/speech"
+    );
+    assert_eq!(
+        resolve_media_endpoint_url("https://api.elevenlabs.io/v1", DraftForm::Audio, "elevenlabs", Some("voice123")).unwrap(),
+        "https://api.elevenlabs.io/v1/text-to-speech/voice123"
+    );
+    assert_eq!(
+        resolve_media_endpoint_url("https://api.fish.audio/v1", DraftForm::Audio, "fishaudio", None).unwrap(),
+        "https://api.fish.audio/v1/tts"
+    );
+    // Already-specific custom URLs are preserved verbatim.
+    assert_eq!(
+        resolve_media_endpoint_url("https://gateway.example/custom/gen", DraftForm::Music, "suno", None).unwrap(),
+        "https://gateway.example/custom/gen"
+    );
+    // Path traversal inside ElevenLabs voice parameter is rejected.
+    assert!(
+        resolve_media_endpoint_url("https://api.elevenlabs.io/v1", DraftForm::Audio, "elevenlabs", Some("../bad")).is_err()
+    );
+    assert_eq!(
+        auth_header_for_media_provider("elevenlabs", "https://api.elevenlabs.io/v1", "k-1"),
+        ("xi-api-key", "k-1".to_string())
+    );
+    assert_eq!(
+        auth_header_for_media_provider("openai-audio", "https://api.openai.com/v1", "k-2"),
+        ("Authorization", "Bearer k-2".to_string())
+    );
+
+    // Verify real local HTTP requests hit resolved paths with expected auth headers & JSON payloads.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cap_srv = Arc::clone(&captured);
+    let srv = thread::spawn(move || {
+        for i in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        data.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&data);
+                        if let Some(hdr_end) = text.find("\r\n\r\n") {
+                            let hdr = &text[..hdr_end];
+                            let content_len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            if data.len() >= hdr_end + 4 + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&data).to_string();
+            cap_srv.lock().unwrap().push(req);
+            if i == 0 {
+                // Image response (base64 PNG)
+                let body = r#"{"data":[{"b64_json":"iVBORw0KGgo="}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                let bytes = b"ID3fake-audio";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(bytes);
+            }
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_root = tmp.path().join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+
+    // 1. OpenAI image root URL -> POST /v1/images/generations
+    let img_art = execute_media_job(
+        &MediaJobSpec {
+            data_root: data_root.clone(),
+            artifact_id: "art-ep-img".into(),
+            form: DraftForm::Image,
+            prompt: "sunset".into(),
+            provider: MediaProviderConfig {
+                provider_id: "openai".into(),
+                form: DraftForm::Image,
+                name: "OpenAI".into(),
+                base_url: format!("http://{addr}/v1"),
+                model: "gpt-image-1".into(),
+                key_mask: "••••1111".into(),
+                allow_private: false,
+                price_per_call_usd: None,
+            },
+            api_key: b"test-openai-1111".to_vec(),
+            media_params: serde_json::json!({}),
+            upstream_refs: Vec::new(),
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(img_art.form, DraftForm::Image);
+
+    // 2. OpenAI secondary audio slot root URL -> POST /v1/audio/speech
+    let aud_art = execute_media_job(
+        &MediaJobSpec {
+            data_root: data_root.clone(),
+            artifact_id: "art-ep-aud".into(),
+            form: DraftForm::Audio,
+            prompt: "hello voice".into(),
+            provider: MediaProviderConfig {
+                provider_id: "openai-audio".into(),
+                form: DraftForm::Audio,
+                name: "OpenAI".into(),
+                base_url: format!("http://{addr}/v1"),
+                model: "tts-1-hd".into(),
+                key_mask: "••••2222".into(),
+                allow_private: false,
+                price_per_call_usd: None,
+            },
+            api_key: b"test-openai-2222".to_vec(),
+            media_params: serde_json::json!({ "voice": "nova" }),
+            upstream_refs: Vec::new(),
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(aud_art.form, DraftForm::Audio);
+
+    // 3. ElevenLabs root URL -> POST /v1/text-to-speech/voice42 with xi-api-key header
+    let el_art = execute_media_job(
+        &MediaJobSpec {
+            data_root: data_root.clone(),
+            artifact_id: "art-ep-el".into(),
+            form: DraftForm::Audio,
+            prompt: "eleven hello".into(),
+            provider: MediaProviderConfig {
+                provider_id: "elevenlabs".into(),
+                form: DraftForm::Audio,
+                name: "ElevenLabs".into(),
+                base_url: format!("http://{addr}/v1"),
+                model: "eleven_multilingual_v2".into(),
+                key_mask: "••••3333".into(),
+                allow_private: false,
+                price_per_call_usd: None,
+            },
+            api_key: b"test-el-3333".to_vec(),
+            media_params: serde_json::json!({ "voice": "voice42" }),
+            upstream_refs: Vec::new(),
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(el_art.form, DraftForm::Audio);
+
+    srv.join().unwrap();
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[0].starts_with("POST /v1/images/generations "));
+    assert!(reqs[0].to_ascii_lowercase().contains("authorization: bearer test-openai-1111"));
+    assert!(reqs[1].starts_with("POST /v1/audio/speech "));
+    assert!(reqs[1].to_ascii_lowercase().contains("authorization: bearer test-openai-2222"));
+    assert!(reqs[1].contains("\"voice\":\"nova\""));
+    assert!(reqs[2].starts_with("POST /v1/text-to-speech/voice42 "));
+    assert!(reqs[2].to_ascii_lowercase().contains("xi-api-key: test-el-3333"));
+    assert!(!reqs[2].to_ascii_lowercase().contains("authorization:"));
+    assert!(reqs[2].contains("\"model_id\":\"eleven_multilingual_v2\""));
+    assert!(reqs[2].contains("\"text\":\"eleven hello\""));
 }

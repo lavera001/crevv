@@ -603,7 +603,11 @@ export interface RunWorkflowDeps {
   dispatch: React.Dispatch<WorkbenchAction>;
   draftTransport?: DraftTransport;
   draftReadFn?: (params: { draft_id: string }) => Promise<{ text: string; updated_at: string; form?: DraftForm; artifacts?: DraftArtifactWire[] }>;
-  onSecretLocked?: (engineId: string, stepId: string) => void;
+  onSecretLocked?: (
+    engineId: string,
+    stepId: string,
+    info?: { isMedia: boolean; form?: DraftForm },
+  ) => void;
   now?: () => string;
 }
 
@@ -698,12 +702,13 @@ async function runCraftStep(params: {
       sourceNodeId: stepDef.sourceNodeId,
       upstreamRefs: upstreamRefs.length > 0 ? upstreamRefs : undefined,
       transport: deps.draftTransport,
-      onSecretLocked: (lockedEngineId) => {
+      onSecretLocked: (lockedEngineId, info) => {
         const id = lockedEngineId || engineId;
-        deps.onSecretLocked?.(id, stepDef.id);
+        const isMedia = info?.isMedia ?? isMediaForm(form);
+        deps.onSecretLocked?.(id, stepDef.id, { isMedia, form: info?.form ?? form });
         finish({
           ok: false,
-          error: "API 密钥已锁定，请解锁后重试",
+          error: isMedia ? "媒体供应商密钥已锁定，请解锁后重试" : "API 密钥已锁定，请解锁后重试",
           secretLockedEngineId: id,
         });
       },

@@ -1,13 +1,15 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { BridgeCallError, engineSecretUnlock } from "../../bridge";
+import { BridgeCallError, engineSecretUnlock, mediaSecretUnlock } from "../../bridge";
 import { Modal } from "./Modal";
 
 export function SecretUnlockModal({
   engineId,
+  targetKind = "engine",
   onUnlocked,
   onCancel,
 }: {
   engineId: string | null;
+  targetKind?: "engine" | "media";
   onUnlocked: () => void;
   onCancel: () => void;
 }) {
@@ -39,7 +41,11 @@ export function SecretUnlockModal({
     setSubmitting(true);
     setError(null);
     try {
-      await engineSecretUnlock({ engine_id: engineId, passphrase });
+      if (targetKind === "media") {
+        await mediaSecretUnlock({ provider_id: engineId, passphrase });
+      } else {
+        await engineSecretUnlock({ engine_id: engineId, passphrase });
+      }
       setPassphrase("");
       setSubmitting(false);
       onUnlocked();
@@ -57,7 +63,7 @@ export function SecretUnlockModal({
   return (
     <Modal
       id="secretUnlockModal"
-      title={`解锁 API 密钥 · ${engineId}`}
+      title={targetKind === "media" ? `解锁媒体密钥 · ${engineId}` : `解锁 API 密钥 · ${engineId}`}
       onClose={handleClose}
     >
       <form data-testid="secretUnlockModal" className="od-stack" onSubmit={(e) => { void handleSubmit(e); }} style={{ gap: "12px" }}>

@@ -116,6 +116,12 @@ export type DraftSnapshot = {
   progressHint?: string;
 };
 
+export type SecretLockedInfo = {
+  engineId: string;
+  isMedia: boolean;
+  form?: DraftForm;
+};
+
 export type DraftSessionOptions = {
   /** "cli" 或 "api"；与 core DraftRequest.engine 一致。 */
   engine: "cli" | "api";
@@ -142,7 +148,7 @@ export type DraftSessionOptions = {
   onStall?: (snapshot: DraftSnapshot) => void;
   onTerminal?: (snapshot: DraftSnapshot) => void;
   onError?: (hint: string, snapshot: DraftSnapshot) => void;
-  onSecretLocked?: (engineId: string) => void;
+  onSecretLocked?: (engineId: string, info?: SecretLockedInfo) => void;
   timeoutMs?: number;
 };
 
@@ -194,17 +200,28 @@ function sanitizeHint(value: unknown): string {
     : GENERIC_HINT;
 }
 
-export function isSecretLockedError(err: unknown): string | null {
+export function parseSecretLockedError(err: unknown): SecretLockedInfo | null {
   if (err instanceof BridgeCallError) {
-    const data = err.data as { kind?: unknown; engine_id?: unknown } | undefined;
-    if (data?.kind === "secret_locked") {
-      return typeof data.engine_id === "string" ? data.engine_id : "";
-    }
-    if (err.rawMessage?.includes("已锁定") || err.rawMessage?.includes("secret_locked")) {
-      return typeof data?.engine_id === "string" ? data.engine_id : "";
+    const data = err.data as { kind?: unknown; engine_id?: unknown; form?: unknown } | undefined;
+    const locked =
+      data?.kind === "secret_locked" ||
+      err.rawMessage?.includes("已锁定") ||
+      err.rawMessage?.includes("secret_locked");
+    if (locked) {
+      const form = typeof data?.form === "string" ? (data.form as DraftForm) : undefined;
+      return {
+        engineId: typeof data?.engine_id === "string" ? data.engine_id : "",
+        isMedia: Boolean(form && form !== "text") || Boolean(err.rawMessage?.includes("媒体供应商")),
+        ...(form ? { form } : {}),
+      };
     }
   }
   return null;
+}
+
+export function isSecretLockedError(err: unknown): string | null {
+  const parsed = parseSecretLockedError(err);
+  return parsed ? parsed.engineId : null;
 }
 
 function safeHintFrom(err: unknown): string {
@@ -401,12 +418,18 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       }
       schedule(myGeneration);
     } catch (err) {
-      const lockedEngineId = isSecretLockedError(err);
-      if (lockedEngineId !== null && options.onSecretLocked) {
+      const locked = parseSecretLockedError(err);
+      if (locked !== null && options.onSecretLocked) {
         if (disposed || myGeneration !== generation) return;
         clearTimer();
         emitPhase("idle");
-        options.onSecretLocked(lockedEngineId || options.engineId);
+        const resolvedId = locked.engineId || options.engineId;
+        const resolvedForm = locked.form ?? form;
+        options.onSecretLocked(resolvedId, {
+          engineId: resolvedId,
+          isMedia: locked.isMedia || (resolvedForm !== "text"),
+          form: resolvedForm,
+        });
         return;
       }
       fail(err, myGeneration);
@@ -459,12 +482,18 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       emitPhase("waiting");
       void poll(myGeneration);
     } catch (err) {
-      const lockedEngineId = isSecretLockedError(err);
-      if (lockedEngineId !== null && options.onSecretLocked) {
+      const locked = parseSecretLockedError(err);
+      if (locked !== null && options.onSecretLocked) {
         if (disposed || myGeneration !== generation) return;
         clearTimer();
         emitPhase("idle");
-        options.onSecretLocked(lockedEngineId || options.engineId);
+        const resolvedId = locked.engineId || options.engineId;
+        const resolvedForm = locked.form ?? form;
+        options.onSecretLocked(resolvedId, {
+          engineId: resolvedId,
+          isMedia: locked.isMedia || (resolvedForm !== "text"),
+          form: resolvedForm,
+        });
         return;
       }
       fail(err, myGeneration);
