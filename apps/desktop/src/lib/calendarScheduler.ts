@@ -711,12 +711,14 @@ export async function executeSchedulePreflightForEvent({
     ...(timeCheck.normalized && timeCheck.note ? { reason: timeCheck.note } : {}),
   };
 
+  const isBackground = !isManual;
   dispatch({
     type: "calendar/scheduleUpdate",
     eventId: ev.id,
     runState: dueState,
     logEntry: dueLog,
     expectedOccurrence,
+    ...(isBackground ? { markDirty: false } : {}),
   });
 
   const evaluation = await evaluateSchedulePreflight(ev, preflightDeps);
@@ -764,6 +766,7 @@ export async function executeSchedulePreflightForEvent({
     runState: finalState,
     logEntry: finalLog,
     expectedOccurrence,
+    ...(isBackground ? { markDirty: false } : {}),
   });
 
   return finalState;
@@ -827,6 +830,7 @@ export async function scanDueCalendarEvents({
               reason: "Core service is unavailable. Retry when core is running.",
             }
           : undefined,
+        markDirty: false,
       });
       processed += 1;
       continue;
@@ -875,6 +879,7 @@ export async function scanDueCalendarEvents({
           reason,
           attempts: 1,
         },
+        markDirty: false,
       });
       processed += 1;
       continue;
@@ -919,6 +924,7 @@ export async function scanDueCalendarEvents({
           reason,
           attempts: 0,
         },
+        markDirty: false,
       });
       processed += 1;
       continue;

@@ -851,4 +851,53 @@ describe("Calendar scheduled execution — UI & all 5 publish entry points", () 
     });
     expect(calls).toContain("bridge_publish_post");
   });
+
+  it("background scans preserve dirty flag while manual schedule actions mark dirty", async () => {
+    const dueEv = makeEvent({ id: "ev-bg-due", date: "2026-12-29", time: "09:00", draftId: undefined, platforms: ["x"] });
+    const missedEv = makeEvent({ id: "ev-bg-missed", date: "2026-12-20", time: "09:00" });
+    let store = makeStore(makeCalendarData([dueEv, missedEv]));
+    expect(store.dirty).toBe(false);
+
+    await scanDueCalendarEvents({
+      events: store.data.calendar.events,
+      scheduleRuns: store.data.calendar.scheduleRuns,
+      clock: makeClock("2026-12-29T10:00:00.000Z"),
+      trigger: "startup_catch_up",
+      dispatch: (a) => {
+        store = workbenchReducer(store, a);
+      },
+      getLatestEvent: (id) => store.data.calendar.events.find((e) => e.id === id),
+    });
+
+    expect(store.dirty).toBe(false);
+    expect(store.data.calendar.events.find((e) => e.id === "ev-bg-due")?.scheduleRun?.state).toBe("failed");
+    expect(store.data.calendar.events.find((e) => e.id === "ev-bg-missed")?.scheduleRun?.state).toBe("missed");
+
+    // Existing dirty=true is preserved (never cleared by background scan).
+    let dirtyStore = { ...makeStore(makeCalendarData([dueEv])), dirty: true };
+    await scanDueCalendarEvents({
+      events: dirtyStore.data.calendar.events,
+      scheduleRuns: dirtyStore.data.calendar.scheduleRuns,
+      clock: makeClock("2026-12-29T10:00:00.000Z"),
+      trigger: "on_time",
+      dispatch: (a) => {
+        dirtyStore = workbenchReducer(dirtyStore, a);
+      },
+      getLatestEvent: (id) => dirtyStore.data.calendar.events.find((e) => e.id === id),
+    });
+    expect(dirtyStore.dirty).toBe(true);
+
+    // Manual retry explicitly marks dirty=true.
+    let manualStore = { ...store, dirty: false };
+    await executeSchedulePreflightForEvent({
+      ev: manualStore.data.calendar.events.find((e) => e.id === "ev-bg-due")!,
+      trigger: "manual_retry",
+      clock: makeClock("2026-12-29T10:05:00.000Z"),
+      dispatch: (a) => {
+        manualStore = workbenchReducer(manualStore, a);
+      },
+      getLatestEvent: (id) => manualStore.data.calendar.events.find((e) => e.id === id),
+    });
+    expect(manualStore.dirty).toBe(true);
+  });
 });

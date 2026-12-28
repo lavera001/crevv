@@ -175,6 +175,7 @@ export function useLocalSave(): void {
       setWorkbenchHydrationStatus("hydrated");
       skipHydrationWriteRef.current = true;
       hydratedRef.current = true;
+      pendingStartupScanRef.current = true;
       prevAutoSaveRef.current = result.data.settings.general.autoSave;
       dispatch({ type: "persist/hydrate", data: result.data });
       if (result.notice) dispatch({ type: "ui/toast", text: result.notice });
@@ -204,6 +205,8 @@ export function useLocalSave(): void {
   // Calendar scheduled-execution scanner: starts strictly after loadWorkbench hydration.
   const scanLockRef = useRef(false);
   const lastScanWallMsRef = useRef<number | null>(null);
+  const pendingStartupScanRef = useRef(false);
+  const runScanRef = useRef<((requestedTrigger: "on_time" | "startup_catch_up") => Promise<void>) | null>(null);
   useEffect(() => {
     const clock = createDefaultSchedulerClock();
     const runScan = async (requestedTrigger: "on_time" | "startup_catch_up") => {
@@ -233,6 +236,7 @@ export function useLocalSave(): void {
         scanLockRef.current = false;
       }
     };
+    runScanRef.current = runScan;
 
     const timer = setInterval(() => {
       void runScan("on_time");
@@ -254,13 +258,9 @@ export function useLocalSave(): void {
       window.addEventListener("focus", onFocus);
     }
 
-    const startupTimer = setTimeout(() => {
-      void runScan("startup_catch_up");
-    }, 0);
-
     return () => {
+      runScanRef.current = null;
       clearInterval(timer);
-      clearTimeout(startupTimer);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
@@ -273,6 +273,10 @@ export function useLocalSave(): void {
   // 自动保存通道：只在 data 引用变化时排程；ui/dirty 变化不触发写盘。
   useEffect(() => {
     if (!hydratedRef.current || currentReadError !== null) return;
+    if (pendingStartupScanRef.current) {
+      pendingStartupScanRef.current = false;
+      void runScanRef.current?.("startup_catch_up");
+    }
     const autoSave = store.data.settings.general.autoSave;
     if (isPersistenceSuspended()) {
       if (timerRef.current !== null) {

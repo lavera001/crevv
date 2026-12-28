@@ -312,6 +312,7 @@ export type WorkbenchAction =
         platforms: string[];
         status: string;
       };
+      markDirty?: boolean;
     }
   | { type: "calendar/scheduleRecoverStartup"; nowIso: string }
   | { type: "calendar/scheduleImportNormalize"; nowIso: string }

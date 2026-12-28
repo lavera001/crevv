@@ -2863,7 +2863,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
           },
         },
-        dirty: true,
+        dirty: action.markDirty === false ? store.dirty : true,
       };
     }
     case "calendar/scheduleRecoverStartup": {
