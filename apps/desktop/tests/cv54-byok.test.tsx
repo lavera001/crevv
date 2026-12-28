@@ -148,7 +148,7 @@ describe("AC-CV54-11/12 全 mock 零凭据与失败友好", () => {
     mockEngineBridge({ secretSetFail: true });
     await saveApiProvider("x", "X", { baseUrl: "https://api.example.test/v1", secret: FAKE_KEY }, FAKE_PASS, () => {}, (a) => actions.push(a as unknown as Record<string, unknown>));
     const toast = actions.find((a) => a.type === "ui/toast") as { text?: string } | undefined;
-    expect(toast?.text).toBe("Save failed: check engine configuration and local passphrase");
+    expect(toast?.text).toBe("Saved X config, but saving the API key failed. Check your local passphrase and try again.");
     expect(toast?.text).not.toContain("raw");
     expect(toast?.text).not.toContain(FAKE_KEY);
   });

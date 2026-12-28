@@ -586,7 +586,7 @@ export function PublishConfirmModal({
                 data-testid="publish-connect-bluesky-btn"
                 onClick={openBlueskySettings}
               >
-                Connect Bluesky in Settings
+                Connect Bluesky in Persona
               </button>
             ) : null}
           </>

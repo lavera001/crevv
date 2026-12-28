@@ -56,26 +56,8 @@ export function AccountFlyout() {
   const auth: AuthSnapshot = readAuthState();
   const user = auth.user;
   const gen = data.settings.general;
-  const toAlex = user.name.includes("Maya");
 
   const close = () => dispatch({ type: "ui/setAccountFlyout", open: false });
-
-  const handleSwitchUser = () => {
-    const next: AuthSnapshot = {
-      ...auth,
-      user: {
-        ...user,
-        name: toAlex ? "Alex Chen" : "Maya Lin",
-        email: toAlex ? "alex@crevv.studio" : "maya@crevv.studio",
-        initial: toAlex ? "A" : "M",
-        plan: toAlex ? "Editorial team" : "Local workspace",
-      },
-    };
-    persistAuth(next);
-    notifyAuthChanged();
-    close();
-    dispatch({ type: "ui/toast", text: `Switched account to ${next.user.name}` });
-  };
 
   return (
     <div className="account-flyout" data-testid="accountFlyout" role="menu" aria-label="Account and quick preferences">
@@ -86,7 +68,9 @@ export function AccountFlyout() {
           </span>
           <div className="od-stack" style={{ "--od-gap": "1px" } as CSSProperties}>
             <strong style={{ fontSize: "13.5px", lineHeight: 1.2 }}>{user.name}</strong>
-            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{user.email}</span>
+            {user.email ? (
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{user.email}</span>
+            ) : null}
           </div>
         </div>
         <span className="badge-pill badge-sky">{user.plan}</span>
@@ -155,13 +139,6 @@ export function AccountFlyout() {
       </div>
 
       <div style={{ borderTop: "1px solid var(--rule-light)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 2 }}>
-        <button type="button" className="flyout-row" id="flyoutSwitchUserBtn" data-testid="flyoutSwitchUserBtn" onClick={handleSwitchUser}>
-          <span className="flyout-row-left">
-            <UiIcon name="switchUser" size={15} />
-            <span>{toAlex ? "Switch to Alex Chen (Editor)" : "Switch to Maya Lin (Owner)"}</span>
-          </span>
-          <span className="kbd-chip">Demo</span>
-        </button>
         <button
           type="button"
           className="flyout-row"

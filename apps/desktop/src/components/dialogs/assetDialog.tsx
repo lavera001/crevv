@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { spacing } from "../../tokens";
 import type { LibraryAsset } from "../../bridge-contract.draft";
+import { readAuthState } from "../AuthGate";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
@@ -43,7 +44,7 @@ export function AssetDialog({ onClose }: DialogProps) {
       title: trimmed,
       body,
       tags: parsedTags.length ? parsedTags : [TYPE_LABELS[type] ?? type],
-      author: "Maya Lin",
+      author: readAuthState().user.name || "Local user",
       updated: "Just now",
       pinned: false,
       imageSrc: "",

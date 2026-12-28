@@ -491,6 +491,13 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
       </SampleWorkbenchProvider>,
     );
     await settle();
+    const promptInput = byId("studioWriteGenPrompt") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(promptInput, "Morning light essay");
+      promptInput.dispatchEvent(new Event("input", { bubbles: true }));
+      promptInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     const pastBefore = store().past.length;
     await click(byId("studioGenerateDraftBtn"));
     // 推进 poll 周期（120ms × 3）+ 终态 settle

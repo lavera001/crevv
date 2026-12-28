@@ -334,7 +334,7 @@ impl PublishOutcomeClass {
         match self {
             PublishOutcomeClass::Network => "Could not reach Bluesky before sending. Check your connection and try again.",
             PublishOutcomeClass::Unknown => "The publish outcome is uncertain. Please check Bluesky before retrying to avoid duplicate posts.",
-            PublishOutcomeClass::AuthExpired => "Your Bluesky session expired. Reconnect Bluesky in Settings and try again.",
+            PublishOutcomeClass::AuthExpired => "Your Bluesky session expired. Reconnect Bluesky in Persona and try again.",
             PublishOutcomeClass::RateLimited => "Bluesky rate-limited this request. Wait a moment and try again.",
             PublishOutcomeClass::ContentRejected => "Bluesky rejected this post content. Edit the text and try again.",
         }

@@ -16,21 +16,19 @@
 
 import { useEffect, useState } from "react";
 import {
-  MOCK_DESTINATIONS,
-  getLocalTodayParts,
   type CalendarEvent,
   type Campaign,
-  type Persona,
-  type SettingsState,
+  getLocalTodayParts,
+  MOCK_DESTINATIONS,
 } from "../../bridge-contract.draft";
+import { selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import { createInitialWorkbenchData } from "../state/initial";
 import { draftList, type DraftRecordWire } from "../../bridge";
 import { layout, spacing } from "../../tokens";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import {
-  LOCAL_NOTE_BADGE,
   countLiveConnectedChannels,
-  isLocalNoteSaved,
+  isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
   type BlueskyConnectionState,
@@ -87,36 +85,19 @@ function planDateList(plan: Campaign): string[] {
   return Array.from({ length: days }, (_, i) => addDaysIso(plan.startDate, i));
 }
 
-type PlatformCliRow = SettingsState["platformClis"][number];
-
-function platformCliFor(platId: string, platformClis: PlatformCliRow[]): boolean {
-  return platformClis.some((p) => p.destination === platId && p.status === "Ready");
-}
-
-function platformHasAdapter(platId: string, platformClis: PlatformCliRow[]): boolean {
-  const row = MOCK_DESTINATIONS.find((p) => p.id === platId);
-  return Boolean(row && (row.adapter || row.byo)) || platformCliFor(platId, platformClis);
-}
-
 function planChannelState(
   plan: Campaign,
-  per: Persona | undefined,
   pid: string,
   bluesky: BlueskyConnectionState,
-  platformClis: PlatformCliRow[],
 ): { label: string; cls: string } {
-  const acc = (per?.accounts ?? {})[pid];
   if (isPlatformLiveConnected(pid, bluesky)) {
     if (plan.dryRunAt) return { label: "Dry-run OK", cls: "badge-sky" };
     return { label: "Connected", cls: "badge-active" };
   }
-  if (isLocalNoteSaved(pid, acc)) {
-    return { label: LOCAL_NOTE_BADGE, cls: "badge-neutral" };
-  }
-  if (pid === "bluesky") {
+  if (isPlatformLiveConnectable(pid)) {
     return { label: bluesky.status === "unreachable" ? "Unreachable" : "Ready to connect", cls: "badge-neutral" };
   }
-  return platformHasAdapter(pid, platformClis) ? { label: "Ready to connect", cls: "badge-neutral" } : { label: "Coming soon", cls: "badge-soon" };
+  return { label: "Coming soon", cls: "badge-soon" };
 }
 
 function planSlots(plan: Campaign, events: CalendarEvent[] = []) {
@@ -164,7 +145,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     act({ type: "nav/set", nav });
     navigateTo(nav);
   };
-  const platformClis = wb.settings.platformClis ?? [];
+  const { engines } = useAvailableEngines();
+  const activeEngine = selectActiveEngine(engines, wb.homeEngineId);
   const plans = store?.plans ?? [];
   const activePlanId = store?.activePlanId ?? "";
   const plan = plans.find((p) => p.id === activePlanId) ?? plans[0] ?? null;
@@ -284,8 +266,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     });
     setPublishSlots(items);
   };
-  const activeCli = (wb.settings.installedClis ?? []).find((c) => c.id === wb.settings.activeCliId);
-  const runsOnName = activeCli?.name ?? "Crevv CLI";
+  const runsOnName = activeEngine?.name ?? "No engine configured";
   const personaConnectedCount = countLiveConnectedChannels(bluesky);
   const assetChips = (plan.assetIds || []).map((id) => {
     const it = wb.library.find((x) => x.id === id);
@@ -524,7 +505,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="plan-channel-grid">
               {(plan.platforms || []).map((pid) => {
-                const st = planChannelState(plan, per, pid, bluesky, platformClis);
+                const st = planChannelState(plan, pid, bluesky);
                 return (
                   <div className="od-row" key={pid} style={{ justifyContent: "space-between", gap: "8px", padding: "5px 8px", border: "1px solid var(--rule-light)", borderRadius: "8px" }}>
                     <div className="od-row" style={{ "--od-gap": "7px", minWidth: 0 } as React.CSSProperties}>
@@ -549,7 +530,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                 ))}
               <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} data-testid="campConnectMoreBtn" onClick={() => go("persona")}>Connect more ›</button>
             </div>
-            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Connect a CLI or webhook to move these to Ready.</span>
+            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Other channels are coming soon. Only Bluesky supports live connection right now.</span>
           </div>
         </div>
 

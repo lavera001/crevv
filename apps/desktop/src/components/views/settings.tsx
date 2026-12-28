@@ -41,7 +41,7 @@ import { clearDraftSyncCache } from "../../lib/draftSync";
 import { notifyPublishHistoryChanged } from "../../lib/publishHistory";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional, useWorkbenchStoreOptional } from "../state/WorkbenchProvider";
-import { LOCAL_NOTE_BADGE } from "../state/socialStatus";
+import { isPlatformLiveConnectable } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import type { SettingsStateExtra, WorkbenchData, WorkbenchStore } from "../state/types";
 import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../state/initial";
@@ -269,8 +269,10 @@ export async function saveApiProvider(
     return;
   }
   const engineId = `byok-${sel}`;
+  let configSaved = false;
   try {
     await engineConfigSave(buildEngineConfig({ kind: "api", engine_id: engineId, base_url: baseUrl || undefined, model: draft.model }));
+    configSaved = true;
     if (secret) {
       // key 写一次，返回恰 {stored:true}；key 与口令都不回显。
       await engineSecretSet({ engine_id: engineId, key: secret, passphrase });
@@ -281,6 +283,12 @@ export async function saveApiProvider(
     notify({ type: "ui/toast", text: secret ? `Saved ${label} · key stored locally` : `Saved ${label}` });
     clearPassphrase();
   } catch {
+    if (configSaved) {
+      await engineList().catch(() => {});
+      notifyEnginesChanged();
+      notify({ type: "ui/toast", text: `Saved ${label} config, but saving the API key failed. Check your local passphrase and try again.` });
+      return;
+    }
     // 友好文案，绝不回显 raw key / 对端报文。
     notify({ type: "ui/toast", text: "Save failed: check engine configuration and local passphrase" });
   }
@@ -412,6 +420,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [cliScanError, setCliScanError] = useState<string | null>(null);
   const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
   const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
+  const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
   const [mediaPassphrase, setMediaPassphrase] = useState("");
   const [mediaSelectedForm, setMediaSelectedForm] = useState<"image" | "video" | "audio" | "music" | null>(null);
@@ -435,8 +444,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const patchDraft = (pid: string, key: string, value: string) => act({ type: "settings/updateProviderDraft", providerId: pid, patch: { [key]: value } });
   const setSection = (next: string) => { setSectionLocal(next); act({ type: "settings/setSection", section: next }); };
   const setProviderTab = (next: string) => { setProviderTabLocal(next); act({ type: "settings/setSection", section: section, providerTab: next }); };
-  const installedClis = s.installedClis ?? [];
   const apiEngineRows = engineRows.filter((e) => e.kind === "api");
+  const agentCliRows = cliScanRows.filter((c) => c.group === "agent");
+  const savedCliRows = agentCliRows.filter((c) => c.saved || c.status === "installed");
 
   // Clear typed API key & passphrase on unmount so plaintext never lingers.
   useEffect(() => {
@@ -772,9 +782,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   // ---- Settings → Models: local-cli pane ----
   const localCliPane = () => {
     const qCli = (s.cliSearch ?? "").trim().toLowerCase();
-    const agentRows = cliScanRows.filter((c) => c.group === "agent");
+    const agentRows = agentCliRows;
     const platformRows = cliScanRows.filter((c) => c.group === "platform");
-    const savedClis = agentRows.filter((c) => c.saved || c.status === "installed");
+    const savedClis = savedCliRows;
     const availableClis = agentRows.filter(
       (c) =>
         !c.saved &&
@@ -786,7 +796,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       <>
         <p className="section-sub" style={{ marginBottom: "14px" }}>Choose which CLI runs your prompts.</p>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
-          <strong style={{ fontSize: "13px" }}>Installed CLIs ({savedClis.length})</strong>
+          <strong style={{ fontSize: "13px" }}>
+            {cliScannedAt ? `Installed CLIs (${savedClis.length})` : "Installed CLIs"}
+          </strong>
           <div className="od-cluster">
             {cliScanning ? (
               <span className="badge-pill badge-sky" data-testid="setCliScanning">Scanning…</span>
@@ -924,7 +936,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                           }
                         }}
                       >
-                        Install
+                        {c.status === "installed" ? "Use" : "Copy install command"}
                       </button>
                     </div>
                   </div>
@@ -939,7 +951,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div>
               <strong style={{ fontSize: "13px" }}>Platform CLIs</strong>
-              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Adapters that talk to one destination. Non-Bluesky entries are unverified local records only.</div>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Platform integrations for single destinations. Non-Bluesky channels are coming soon.</div>
             </div>
           </div>
           {(platformRows.length ? platformRows : (s.platformClis || []).map((pc) => ({
@@ -960,6 +972,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           }))).map((pc) => {
             const dest = pc.destination ?? "x";
             const badge = cliStatusBadge(pc.status);
+            const isConnectable = isPlatformLiveConnectable(dest);
             return (
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={pc.cli_id}>
                 <div className="od-row" style={{ "--od-gap": "9px" } as CSSProperties}>
@@ -968,7 +981,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                       <strong style={{ fontSize: "12.5px" }}>{pc.name}</strong>
                       <span className="badge-pill badge-neutral">Platform CLI</span>
-                      <span className="badge-pill badge-neutral">{LOCAL_NOTE_BADGE}</span>
+                      {!isConnectable ? <span className="badge-pill badge-soon">Coming soon</span> : null}
                     </div>
                     <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
                       → {PLATFORM_NAME[dest] ?? dest}{pc.version ? ` · ${pc.version}` : ""}{pc.path ? ` · ${pc.path}` : ""}
@@ -982,7 +995,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               </div>
             );
           })}
-          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No adapter ships with keys. Each one signs in as the account you authorize, on this device.</div>
+          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Only Bluesky supports live connection right now. Other channels are coming soon.</div>
         </div>
 
         <div className="card-subtle od-stack" style={{ "--od-gap": "6px", marginTop: "14px" } as CSSProperties}>
@@ -1079,8 +1092,13 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 aria-label="Your API key"
                 data-testid="setProviderApiKey"
               />
-              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setProviderGetKey" onClick={() => act({ type: "ui/toast", text: `Get key: ${p.label}` })}>Get key ↗</button>
+              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setProviderGetKey" onClick={() => setShowGetKeyInfo((v) => !v)}>How to get a key</button>
             </div>
+            {showGetKeyInfo ? (
+              <div className="field-hint" data-testid="setProviderGetKeyInfo">
+                Create an API key in your {p.label} account dashboard, then paste it above. Crevv does not open external links or request keys automatically.
+              </div>
+            ) : null}
             <div className="field-hint">Stored locally on this device (encrypted). Never revealed after saving.</div>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap", marginTop: "6px" }}>
               <input className="input" id="providerPassphrase" type="password" placeholder="Local keyring passphrase" value={providerPassphrase} onChange={(e) => setProviderPassphrase(e.target.value)} aria-label="Local keyring passphrase" data-testid="setProviderPassphrase" style={{ flex: 1, minWidth: "180px" }} autoComplete="off" spellCheck={false} />
@@ -1123,19 +1141,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No shared pool, no demo token. A blank key saves nothing.</span>
             <div className="od-cluster">
-              <button
-                type="button"
-                className="pill-btn pill-light pill-sm"
+              <span
+                className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`}
                 data-testid="setProviderTest"
-                onClick={() => {
-                  act({
-                    type: "ui/toast",
-                    text: hasKey ? "Saved on this device (not yet tested online)" : "Not configured",
-                  });
-                }}
               >
-                Test
-              </button>
+                {hasKey ? "Key saved" : "No key saved"}
+              </span>
               <button
                 type="button"
                 className="pill-btn pill-dark pill-sm"
@@ -1178,21 +1189,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                 </div>
                 <div className="od-cluster">
-                  <button
-                    type="button"
-                    className="pill-btn pill-outline pill-sm"
+                  <span
+                    className={`badge-pill ${eng.key_configured ? "badge-active" : "badge-neutral"}`}
                     data-testid={`setKeyTest-${eng.engine_id}`}
-                    onClick={() => {
-                      act({
-                        type: "ui/toast",
-                        text: eng.key_configured
-                          ? "Saved on this device (not yet tested online)"
-                          : "Not configured",
-                      });
-                    }}
                   >
-                    Test
-                  </button>
+                    {eng.key_configured ? "Key saved" : "No key saved"}
+                  </span>
                   <button
                     type="button"
                     className="pill-btn pill-danger pill-sm"
@@ -1568,7 +1570,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <button type="button" className="pill-btn pill-outline pill-sm" onClick={() => { setSection("models"); setProviderTab("api-providers"); }}>Manage your keys ›</button>
           </div>
           <div className="seg-tabs" style={{ marginBottom: "16px" }}>
-            <button type="button" className={`seg-tab${providerTab === "local-cli" ? " active" : ""}`} data-testid="setProviderTabLocal" onClick={() => setProviderTab("local-cli")}>Local CLI ({installedClis.length})</button>
+            <button type="button" className={`seg-tab${providerTab === "local-cli" ? " active" : ""}`} data-testid="setProviderTabLocal" onClick={() => setProviderTab("local-cli")}>{cliScannedAt ? `Local CLI (${savedCliRows.length})` : "Local CLI"}</button>
             <button type="button" className={`seg-tab${providerTab === "api-providers" ? " active" : ""}`} data-testid="setProviderTabApi" onClick={() => setProviderTab("api-providers")}>API providers ({apiEngineRows.length})</button>
           </div>
           {providerTab === "local-cli" ? localCliPane() : apiProvidersPane()}
@@ -1986,7 +1988,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     // about：从真实 store 读取统计，导入/重置后实时反映当前工作台数据。
     const currentData = store ?? createInitialWorkbenchData();
     const bytesApprox = JSON.stringify(currentData).length;
-    const activeCli = installedClis.find((c) => c.id === s.activeCliId) ?? installedClis[0];
+    const activeCli = savedCliRows.find((c) => c.saved) ?? savedCliRows[0];
     const lockedCount = s.memoryEnabled ? (s.memoryEntries ?? []).filter((m) => m.locked).length : 0;
     return (
       <>
@@ -1995,7 +1997,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="cards-2col">
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
             <div><strong>Version:</strong> Crevv Creator Studio</div>
-            <div><strong>Active CLI:</strong> {activeCli?.name}</div>
+            <div><strong>Active CLI:</strong> {activeCli?.name ?? "None configured"}</div>
             <div><strong>Storage Footprint:</strong> {formatBytes(bytesApprox)}</div>
           </div>
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>

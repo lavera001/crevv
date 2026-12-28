@@ -15,8 +15,6 @@ import { navigateTo } from "../navigate";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import {
-  LOCAL_NOTE_BADGE,
-  isLocalNoteSaved,
   isPlatformLiveConnected,
   useBlueskyState,
 } from "../state/socialStatus";
@@ -99,7 +97,6 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   const bluesky = useBlueskyState();
   const persona = data.personas.find((p) => p.id === personaId);
   const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky));
-  const localNotes = MOCK_DESTINATIONS.filter((p) => isLocalNoteSaved(p.id, persona?.accounts?.[p.id]));
 
   const importStudio = () => {
     setTitle(data.studio.title);
@@ -286,15 +283,6 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
                 No connected channels on {persona?.name ?? "this persona"} yet — connect accounts in Persona.
               </span>
             )}
-            {localNotes.map((platform) => (
-              <span
-                key={`note-${platform.id}`}
-                className="badge-pill badge-neutral"
-                data-testid={`calendar-local-note-${platform.id}`}
-              >
-                <PlatformMark id={platform.id} size={10} /> {PLATFORM_NAME[platform.id] ?? platform.id} · {LOCAL_NOTE_BADGE}
-              </span>
-            ))}
           </div>
         </div>
 

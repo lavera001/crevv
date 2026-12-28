@@ -682,19 +682,25 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
               </div>
             </article>
           ))}
-          {wb.settings.platformClis.map((cli) => (
-            <article key={cli.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
-              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
-                <span className="badge-pill badge-neutral">Adapter setup</span>
-                <span className={`badge-pill ${cli.status === "connected" ? "badge-active" : "badge-neutral"}`}>{cli.status}</span>
-              </div>
-              <strong style={{ fontSize: "14px" }}>{cli.name}</strong>
-              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{cli.destination}</span>
-              <div className="od-row" style={{ paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
-                <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenAdapter-${cli.id}`} onClick={() => { act({ type: "settings/setSection", section: "mcp" }); navigateTo("settings"); }}>Open in Settings</button>
-              </div>
-            </article>
-          ))}
+          {wb.settings.platformClis.map((cli) => {
+            const isBluesky = cli.destination === "bluesky";
+            const statusLabel = isBluesky ? (cli.status === "connected" ? "Connected" : "") : "Coming soon";
+            return (
+              <article key={cli.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+                <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                  <span className="badge-pill badge-neutral">Adapter setup</span>
+                  {statusLabel ? (
+                    <span className={`badge-pill ${isBluesky ? "badge-active" : "badge-soon"}`}>{statusLabel}</span>
+                  ) : null}
+                </div>
+                <strong style={{ fontSize: "14px" }}>{cli.name}</strong>
+                <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>{cli.destination}</span>
+                <div className="od-row" style={{ paddingTop: "8px", borderTop: "1px solid var(--rule-soft)" }}>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid={`libOpenAdapter-${cli.id}`} onClick={() => { act({ type: "settings/setSection", section: "mcp" }); navigateTo("settings"); }}>Open in Settings</button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       ) : null}
     </div>

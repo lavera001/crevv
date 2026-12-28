@@ -185,8 +185,9 @@ describe("Core wiring: Settings Local CLI", () => {
     expect(view.getByTestId("setCliStatus-pi").textContent).toBe("Not launchable");
     expect(view.getByTestId("setCliStatus-codex").textContent).toBe("Scan error");
 
-    // Platform CLI row uses neutral Local note only · unverified badge.
-    expect(document.body.textContent).toContain(LOCAL_NOTE_BADGE);
+    // Platform CLI row labels non-Bluesky entries as Coming soon with no mock local note badge.
+    expect(document.body.textContent).toContain("Coming soon");
+    expect(document.body.textContent).not.toContain(LOCAL_NOTE_BADGE);
 
     // Use calls engine.config.save with kind: "cli" and real path.
     await act(async () => {
@@ -420,11 +421,12 @@ describe("Core wiring: site-wide social connection state", () => {
     );
     await flush();
 
-    // Zero connected before Bluesky connects, even though Instagram has a local note.
+    // Zero connected before Bluesky connects, even though Instagram has a stored local note.
+    // Stored local note is preserved in state, never rendered as a status badge.
     expect(view.getByTestId("persona-profile").textContent).toContain("0 connected channels");
-    expect(document.body.textContent).toContain(LOCAL_NOTE_BADGE);
-    expect(view.getByTestId("home-local-notes").textContent).toContain(LOCAL_NOTE_BADGE);
-    expect(view.getByTestId("studio-local-notes").textContent).toContain(LOCAL_NOTE_BADGE);
+    expect(document.body.textContent).not.toContain(LOCAL_NOTE_BADGE);
+    expect(document.querySelector('[data-testid="home-local-notes"]')).toBeNull();
+    expect(document.querySelector('[data-testid="studio-local-notes"]')).toBeNull();
 
     // Connect Bluesky via dialog -> updates Persona & connected count immediately.
     const handleInput = document.querySelector("#social-handle") as HTMLInputElement;

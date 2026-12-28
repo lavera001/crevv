@@ -195,7 +195,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
         </div>
 
         <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
-          <div className="field-label">Create New Project in {activeWorkspace.name}</div>
+          <div className="field-label">Create New Project in {activeWorkspace?.name ?? "workspace"}</div>
           <div className="od-row">
             <input
               className="input"
