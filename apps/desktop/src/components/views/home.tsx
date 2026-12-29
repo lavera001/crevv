@@ -26,6 +26,7 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useXState,
 } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import type { ChatThreadWithExtra, ProjectWithPersona } from "../state/types";
@@ -196,6 +197,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
+  const xState = useXState();
   // CV-50：有 Provider 读 store；无 Provider（纯视觉单测）降级为 MOCK 本身，
   // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
   // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
@@ -528,13 +530,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   const studio = wb.studio;
   const personaAccounts = per?.accounts ?? {};
-  const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky)).map((d) => d.id);
-  const homeTargets = studio.selectedPlatforms.filter((id) => isPlatformLiveConnected(id, bluesky));
+  const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky, xState)).map((d) => d.id);
+  const homeTargets = studio.selectedPlatforms.filter((id) => isPlatformLiveConnected(id, bluesky, xState));
   const homeSoonCount = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnectable(d.id)).length;
   const homeAdapters = connectedPlats.length;
   const savedCliCount = engines.filter((e) => e.kind === "cli").length;
   const savedApiCount = engines.filter((e) => e.kind === "api").length;
-  const blueskyConnected = isPlatformLiveConnected("bluesky", bluesky);
+  const anyLiveConnected = connectedPlats.length > 0;
   const homeLayerCount = Object.values(studio.bundleLayers).filter(Boolean).length;
   const gated = wb.workflows.filter((w) => w.steps.some((s) => s.kind === "approval" && s.enabled)).length;
   const mcpServers = wb.settings.mcpServers;
@@ -724,7 +726,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 <span className="home-path-subtle">{homeSoonCount} more coming soon</span>
               </span>
             </button>
-            {!blueskyConnected ? (
+            {!anyLiveConnected ? (
               <span className="home-path-foot">
                 <button
                   type="button"
@@ -732,7 +734,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   data-testid="homeStepConnectBlueskyBtn"
                   onClick={() => go("persona")}
                 >
-                  Connect Bluesky in Persona ›
+                  Connect Bluesky or X in Persona ›
                 </button>
               </span>
             ) : null}
@@ -760,7 +762,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </button>
             {!homeTargets.length ? (
               <span className="home-path-sub" data-testid="homePublishDisabledHint">
-                Connect and select Bluesky first
+                Connect and select Bluesky or X first
               </span>
             ) : null}
             <span className="home-path-foot">
@@ -1043,8 +1045,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           }
                           setQpArmedId(null);
                           const boundDraftId = msg.draftId;
-                          const targetsBluesky = qp.platforms.includes("bluesky");
-                          if (boundDraftId && targetsBluesky) {
+                          const targetsLive = qp.platforms.some((p) => isPlatformLiveConnectable(p));
+                          if (boundDraftId && targetsLive) {
                             setQpPublishModal({
                               msgId: msg.id,
                               draftId: boundDraftId,
@@ -1057,13 +1059,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           }
                           act({
                             type: "ui/toast",
-                            text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
+                            text: "Not yet published — open in Studio to save a draft and publish to Bluesky or X.",
                           });
                         }}
                       >
                         {isQpArmed ? "Confirm & publish?" : qp.published ? "Publish again" : "Confirm & Publish"}
                       </button>
-                      {(!msg.draftId || !qp.platforms.includes("bluesky")) ? (
+                      {(!msg.draftId || !qp.platforms.some((p) => isPlatformLiveConnectable(p))) ? (
                         <button
                           type="button"
                           className="pill-btn pill-light pill-sm"
@@ -1710,9 +1712,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           postTitle={qpPublishModal.title}
           previewText={qpPublishModal.body}
           onClose={() => setQpPublishModal(null)}
-          onPublished={() => {
+          onPublished={(res) => {
             qpPublishSeqRef.current += 1;
             const eventId = `ev-qp-${Date.now()}-${qpPublishSeqRef.current}`;
+            const label = res.platform === "x" ? "X" : "Bluesky";
             act({
               type: "calendar/upsertEvent",
               createLibraryAsset: true,
@@ -1725,14 +1728,18 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 body: qpPublishModal.body,
                 status: "published",
                 personaId: per?.id ?? "",
-                platforms: ["bluesky"],
+                platforms: [res.platform || "bluesky"],
                 hashtags: [...qpPublishModal.hashtags],
                 bundleSummary: "Quick Post",
                 projectId: wb.activeProjectId,
                 assetIds: [],
               },
             });
-            act({ type: "ui/toast", text: "Quick Post published to Bluesky" });
+            act({ type: "ui/toast", text: `Quick Post published to ${label}` });
+          }}
+          onPlatformPublished={(platform) => {
+            const label = platform === "x" ? "X" : "Bluesky";
+            act({ type: "ui/toast", text: `Quick Post published to ${label}` });
           }}
         />
       ) : null}

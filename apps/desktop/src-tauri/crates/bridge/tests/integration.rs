@@ -1255,3 +1255,97 @@ fn serve_artifact_request_maps_error_kinds_to_403_and_404_with_english_messages(
         assert!(escaped_body.contains("out of bounds"), "{escaped_body}");
     }
 }
+
+#[test]
+fn external_url_allowlist_is_reexported_and_enforced_in_bridge() {
+    assert_eq!(
+        crevv_desktop_bridge::validate_external_url(
+            crevv_desktop_bridge::BLUESKY_APP_PASSWORDS_URL
+        )
+        .unwrap(),
+        "https://bsky.app/settings/app-passwords"
+    );
+    assert_eq!(
+        crevv_desktop_bridge::validate_external_url(
+            crevv_desktop_bridge::X_DEVELOPER_CONSOLE_URL
+        )
+        .unwrap(),
+        "https://developer.x.com/en/portal/dashboard"
+    );
+    let ok_auth = "https://x.com/i/oauth2/authorize?response_type=code&client_id=cid&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback&scope=tweet.read+tweet.write+users.read+offline.access&state=st1&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
+    assert!(crevv_desktop_bridge::validate_external_url(ok_auth).is_ok());
+
+    for bad in [
+        "https://evil.example/",
+        "https://bsky.app/settings/app-passwords?extra=1",
+        "https://developer.x.com/en/portal/dashboard/",
+        "http://x.com/i/oauth2/authorize",
+        "https://user:pass@x.com/i/oauth2/authorize",
+    ] {
+        assert!(crevv_desktop_bridge::validate_external_url(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn bridge_forwards_x_oauth2_and_resolve_unknown_methods() {
+    let home = TempHome::new();
+    let socket = bridge_socket_path();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&socket);
+    let (tx, rx) = mpsc::channel();
+    let listener = crevv_ipc::bind_local(&socket).expect("stub bind");
+    let handle = std::thread::spawn(move || {
+        let _ = crevv_ipc::serve(listener, |req| {
+            let _ = tx.send((req.method.clone(), req.params.clone()));
+            let payload = match req.method.as_str() {
+                "social.x.oauth2.start" => serde_json::json!({
+                    "authorize_url": "https://x.com/i/oauth2/authorize",
+                    "flow_id": "xflow_1",
+                    "expires_at": 1700000300
+                }),
+                "social.x.oauth2.poll" => serde_json::json!({ "status": "pending" }),
+                "social.x.oauth2.cancel" => serde_json::json!({ "cancelled": true }),
+                "publish.resolve_unknown" => serde_json::json!({
+                    "status": "published",
+                    "record_id": "r1",
+                    "platform": "x",
+                    "uri": serde_json::Value::Null,
+                    "cid": serde_json::Value::Null,
+                    "url": serde_json::Value::Null,
+                }),
+                _ => serde_json::json!({}),
+            };
+            (stub_ok(req.id, payload), crevv_ipc::AfterResponse::Continue)
+        });
+    });
+
+    let _ = &home;
+    let r1 = crevv_desktop_bridge::social_x_oauth2_start(serde_json::json!({ "client_id": "cid" }));
+    assert!(matches!(r1, crevv_desktop_bridge::BridgeResponse::Ok { ok: true, .. }));
+    let r2 = crevv_desktop_bridge::social_x_oauth2_poll(serde_json::json!({ "flow_id": "xflow_1" }));
+    assert!(matches!(r2, crevv_desktop_bridge::BridgeResponse::Ok { ok: true, .. }));
+    let r3 = crevv_desktop_bridge::social_x_oauth2_cancel(serde_json::json!({ "flow_id": "xflow_1" }));
+    assert!(matches!(r3, crevv_desktop_bridge::BridgeResponse::Ok { ok: true, .. }));
+    let r4 = crevv_desktop_bridge::publish_resolve_unknown(
+        serde_json::json!({ "record_id": "r1", "resolution": "mark_published" }),
+    );
+    assert!(matches!(r4, crevv_desktop_bridge::BridgeResponse::Ok { ok: true, .. }));
+
+    let seen: Vec<String> = (0..4).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap().0).collect();
+    assert_eq!(
+        seen,
+        vec![
+            "social.x.oauth2.start",
+            "social.x.oauth2.poll",
+            "social.x.oauth2.cancel",
+            "publish.resolve_unknown",
+        ]
+    );
+
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::os::unix::net::UnixStream::connect(&socket);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

@@ -1,24 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { cleanup, render } from "./render-utils";
+import { currentInvoke, setInvoke, type BridgeInvoke } from "../src/bridge";
 import {
   BLUESKY_APP_PASSWORDS_URL,
-  OPEN_BLUESKY_APP_PASSWORDS_CMD,
   SocialAuthDialog,
 } from "../src/components/dialogs/socialAuthDialog";
 import { SampleWorkbenchProvider } from "./sample-fixture";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const originalTauriDescriptor = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
 function restoreGlobals() {
-  if (originalTauriDescriptor) {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", originalTauriDescriptor);
-  } else {
-    delete window.__TAURI_INTERNALS__;
-  }
   if (originalClipboardDescriptor) {
     Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
   } else {
@@ -40,19 +34,23 @@ function renderBlueskyDialog() {
   );
 }
 
+let savedInvoke: BridgeInvoke;
+
+beforeEach(() => {
+  savedInvoke = currentInvoke();
+});
+
 afterEach(() => {
   cleanup();
+  setInvoke(savedInvoke);
   restoreGlobals();
   vi.restoreAllMocks();
 });
 
 describe("Bluesky connect dialog guidance", () => {
-  it("shows placeholders, app password warning, path, and safe external link without auto-opening on mount", () => {
-    const invoke = vi.fn(async () => undefined);
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: { invoke },
-      configurable: true,
-    });
+  it("shows placeholders, app password warning, path, and controlled action button without auto-opening on mount", () => {
+    const invoke = vi.fn(async () => ({ ok: true, result: {} }));
+    setInvoke(invoke);
 
     const view = renderBlueskyDialog();
 
@@ -67,67 +65,62 @@ describe("Bluesky connect dialog guidance", () => {
     expect(guidance).toContain("Add App Password");
     expect(guidance).toContain("copy and paste");
 
-    const link = view.getByTestId("social-open-app-passwords") as HTMLAnchorElement;
-    expect(link.tagName).toBe("A");
-    expect(link.href).toBe(BLUESKY_APP_PASSWORDS_URL);
-    expect(link.target).toBe("_blank");
-    expect(link.rel).toBe("noopener noreferrer");
-    expect(link.textContent).toContain("Open Bluesky App Passwords");
+    expect(view.getByTestId("social-bluesky-password-warning").textContent).toContain(
+      "Use a Bluesky app password, not your main Bluesky password.",
+    );
+
+    const btn = view.getByTestId("social-bluesky-open-passwords-btn") as HTMLButtonElement;
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.textContent).toContain("Open Bluesky App Passwords");
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
 
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("invokes the fixed Tauri host command with no URL argument and prevents webview navigation", async () => {
-    const invoke = vi.fn(async () => undefined);
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: { invoke },
-      configurable: true,
-    });
+  it("opens the exact Bluesky app passwords URL via controlled open_external_url command", async () => {
+    const invoke = vi.fn(async () => ({ ok: true, result: undefined }));
+    setInvoke(invoke);
 
     const view = renderBlueskyDialog();
-    const link = view.getByTestId("social-open-app-passwords") as HTMLAnchorElement;
+    const btn = view.getByTestId("social-bluesky-open-passwords-btn") as HTMLButtonElement;
 
-    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
     await act(async () => {
-      link.dispatchEvent(clickEvent);
+      btn.click();
     });
     await flush();
 
-    expect(clickEvent.defaultPrevented).toBe(true);
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith(OPEN_BLUESKY_APP_PASSWORDS_CMD);
-    expect(document.querySelector('[data-testid="social-open-app-passwords-error"]')).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("open_external_url", { url: BLUESKY_APP_PASSWORDS_URL });
+    expect(document.querySelector('[data-testid="external-url-error"]')).toBeNull();
   });
 
-  it("shows an English fallback alert with visible and copyable URL when the Tauri command fails", async () => {
+  it("shows a fixed English fallback alert with visible and copyable URL when open_external_url fails", async () => {
     const invoke = vi.fn(async () => {
       throw new Error("System browser opener exited with status 1");
     });
     const writeText = vi.fn(async () => {});
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: { invoke },
-      configurable: true,
-    });
+    setInvoke(invoke);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
 
     const view = renderBlueskyDialog();
-    const link = view.getByTestId("social-open-app-passwords") as HTMLAnchorElement;
+    const btn = view.getByTestId("social-bluesky-open-passwords-btn") as HTMLButtonElement;
 
     await act(async () => {
-      link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      btn.click();
     });
     await flush();
 
-    const alert = view.getByTestId("social-open-app-passwords-error");
+    const alert = view.getByTestId("external-url-error");
     expect(alert.getAttribute("role")).toBe("alert");
-    expect(alert.textContent).toContain("Could not open your browser automatically.");
-    expect(alert.textContent).toContain("System browser opener exited with status 1");
-    expect(view.getByTestId("social-app-passwords-url").textContent).toBe(BLUESKY_APP_PASSWORDS_URL);
+    expect(alert.textContent).toContain(
+      "Could not open the link in your browser. Please copy and open it manually.",
+    );
+    expect(view.getByTestId("external-url-fallback").textContent).toBe(BLUESKY_APP_PASSWORDS_URL);
 
-    const copyBtn = view.getByTestId("social-copy-app-passwords-url");
+    const copyBtn = view.getByTestId("external-url-copy-btn");
     await act(async () => {
       copyBtn.click();
     });
@@ -137,23 +130,12 @@ describe("Bluesky connect dialog guidance", () => {
     expect(copyBtn.textContent).toBe("Copied");
   });
 
-  it("leaves the standard target=_blank link behavior intact outside Tauri", async () => {
-    delete window.__TAURI_INTERNALS__;
-
+  it("never falls back to in-webview anchor navigation", () => {
     const view = renderBlueskyDialog();
-    const link = view.getByTestId("social-open-app-passwords") as HTMLAnchorElement;
-
-    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
-    await act(async () => {
-      link.dispatchEvent(clickEvent);
-    });
-    await flush();
-
-    expect(clickEvent.defaultPrevented).toBe(false);
-    expect(link.href).toBe(BLUESKY_APP_PASSWORDS_URL);
-    expect(link.target).toBe("_blank");
-    expect(link.rel).toBe("noopener noreferrer");
-    expect(document.querySelector('[data-testid="social-open-app-passwords-error"]')).toBeNull();
+    const btn = view.getByTestId("social-bluesky-open-passwords-btn");
+    expect(btn.tagName).toBe("BUTTON");
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
+    expect(document.querySelector('[data-testid="external-url-error"]')).toBeNull();
   });
 
   it("does not render Bluesky guidance for other platforms", () => {
@@ -165,6 +147,6 @@ describe("Bluesky connect dialog guidance", () => {
 
     expect(view.getByTestId("social-coming-soon-badge").textContent).toBe("Coming soon");
     expect(document.querySelector('[data-testid="social-bluesky-guidance"]')).toBeNull();
-    expect(document.querySelector('[data-testid="social-open-app-passwords"]')).toBeNull();
+    expect(document.querySelector('[data-testid="social-bluesky-open-passwords-btn"]')).toBeNull();
   });
 });

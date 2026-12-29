@@ -48,6 +48,7 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useXState,
 } from "../state/socialStatus";
 import type { StudioMode, WorkbenchAction } from "../state/actions";
 import type { StudioMediaState } from "../state/types";
@@ -177,6 +178,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
+  const xState = useXState();
   const emptyFallback = createInitialWorkbenchData();
   const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
@@ -269,10 +271,10 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       ? "Pinned to this format. Switch back to Auto to follow your posts again."
       : "Matches this project's usual format.";
 
-  // Destination summary: only Bluesky is live-connectable; all others are Coming soon.
-  const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky));
+  // Destination summary: Bluesky and X are live-connectable; all others are Coming soon.
+  const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky, xState));
   const destinationChoices = MOCK_DESTINATIONS.filter(
-    (d) => isPlatformLiveConnectable(d.id) || isPlatformLiveConnected(d.id, bluesky) || s.selectedPlatforms.includes(d.id),
+    (d) => isPlatformLiveConnectable(d.id) || isPlatformLiveConnected(d.id, bluesky, xState) || s.selectedPlatforms.includes(d.id),
   );
   const selected = s.selectedPlatforms;
   const soon = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnectable(d.id));
@@ -320,13 +322,22 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const distributeStatusFor = (pid: string): { state: string; label: string; url?: string } => {
     const hit = publishHistoryRows.find((r) => r.platform === pid && r.status === "published");
     if (hit) return { state: "published", label: "Published", url: hit.url };
-    if (pid !== "bluesky") return { state: "unsupported", label: "Not supported yet" };
+    if (!isPlatformLiveConnectable(pid)) return { state: "unsupported", label: "Not supported yet" };
     return { state: "preview", label: "Preview only" };
   };
 
   const blueskyOverride = (extra.platformOverrides?.bluesky ?? "").trim();
+  const xOverride = (extra.platformOverrides?.x ?? "").trim();
   const effectivePublishText = blueskyOverride.length > 0 ? extra.platformOverrides!.bluesky : s.body;
   const usingBlueskyOverride = blueskyOverride.length > 0;
+  const overridePlatforms = [
+    ...(blueskyOverride.length > 0 ? ["bluesky"] : []),
+    ...(xOverride.length > 0 ? ["x"] : []),
+  ];
+  const previewTextByPlatform: Record<string, string> = {
+    bluesky: blueskyOverride.length > 0 ? extra.platformOverrides!.bluesky : s.body,
+    x: xOverride.length > 0 ? extra.platformOverrides!.x : s.body,
+  };
 
   const wc = countWords(s.body);
   const readMin = Math.max(1, Math.ceil(wc / 180));
@@ -1538,14 +1549,20 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               {selected.length ? (
                 selected.map((id) => {
                   const st = distributeStatusFor(id);
-                  const isBsky = isPlatformLiveConnectable(id);
-                  const isConnected = isPlatformLiveConnected(id, bluesky);
-                  const handleText = isBsky
-                    ? bluesky.handle
-                      ? `@${bluesky.handle}`
-                      : bluesky.status === "unreachable"
-                        ? "Bluesky unreachable"
-                        : "Not connected"
+                  const isLiveChannel = isPlatformLiveConnectable(id);
+                  const isConnected = isPlatformLiveConnected(id, bluesky, xState);
+                  const isX = id === "x";
+                  const chanStatus = isX ? xState.status : bluesky.status;
+                  const chanHandle = isX ? xState.handle : bluesky.handle;
+                  const chanLabel = isX ? "X" : "Bluesky";
+                  const handleText = isLiveChannel
+                    ? chanHandle
+                      ? `@${chanHandle}`
+                      : chanStatus === "expired"
+                        ? `${chanLabel} authorization expired`
+                        : chanStatus === "unreachable"
+                          ? `${chanLabel} unreachable`
+                          : "Not connected"
                     : "Coming soon";
                   const badgeCls = st.state === "published" ? "badge-active" : st.state === "scheduled" ? "badge-sky" : "badge-neutral";
                   return (
@@ -1559,13 +1576,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                           </div>
                         </div>
                         <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-                          <span className={`badge-pill ${isConnected ? "badge-active" : isBsky ? "badge-neutral" : "badge-soon"}`}>
+                          <span className={`badge-pill ${isConnected ? "badge-active" : isLiveChannel ? (chanStatus === "expired" ? "badge-amber" : "badge-neutral") : "badge-soon"}`}>
                             {isConnected
                               ? "Connected"
-                              : isBsky
-                                ? bluesky.status === "unreachable"
-                                  ? "Unreachable"
-                                  : "Disconnected"
+                              : isLiveChannel
+                                ? chanStatus === "expired"
+                                  ? "Expired"
+                                  : chanStatus === "unreachable"
+                                    ? "Unreachable"
+                                    : "Disconnected"
                                 : "Coming soon"}
                           </span>
                           <span className={`badge-pill ${badgeCls}`} data-testid={`studio-dest-status-${id}`}>{st.label}</span>
@@ -1573,8 +1592,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                       </div>
                       <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
                         <UiIcon name="plug" size={10} />{" "}
-                        {isBsky
-                          ? "Publishes live through your connected Bluesky account after confirmation."
+                        {isLiveChannel
+                          ? `Publishes live through your connected ${chanLabel} account after confirmation.`
                           : "Live publishing not yet supported — not sent."}
                       </div>
                     </div>
@@ -1613,7 +1632,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   ) : null}
                 </div>
                 <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-                  These channels are coming soon. Only Bluesky supports live connection right now.
+                  These channels are coming soon. Only Bluesky and X support live connection right now.
                 </span>
               </div>
             ) : null}
@@ -1702,11 +1721,19 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
           draftId={publishTargetDraftId ?? boundDraftId}
           postTitle={s.title || "Untitled post"}
           previewText={effectivePublishText}
+          previewTextByPlatform={previewTextByPlatform}
           usingPlatformOverride={usingBlueskyOverride}
+          overridePlatforms={overridePlatforms}
           onClose={() => setPublishConfirm(false)}
-          onPublished={() => {
+          onPublished={(res) => {
             void refreshPublishHistory(publishTargetDraftId ?? boundDraftId);
-            act({ type: "ui/toast", text: "Published to Bluesky" });
+            const label = res.platform === "x" ? "X" : "Bluesky";
+            act({ type: "ui/toast", text: `Published to ${label}` });
+          }}
+          onPlatformPublished={(platform) => {
+            void refreshPublishHistory(publishTargetDraftId ?? boundDraftId);
+            const label = platform === "x" ? "X" : "Bluesky";
+            act({ type: "ui/toast", text: `Published to ${label}` });
           }}
         />
       ) : null}

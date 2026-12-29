@@ -170,19 +170,23 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
   });
 
   it("loads no external http(s) resources from src/**", async () => {
+    const allowedConstants = new Set([
+      "https://bsky.app/settings/app-passwords",
+      "https://developer.x.com/en/portal/dashboard",
+      "http://127.0.0.1:53682/callback",
+    ]);
     const files = import.meta.glob("../src/**/*.{ts,tsx}", {
       eager: true,
       query: "?raw",
       import: "default",
     }) as Record<string, string>;
-    // User-initiated external settings link (never auto-loaded).
-    const allowedExternalLinks = new Map<string, string[]>([
-      ["../src/components/dialogs/socialAuthDialog.tsx", ["https://bsky.app/settings/app-passwords"]],
-    ]);
     const offenders = Object.entries(files).filter(([name, source]) => {
-      const allowed = allowedExternalLinks.get(name) ?? [];
-      const scrubbed = allowed.reduce((text, url) => text.split(url).join(""), source);
-      return /https?:\/\//.test(scrubbed);
+      const matches = source.match(/https?:\/\/[^\s"'`)>]+/g) ?? [];
+      if (matches.length === 0) return false;
+      if (name === "../src/bridge.ts") {
+        return matches.some((url) => !allowedConstants.has(url));
+      }
+      return true;
     });
     expect(offenders.map(([name]) => name)).toEqual([]);
   });

@@ -27,7 +27,14 @@ import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
-import { isPlatformLiveConnected, useBlueskyState, type BlueskyConnectionState } from "../state/socialStatus";
+import {
+  isPlatformLiveConnectable,
+  isPlatformLiveConnected,
+  useBlueskyState,
+  useXState,
+  type BlueskyConnectionState,
+  type XConnectionState,
+} from "../state/socialStatus";
 import { persistWorkbenchNow } from "../state/localSave";
 import { workbenchReducer } from "../state/reducer";
 import type { WorkbenchAction } from "../state/actions";
@@ -93,8 +100,12 @@ function planSpanLabel(plan: Campaign): string {
   return a === b ? a : `${a} → ${b}`;
 }
 
-function planChannelSummary(plan: Campaign, bluesky: BlueskyConnectionState): { confirmed: number; total: number } {
-  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky)).length;
+function planChannelSummary(
+  plan: Campaign,
+  bluesky: BlueskyConnectionState,
+  x: XConnectionState,
+): { confirmed: number; total: number } {
+  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky, x)).length;
   return { confirmed, total: (plan.platforms || []).length };
 }
 
@@ -313,6 +324,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
   const bluesky = useBlueskyState();
+  const xState = useXState();
   const emptyFallback = createInitialWorkbenchData();
   const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const dataRef = useRef<WorkbenchData>(wb as unknown as WorkbenchData);
@@ -362,7 +374,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
         recordId: result.record.record_id,
         idempotencyKey: result.record.idempotency_key,
       });
-      act({ type: "ui/toast", text: `Verified "${ev.title}" is already published on Bluesky.` });
+      act({ type: "ui/toast", text: `Verified "${ev.title}" is already published on ${result.record.platform === "x" ? "X" : "Bluesky"}.` });
       return;
     }
     if (result.status === "confirmed_failed") {
@@ -456,7 +468,9 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
         text: `Skipped ${lockedSlots.length} slot(s) that are publishing or need a publish history check. Check them individually first.`,
       });
     }
-    const hasPublishable = eligibleSlots.some((sl) => sl.draftId && (sl.platforms ?? []).includes("bluesky"));
+    const hasPublishable = eligibleSlots.some(
+      (sl) => sl.draftId && (sl.platforms ?? []).some((p) => isPlatformLiveConnectable(p)),
+    );
     if (!hasPublishable) {
       if (lockedSlots.length === 0) {
         act({
@@ -593,13 +607,13 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
       void handleReconcileEvent(ev);
       return;
     }
-    if (ev.draftId && (ev.platforms ?? []).includes("bluesky")) {
+    if (ev.draftId && (ev.platforms ?? []).some((p) => isPlatformLiveConnectable(p))) {
       openPublishModalForEvent(ev);
       return;
     }
     act({
       type: "ui/toast",
-      text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
+      text: "Not yet published — open in Studio to save a draft and publish to Bluesky or X.",
     });
   };
   /// C09：+1d 写回 date+1（跨月/跨年合法）+ 原型 toast。
@@ -700,7 +714,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
             published: planSlots.filter((ev) => ev.status === "published").length,
             total: planSlots.length,
           };
-          const ch = planChannelSummary(plan, bluesky);
+          const ch = planChannelSummary(plan, bluesky, xState);
           return (
             <div className="cal-plan-row" key={plan.id} data-testid={`cal-plan-${plan.id}`}>
               <div className="od-stack" style={{ "--od-gap": "3px", minWidth: 0 } as React.CSSProperties}>
@@ -1191,6 +1205,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           }}
           onPublished={(res) => {
             const nowIso = new Date().toISOString();
+            const label = res.platform === "x" ? "X" : "Bluesky";
             void applyAndPersist({
               type: "calendar/scheduleMarkPublished",
               eventId: publishEventTarget.id,
@@ -1199,7 +1214,20 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
               recordId: res.record_id,
               idempotencyKey: publishEventTarget.scheduleRun?.idempotencyKey,
             });
-            act({ type: "ui/toast", text: `Published "${publishEventTarget.title}" to Bluesky` });
+            act({ type: "ui/toast", text: `Published "${publishEventTarget.title}" to ${label}` });
+          }}
+          onPlatformPublished={(platform, res) => {
+            const nowIso = new Date().toISOString();
+            const label = platform === "x" ? "X" : "Bluesky";
+            void applyAndPersist({
+              type: "calendar/scheduleMarkPublished",
+              eventId: publishEventTarget.id,
+              nowIso,
+              publishedUrl: res.url ?? undefined,
+              recordId: res.record_id,
+              idempotencyKey: publishEventTarget.scheduleRun?.idempotencyKey,
+            });
+            act({ type: "ui/toast", text: `Published "${publishEventTarget.title}" to ${label}` });
           }}
           onError={(info: PublishErrorInfo) => {
             const latest = dataRef.current.calendar.events.find((x) => x.id === publishEventTarget.id) ?? publishEventTarget;

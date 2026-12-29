@@ -1617,25 +1617,25 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "social/setAccount": {
       const persona = store.data.personas.find((p) => p.id === action.personaId);
       if (!persona) {
-        if (action.syncStudio && action.platformId === "bluesky") {
+        if (action.syncStudio && (action.platformId === "bluesky" || action.platformId === "x")) {
           const cur = store.data.studio.selectedPlatforms;
-          if (action.account.connected && !cur.includes("bluesky")) {
+          if (action.account.connected && !cur.includes(action.platformId)) {
             return {
               ...store,
               data: {
                 ...store.data,
-                studio: { ...store.data.studio, selectedPlatforms: [...cur, "bluesky"] },
+                studio: { ...store.data.studio, selectedPlatforms: [...cur, action.platformId] },
               },
             };
           }
-          if (!action.account.connected && cur.includes("bluesky")) {
+          if (!action.account.connected && cur.includes(action.platformId)) {
             return {
               ...store,
               data: {
                 ...store.data,
                 studio: {
                   ...store.data.studio,
-                  selectedPlatforms: cur.filter((pid) => pid !== "bluesky"),
+                  selectedPlatforms: cur.filter((pid) => pid !== action.platformId),
                 },
               },
             };

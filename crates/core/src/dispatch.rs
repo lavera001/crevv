@@ -34,15 +34,25 @@ use crate::engine::{
     delete_engine_entry, engine_list, engine_secret_set, find_engine, save_engine_entry,
     EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
 };
+use crate::external_url::X_OAUTH2_CALLBACK_PORT;
 use crate::keyring::{KeyringStore, OsKeyringStore, SecretString};
 use crate::probe as probe_logic;
 use crate::publish::{
     adapter_for_platform, is_record_not_found, probe_session, HttpVerb, PostParams, ProbeOutcome,
     PublishOutcomeClass, XrpcCall, XrpcFailure, XrpcTransport, OFFICIAL_HOST,
 };
+use crate::publish_x::{
+    self, parse_numeric_header, parse_x_error_body, validate_x_endpoint, XApiFailure, XApiRequest,
+    XApiResponse, XApiTransport, XHttpMethod, XRequestBody, X_API_HOST,
+};
 use crate::session::{
     connect as social_session_connect, disconnect_reporting as social_session_disconnect,
     load_session as social_load_session, SessionError,
+};
+use crate::x_auth::{
+    clear_all_x_slots, connect_oauth1, load_active_x_credential, publish_x_post,
+    revoke_oauth2_tokens, start_oauth2_flow, x_connection_status, ActiveXOAuth2Flow, XAuthError,
+    XConnectionStatus, XCredential, XOAuth2FlowState,
 };
 
 // CV-70 T3: the video call boundary is owned by `crevv-plugins`; dispatch only
@@ -276,26 +286,213 @@ impl XrpcTransport for BlueskyUreqTransport {
     }
 }
 
+/// Production X API v2 transport pinned to `https://api.x.com` with redirects
+/// disabled. Separates connect/resolve timeouts (pre-send, safe to retry) from
+/// send/recv/body/global timeouts (post-send, uncertain outcome).
+#[derive(Default)]
+struct XUreqTransport {
+    dials: usize,
+    calls: Vec<XApiRequest>,
+}
+
+impl XApiTransport for XUreqTransport {
+    fn call(&mut self, endpoint: &str, request: &XApiRequest) -> Result<XApiResponse, XApiFailure> {
+        let base = validate_x_endpoint(endpoint).map_err(|_| XApiFailure::rejected())?;
+        let url = format!("{}{}", base.origin().ascii_serialization(), request.path);
+        validate_x_endpoint(&url).map_err(|_| XApiFailure::rejected())?;
+
+        self.dials += 1;
+        self.calls.push(request.clone());
+
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let config = ureq::config::Config::builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .https_only(true)
+            .timeout_connect(Some(std::time::Duration::from_secs(5)))
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .tls_config(tls_config)
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+
+        let resp = match request.method {
+            XHttpMethod::Get => {
+                let mut req = agent.get(&url);
+                if let Some(auth) = &request.authorization {
+                    req = req.header("Authorization", auth);
+                }
+                req.call()
+            }
+            XHttpMethod::Post => {
+                let mut req = agent.post(&url);
+                if let Some(auth) = &request.authorization {
+                    req = req.header("Authorization", auth);
+                }
+                match &request.body {
+                    XRequestBody::None => req.send_empty(),
+                    XRequestBody::Json(val) => {
+                        let bytes = serde_json::to_vec(val).map_err(|_| XApiFailure::dial())?;
+                        req.header("Content-Type", "application/json")
+                            .send(&bytes[..])
+                    }
+                    XRequestBody::Form(pairs) => {
+                        let encoded = pairs
+                            .iter()
+                            .map(|(k, v)| {
+                                format!(
+                                    "{}={}",
+                                    crate::x_crypto::percent_encode(k),
+                                    crate::x_crypto::percent_encode(v)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("&");
+                        req.header("Content-Type", "application/x-www-form-urlencoded")
+                            .send(encoded.as_bytes())
+                    }
+                }
+            }
+        }
+        .map_err(|err| match err {
+            ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => {
+                XApiFailure::connect_timeout()
+            }
+            ureq::Error::Timeout(_) => XApiFailure::response_timeout(),
+            ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::BadUri(_)
+            | ureq::Error::InvalidProxyUrl => XApiFailure::dial(),
+            _ => XApiFailure::disconnect(),
+        })?;
+
+        let status = resp.status().as_u16();
+        let retry_after_secs = parse_numeric_header(
+            resp.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let rate_limit_reset = parse_numeric_header(
+            resp.headers()
+                .get("x-rate-limit-reset")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let body_text = resp
+            .into_body()
+            .read_to_string()
+            .map_err(|_| XApiFailure::body_read())?;
+        if (200..300).contains(&status) {
+            let body: serde_json::Value = if body_text.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&body_text).map_err(|_| XApiFailure::body_read())?
+            };
+            return Ok(XApiResponse {
+                status,
+                body,
+                retry_after_secs,
+                rate_limit_reset,
+            });
+        }
+        if (300..400).contains(&status) {
+            return Err(XApiFailure::rejected());
+        }
+        if status >= 500 {
+            return Err(XApiFailure::server(status));
+        }
+        let (err_type, detail) = parse_x_error_body(status, &body_text);
+        Err(XApiFailure::protocol(status, err_type, detail)
+            .with_rate_headers(retry_after_secs, rate_limit_reset))
+    }
+
+    fn dials(&self) -> usize {
+        self.dials
+    }
+
+    fn redirects_followed(&self) -> usize {
+        0
+    }
+
+    fn calls(&self) -> Vec<XApiRequest> {
+        self.calls.clone()
+    }
+}
+
+fn default_unix_clock() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 struct SocialRuntime {
-    keyring: Box<dyn KeyringStore + Send>,
+    keyring: Arc<dyn KeyringStore + Send + Sync>,
     transport: Box<dyn XrpcTransport + Send>,
     endpoint: String,
     publish_lock: Arc<Mutex<()>>,
     publish_reconciled: bool,
     publish_in_flight: Arc<AtomicBool>,
     record_seq: u64,
+    x_transport: Arc<Mutex<Box<dyn XApiTransport + Send>>>,
+    x_endpoint: String,
+    x_keyring_lock: Arc<Mutex<()>>,
+    x_clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    x_oauth2_flow: Option<ActiveXOAuth2Flow>,
+    x_callback_port: u16,
+    x_oauth2_timeout: std::time::Duration,
+    x_connection_gen: u64,
+}
+
+impl SocialRuntime {
+    #[cfg(test)]
+    fn with_x_defaults(
+        keyring: Arc<dyn KeyringStore + Send + Sync>,
+        transport: Box<dyn XrpcTransport + Send>,
+        publish_lock: Arc<Mutex<()>>,
+        publish_reconciled: bool,
+        record_seq: u64,
+    ) -> Self {
+        Self {
+            keyring,
+            transport,
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock,
+            publish_reconciled,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
+            record_seq,
+            x_transport: Arc::new(Mutex::new(Box::new(XUreqTransport::default()))),
+            x_endpoint: format!("https://{X_API_HOST}"),
+            x_keyring_lock: Arc::new(Mutex::new(())),
+            x_clock: Arc::new(default_unix_clock),
+            x_oauth2_flow: None,
+            x_callback_port: X_OAUTH2_CALLBACK_PORT,
+            x_oauth2_timeout: std::time::Duration::from_secs(300),
+            x_connection_gen: 0,
+        }
+    }
 }
 
 impl Default for SocialRuntime {
     fn default() -> Self {
         Self {
-            keyring: Box::new(OsKeyringStore),
+            keyring: Arc::new(OsKeyringStore),
             transport: Box::new(BlueskyUreqTransport::default()),
             endpoint: format!("https://{OFFICIAL_HOST}"),
             publish_lock: Arc::new(Mutex::new(())),
             publish_reconciled: false,
             publish_in_flight: Arc::new(AtomicBool::new(false)),
             record_seq: 0,
+            x_transport: Arc::new(Mutex::new(Box::new(XUreqTransport::default()))),
+            x_endpoint: format!("https://{X_API_HOST}"),
+            x_keyring_lock: Arc::new(Mutex::new(())),
+            x_clock: Arc::new(default_unix_clock),
+            x_oauth2_flow: None,
+            x_callback_port: X_OAUTH2_CALLBACK_PORT,
+            x_oauth2_timeout: std::time::Duration::from_secs(300),
+            x_connection_gen: 0,
         }
     }
 }
@@ -789,8 +986,12 @@ impl Core {
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
             "social.disconnect" => self.social_disconnect(request),
+            "social.x.oauth2.start" => self.social_x_oauth2_start(request),
+            "social.x.oauth2.poll" => self.social_x_oauth2_poll(request),
+            "social.x.oauth2.cancel" => self.social_x_oauth2_cancel(request),
             "publish.preflight" => self.publish_preflight(request),
             "publish.post" => self.publish_post(request),
+            "publish.resolve_unknown" => self.publish_resolve_unknown(request),
             "publish.history" => self.publish_history(request),
             "plugin.video_gen" => self.plugin_video_gen(request),
             "plugin.video_gen.status" => self.plugin_video_gen_status(request),
@@ -3147,15 +3348,289 @@ impl Core {
         }
     }
 
-    /// `social.connect`: explicit Bluesky login via `createSession`. Rejects
-    /// non-Bluesky platforms and never echoes password or tokens.
+    fn x_auth_error_response(id: u64, err: &XAuthError) -> JsonRpcResponse {
+        match err {
+            XAuthError::StoreUnavailable => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "credential_store_unavailable" }),
+            ),
+            XAuthError::InvalidParams(_) => error(id, -32602, err.to_string()),
+            XAuthError::AuthExpired => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "auth_expired", "manual_reauth": true }),
+            ),
+            XAuthError::PortUnavailable => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "port_unavailable" }),
+            ),
+            XAuthError::FlowBusy => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "flow_busy" }),
+            ),
+            XAuthError::FlowNotFound => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "flow_not_found" }),
+            ),
+            XAuthError::MissingScope => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "auth_expired", "manual_reauth": true }),
+            ),
+            XAuthError::Unreachable => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "network" }),
+            ),
+            XAuthError::Rejected
+            | XAuthError::AuthorizationFailed
+            | XAuthError::InvalidTokens => error_with_data(
+                id,
+                -32000,
+                err.to_string(),
+                serde_json::json!({ "kind": "auth_failed" }),
+            ),
+        }
+    }
+
+    fn next_x_connection_gen(&mut self) -> u64 {
+        self.social.x_connection_gen += 1;
+        let now = (self.social.x_clock)();
+        now.saturating_mul(1000)
+            .saturating_add(self.social.x_connection_gen)
+    }
+
+    /// `social.x.oauth2.start`: bind loopback callback listener on
+    /// `127.0.0.1:53682` and return `{ authorize_url, flow_id, expires_at }`.
+    /// Non-blocking: listener/exchange run on a background thread.
+    fn social_x_oauth2_start(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let Some(map) = request.params.as_object() else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.start: params must be an object",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        const ALLOWED: &[&str] = &["client_id", "client_secret"];
+        for key in map.keys() {
+            if !ALLOWED.contains(&key.as_str()) {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.x.oauth2.start: unsupported parameter",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+        let client_id = match map.get("client_id").and_then(|v| v.as_str()) {
+            Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.x.oauth2.start: client_id is required",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let client_secret = match map.get("client_secret") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => None,
+            Some(serde_json::Value::String(s)) => Some(s.trim().to_string()),
+            Some(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.x.oauth2.start: client_secret must be a string",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        if let Some(existing) = self.social.x_oauth2_flow.as_ref() {
+            if !existing.is_terminal() {
+                return (
+                    Self::x_auth_error_response(request.id, &XAuthError::FlowBusy),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+
+        let now_secs = (self.social.x_clock)();
+        let next_gen = self.next_x_connection_gen();
+        match start_oauth2_flow(
+            client_id,
+            client_secret,
+            self.social.x_callback_port,
+            self.social.x_oauth2_timeout,
+            self.social.x_endpoint.clone(),
+            now_secs,
+            next_gen,
+            Arc::clone(&self.social.keyring),
+            Arc::clone(&self.social.x_keyring_lock),
+            Arc::clone(&self.social.x_transport),
+        ) {
+            Ok((flow, authorize_url)) => {
+                let flow_id = flow.flow_id.clone();
+                let expires_at = flow.expires_at;
+                self.social.x_oauth2_flow = Some(flow);
+                (
+                    ok(
+                        request.id,
+                        serde_json::json!({
+                            "authorize_url": authorize_url,
+                            "flow_id": flow_id,
+                            "expires_at": expires_at,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => (
+                Self::x_auth_error_response(request.id, &err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `social.x.oauth2.poll`: non-blocking status query for an active or
+    /// recently finished OAuth 2.0 flow. Accepts only `flow_id`.
+    fn social_x_oauth2_poll(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let Some(map) = request.params.as_object() else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.poll: params must be an object",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if map.keys().any(|k| k != "flow_id") {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.poll: only flow_id is allowed",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let Some(flow_id) = map.get("flow_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.poll: flow_id is required",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        let Some(flow) = self.social.x_oauth2_flow.as_ref() else {
+            return (
+                Self::x_auth_error_response(request.id, &XAuthError::FlowNotFound),
+                AfterResponse::Continue,
+            );
+        };
+        if flow.flow_id != flow_id {
+            return (
+                Self::x_auth_error_response(request.id, &XAuthError::FlowNotFound),
+                AfterResponse::Continue,
+            );
+        }
+        let state = flow.poll();
+        let val = serde_json::to_value(&state).unwrap_or_else(|_| serde_json::json!({ "status": "failed", "message": "X authorization could not be verified. Start Connect again." }));
+        if !matches!(state, XOAuth2FlowState::Pending) {
+            self.social.x_oauth2_flow = None;
+        }
+        (ok(request.id, val), AfterResponse::Continue)
+    }
+
+    /// `social.x.oauth2.cancel`: idempotent cancellation releasing the callback
+    /// port immediately. Accepts only `flow_id`.
+    fn social_x_oauth2_cancel(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let Some(map) = request.params.as_object() else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.cancel: params must be an object",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if map.keys().any(|k| k != "flow_id") {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.cancel: only flow_id is allowed",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let Some(flow_id) = map.get("flow_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "social.x.oauth2.cancel: flow_id is required",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if let Some(flow) = self.social.x_oauth2_flow.take() {
+            if flow.flow_id == flow_id {
+                flow.cancel();
+            } else {
+                self.social.x_oauth2_flow = Some(flow);
+            }
+        }
+        (
+            ok(request.id, serde_json::json!({ "cancelled": true })),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `social.connect`: explicit Bluesky login via `createSession`, or X
+    /// OAuth 1.0a 4-key connect (`auth_mode: "oauth1"`). Rejects Bluesky-shaped
+    /// params on X and never echoes credentials.
     fn social_connect(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
-        if !request.params.is_object() {
+        let Some(map) = request.params.as_object() else {
             return (
                 error(request.id, -32602, "social.connect: params must be an object"),
                 AfterResponse::Continue,
             );
-        }
+        };
         let platform = match request.params.get("platform") {
             None | Some(serde_json::Value::Null) => "bluesky",
             Some(serde_json::Value::String(s)) => s.trim(),
@@ -3166,6 +3641,102 @@ impl Core {
                 );
             }
         };
+        if platform == "x" {
+            const ALLOWED_X_KEYS: &[&str] = &[
+                "platform",
+                "auth_mode",
+                "api_key",
+                "api_secret",
+                "access_token",
+                "access_token_secret",
+            ];
+            for key in map.keys() {
+                if !ALLOWED_X_KEYS.contains(&key.as_str()) {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            "social.connect: invalid parameters for X connection",
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+            if map.get("auth_mode").and_then(|v| v.as_str()) != Some("oauth1") {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.connect: auth_mode must be \"oauth1\" for X",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            let req_key = |name: &str| -> Option<String> {
+                map.get(name)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let (Some(api_key), Some(api_secret), Some(access_token), Some(access_token_secret)) = (
+                req_key("api_key"),
+                req_key("api_secret"),
+                req_key("access_token"),
+                req_key("access_token_secret"),
+            ) else {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "social.connect: all four OAuth 1.0a keys are required",
+                    ),
+                    AfterResponse::Continue,
+                );
+            };
+            let now_secs = (self.social.x_clock)();
+            let next_gen = self.next_x_connection_gen();
+            let res = {
+                let mut tr = self.social.x_transport.lock().expect("x transport lock poisoned");
+                connect_oauth1(
+                    tr.as_mut(),
+                    self.social.keyring.as_ref(),
+                    &self.social.x_keyring_lock,
+                    &self.social.x_endpoint,
+                    &api_key,
+                    &api_secret,
+                    &access_token,
+                    &access_token_secret,
+                    now_secs,
+                    next_gen,
+                )
+            };
+            return match res {
+                Ok(creds) => {
+                    let checked_at = adapter_config::rfc3339_now();
+                    (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "platforms": [{
+                                    "platform": "x",
+                                    "status": "connected",
+                                    "handle": creds.username,
+                                    "user_id": creds.user_id,
+                                    "auth_mode": "oauth1",
+                                    "checked_at": checked_at,
+                                }]
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    )
+                }
+                Err(err) => (
+                    Self::x_auth_error_response(request.id, &err),
+                    AfterResponse::Continue,
+                ),
+            };
+        }
         if platform != "bluesky" {
             return (
                 error(
@@ -3256,6 +3827,107 @@ impl Core {
         let mut platforms = Vec::new();
 
         if let Some(p) = requested_platform {
+            if p == "x" {
+                let probe = request
+                    .params
+                    .get("probe")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let now_secs = (self.social.x_clock)();
+                let status_res = {
+                    let mut tr = self.social.x_transport.lock().expect("x transport lock poisoned");
+                    x_connection_status(
+                        tr.as_mut(),
+                        self.social.keyring.as_ref(),
+                        &self.social.x_keyring_lock,
+                        &self.social.x_endpoint,
+                        now_secs,
+                        probe,
+                    )
+                };
+                return match status_res {
+                    Ok(XConnectionStatus::Connected {
+                        handle,
+                        user_id,
+                        auth_mode,
+                    }) => (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "platforms": [{
+                                    "platform": "x",
+                                    "status": "connected",
+                                    "handle": handle,
+                                    "user_id": user_id,
+                                    "auth_mode": auth_mode.as_str(),
+                                    "checked_at": checked_at,
+                                }]
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                    Ok(XConnectionStatus::Expired {
+                        handle,
+                        user_id,
+                        auth_mode,
+                    }) => (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "platforms": [{
+                                    "platform": "x",
+                                    "status": "expired",
+                                    "handle": handle,
+                                    "user_id": user_id,
+                                    "auth_mode": auth_mode.as_str(),
+                                    "checked_at": checked_at,
+                                }]
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                    Ok(XConnectionStatus::Unreachable {
+                        handle,
+                        user_id,
+                        auth_mode,
+                    }) => (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "platforms": [{
+                                    "platform": "x",
+                                    "status": "unreachable",
+                                    "handle": handle,
+                                    "user_id": user_id,
+                                    "auth_mode": auth_mode.as_str(),
+                                    "checked_at": checked_at,
+                                }]
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                    Ok(XConnectionStatus::Disconnected) => (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "platforms": [{
+                                    "platform": "x",
+                                    "status": "disconnected",
+                                    "handle": serde_json::Value::Null,
+                                    "user_id": serde_json::Value::Null,
+                                    "auth_mode": serde_json::Value::Null,
+                                    "checked_at": checked_at,
+                                }]
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                    Err(err) => (
+                        Self::x_auth_error_response(request.id, &err),
+                        AfterResponse::Continue,
+                    ),
+                };
+            }
             if p != "bluesky" {
                 platforms.push(serde_json::json!({
                     "platform": p,
@@ -3337,6 +4009,48 @@ impl Core {
             match p {
                 serde_json::Value::Null => {}
                 serde_json::Value::String(s) if s.trim() == "bluesky" => {}
+                serde_json::Value::String(s) if s.trim() == "x" => {
+                    // Cancel any in-flight OAuth 2.0 flow before clearing slots.
+                    if let Some(flow) = self.social.x_oauth2_flow.take() {
+                        flow.cancel();
+                    }
+                    let existing = match load_active_x_credential(self.social.keyring.as_ref()) {
+                        Ok(cred) => cred,
+                        Err(err) => {
+                            return (
+                                Self::x_auth_error_response(request.id, &err),
+                                AfterResponse::Continue,
+                            );
+                        }
+                    };
+                    let remote_deleted = match existing {
+                        Some(XCredential::OAuth2(creds)) => {
+                            let mut tr =
+                                self.social.x_transport.lock().expect("x transport lock poisoned");
+                            revoke_oauth2_tokens(tr.as_mut(), &self.social.x_endpoint, &creds)
+                        }
+                        _ => false,
+                    };
+                    if let Err(err) = clear_all_x_slots(
+                        self.social.keyring.as_ref(),
+                        &self.social.x_keyring_lock,
+                    ) {
+                        return (
+                            Self::x_auth_error_response(request.id, &err),
+                            AfterResponse::Continue,
+                        );
+                    }
+                    return (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "disconnected": true,
+                                "remote_deleted": remote_deleted,
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
                 serde_json::Value::String(_) => {
                     return (
                         error(
@@ -3428,6 +4142,17 @@ impl Core {
         let mut updates: Vec<PublishHistoryRecord> = Vec::with_capacity(sending.len());
 
         for mut rec in sending {
+            if rec.platform == "x" {
+                rec.status = PublishRecordStatus::Unknown;
+                rec.failure_kind = Some("unknown_outcome".to_string());
+                rec.message = Some(
+                    "App restarted while publishing. Check X before retrying to avoid duplicate posts."
+                        .to_string(),
+                );
+                rec.updated_at = now.clone();
+                updates.push(rec);
+                continue;
+            }
             let Some(adapter) = adapter_for_platform(&rec.platform) else {
                 rec.status = PublishRecordStatus::Unknown;
                 rec.failure_kind = Some("unknown_outcome".to_string());
@@ -3603,6 +4328,10 @@ impl Core {
                 ),
                 AfterResponse::Continue,
             );
+        }
+
+        if platform == "x" {
+            return self.publish_preflight_x(request.id, draft_id, text_override);
         }
 
         let Some(adapter) = adapter_for_platform(&platform) else {
@@ -3809,6 +4538,261 @@ impl Core {
         (ok(request.id, resp), AfterResponse::Continue)
     }
 
+    /// `publish.preflight` for X: live probe via `GET /2/users/me`, weighted
+    /// 280 check, URL warning matching `x_cost`, `media_not_attached` warning,
+    /// advisory `cost_estimate`, and duplicate detection.
+    fn publish_preflight_x(
+        &mut self,
+        id: u64,
+        draft_id: Option<String>,
+        text_override: Option<String>,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (Self::publish_history_error(id, err), AfterResponse::Continue);
+        }
+        let root = self.config_root();
+        let mut checks: Vec<serde_json::Value> = Vec::new();
+        let mut draft_updated_at: Option<String> = None;
+        let mut effective_text = text_override.clone().unwrap_or_default();
+        let mut has_media = false;
+
+        if let Some(ref did_draft) = draft_id {
+            let draft_result = {
+                let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+                DraftStore::open(&root).and_then(|s| s.read(did_draft))
+            };
+            match draft_result {
+                Ok(draft) => {
+                    draft_updated_at = Some(draft.updated_at.clone());
+                    has_media = !draft.artifacts.is_empty();
+                    if text_override.is_none() {
+                        effective_text = draft.text.clone();
+                    }
+                    let ready = draft.status == DraftStatus::Succeeded;
+                    checks.push(serde_json::json!({
+                        "id": "draft_status",
+                        "ok": ready,
+                        "level": "block",
+                        "message": if ready {
+                            "Saved draft is ready to publish."
+                        } else {
+                            "Only completed saved drafts can be published."
+                        },
+                        "detail": draft.status.as_str(),
+                    }));
+                }
+                Err(StoreError::DraftNotFound(_)) => {
+                    checks.push(serde_json::json!({
+                        "id": "draft_exists",
+                        "ok": false,
+                        "level": "block",
+                        "message": "Draft not found. Save this content as a draft before publishing.",
+                    }));
+                }
+                Err(_) => {
+                    checks.push(serde_json::json!({
+                        "id": "draft_exists",
+                        "ok": false,
+                        "level": "block",
+                        "message": "Could not read the saved draft from local storage.",
+                    }));
+                }
+            }
+        }
+
+        let now_secs = (self.social.x_clock)();
+        let conn = {
+            let mut tr = self.social.x_transport.lock().expect("x transport lock poisoned");
+            x_connection_status(
+                tr.as_mut(),
+                self.social.keyring.as_ref(),
+                &self.social.x_keyring_lock,
+                &self.social.x_endpoint,
+                now_secs,
+                true,
+            )
+        };
+        let (connection_str, account_json, connected_user_id) = match conn {
+            Ok(XConnectionStatus::Connected {
+                handle,
+                user_id,
+                auth_mode,
+            }) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": true,
+                    "level": "block",
+                    "message": format!("Connected to X as @{handle}."),
+                }));
+                (
+                    "connected",
+                    serde_json::json!({
+                        "handle": handle,
+                        "user_id": user_id,
+                        "auth_mode": auth_mode.as_str(),
+                    }),
+                    Some(user_id),
+                )
+            }
+            Ok(XConnectionStatus::Expired {
+                handle,
+                user_id,
+                auth_mode,
+            }) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "Your X authorization expired. Reconnect X in Persona and try again.",
+                    "detail": "auth_expired",
+                }));
+                (
+                    "expired",
+                    serde_json::json!({
+                        "handle": handle,
+                        "user_id": user_id,
+                        "auth_mode": auth_mode.as_str(),
+                    }),
+                    None,
+                )
+            }
+            Ok(XConnectionStatus::Unreachable {
+                handle,
+                user_id,
+                auth_mode,
+            }) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "Could not reach X right now. Check your connection and try again.",
+                    "detail": "unreachable",
+                }));
+                (
+                    "unreachable",
+                    serde_json::json!({
+                        "handle": handle,
+                        "user_id": user_id,
+                        "auth_mode": auth_mode.as_str(),
+                    }),
+                    None,
+                )
+            }
+            Ok(XConnectionStatus::Disconnected) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "X is not connected. Connect your account in Persona before publishing.",
+                    "detail": "not_connected",
+                }));
+                ("disconnected", serde_json::Value::Null, None)
+            }
+            Err(XAuthError::StoreUnavailable) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "Credential store unavailable. Please try again later.",
+                    "detail": "credential_store_unavailable",
+                }));
+                ("disconnected", serde_json::Value::Null, None)
+            }
+            Err(_) => {
+                checks.push(serde_json::json!({
+                    "id": "connection",
+                    "ok": false,
+                    "level": "block",
+                    "message": "X is not connected. Connect your account in Persona before publishing.",
+                    "detail": "not_connected",
+                }));
+                ("disconnected", serde_json::Value::Null, None)
+            }
+        };
+
+        let local = publish_x::preflight_x_local(&effective_text);
+        for c in &local.checks {
+            checks.push(serde_json::to_value(c).expect("check serializes"));
+        }
+
+        if has_media {
+            checks.push(
+                serde_json::to_value(publish_x::media_not_attached_check())
+                    .expect("check serializes"),
+            );
+        }
+
+        let estimated_cost = publish_x::estimate_x_post_cost(&root, &effective_text);
+        checks.push(
+            serde_json::to_value(publish_x::cost_estimate_check(&estimated_cost))
+                .expect("check serializes"),
+        );
+
+        let mut already_published: Option<serde_json::Value> = None;
+        if let (Some(uid), Some(draft_id_ref)) = (connected_user_id.as_deref(), draft_id.as_deref())
+        {
+            let dup_result = {
+                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                PublishHistoryStore::open(&root).find_published_duplicate(
+                    "x",
+                    draft_id_ref,
+                    uid,
+                    &local.text_sha256,
+                )
+            };
+            match dup_result {
+                Ok(Some(dup)) => {
+                    already_published = Some(serde_json::json!({
+                        "url": dup.url,
+                        "uri": dup.uri,
+                        "published_at": dup.updated_at,
+                        "record_id": dup.record_id,
+                    }));
+                    checks.push(serde_json::json!({
+                        "id": "duplicate",
+                        "ok": false,
+                        "level": "block",
+                        "message": "This draft with identical text was already published to this X account.",
+                        "detail": "already_published",
+                    }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    return (Self::publish_history_error(id, err), AfterResponse::Continue);
+                }
+            }
+        }
+
+        let all_ok = checks.iter().all(|c| {
+            let level = c.get("level").and_then(|v| v.as_str()).unwrap_or("block");
+            let ok = c.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            level != "block" || ok
+        });
+
+        let mut resp = serde_json::json!({
+            "ok": all_ok,
+            "platform": "x",
+            "account": account_json,
+            "connection": connection_str,
+            "checks": checks,
+            "graphemes": local.graphemes,
+            "grapheme_limit": local.grapheme_limit,
+            "length_unit": "weighted",
+            "bytes": local.bytes,
+            "byte_limit": local.byte_limit,
+            "links": local.links,
+            "text_sha256": local.text_sha256,
+            "estimated_cost": estimated_cost,
+        });
+        if let Some(updated_at) = draft_updated_at {
+            resp["draft_updated_at"] = serde_json::json!(updated_at);
+        }
+        if let Some(dup) = already_published {
+            resp["already_published"] = dup;
+        }
+        (ok(id, resp), AfterResponse::Continue)
+    }
+
     /// `publish.post`: server-verified live publish with idempotency, duplicate
     /// protection, atomic history tracking, and `getRecord` reconciliation on
     /// uncertain outcomes.
@@ -3837,6 +4821,33 @@ impl Core {
             "did",
             "session",
             "credentials",
+            "api_key",
+            "api_secret",
+            "api_key_secret",
+            "consumer_key",
+            "consumer_secret",
+            "access_token",
+            "access_token_secret",
+            "client_id",
+            "client_secret",
+            "refresh_token",
+            "code",
+            "code_verifier",
+            "bearer",
+            "apiKey",
+            "apiSecret",
+            "consumerKey",
+            "consumerSecret",
+            "accessToken",
+            "accessTokenSecret",
+            "clientId",
+            "clientSecret",
+            "refreshToken",
+            "codeVerifier",
+            "oauth_token",
+            "oauth_token_secret",
+            "oauth_signature",
+            "state",
         ];
         for key in FORBIDDEN {
             if map.contains_key(*key) {
@@ -3912,6 +4923,32 @@ impl Core {
                 );
             }
         };
+        let resolve_unknown = match map.get("resolve_unknown") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if s == "retry" => Some("retry"),
+            Some(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "publish.post: resolve_unknown only accepts \"retry\"",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        if platform == "x" {
+            return self.publish_post_x(
+                request.id,
+                draft_id,
+                draft_updated_at,
+                idempotency_key,
+                text_override,
+                allow_duplicate,
+                resolve_unknown == Some("retry"),
+            );
+        }
 
         let Some(adapter) = adapter_for_platform(&platform) else {
             return (
@@ -4085,12 +5122,13 @@ impl Core {
                         .iter_mut()
                         .find(|r| r.idempotency_key == idempotency_key)
                     {
-                        if existing.draft_id != draft_id
+                        if existing.platform != adapter.platform_id()
+                            || existing.draft_id != draft_id
                             || existing.did != tokens.did
                             || existing.text_sha256 != local.text_sha256
                         {
                             PrepOutcome::Conflict(
-                                "publish.post: idempotency_key reused with different draft_id, did, or text",
+                                "publish.post: idempotency_key reused with different platform, draft_id, did, or text",
                             )
                         } else {
                             match existing.status {
@@ -4479,6 +5517,488 @@ impl Core {
                 )
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_post_x(
+        &mut self,
+        id: u64,
+        draft_id: String,
+        draft_updated_at: String,
+        idempotency_key: String,
+        text_override: Option<String>,
+        allow_duplicate: bool,
+        retry_unknown: bool,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (Self::publish_history_error(id, err), AfterResponse::Continue);
+        }
+
+        let root = self.config_root();
+        let draft = {
+            let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+            DraftStore::open(&root).and_then(|s| s.read(&draft_id))
+        };
+        let draft = match draft {
+            Ok(d) => d,
+            Err(StoreError::DraftNotFound(_)) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "Draft not found. Save your content as a draft before publishing.",
+                        serde_json::json!({ "kind": "content_rejected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            Err(_) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "Could not read the draft from local storage.",
+                        serde_json::json!({ "kind": "content_rejected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if draft.status != DraftStatus::Succeeded {
+            return (
+                error_with_data(
+                    id,
+                    -32000,
+                    "Only completed saved drafts can be published.",
+                    serde_json::json!({ "kind": "content_rejected" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        if draft.updated_at != draft_updated_at {
+            return (
+                error_with_data(
+                    id,
+                    -32000,
+                    "This draft changed since preflight ran. Review the updated text and try again.",
+                    serde_json::json!({ "kind": "draft_changed" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        let text = text_override.unwrap_or_else(|| draft.text.clone());
+        let local = publish_x::preflight_x_local(&text);
+        if local.checks.iter().any(|c| c.level == "block" && !c.ok) {
+            return (
+                error_with_data(
+                    id,
+                    -32000,
+                    "Post content did not pass preflight checks.",
+                    serde_json::json!({
+                        "kind": "content_rejected",
+                        "checks": local.checks,
+                    }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        // Fail closed immediately if history is corrupt.
+        {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            if let Err(err) = PublishHistoryStore::open(&root).load_all() {
+                return (Self::publish_history_error(id, err), AfterResponse::Continue);
+            }
+        }
+
+        let cred = match load_active_x_credential(self.social.keyring.as_ref()) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "X is not connected. Connect your account in Persona before publishing.",
+                        serde_json::json!({ "kind": "not_connected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            Err(err) => {
+                return (Self::x_auth_error_response(id, &err), AfterResponse::Continue);
+            }
+        };
+        let user_id = cred.user_id().to_string();
+        let username = cred.username().to_string();
+        let new_record_id = self.next_publish_record_id();
+        let history = PublishHistoryStore::open(&root);
+        let now = adapter_config::rfc3339_now();
+
+        enum PrepOutcome {
+            Ready(PublishHistoryRecord),
+            AlreadySucceeded(PublishHistoryRecord),
+            NeedsUserCheck(PublishHistoryRecord),
+            Conflict(&'static str),
+            InProgress(String),
+            HistoryErr(StoreError),
+        }
+
+        let prep = {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            match history.load_all() {
+                Err(err) => PrepOutcome::HistoryErr(err),
+                Ok(mut all) => {
+                    if let Some(existing) = all
+                        .iter_mut()
+                        .find(|r| r.idempotency_key == idempotency_key)
+                    {
+                        if existing.platform != "x"
+                            || existing.draft_id != draft_id
+                            || existing.did != user_id
+                            || existing.text_sha256 != local.text_sha256
+                        {
+                            PrepOutcome::Conflict(
+                                "publish.post: idempotency_key reused with different platform, draft_id, account, or text",
+                            )
+                        } else {
+                            match existing.status {
+                                PublishRecordStatus::Published => {
+                                    PrepOutcome::AlreadySucceeded(existing.clone())
+                                }
+                                PublishRecordStatus::Sending => {
+                                    PrepOutcome::InProgress(existing.record_id.clone())
+                                }
+                                PublishRecordStatus::Unknown if !retry_unknown => {
+                                    PrepOutcome::NeedsUserCheck(existing.clone())
+                                }
+                                PublishRecordStatus::Unknown | PublishRecordStatus::Failed => {
+                                    existing.status = PublishRecordStatus::Sending;
+                                    existing.failure_kind = None;
+                                    existing.message = None;
+                                    existing.handle = Some(username.clone());
+                                    existing.updated_at = now.clone();
+                                    let rec = existing.clone();
+                                    match history.save_all(&all) {
+                                        Ok(()) => PrepOutcome::Ready(rec),
+                                        Err(err) => PrepOutcome::HistoryErr(err),
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(in_flight) = all.iter().find(|r| {
+                        r.status == PublishRecordStatus::Sending
+                            && r.platform == "x"
+                            && r.draft_id == draft_id
+                            && r.did == user_id
+                            && r.text_sha256 == local.text_sha256
+                    }) {
+                        PrepOutcome::InProgress(in_flight.record_id.clone())
+                    } else {
+                        let dup = all
+                            .iter()
+                            .rev()
+                            .find(|r| {
+                                r.status == PublishRecordStatus::Published
+                                    && r.platform == "x"
+                                    && r.draft_id == draft_id
+                                    && r.did == user_id
+                                    && r.text_sha256 == local.text_sha256
+                            })
+                            .cloned();
+                        if let Some(ref existing_dup) = dup {
+                            if !allow_duplicate {
+                                return (
+                                    error_with_data(
+                                        id,
+                                        -32000,
+                                        "This draft with identical text was already published to this X account.",
+                                        serde_json::json!({
+                                            "kind": "already_published",
+                                            "record_id": existing_dup.record_id,
+                                            "url": existing_dup.url,
+                                            "uri": existing_dup.uri,
+                                            "published_at": existing_dup.updated_at,
+                                        }),
+                                    ),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        }
+                        let rec = PublishHistoryRecord {
+                            record_id: new_record_id,
+                            platform: "x".to_string(),
+                            draft_id: draft_id.clone(),
+                            did: user_id.clone(),
+                            rkey: String::new(),
+                            idempotency_key: idempotency_key.clone(),
+                            text_sha256: local.text_sha256.clone(),
+                            status: PublishRecordStatus::Sending,
+                            uri: None,
+                            cid: None,
+                            url: None,
+                            handle: Some(username.clone()),
+                            failure_kind: None,
+                            message: None,
+                            created_at: now.clone(),
+                            updated_at: now.clone(),
+                            duplicate_of: dup.map(|d| d.record_id),
+                        };
+                        all.push(rec.clone());
+                        match history.save_all(&all) {
+                            Ok(()) => PrepOutcome::Ready(rec),
+                            Err(err) => PrepOutcome::HistoryErr(err),
+                        }
+                    }
+                }
+            }
+        };
+
+        let mut record = match prep {
+            PrepOutcome::HistoryErr(err) => {
+                return (Self::publish_history_error(id, err), AfterResponse::Continue);
+            }
+            PrepOutcome::Conflict(msg) => {
+                return (error(id, -32602, msg), AfterResponse::Continue);
+            }
+            PrepOutcome::AlreadySucceeded(rec) => {
+                return (
+                    ok(id, Self::publish_success_json(&rec)),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::InProgress(record_id) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "This post is already being published. Please wait for the current attempt to finish.",
+                        serde_json::json!({ "kind": "in_progress", "record_id": record_id }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::NeedsUserCheck(rec) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "The publish outcome is uncertain. Check X before retrying to avoid duplicate posts.",
+                        serde_json::json!({
+                            "kind": "unknown_outcome",
+                            "record_id": rec.record_id,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+            PrepOutcome::Ready(rec) => rec,
+        };
+
+        let now_secs = (self.social.x_clock)();
+        let post_res = {
+            let mut tr = self.social.x_transport.lock().expect("x transport lock poisoned");
+            publish_x_post(
+                tr.as_mut(),
+                self.social.keyring.as_ref(),
+                &self.social.x_keyring_lock,
+                &self.social.x_endpoint,
+                &cred,
+                &text,
+                now_secs,
+            )
+        };
+
+        match post_res {
+            Ok(published) => {
+                record.status = PublishRecordStatus::Published;
+                record.uri = Some(published.uri);
+                record.cid = Some(published.cid);
+                record.url = Some(published.url);
+                record.handle = Some(published.handle);
+                record.failure_kind = None;
+                record.message = None;
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(err) = history.upsert(record.clone()) {
+                        return (Self::publish_history_error(id, err), AfterResponse::Continue);
+                    }
+                }
+                (ok(id, Self::publish_success_json(&record)), AfterResponse::Continue)
+            }
+            Err(err) if err.kind == PublishOutcomeClass::Unknown => {
+                record.status = PublishRecordStatus::Unknown;
+                record.failure_kind = Some("unknown_outcome".to_string());
+                record.message = Some(err.message.clone());
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(e) = history.upsert(record.clone()) {
+                        return (Self::publish_history_error(id, e), AfterResponse::Continue);
+                    }
+                }
+                (
+                    error_with_data(
+                        id,
+                        -32000,
+                        err.message,
+                        serde_json::json!({
+                            "kind": "unknown_outcome",
+                            "record_id": record.record_id,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(err) => {
+                record.status = PublishRecordStatus::Failed;
+                record.failure_kind = Some(err.kind.kind_str().to_string());
+                record.message = Some(err.message.clone());
+                record.updated_at = adapter_config::rfc3339_now();
+                {
+                    let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                    if let Err(e) = history.upsert(record.clone()) {
+                        return (Self::publish_history_error(id, e), AfterResponse::Continue);
+                    }
+                }
+                let mut data = serde_json::json!({
+                    "kind": err.kind.kind_str(),
+                    "record_id": record.record_id,
+                });
+                if err.manual_reauth {
+                    data["manual_reauth"] = serde_json::json!(true);
+                }
+                if let Some(secs) = err.retry_after_secs {
+                    data["retry_after"] = serde_json::json!(secs);
+                }
+                if let Some(reset) = err.rate_limit_reset {
+                    data["rate_limit_reset"] = serde_json::json!(reset);
+                }
+                (
+                    error_with_data(id, -32000, err.message, data),
+                    AfterResponse::Continue,
+                )
+            }
+        }
+    }
+
+    /// `publish.resolve_unknown`: zero-network manual resolution for an X
+    /// `unknown` publish record (`resolution: "mark_published"`).
+    fn publish_resolve_unknown(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let Some(map) = request.params.as_object() else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "publish.resolve_unknown: params must be an object",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        const ALLOWED: &[&str] = &["record_id", "resolution"];
+        for key in map.keys() {
+            if !ALLOWED.contains(&key.as_str()) {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "publish.resolve_unknown: unsupported parameter",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        }
+        let Some(record_id) = map
+            .get("record_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "publish.resolve_unknown: record_id is required",
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if map.get("resolution").and_then(|v| v.as_str()) != Some("mark_published") {
+            return (
+                error(
+                    request.id,
+                    -32602,
+                    "publish.resolve_unknown: resolution must be \"mark_published\"",
+                ),
+                AfterResponse::Continue,
+            );
+        }
+
+        let root = self.config_root();
+        let history = PublishHistoryStore::open(&root);
+        let now = adapter_config::rfc3339_now();
+        let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+        let mut all = match history.load_all() {
+            Ok(records) => records,
+            Err(err) => {
+                return (
+                    Self::publish_history_error(request.id, err),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let Some(rec) = all.iter_mut().find(|r| r.record_id == record_id) else {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Publish record not found.",
+                    serde_json::json!({ "kind": "not_found" }),
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if rec.platform != "x" {
+            return (
+                error_with_data(
+                    request.id,
+                    -32602,
+                    "Only X uncertain publish records can be marked published manually.",
+                    serde_json::json!({ "kind": "platform_unsupported" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        if rec.status != PublishRecordStatus::Unknown {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Only uncertain publish records can be resolved manually.",
+                    serde_json::json!({ "kind": "invalid_state" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        rec.status = PublishRecordStatus::Published;
+        rec.failure_kind = None;
+        rec.message = None;
+        rec.updated_at = now;
+        let updated = rec.clone();
+        if let Err(err) = history.save_all(&all) {
+            return (
+                Self::publish_history_error(request.id, err),
+                AfterResponse::Continue,
+            );
+        }
+        (
+            ok(request.id, Self::publish_success_json(&updated)),
+            AfterResponse::Continue,
+        )
     }
 
     /// `publish.history`: list publish history records newest first, optional
@@ -10717,15 +12237,13 @@ for raw in sys.stdin:
                 self.0.lock().unwrap().calls()
             }
         }
-        core.social = SocialRuntime {
-            keyring: Box::new(SharedKeyring(keyring.clone())),
-            transport: Box::new(SharedTransport(shared_transport.clone())),
-            endpoint: format!("https://{OFFICIAL_HOST}"),
-            publish_lock: Arc::new(Mutex::new(())),
-            publish_reconciled: false,
-            publish_in_flight: Arc::new(AtomicBool::new(false)),
-            record_seq: 0,
-        };
+        core.social = SocialRuntime::with_x_defaults(
+            Arc::new(SharedKeyring(keyring.clone())),
+            Box::new(SharedTransport(shared_transport.clone())),
+            Arc::new(Mutex::new(())),
+            false,
+            0,
+        );
 
         let (resp, _) = core.dispatch(&cv70_request(1, "social.status", serde_json::json!({})));
         let res = resp.result.unwrap();
@@ -11156,15 +12674,13 @@ for raw in sys.stdin:
         }
         let mut core = Core::from_env_values(None, None, None, None, None, None, None);
         core.config_dir = Some(dir.to_path_buf());
-        core.social = SocialRuntime {
-            keyring: Box::new(ArcKr(keyring)),
-            transport: Box::new(ArcTr(transport)),
-            endpoint: format!("https://{OFFICIAL_HOST}"),
-            publish_lock: Arc::new(Mutex::new(())),
-            publish_reconciled: false,
-            publish_in_flight: Arc::new(AtomicBool::new(false)),
-            record_seq: 0,
-        };
+        core.social = SocialRuntime::with_x_defaults(
+            Arc::new(ArcKr(keyring)),
+            Box::new(ArcTr(transport)),
+            Arc::new(Mutex::new(())),
+            false,
+            0,
+        );
         core
     }
 
@@ -11707,15 +13223,13 @@ for raw in sys.stdin:
         let t1 = std::thread::spawn(move || {
             let mut core = Core::from_env_values(None, None, None, None, None, None, None);
             core.config_dir = Some(dir);
-            core.social = SocialRuntime {
-                keyring: Box::new(ArcKr(kr1)),
-                transport: Box::new(SlowTransport { create_calls: c1, entered_create: e1, release_create: r1 }),
-                endpoint: format!("https://{OFFICIAL_HOST}"),
-                publish_lock: lock1,
-                publish_reconciled: true,
-                publish_in_flight: Arc::new(AtomicBool::new(false)),
-                record_seq: 0,
-            };
+            core.social = SocialRuntime::with_x_defaults(
+                Arc::new(ArcKr(kr1)),
+                Box::new(SlowTransport { create_calls: c1, entered_create: e1, release_create: r1 }),
+                lock1,
+                true,
+                0,
+            );
             core.dispatch(&cv70_request(
                 1,
                 "publish.post",
@@ -11736,19 +13250,17 @@ for raw in sys.stdin:
         // Thread 2 runs while Thread 1 is blocked inside createRecord (lock must be released).
         let mut core2 = Core::from_env_values(None, None, None, None, None, None, None);
         core2.config_dir = Some(tmp.path().to_path_buf());
-        core2.social = SocialRuntime {
-            keyring: Box::new(ArcKr(kr)),
-            transport: Box::new(SlowTransport {
+        core2.social = SocialRuntime::with_x_defaults(
+            Arc::new(ArcKr(kr)),
+            Box::new(SlowTransport {
                 create_calls: create_calls.clone(),
                 entered_create: entered_create.clone(),
                 release_create: release_create.clone(),
             }),
-            endpoint: format!("https://{OFFICIAL_HOST}"),
-            publish_lock: shared_lock,
-            publish_reconciled: true,
-            publish_in_flight: Arc::new(AtomicBool::new(false)),
-            record_seq: 100,
-        };
+            shared_lock,
+            true,
+            100,
+        );
         let (resp2, _) = core2.dispatch(&cv70_request(
             2,
             "publish.post",
@@ -11927,5 +13439,946 @@ for raw in sys.stdin:
 
         // Also ensure exp_res backup had the sending record intact.
         assert_eq!(exp_res["backup"]["publishHistory"][0]["status"], "sending");
+    }
+
+    // -----------------------------------------------------------------------
+    // X Publishing Integration Tests (Phase A)
+    // -----------------------------------------------------------------------
+
+    struct SharedBlueskyTr(Arc<Mutex<crate::publish::FakeTransport>>);
+    impl XrpcTransport for SharedBlueskyTr {
+        fn call(&mut self, call: &XrpcCall) -> Result<serde_json::Value, XrpcFailure> {
+            self.0.lock().unwrap().call(call)
+        }
+        fn dials(&self) -> usize {
+            self.0.lock().unwrap().dials()
+        }
+        fn redirects_followed(&self) -> usize {
+            self.0.lock().unwrap().redirects_followed()
+        }
+        fn calls(&self) -> Vec<XrpcCall> {
+            self.0.lock().unwrap().calls()
+        }
+    }
+
+    struct SharedXTransport(Arc<Mutex<crate::publish_x::FakeXTransport>>);
+    impl XApiTransport for SharedXTransport {
+        fn call(
+            &mut self,
+            endpoint: &str,
+            request: &XApiRequest,
+        ) -> Result<XApiResponse, XApiFailure> {
+            self.0.lock().unwrap().call(endpoint, request)
+        }
+        fn dials(&self) -> usize {
+            self.0.lock().unwrap().dials()
+        }
+        fn redirects_followed(&self) -> usize {
+            self.0.lock().unwrap().redirects_followed()
+        }
+        fn calls(&self) -> Vec<XApiRequest> {
+            self.0.lock().unwrap().calls()
+        }
+    }
+
+    struct ArcKeyring(Arc<crate::publish::MemoryKeyring>);
+    impl KeyringStore for ArcKeyring {
+        fn set(&self, k: &str, v: &SecretString) -> Result<(), crate::keyring::KeyringError> {
+            self.0.set(k, v)
+        }
+        fn get(&self, k: &str) -> Result<SecretString, crate::keyring::KeyringError> {
+            self.0.get(k)
+        }
+        fn delete(&self, k: &str) -> Result<(), crate::keyring::KeyringError> {
+            self.0.delete(k)
+        }
+    }
+
+    fn make_x_test_core(
+        dir: &std::path::Path,
+        x_tr: Arc<Mutex<crate::publish_x::FakeXTransport>>,
+        kr: Arc<crate::publish::MemoryKeyring>,
+        clock_now: Arc<std::sync::atomic::AtomicU64>,
+        callback_port: u16,
+    ) -> Core {
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(dir.to_path_buf());
+        core.social = SocialRuntime {
+            keyring: Arc::new(ArcKeyring(kr)),
+            transport: Box::new(crate::publish::FakeTransport::default()),
+            endpoint: format!("https://{OFFICIAL_HOST}"),
+            publish_lock: Arc::new(Mutex::new(())),
+            publish_reconciled: false,
+            publish_in_flight: Arc::new(AtomicBool::new(false)),
+            record_seq: 0,
+            x_transport: Arc::new(Mutex::new(Box::new(SharedXTransport(x_tr)))),
+            x_endpoint: format!("https://{X_API_HOST}"),
+            x_keyring_lock: Arc::new(Mutex::new(())),
+            x_clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
+            x_oauth2_flow: None,
+            x_callback_port: callback_port,
+            x_oauth2_timeout: std::time::Duration::from_secs(5),
+            x_connection_gen: 0,
+        };
+        core
+    }
+
+    fn pick_free_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn x_json(status: u16, body: serde_json::Value) -> Result<XApiResponse, XApiFailure> {
+        crate::publish_x::FakeXTransport::ok_json(status, body)
+    }
+
+    #[test]
+    fn x_oauth1_connect_rejects_bluesky_shape_and_switches_modes_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+        let port = pick_free_port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr.clone(), clock, port);
+
+        let pw_sentinel = "SUPER_SECRET_PASSWORD_SENTINEL_1";
+        let key_sentinel = "OAUTH1_KEY_SENTINEL_2";
+        let sec_sentinel = "OAUTH1_SECRET_SENTINEL_3";
+        let tok_sentinel = "OAUTH1_TOKEN_SENTINEL_4";
+        let tsec_sentinel = "OAUTH1_TOKSEC_SENTINEL_5";
+
+        // Bluesky shape rejected without echo.
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "social.connect",
+            serde_json::json!({ "platform": "x", "identifier": "alice", "password": pw_sentinel }),
+        ));
+        let err = resp.error.unwrap();
+        assert_eq!(err.code, -32602);
+        assert!(!err.message.contains(pw_sentinel));
+
+        // Missing one of four OAuth 1.0a keys rejected.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "social.connect",
+            serde_json::json!({
+                "platform": "x",
+                "auth_mode": "oauth1",
+                "api_key": key_sentinel,
+                "api_secret": sec_sentinel,
+                "access_token": tok_sentinel,
+                "access_token_secret": ""
+            }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // /2/users/me failure does not persist any slot.
+        x_tr.lock()
+            .unwrap()
+            .script
+            .push_back(Err(XApiFailure::protocol(401, "unauthorized", sec_sentinel)));
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "social.connect",
+            serde_json::json!({
+                "platform": "x",
+                "auth_mode": "oauth1",
+                "api_key": key_sentinel,
+                "api_secret": sec_sentinel,
+                "access_token": tok_sentinel,
+                "access_token_secret": tsec_sentinel
+            }),
+        ));
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(!serialized.contains(sec_sentinel));
+        assert!(resp.error.is_some());
+        assert!(kr.stored().is_empty());
+
+        // Successful OAuth 1.0a connect persists oauth1 + active pointer and returns no secrets.
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({ "data": { "id": "4242", "username": "alice_x" } }),
+        ));
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "social.connect",
+            serde_json::json!({
+                "platform": "x",
+                "auth_mode": "oauth1",
+                "api_key": key_sentinel,
+                "api_secret": sec_sentinel,
+                "access_token": tok_sentinel,
+                "access_token_secret": tsec_sentinel
+            }),
+        ));
+        let serialized = serde_json::to_string(&resp).unwrap();
+        for s in [key_sentinel, sec_sentinel, tok_sentinel, tsec_sentinel] {
+            assert!(!serialized.contains(s), "leaked sentinel in connect response");
+        }
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["status"], "connected");
+        assert_eq!(res["platforms"][0]["handle"], "alice_x");
+        assert_eq!(res["platforms"][0]["user_id"], "4242");
+        assert_eq!(res["platforms"][0]["auth_mode"], "oauth1");
+
+        // social.status without platform still returns bluesky only.
+        let dials_before = x_tr.lock().unwrap().dials;
+        let (resp, _) = core.dispatch(&cv70_request(5, "social.status", serde_json::json!({})));
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["platform"], "bluesky");
+        assert_eq!(res["platforms"].as_array().unwrap().len(), 1);
+        assert_eq!(x_tr.lock().unwrap().dials, dials_before);
+
+        // social.status { platform: "x" } is local-only (zero network).
+        let (resp, _) = core.dispatch(&cv70_request(
+            6,
+            "social.status",
+            serde_json::json!({ "platform": "x" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["platforms"][0]["platform"], "x");
+        assert_eq!(res["platforms"][0]["status"], "connected");
+        assert_eq!(res["platforms"][0]["auth_mode"], "oauth1");
+        assert_eq!(x_tr.lock().unwrap().dials, dials_before);
+
+        // social.status { platform: "x", probe: true } probes /2/users/me.
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({ "data": { "id": "4242", "username": "alice_x" } }),
+        ));
+        let (resp, _) = core.dispatch(&cv70_request(
+            7,
+            "social.status",
+            serde_json::json!({ "platform": "x", "probe": true }),
+        ));
+        assert_eq!(resp.result.unwrap()["platforms"][0]["status"], "connected");
+        assert_eq!(x_tr.lock().unwrap().dials, dials_before + 1);
+    }
+
+    #[test]
+    fn x_oauth2_start_poll_cancel_and_disconnect_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+        let port = pick_free_port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr.clone(), clock.clone(), port);
+
+        // Reject OAuth 1.0a keys mixed into oauth2.start.
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "cid", "api_key": "nope" }),
+        ));
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        // Start flow -> returns authorize_url + flow_id; cancel immediately releases port.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "test_client_id" }),
+        ));
+        let res = resp.result.unwrap();
+        let flow_id = res["flow_id"].as_str().unwrap().to_string();
+        let auth_url = res["authorize_url"].as_str().unwrap().to_string();
+        assert!(auth_url.starts_with("https://x.com/i/oauth2/authorize?"));
+
+        // Second concurrent start fails with flow_busy.
+        let (busy, _) = core.dispatch(&cv70_request(
+            3,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "test_client_id" }),
+        ));
+        assert_eq!(busy.error.unwrap().data.unwrap()["kind"], "flow_busy");
+
+        // poll rejects extra credential fields.
+        let (bad_poll, _) = core.dispatch(&cv70_request(
+            4,
+            "social.x.oauth2.poll",
+            serde_json::json!({ "flow_id": flow_id, "client_secret": "bad" }),
+        ));
+        assert_eq!(bad_poll.error.unwrap().code, -32602);
+
+        // Cancel releases port immediately and is idempotent.
+        let (c1, _) = core.dispatch(&cv70_request(
+            5,
+            "social.x.oauth2.cancel",
+            serde_json::json!({ "flow_id": flow_id }),
+        ));
+        assert_eq!(c1.result.unwrap()["cancelled"], true);
+        let (c2, _) = core.dispatch(&cv70_request(
+            6,
+            "social.x.oauth2.cancel",
+            serde_json::json!({ "flow_id": flow_id }),
+        ));
+        assert_eq!(c2.result.unwrap()["cancelled"], true);
+
+        // Wait briefly for thread drop, then start a new flow on the same port and complete it.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let (resp, _) = core.dispatch(&cv70_request(
+            7,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "test_client_id" }),
+        ));
+        let res = resp.result.unwrap();
+        let flow_id = res["flow_id"].as_str().unwrap().to_string();
+        let auth_url = res["authorize_url"].as_str().unwrap().to_string();
+        let parsed = url::Url::parse(&auth_url).unwrap();
+        let state = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .to_string();
+
+        // Missing refresh_token or missing tweet.write must fail and save nothing.
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({ "access_token": "at_no_rt", "expires_in": 7200, "scope": "tweet.read tweet.write" }),
+        ));
+        {
+            use std::io::Write;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!("GET /callback?code=c1&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            stream.write_all(req.as_bytes()).unwrap();
+        }
+        let mut final_state = serde_json::json!({ "status": "pending" });
+        for _ in 0..40 {
+            let (p, _) = core.dispatch(&cv70_request(
+                8,
+                "social.x.oauth2.poll",
+                serde_json::json!({ "flow_id": flow_id }),
+            ));
+            let val = p.result.unwrap();
+            if val["status"] != "pending" {
+                final_state = val;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(final_state["status"], "failed");
+        assert!(kr.stored().is_empty());
+
+        // Now complete a valid OAuth 2.0 callback end-to-end.
+        let at_sentinel = "OAUTH2_ACCESS_SENTINEL_99";
+        let rt_sentinel = "OAUTH2_REFRESH_SENTINEL_99";
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({
+                "access_token": at_sentinel,
+                "refresh_token": rt_sentinel,
+                "expires_in": 7200,
+                "scope": "tweet.read tweet.write users.read offline.access"
+            }),
+        ));
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({ "data": { "id": "9999", "username": "oauth2_user" } }),
+        ));
+        let (resp, _) = core.dispatch(&cv70_request(
+            9,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "test_client_id" }),
+        ));
+        let res = resp.result.unwrap();
+        let flow_id = res["flow_id"].as_str().unwrap().to_string();
+        let state = url::Url::parse(res["authorize_url"].as_str().unwrap())
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .to_string();
+        {
+            use std::io::Write;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!("GET /callback?code=ok_code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            stream.write_all(req.as_bytes()).unwrap();
+        }
+        let mut connected = serde_json::json!({ "status": "pending" });
+        for _ in 0..40 {
+            let (p, _) = core.dispatch(&cv70_request(
+                10,
+                "social.x.oauth2.poll",
+                serde_json::json!({ "flow_id": flow_id }),
+            ));
+            let val = p.result.unwrap();
+            if val["status"] != "pending" {
+                connected = val;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(connected["status"], "connected");
+        assert_eq!(connected["handle"], "oauth2_user");
+        assert_eq!(connected["auth_mode"], "oauth2");
+        let ser = serde_json::to_string(&connected).unwrap();
+        assert!(!ser.contains(at_sentinel));
+        assert!(!ser.contains(rt_sentinel));
+
+        // Disconnect calls revoke (even on revoke failure) and clears all three X slots.
+        x_tr.lock().unwrap().script.push_back(Err(XApiFailure::server(500)));
+        x_tr.lock().unwrap().script.push_back(Err(XApiFailure::server(500)));
+        let (disc, _) = core.dispatch(&cv70_request(
+            11,
+            "social.disconnect",
+            serde_json::json!({ "platform": "x" }),
+        ));
+        assert_eq!(disc.result.unwrap()["disconnected"], true);
+        assert!(kr.stored().is_empty());
+    }
+
+    #[test]
+    fn x_preflight_post_refresh_unknown_resolve_and_cross_platform_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+        let port = pick_free_port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr.clone(), clock.clone(), port);
+
+        // Seed an OAuth 2.0 session and a succeeded draft with a bare domain + media artifact.
+        let at_old = "AT_OLD_SENTINEL_1";
+        let rt_old = "RT_OLD_SENTINEL_1";
+        let at_new = "AT_NEW_SENTINEL_2";
+        let rt_new = "RT_NEW_SENTINEL_2";
+        kr.set(crate::x_auth::X_KEY_ACTIVE, &SecretString::new("oauth2")).unwrap();
+        kr.set(
+            crate::x_auth::X_KEY_OAUTH2,
+            &SecretString::new(
+                serde_json::json!({
+                    "client_id": "cid",
+                    "access_token": at_old,
+                    "refresh_token": rt_old,
+                    "expires_at": 1_700_000_500u64,
+                    "scope": "tweet.read tweet.write users.read offline.access",
+                    "user_id": "777",
+                    "username": "xwriter",
+                    "connection_gen": 1
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let draft_store = DraftStore::open(tmp.path()).unwrap();
+        draft_store
+            .insert(DraftRecord {
+                draft_id: "dx1".to_string(),
+                one_liner: "x note".to_string(),
+                engine: "api".to_string(),
+                engine_id: "manual".to_string(),
+                persona: None,
+                status: DraftStatus::Succeeded,
+                text: "Launch update on example.com today".to_string(),
+                created_at: "2026-12-29T00:00:00Z".to_string(),
+                updated_at: "2026-12-29T00:00:00Z".to_string(),
+                error: None,
+                interrupted: None,
+                form: None,
+                artifacts: vec![DraftArtifact {
+                    artifact_id: "art-1".to_string(),
+                    form: DraftForm::Image,
+                    file_ref: "img.png".to_string(),
+                    mime: "image/png".to_string(),
+                    bytes: 123,
+                    width: Some(512),
+                    height: Some(512),
+                    duration_ms: None,
+                    provider: "openai".to_string(),
+                    model: "gpt-image-1".to_string(),
+                    created_at: "2026-12-29T00:00:00Z".to_string(),
+                }],
+            })
+            .unwrap();
+
+        // Preflight X: weighted unit, URL warning, media_not_attached warning, cost_estimate $0.200.
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({ "data": { "id": "777", "username": "xwriter" } }),
+        ));
+        let (pre, _) = core.dispatch(&cv70_request(
+            1,
+            "publish.preflight",
+            serde_json::json!({ "platform": "x", "draft_id": "dx1" }),
+        ));
+        let pr = pre.result.unwrap();
+        assert_eq!(pr["ok"], true);
+        assert_eq!(pr["length_unit"], "weighted");
+        assert_eq!(pr["grapheme_limit"], 280);
+        assert_eq!(pr["estimated_cost"]["tier"], "post_with_url");
+        assert_eq!(pr["estimated_cost"]["total_usd_micro"], 200_000);
+        let check_ids: Vec<&str> = pr["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert!(check_ids.contains(&"links"));
+        assert!(check_ids.contains(&"media_not_attached"));
+        assert!(check_ids.contains(&"cost_estimate"));
+
+        // Forbidden X parameter rejected.
+        for bad_key in [
+            "api_key",
+            "api_secret",
+            "access_token",
+            "access_token_secret",
+            "client_id",
+            "client_secret",
+            "refresh_token",
+            "code_verifier",
+            "apiKey",
+            "refreshToken",
+            "oauth_signature",
+            "state",
+        ] {
+            let mut params = serde_json::json!({
+                "platform": "x",
+                "draft_id": "dx1",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "forb-key",
+            });
+            params[bad_key] = serde_json::json!("sentinel");
+            let (resp, _) = core.dispatch(&cv70_request(2, "publish.post", params));
+            assert_eq!(resp.error.unwrap().code, -32602, "missing forbidden {bad_key}");
+        }
+
+        // Advance clock to trigger proactive refresh + rolling refresh_token replacement,
+        // then post succeeds with 201 + numeric data.id.
+        clock.store(1_700_000_460, Ordering::SeqCst);
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({
+                "access_token": at_new,
+                "refresh_token": rt_new,
+                "expires_in": 7200,
+                "scope": "tweet.read tweet.write users.read offline.access"
+            }),
+        ));
+        x_tr.lock().unwrap().script.push_back(x_json(
+            201,
+            serde_json::json!({ "data": { "id": "188000999", "text": "Launch update on example.com today" } }),
+        ));
+        let (post, _) = core.dispatch(&cv70_request(
+            3,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "dx1",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "x-idem-1",
+            }),
+        ));
+        let post_str = serde_json::to_string(&post).unwrap();
+        assert!(!post_str.contains(at_old));
+        assert!(!post_str.contains(at_new));
+        assert!(!post_str.contains(rt_new));
+        let post_res = post.result.unwrap();
+        assert_eq!(post_res["status"], "published");
+        assert_eq!(post_res["uri"], "x:post:188000999");
+        assert_eq!(post_res["url"], "https://x.com/xwriter/status/188000999");
+
+        // Cross-platform reuse of same idempotency_key is a conflict (-32602).
+        let bsky_tr = Arc::new(Mutex::new(crate::publish::FakeTransport::new(vec![Ok(
+            serde_json::json!({ "did": "did:plc:alice", "handle": "alice.bsky.social" }),
+        )])));
+        seed_session(&kr, "bsky-acc", "bsky-ref");
+        core.social.transport = Box::new(SharedBlueskyTr(bsky_tr));
+        let (conflict, _) = core.dispatch(&cv70_request(
+            4,
+            "publish.post",
+            serde_json::json!({
+                "platform": "bluesky",
+                "draft_id": "dx1",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "x-idem-1",
+            }),
+        ));
+        assert_eq!(conflict.error.unwrap().code, -32602);
+
+        // Post timeout -> unknown_outcome; repeating without resolve_unknown does NOT send.
+        x_tr.lock()
+            .unwrap()
+            .script
+            .push_back(Err(XApiFailure::response_timeout()));
+        let (unk, _) = core.dispatch(&cv70_request(
+            5,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "dx1",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "x-idem-unk",
+                "allow_duplicate": true,
+            }),
+        ));
+        let unk_err = unk.error.unwrap();
+        assert_eq!(unk_err.data.as_ref().unwrap()["kind"], "unknown_outcome");
+        let unk_rec_id = unk_err.data.unwrap()["record_id"].as_str().unwrap().to_string();
+        assert!(!unk_err.message.contains("Bluesky"));
+
+        let dials_before_repeat = x_tr.lock().unwrap().dials;
+        let (unk2, _) = core.dispatch(&cv70_request(
+            6,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "dx1",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "x-idem-unk",
+                "allow_duplicate": true,
+            }),
+        ));
+        assert_eq!(unk2.error.unwrap().data.unwrap()["kind"], "unknown_outcome");
+        assert_eq!(x_tr.lock().unwrap().dials, dials_before_repeat);
+
+        // publish.resolve_unknown mark_published is zero-network and clears failure_kind/message.
+        let (resolved, _) = core.dispatch(&cv70_request(
+            7,
+            "publish.resolve_unknown",
+            serde_json::json!({ "record_id": unk_rec_id, "resolution": "mark_published" }),
+        ));
+        let rr = resolved.result.unwrap();
+        assert_eq!(rr["status"], "published");
+        assert!(rr["uri"].is_null());
+        assert!(rr["cid"].is_null());
+        assert!(rr["url"].is_null());
+        assert_eq!(x_tr.lock().unwrap().dials, dials_before_repeat);
+
+        // Resolving an already-published record fails closed.
+        let (bad_res, _) = core.dispatch(&cv70_request(
+            8,
+            "publish.resolve_unknown",
+            serde_json::json!({ "record_id": unk_rec_id, "resolution": "mark_published" }),
+        ));
+        assert_eq!(bad_res.error.unwrap().data.unwrap()["kind"], "invalid_state");
+    }
+
+    #[test]
+    fn x_leftover_sending_becomes_unknown_and_resolve_rejects_bluesky_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+        let port = pick_free_port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr, clock, port);
+
+        let history = PublishHistoryStore::open(tmp.path());
+        history
+            .upsert(PublishHistoryRecord {
+                record_id: "x-leftover".to_string(),
+                platform: "x".to_string(),
+                draft_id: "d1".to_string(),
+                did: "777".to_string(),
+                rkey: String::new(),
+                idempotency_key: "ik-x-left".to_string(),
+                text_sha256: "abc".to_string(),
+                status: PublishRecordStatus::Sending,
+                uri: None,
+                cid: None,
+                url: None,
+                handle: Some("xwriter".to_string()),
+                failure_kind: None,
+                message: None,
+                created_at: "2026-12-29T00:00:00Z".to_string(),
+                updated_at: "2026-12-29T00:00:00Z".to_string(),
+                duplicate_of: None,
+            })
+            .unwrap();
+        history
+            .upsert(PublishHistoryRecord {
+                record_id: "bsky-unk".to_string(),
+                platform: "bluesky".to_string(),
+                draft_id: "d1".to_string(),
+                did: "did:plc:a".to_string(),
+                rkey: "3l1234567890a".to_string(),
+                idempotency_key: "ik-bsky-unk".to_string(),
+                text_sha256: "def".to_string(),
+                status: PublishRecordStatus::Unknown,
+                uri: None,
+                cid: None,
+                url: None,
+                handle: Some("a.bsky.social".to_string()),
+                failure_kind: Some("unknown_outcome".to_string()),
+                message: Some("uncertain".to_string()),
+                created_at: "2026-12-29T00:00:00Z".to_string(),
+                updated_at: "2026-12-29T00:00:00Z".to_string(),
+                duplicate_of: None,
+            })
+            .unwrap();
+
+        // Trigger lazy reconciliation via publish.history.
+        let (resp, _) = core.dispatch(&cv70_request(1, "publish.history", serde_json::json!({})));
+        let recs = resp.result.unwrap()["records"].as_array().unwrap().clone();
+        let x_rec = recs.iter().find(|r| r["record_id"] == "x-leftover").unwrap();
+        assert_eq!(x_rec["status"], "unknown");
+        assert!(!x_rec["message"].as_str().unwrap().contains("Bluesky"));
+        assert_eq!(x_tr.lock().unwrap().dials, 0);
+
+        // publish.resolve_unknown rejects non-X unknown record.
+        let (rej, _) = core.dispatch(&cv70_request(
+            2,
+            "publish.resolve_unknown",
+            serde_json::json!({ "record_id": "bsky-unk", "resolution": "mark_published" }),
+        ));
+        assert_eq!(rej.error.unwrap().data.unwrap()["kind"], "platform_unsupported");
+    }
+
+    #[test]
+    fn x_oauth2_port_busy_state_mismatch_access_denied_and_refresh_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+
+        // 1. Port already occupied -> port_unavailable.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr.clone(), clock.clone(), busy_port);
+        let (resp, _) = core.dispatch(&cv70_request(
+            1,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "cid" }),
+        ));
+        assert_eq!(resp.error.unwrap().data.unwrap()["kind"], "port_unavailable");
+        drop(occupied);
+
+        // 2. State mismatch -> failed and nothing saved.
+        core.social.x_callback_port = pick_free_port();
+        let port = core.social.x_callback_port;
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "cid" }),
+        ));
+        let flow_id = resp.result.unwrap()["flow_id"].as_str().unwrap().to_string();
+        {
+            use std::io::Write;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .write_all(b"GET /callback?code=c1&state=WRONG_STATE HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+        }
+        let mut st = serde_json::json!({ "status": "pending" });
+        for _ in 0..40 {
+            let (p, _) = core.dispatch(&cv70_request(
+                3,
+                "social.x.oauth2.poll",
+                serde_json::json!({ "flow_id": flow_id }),
+            ));
+            let val = p.result.unwrap();
+            if val["status"] != "pending" {
+                st = val;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(st["status"], "failed");
+        assert!(kr.stored().is_empty());
+
+        // 3. access_denied callback -> failed and nothing saved.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "social.x.oauth2.start",
+            serde_json::json!({ "client_id": "cid" }),
+        ));
+        let res = resp.result.unwrap();
+        let flow_id = res["flow_id"].as_str().unwrap().to_string();
+        let state = url::Url::parse(res["authorize_url"].as_str().unwrap())
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .to_string();
+        {
+            use std::io::Write;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!("GET /callback?error=access_denied&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            stream.write_all(req.as_bytes()).unwrap();
+        }
+        let mut st = serde_json::json!({ "status": "pending" });
+        for _ in 0..40 {
+            let (p, _) = core.dispatch(&cv70_request(
+                5,
+                "social.x.oauth2.poll",
+                serde_json::json!({ "flow_id": flow_id }),
+            ));
+            let val = p.result.unwrap();
+            if val["status"] != "pending" {
+                st = val;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(st["status"], "failed");
+        assert!(kr.stored().is_empty());
+
+        // 4. 401 on POST /2/tweets -> refresh once -> replay once -> success.
+        kr.set(crate::x_auth::X_KEY_ACTIVE, &SecretString::new("oauth2")).unwrap();
+        kr.set(
+            crate::x_auth::X_KEY_OAUTH2,
+            &SecretString::new(
+                serde_json::json!({
+                    "client_id": "cid",
+                    "access_token": "old_tok",
+                    "refresh_token": "old_rt",
+                    "expires_at": 1_700_005_000u64,
+                    "scope": "tweet.read tweet.write users.read offline.access",
+                    "user_id": "555",
+                    "username": "replayer",
+                    "connection_gen": 1
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        seed_draft(tmp.path(), "d-rep", "Replay test", DraftStatus::Succeeded, "2026-12-29T00:00:00Z");
+        x_tr.lock()
+            .unwrap()
+            .script
+            .push_back(Err(XApiFailure::protocol(401, "unauthorized", "expired")));
+        x_tr.lock().unwrap().script.push_back(x_json(
+            200,
+            serde_json::json!({
+                "access_token": "new_tok",
+                "refresh_token": "new_rt",
+                "expires_in": 7200,
+                "scope": "tweet.read tweet.write users.read offline.access"
+            }),
+        ));
+        x_tr.lock().unwrap().script.push_back(x_json(
+            201,
+            serde_json::json!({ "data": { "id": "190000111", "text": "Replay test" } }),
+        ));
+        let (post, _) = core.dispatch(&cv70_request(
+            6,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "d-rep",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "rep-1",
+            }),
+        ));
+        assert_eq!(post.result.unwrap()["status"], "published");
+
+        // 5. Refresh failure on 401 -> auth_expired + manual_reauth: true.
+        x_tr.lock()
+            .unwrap()
+            .script
+            .push_back(Err(XApiFailure::protocol(401, "unauthorized", "bad")));
+        x_tr.lock()
+            .unwrap()
+            .script
+            .push_back(Err(XApiFailure::protocol(400, "invalid_grant", "bad")));
+        let (fail_resp, _) = core.dispatch(&cv70_request(
+            7,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "d-rep",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "rep-2",
+                "allow_duplicate": true,
+            }),
+        ));
+        let ferr = fail_resp.error.unwrap();
+        assert_eq!(ferr.data.as_ref().unwrap()["kind"], "auth_expired");
+        assert_eq!(ferr.data.as_ref().unwrap()["manual_reauth"], true);
+        assert!(!ferr.message.contains("Bluesky"));
+
+        // 6. Disconnect when keyring backend fails returns credential_store_unavailable (never disconnected: true).
+        kr.fail_next(); // fail load_active_x_credential
+        let (d_err, _) = core.dispatch(&cv70_request(
+            8,
+            "social.disconnect",
+            serde_json::json!({ "platform": "x" }),
+        ));
+        assert_eq!(
+            d_err.error.unwrap().data.unwrap()["kind"],
+            "credential_store_unavailable"
+        );
+    }
+
+    #[test]
+    fn x_post_rate_limit_propagates_retry_after_and_unknown_retry_flag_sends_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kr = Arc::new(crate::publish::MemoryKeyring::default());
+        let x_tr = Arc::new(Mutex::new(crate::publish_x::FakeXTransport::default()));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+        let port = pick_free_port();
+        let mut core = make_x_test_core(tmp.path(), x_tr.clone(), kr.clone(), clock, port);
+
+        kr.set(crate::x_auth::X_KEY_ACTIVE, &SecretString::new("oauth1")).unwrap();
+        kr.set(
+            crate::x_auth::X_KEY_OAUTH1,
+            &SecretString::new(
+                serde_json::json!({
+                    "api_key": "ak",
+                    "api_secret": "as",
+                    "access_token": "at",
+                    "access_token_secret": "ats",
+                    "user_id": "101",
+                    "username": "o1user",
+                    "connection_gen": 1
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        seed_draft(tmp.path(), "d-rl", "Rate limit test", DraftStatus::Succeeded, "2026-12-29T00:00:00Z");
+
+        x_tr.lock().unwrap().script.push_back(Err(
+            XApiFailure::protocol(429, "rate-limit-exceeded", "slow down")
+                .with_rate_headers(Some(75), Some(1_700_000_075)),
+        ));
+        let (rl, _) = core.dispatch(&cv70_request(
+            1,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "d-rl",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "rl-1",
+            }),
+        ));
+        let rl_err = rl.error.unwrap();
+        assert_eq!(rl_err.data.as_ref().unwrap()["kind"], "rate_limited");
+        assert_eq!(rl_err.data.as_ref().unwrap()["retry_after"], 75);
+        assert_eq!(rl_err.data.as_ref().unwrap()["rate_limit_reset"], 1_700_000_075);
+        assert!(rl_err.message.contains("75 seconds"));
+
+        // Now force unknown (503) and retry explicitly with resolve_unknown: "retry".
+        x_tr.lock().unwrap().script.push_back(Err(XApiFailure::server(503)));
+        let (u, _) = core.dispatch(&cv70_request(
+            2,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "d-rl",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "rl-unk",
+            }),
+        ));
+        assert_eq!(u.error.unwrap().data.unwrap()["kind"], "unknown_outcome");
+
+        x_tr.lock().unwrap().script.push_back(x_json(
+            201,
+            serde_json::json!({ "data": { "id": "190000222", "text": "Rate limit test" } }),
+        ));
+        let (ok_retry, _) = core.dispatch(&cv70_request(
+            3,
+            "publish.post",
+            serde_json::json!({
+                "platform": "x",
+                "draft_id": "d-rl",
+                "draft_updated_at": "2026-12-29T00:00:00Z",
+                "idempotency_key": "rl-unk",
+                "resolve_unknown": "retry",
+            }),
+        ));
+        assert_eq!(ok_retry.result.unwrap()["status"], "published");
     }
 }

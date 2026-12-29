@@ -593,15 +593,15 @@ describe("Platform status consistency: Coming soon vs live-connectable Bluesky",
     expect(view.getByTestId("personaConnect-bluesky").className).toContain("pill-dark");
     expect(view.getByTestId("personaConnect-bluesky").textContent).toBe("Connect");
 
-    // Studio & Home coming soon counts include all 40 non-Bluesky destinations.
-    expect(text).toContain("0 connected · 40 coming soon");
-    expect(view.getByTestId("home-step-destinations").textContent).toContain("40 more coming soon");
+    // Studio & Home coming soon counts exclude live-connectable Bluesky and X (39 remaining).
+    expect(text).toContain("0 connected · 39 coming soon");
+    expect(view.getByTestId("home-step-destinations").textContent).toContain("39 more coming soon");
 
-    // Workflows target pill title/aria-label uses Coming soon.
-    const wfNonBsky = document.querySelector('[data-testid="wfTarget-instagram"], [data-testid="wfTarget-x"]');
-    if (wfNonBsky) {
-      expect(wfNonBsky.getAttribute("title")).toContain("Coming soon");
-      expect(wfNonBsky.getAttribute("aria-label")).toContain("Coming soon");
+    // Workflows target pill title/aria-label uses Coming soon for unsupported platforms.
+    const wfNonLive = document.querySelector('[data-testid="wfTarget-instagram"]');
+    if (wfNonLive) {
+      expect(wfNonLive.getAttribute("title")).toContain("Coming soon");
+      expect(wfNonLive.getAttribute("aria-label")).toContain("Coming soon");
     }
 
     // Stored local note data in persona.accounts is untouched.

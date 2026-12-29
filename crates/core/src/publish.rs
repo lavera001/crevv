@@ -315,6 +315,8 @@ pub enum PublishOutcomeClass {
     Network,
     Unknown,
     AuthExpired,
+    AccessDenied,
+    CreditsDepleted,
     RateLimited,
     ContentRejected,
 }
@@ -325,6 +327,8 @@ impl PublishOutcomeClass {
             PublishOutcomeClass::Network => "network",
             PublishOutcomeClass::Unknown => "unknown_outcome",
             PublishOutcomeClass::AuthExpired => "auth_expired",
+            PublishOutcomeClass::AccessDenied => "access_denied",
+            PublishOutcomeClass::CreditsDepleted => "credits_depleted",
             PublishOutcomeClass::RateLimited => "rate_limited",
             PublishOutcomeClass::ContentRejected => "content_rejected",
         }
@@ -335,6 +339,8 @@ impl PublishOutcomeClass {
             PublishOutcomeClass::Network => "Could not reach Bluesky before sending. Check your connection and try again.",
             PublishOutcomeClass::Unknown => "The publish outcome is uncertain. Please check Bluesky before retrying to avoid duplicate posts.",
             PublishOutcomeClass::AuthExpired => "Your Bluesky session expired. Reconnect Bluesky in Persona and try again.",
+            PublishOutcomeClass::AccessDenied => "The platform denied this request for your developer app. Check the app's permissions and access settings.",
+            PublishOutcomeClass::CreditsDepleted => "Your API credits are depleted. Add credits in the developer console and try again.",
             PublishOutcomeClass::RateLimited => "Bluesky rate-limited this request. Wait a moment and try again.",
             PublishOutcomeClass::ContentRejected => "Bluesky rejected this post content. Edit the text and try again.",
         }
