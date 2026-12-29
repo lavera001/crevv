@@ -262,21 +262,32 @@ function isInOrAfterWindow(recordCreatedAt: string, windowFloorMs: number | null
  */
 export async function reconcilePublishHistory(params: {
   draftId: string;
+  platforms?: string[];
   localKey?: string;
   localRecordId?: string;
   localFailureKind?: string;
   windowStartIso?: string;
   expectedUnknownKey?: string;
-  historyFn?: (args: { draft_id: string; platform: string; limit: number }) => Promise<{ records: PublishHistoryRecordWire[] }>;
+  historyFn?: (args: { draft_id: string; platform?: string; limit: number }) => Promise<{ records: PublishHistoryRecordWire[] }>;
 }): Promise<PublishHistoryCheckResult> {
   const fetchHistory = params.historyFn ?? publishHistory;
+  const targetPlats =
+    params.platforms && params.platforms.length > 0
+      ? Array.from(new Set(params.platforms.filter((p) => p === "bluesky" || p === "x")))
+      : ["bluesky"];
+  const queryPlatform = targetPlats.length === 1 ? targetPlats[0] : undefined;
   let records: PublishHistoryRecordWire[];
   try {
-    const res = await fetchHistory({ draft_id: params.draftId, platform: "bluesky", limit: 200 });
+    const res = await fetchHistory({
+      draft_id: params.draftId,
+      ...(queryPlatform ? { platform: queryPlatform } : {}),
+      limit: 200,
+    });
     if (!res || !Array.isArray(res.records)) {
       return { action: "error", message: "Unexpected publish history format; blocked publish confirmation to avoid duplicate posts" };
     }
-    records = sortRecordsNewestFirst(res.records);
+    const allowed = new Set(targetPlats);
+    records = sortRecordsNewestFirst(res.records.filter((r) => allowed.has(r.platform)));
   } catch (err) {
     const data = (err as { data?: { kind?: unknown } } | null)?.data;
     const kind = typeof data?.kind === "string" ? data.kind : undefined;
@@ -1102,9 +1113,13 @@ async function runStepsLoop(params: {
         ...(textDraftId ? { draftId: textDraftId } : {}),
         ...(mediaArtifacts.length > 0 ? { artifacts: mediaArtifacts } : {}),
       };
+      const primaryPlatform: "bluesky" | "x" =
+        (deps.workflow.platforms ?? []).includes("x") && !(deps.workflow.platforms ?? []).includes("bluesky")
+          ? "x"
+          : "bluesky";
       record.pendingPublish = {
         draftId: textDraftId ?? "",
-        platform: "bluesky",
+        platform: primaryPlatform,
         createdAt: nowFn(),
         ...(mediaArtifacts.length > 0 ? { artifacts: mediaArtifacts } : {}),
         ...(pureMedia ? { pureMedia: true } : {}),

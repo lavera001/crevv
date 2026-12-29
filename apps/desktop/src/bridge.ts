@@ -64,8 +64,12 @@ export type CrevvMethod =
   | "social.connect"
   | "social.status"
   | "social.disconnect"
+  | "social.x.oauth2.start"
+  | "social.x.oauth2.poll"
+  | "social.x.oauth2.cancel"
   | "publish.preflight"
   | "publish.post"
+  | "publish.resolve_unknown"
   | "publish.history"
   | "publish.test_post"
   // CV-70 · video generation boundary (ADR-5). Domain failures travel in the
@@ -113,13 +117,18 @@ export function errorHint(code: number | undefined, message?: string, method?: C
         case "social.connect":
           return message?.trim()
             ? message
-            : "Failed to connect Bluesky. Check your handle and app password.";
+            : "Failed to connect social account. Check your credentials and try again.";
         case "social.status":
           return message?.trim() ? message : "Unable to check social connection status.";
         case "social.disconnect":
-          return message?.trim() ? message : "Failed to disconnect Bluesky.";
+          return message?.trim() ? message : "Failed to disconnect social account.";
+        case "social.x.oauth2.start":
+        case "social.x.oauth2.poll":
+        case "social.x.oauth2.cancel":
+          return message?.trim() ? message : "X authorization could not be completed. Start Connect again.";
         case "publish.preflight":
         case "publish.post":
+        case "publish.resolve_unknown":
         case "publish.history":
           return message?.trim() ? message : "Publish request failed. Please try again.";
         case "plugin.video_gen":
@@ -137,11 +146,14 @@ export function errorHint(code: number | undefined, message?: string, method?: C
       if (
         method === "social.connect" ||
         method === "social.status" ||
-        method === "social.disconnect"
+        method === "social.disconnect" ||
+        method === "social.x.oauth2.start" ||
+        method === "social.x.oauth2.poll" ||
+        method === "social.x.oauth2.cancel"
       ) {
         return message?.trim()
           ? message
-          : "Bluesky connection failed. Please try again.";
+          : "Social connection failed. Please try again.";
       }
       if (method === "engine.secret.unlock" || method === "media.secret.unlock") {
         return message?.trim()
@@ -540,30 +552,114 @@ export function pluginHostScriptRun(params: {
   }>;
 }
 
-// --- M4 social/publish surface (CV-68, plan §6.3(b)) -----------------------
+// --- Social & publish surface ----------------------------------------------
 //
-// These wrappers are the minimal UI entry points. Command names and params
-// shapes are *proposed* per the plan and must pass owner review / M2 protocol
-// freeze before being treated as a stable contract. The app password is
-// forwarded once, in memory only: this module never stores, logs or echoes it.
+// Credentials are forwarded once in memory only: this module never stores,
+// logs, or echoes them.
 
-/// Explicit Connect only. The password is passed once and never cached here.
-export function socialConnect(params: {
-  platform?: string;
-  identifier: string;
-  password: string;
-}): Promise<unknown> {
+export const BLUESKY_APP_PASSWORDS_URL = "https://bsky.app/settings/app-passwords";
+export const X_DEVELOPER_CONSOLE_URL = "https://developer.x.com/en/portal/dashboard";
+export const X_OAUTH2_CALLBACK_URL = "http://127.0.0.1:53682/callback";
+
+export type SocialConnectParams =
+  | {
+      platform?: "bluesky" | string;
+      identifier: string;
+      password: string;
+    }
+  | {
+      platform: "x";
+      auth_mode: "oauth1";
+      api_key: string;
+      api_secret: string;
+      access_token: string;
+      access_token_secret: string;
+    };
+
+export type XOAuth2StartResult = {
+  authorize_url: string;
+  flow_id: string;
+  expires_at: number;
+};
+
+export type XOAuth2PollResult =
+  | { status: "pending" | "cancelled" | "expired" }
+  | {
+      status: "connected";
+      handle: string;
+      user_id: string;
+      auth_mode: "oauth2";
+      checked_at: string;
+    }
+  | { status: "failed"; message: string };
+
+/// Explicit Connect only. Credentials are passed once and never cached here.
+export function socialConnect(params: SocialConnectParams): Promise<unknown> {
   return callBridge("bridge_social_connect", { params }, "social.connect");
 }
 
-/// Backend probe (getSession); never triggers createSession.
-export function socialStatus(params?: { platform?: string }): Promise<unknown> {
+/// Start X OAuth 2.0 PKCE loopback authorization flow.
+export function socialXOAuth2Start(params: {
+  client_id: string;
+  client_secret?: string;
+}): Promise<XOAuth2StartResult> {
+  return callBridge(
+    "bridge_social_x_oauth2_start",
+    { params },
+    "social.x.oauth2.start",
+  ) as Promise<XOAuth2StartResult>;
+}
+
+/// Non-blocking status poll for an active X OAuth 2.0 flow.
+export function socialXOAuth2Poll(params: { flow_id: string }): Promise<XOAuth2PollResult> {
+  return callBridge(
+    "bridge_social_x_oauth2_poll",
+    { params },
+    "social.x.oauth2.poll",
+  ) as Promise<XOAuth2PollResult>;
+}
+
+/// Idempotent cancellation releasing the local loopback callback listener.
+export function socialXOAuth2Cancel(params: { flow_id: string }): Promise<{ cancelled: boolean }> {
+  return callBridge(
+    "bridge_social_x_oauth2_cancel",
+    { params },
+    "social.x.oauth2.cancel",
+  ) as Promise<{ cancelled: boolean }>;
+}
+
+/// Connection status. For X, default probe is false (local-only, zero network).
+export function socialStatus(params?: { platform?: string; probe?: boolean }): Promise<unknown> {
   return callBridge("bridge_social_status", { params: params ?? {} }, "social.status");
 }
 
-/// Delete the remote session (refreshJwt) and clear the keyring entry.
+/// Disconnect a social platform and remove credentials from the OS keyring.
 export function socialDisconnect(params?: { platform?: string }): Promise<unknown> {
   return callBridge("bridge_social_disconnect", { params: params ?? {} }, "social.disconnect");
+}
+
+/// Open an allowlisted URL in the system default browser via the Tauri host.
+/// Never falls back to in-WebView navigation.
+export async function openExternalUrl(url: string): Promise<void> {
+  let raw: unknown;
+  try {
+    raw = await invoke("open_external_url", { url });
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.message.trim()
+        ? err.message.trim()
+        : typeof err === "string" && err.trim()
+          ? err.trim()
+          : "Could not open the link in your browser. Please copy and open it manually.";
+    throw new Error(msg);
+  }
+  if (raw && typeof raw === "object" && "ok" in raw && (raw as BridgeResult).ok === false) {
+    const msg =
+      typeof (raw as BridgeResult).message === "string" && (raw as BridgeResult).message!.trim()
+        ? (raw as BridgeResult).message!.trim()
+        : "Could not open the link in your browser. Please copy and open it manually.";
+    throw new Error(msg);
+  }
 }
 
 export type PublishPreflightCheck = {
@@ -587,20 +683,30 @@ export type PublishAlreadyPublished = {
   record_id?: string;
 };
 
+export type XEstimatedCost = {
+  total_usd_micro: number;
+  total_usd: string;
+  tier: string;
+  table_version: string;
+  verified_at: string;
+};
+
 export type PublishPreflightResult = {
   ok: boolean;
   platform: string;
-  account: { handle: string; did: string } | null;
-  connection: "connected" | "disconnected" | "unreachable" | "unsupported";
+  account: { handle: string; did?: string; user_id?: string } | null;
+  connection: "connected" | "disconnected" | "unreachable" | "expired" | "unsupported";
   checks: PublishPreflightCheck[];
   graphemes: number;
   grapheme_limit: number;
+  length_unit?: "graphemes" | "weighted";
   bytes: number;
   byte_limit: number;
   links: PublishPreflightLink[];
   text_sha256: string;
   draft_updated_at?: string;
   already_published?: PublishAlreadyPublished;
+  estimated_cost?: XEstimatedCost;
 };
 
 export type PublishPostResult = {
@@ -608,8 +714,8 @@ export type PublishPostResult = {
   record_id: string;
   platform: string;
   draft_id: string;
-  uri: string;
-  cid: string;
+  uri?: string | null;
+  cid?: string | null;
   url?: string | null;
   handle?: string | null;
   published_at: string;
@@ -641,7 +747,7 @@ export type PublishHistoryResult = {
 };
 
 /// Server-verified preflight: platform support, connection state, draft status,
-/// grapheme/byte limits, link candidates, and duplicate detection.
+/// length limits, link candidates, cost estimate (X), and duplicate detection.
 export function publishPreflight(params: {
   platform: string;
   draft_id?: string;
@@ -658,8 +764,17 @@ export function publishPost(params: {
   draft_updated_at: string;
   idempotency_key: string;
   allow_duplicate?: boolean;
+  resolve_unknown?: "retry";
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
+}
+
+/// Zero-network manual resolution for an uncertain X publish record.
+export function publishResolveUnknown(params: {
+  record_id: string;
+  resolution: "mark_published";
+}): Promise<PublishPostResult> {
+  return callBridge("bridge_publish_resolve_unknown", { params }, "publish.resolve_unknown") as Promise<PublishPostResult>;
 }
 
 /// Read persisted publish history sorted newest first.

@@ -1010,7 +1010,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div>
               <strong style={{ fontSize: "13px" }}>Platform CLIs</strong>
-              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Platform integrations for single destinations. Non-Bluesky channels are coming soon.</div>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Platform integrations for single destinations. Only Bluesky and X support live connection right now.</div>
             </div>
           </div>
           {(platformRows.length ? platformRows : (s.platformClis || []).map((pc) => ({
@@ -1054,7 +1054,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               </div>
             );
           })}
-          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Only Bluesky supports live connection right now. Other channels are coming soon.</div>
+          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Only Bluesky and X support live connection right now. Other channels are coming soon.</div>
         </div>
 
         <div className="card-subtle od-stack" style={{ "--od-gap": "6px", marginTop: "14px" } as CSSProperties}>

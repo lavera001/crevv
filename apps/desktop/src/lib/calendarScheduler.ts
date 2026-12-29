@@ -56,6 +56,7 @@ export const SCHEDULE_REASON_CODES = [
   "draft_unreadable",
   "draft_not_ready",
   "not_connected",
+  "auth_expired",
   "unreachable",
   "preflight_error",
   "history_corrupt",
@@ -394,105 +395,149 @@ export async function evaluateSchedulePreflight(
       reason: "No saved draft is bound to this scheduled post.",
     };
   }
-  if (!(ev.platforms ?? []).includes("bluesky")) {
+  const liveTargets = Array.from(
+    new Set((ev.platforms ?? []).filter((p) => p === "bluesky" || p === "x")),
+  );
+  if (liveTargets.length === 0) {
     return {
       outcome: "failed",
       reasonCode: "platform_unsupported",
-      reason: "Only Bluesky supports live publishing right now.",
+      reason: "Only Bluesky and X support live publishing right now.",
     };
   }
 
   const runPreflight = deps.preflightFn ?? publishPreflight;
   const runDraftRead = deps.draftReadFn ?? draftRead;
 
-  let pf: PublishPreflightResult;
-  try {
-    pf = await runPreflight({ platform: "bluesky", draft_id: ev.draftId });
-  } catch (err) {
-    const meta = extractErrorMeta(err);
-    if (meta.isHistoryCorrupt) {
+  const blocking: string[] = [];
+  const warnings: string[] = [];
+  let allOk = true;
+  let anyReady = false;
+  let firstFailure: { reasonCode: ScheduleReasonCode; reason: string; failureKind?: string } | null = null;
+
+  for (const platform of liveTargets) {
+    const platLabel = platform === "x" ? "X" : "Bluesky";
+    let pf: PublishPreflightResult;
+    try {
+      pf = await runPreflight({ platform, draft_id: ev.draftId });
+    } catch (err) {
+      const meta = extractErrorMeta(err);
+      if (meta.isHistoryCorrupt) {
+        return {
+          outcome: "failed",
+          reasonCode: "history_corrupt",
+          reason: "Publish history is corrupted. Repair publish history before continuing.",
+          failureKind: "history_corrupt",
+        };
+      }
+      if (!firstFailure) {
+        firstFailure = {
+          reasonCode: "preflight_error",
+          reason: meta.message || "Preflight check could not be completed.",
+        };
+      }
+      blocking.push(`${platLabel}: ${meta.message || "Preflight check could not be completed."}`);
+      allOk = false;
+      continue;
+    }
+
+    if (!pf.ok) allOk = false;
+    for (const c of pf.checks) {
+      const txt = sanitizeScheduleText(c.message || c.id);
+      if (!txt) continue;
+      if (c.level === "block" && !c.ok) blocking.push(liveTargets.length > 1 ? `${platLabel}: ${txt}` : txt);
+      if (c.level === "warn") warnings.push(liveTargets.length > 1 ? `${platLabel}: ${txt}` : txt);
+    }
+
+    const draftExistsCheck = pf.checks.find((c) => c.id === "draft_exists");
+    if (draftExistsCheck && !draftExistsCheck.ok) {
+      let deleted = /not[\s_-]?found|missing|deleted/i.test(draftExistsCheck.message ?? "");
+      try {
+        await runDraftRead({ draft_id: ev.draftId });
+      } catch (readErr) {
+        deleted = deleted || isNotFoundError(readErr);
+      }
       return {
         outcome: "failed",
-        reasonCode: "history_corrupt",
-        reason: "Publish history is corrupted. Repair publish history before continuing.",
-        failureKind: "history_corrupt",
+        reasonCode: deleted ? "draft_deleted" : "draft_unreadable",
+        reason: deleted
+          ? "The bound draft was deleted."
+          : "The bound draft could not be read.",
+        preflight: sanitizeSchedulePreflight({ ok: false, blocking, warnings }),
       };
     }
-    return {
-      outcome: "failed",
-      reasonCode: "preflight_error",
-      reason: meta.message || "Preflight check could not be completed.",
-    };
+
+    const draftStatusCheck = pf.checks.find((c) => c.id === "draft_status");
+    if (draftStatusCheck && !draftStatusCheck.ok) {
+      return {
+        outcome: "failed",
+        reasonCode: "draft_not_ready",
+        reason: sanitizeScheduleText(draftStatusCheck.message) || "The bound draft is not ready to publish.",
+        preflight: sanitizeSchedulePreflight({ ok: false, blocking, warnings }),
+      };
+    }
+
+    if (pf.connection === "disconnected") {
+      if (!firstFailure) {
+        firstFailure = {
+          reasonCode: "not_connected",
+          reason: `${platLabel} account is not connected.`,
+        };
+      }
+      continue;
+    }
+    if (pf.connection === "expired") {
+      // Fail closed on expired credentials — never enter awaiting_confirmation for this platform.
+      if (!firstFailure || liveTargets.length === 1) {
+        firstFailure = {
+          reasonCode: "auth_expired",
+          reason: `${platLabel} authorization expired. Reconnect ${platLabel} in Persona.`,
+          failureKind: "auth_expired",
+        };
+      }
+      continue;
+    }
+    if (pf.connection === "unreachable") {
+      if (!firstFailure) {
+        firstFailure = {
+          reasonCode: "unreachable",
+          reason: `${platLabel} service is currently unreachable.`,
+        };
+      }
+      continue;
+    }
+    if (pf.connection === "unsupported") {
+      if (!firstFailure) {
+        firstFailure = {
+          reasonCode: "platform_unsupported",
+          reason: "This platform is not supported for live publishing.",
+        };
+      }
+      continue;
+    }
+
+    anyReady = true;
   }
 
-  const blocking = pf.checks
-    .filter((c) => c.level === "block" && !c.ok)
-    .map((c) => sanitizeScheduleText(c.message || c.id));
-  const warnings = pf.checks
-    .filter((c) => (c.level === "warn" && c.ok) || (c.level === "warn" && !c.ok))
-    .map((c) => sanitizeScheduleText(c.message || c.id));
   const preflightSummary = sanitizeSchedulePreflight({
-    ok: pf.ok,
+    ok: allOk && !firstFailure,
     blocking,
     warnings,
   });
 
-  const draftExistsCheck = pf.checks.find((c) => c.id === "draft_exists");
-  if (draftExistsCheck && !draftExistsCheck.ok) {
-    let deleted = /not[\s_-]?found|missing|deleted/i.test(draftExistsCheck.message ?? "");
-    try {
-      await runDraftRead({ draft_id: ev.draftId });
-    } catch (readErr) {
-      deleted = deleted || isNotFoundError(readErr);
-    }
+  // Fail closed when expired (single or multi-platform) or when no target platform is ready.
+  if (firstFailure && (firstFailure.reasonCode === "auth_expired" || !anyReady)) {
     return {
       outcome: "failed",
-      reasonCode: deleted ? "draft_deleted" : "draft_unreadable",
-      reason: deleted
-        ? "The bound draft was deleted."
-        : "The bound draft could not be read.",
+      reasonCode: firstFailure.reasonCode,
+      reason: firstFailure.reason,
+      ...(firstFailure.failureKind ? { failureKind: firstFailure.failureKind } : {}),
       preflight: preflightSummary,
     };
   }
 
-  const draftStatusCheck = pf.checks.find((c) => c.id === "draft_status");
-  if (draftStatusCheck && !draftStatusCheck.ok) {
-    return {
-      outcome: "failed",
-      reasonCode: "draft_not_ready",
-      reason: sanitizeScheduleText(draftStatusCheck.message) || "The bound draft is not ready to publish.",
-      preflight: preflightSummary,
-    };
-  }
-
-  if (pf.connection === "disconnected") {
-    return {
-      outcome: "failed",
-      reasonCode: "not_connected",
-      reason: "Bluesky account is not connected.",
-      preflight: preflightSummary,
-    };
-  }
-  if (pf.connection === "unreachable") {
-    return {
-      outcome: "failed",
-      reasonCode: "unreachable",
-      reason: "Bluesky service is currently unreachable.",
-      preflight: preflightSummary,
-    };
-  }
-  if (pf.connection === "unsupported") {
-    return {
-      outcome: "failed",
-      reasonCode: "platform_unsupported",
-      reason: "This platform is not supported for live publishing.",
-      preflight: preflightSummary,
-    };
-  }
-
-  // Connection is healthy and draft exists & is ready; any remaining check issues
-  // (empty body, length limits, link hints, duplicate warnings) stay in preflight
-  // summary and are enforced inside PublishConfirmModal.
+  // At least one target platform is connected and draft exists & is ready; any remaining
+  // check issues stay in preflight summary and are enforced inside PublishConfirmModal.
   return {
     outcome: "awaiting_confirmation",
     preflight: preflightSummary,
@@ -531,12 +576,16 @@ export async function reconcileCalendarScheduleRun(
       message: "No draft is bound to reconcile against publish history.",
     };
   }
+  const liveTargets = Array.from(
+    new Set((ev.platforms ?? []).filter((p) => p === "bluesky" || p === "x")),
+  );
+  const queryPlatform = liveTargets.length === 1 ? liveTargets[0] : undefined;
   const fetchHistory = historyFn ?? publishHistory;
   let records: PublishHistoryRecordWire[];
   try {
     const res = await fetchHistory({
       draft_id: ev.draftId,
-      platform: "bluesky",
+      ...(queryPlatform ? { platform: queryPlatform } : {}),
       limit: MAX_PUBLISH_HISTORY_LIMIT,
     });
     if (!res || !Array.isArray(res.records)) {
@@ -548,11 +597,14 @@ export async function reconcileCalendarScheduleRun(
         message: "Unexpected publish history response; blocked to avoid duplicate posts.",
       };
     }
-    records = [...res.records].sort((a, b) =>
-      a.created_at !== b.created_at
-        ? b.created_at.localeCompare(a.created_at)
-        : b.record_id.localeCompare(a.record_id),
-    );
+    const allowedSet = liveTargets.length > 0 ? new Set<string>(liveTargets) : null;
+    records = res.records
+      .filter((r) => !allowedSet || allowedSet.has(r.platform))
+      .sort((a, b) =>
+        a.created_at !== b.created_at
+          ? b.created_at.localeCompare(a.created_at)
+          : b.record_id.localeCompare(a.record_id),
+      );
   } catch (err) {
     const meta = extractErrorMeta(err);
     if (meta.isHistoryCorrupt) {
@@ -596,7 +648,7 @@ export async function reconcileCalendarScheduleRun(
       message:
         exact.status === "sending"
           ? "A publish attempt is still in progress. Check publish history again before retrying."
-          : "The previous publish outcome is still uncertain. Verify on Bluesky before retrying.",
+          : `The previous publish outcome is still uncertain. Verify on ${exact.platform === "x" ? "X" : "Bluesky"} before retrying.`,
     };
   }
 
@@ -610,12 +662,13 @@ export async function reconcileCalendarScheduleRun(
     };
   }
 
+  const targetHint = liveTargets.length === 1 && liveTargets[0] === "x" ? "X" : "Bluesky or X";
   return {
     status: "blocked",
     reasonCode: "needs_reconcile",
     failureKind: "unknown_outcome",
     needsReconcile: true,
-    message: "No matching record found in publish history yet. Verify on Bluesky before retrying.",
+    message: `No matching record found in publish history yet. Verify on ${targetHint} before retrying.`,
   };
 }
 

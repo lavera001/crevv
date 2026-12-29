@@ -160,21 +160,35 @@ pub fn estimate(posts: &[PostInput], price: &PriceTable) -> CostEstimate {
 /// - Chinese punctuation (，。！？；：（）《》「」) terminates a bare domain,
 ///   so `看这里。example.com，谢谢` still detects `example.com`;
 /// - scheme matching is case-insensitive; Unicode whitespace separates.
-fn contains_url(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("http://") || lower.contains("https://") {
-        return true;
-    }
-    // Scan contiguous "word" tokens. `@`, `+`, `_` are included as word
-    // bytes so a whole e-mail address (local part incl. dots/plus, `@`,
-    // domain) becomes ONE token. Any token containing `@` is a mailbox and
-    // skipped wholesale — this guards both the domain after `@` and a
-    // dotted/plus local part before it, without positional guesswork that
-    // breaks on repeated domains. Advancing only over ASCII word bytes keeps
-    // slicing on UTF-8 boundaries (a CJK byte fails `is_word_byte`).
+pub fn contains_url(text: &str) -> bool {
+    !extract_url_matches(text).is_empty()
+}
+
+/// Extract all HTTP(S) URLs and bare domain tokens detected by the X cost
+/// estimator's rules so preflight link warnings and cost estimation stay
+/// strictly consistent.
+pub fn extract_url_matches(text: &str) -> Vec<String> {
+    let mut matches = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        let rest_bytes = &bytes[i..];
+        let is_http = rest_bytes.len() >= 7 && rest_bytes[..7].eq_ignore_ascii_case(b"http://");
+        let is_https = rest_bytes.len() >= 8 && rest_bytes[..8].eq_ignore_ascii_case(b"https://");
+        if is_http || is_https {
+            let start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] < 0x80
+            {
+                i += 1;
+            }
+            let raw = text[start..i].trim_end_matches(|c: char| {
+                matches!(c, ',' | '.' | ';' | ':' | ')' | ']' | '}')
+            });
+            matches.push(raw.to_string());
+            continue;
+        }
         if is_word_byte(bytes[i]) {
             let start = i;
             while i < bytes.len() && is_word_byte(bytes[i]) {
@@ -182,13 +196,13 @@ fn contains_url(text: &str) -> bool {
             }
             let token = &text[start..i];
             if !token.contains('@') && looks_like_bare_domain(token) {
-                return true;
+                matches.push(token.trim_end_matches('.').to_string());
             }
         } else {
             i += 1;
         }
     }
-    false
+    matches
 }
 
 /// A byte that may appear inside an e-mail/domain "word": ASCII letter,

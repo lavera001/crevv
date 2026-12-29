@@ -113,7 +113,7 @@ describe("PublishConfirmModal (shared)", () => {
     let closed = false;
     const view = renderWithProviders(
       <PublishConfirmModal
-        platforms={["bluesky", "x"]}
+        platforms={["bluesky", "instagram"]}
         draftId="d1"
         postTitle="Hello"
         previewText="Hello world"

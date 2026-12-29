@@ -683,14 +683,14 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
             </article>
           ))}
           {wb.settings.platformClis.map((cli) => {
-            const isBluesky = cli.destination === "bluesky";
-            const statusLabel = isBluesky ? (cli.status === "connected" ? "Connected" : "") : "Coming soon";
+            const isConnectable = cli.destination === "bluesky" || cli.destination === "x";
+            const statusLabel = isConnectable ? (cli.status === "connected" ? "Connected" : "") : "Coming soon";
             return (
               <article key={cli.id} className="card od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties}>
                 <div className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
                   <span className="badge-pill badge-neutral">Adapter setup</span>
                   {statusLabel ? (
-                    <span className={`badge-pill ${isBluesky ? "badge-active" : "badge-soon"}`}>{statusLabel}</span>
+                    <span className={`badge-pill ${isConnectable ? "badge-active" : "badge-soon"}`}>{statusLabel}</span>
                   ) : null}
                 </div>
                 <strong style={{ fontSize: "14px" }}>{cli.name}</strong>

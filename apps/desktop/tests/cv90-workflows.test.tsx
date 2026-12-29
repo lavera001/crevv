@@ -679,7 +679,7 @@ describe("CV-90 sequential runner", () => {
       expect(fullRes.record.steps[2].draftId).toBe("dr-launch");
       expect(fullRes.record.steps[3].status).toBe("succeeded");
       expect(fullRes.record.pendingPublish?.draftId).toBe("dr-launch");
-      expect(fullRes.record.pendingPublish?.platform).toBe("bluesky");
+      expect(fullRes.record.pendingPublish?.platform).toBe("x");
       expect(dispatched.some((a) => a.type === "studio/bindDraft" && a.draftId === "dr-launch")).toBe(true);
 
       const published = applyPublishSuccessToRun(fullRes.record, "s5", {
@@ -877,7 +877,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
 
     const view = render(
       <PublishConfirmModal
-        platforms={["bluesky", "x"]}
+        platforms={["bluesky", "instagram"]}
         draftId="dr-1"
         idempotencyKey="key-reused-42"
         onClose={() => {}}
@@ -1045,7 +1045,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
     const seed = createInitialWorkbenchData();
     seed.workflows[0] = {
       ...seed.workflows[0],
-      platforms: ["x"],
+      platforms: ["instagram"],
       lastRunRecord: {
         runId: "run-conflict",
         startedAt: "2026-12-27T01:00:00.000Z",
@@ -1094,7 +1094,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
     expect(pubStep.idempotencyKey).toBe("key-unk-c1");
     expect(pubStep.recordId).toBe("rec-unk-c1");
     // wf.platforms untouched.
-    expect(getData().workflows[0].platforms).toEqual(["x"]);
+    expect(getData().workflows[0].platforms).toEqual(["instagram"]);
   });
 
   it("WorkflowsView shows unavailable saved engine option without silent substitution", async () => {
@@ -1295,6 +1295,7 @@ describe("CV-90 PublishConfirmModal & WorkflowsView integration", () => {
       const seed = createInitialWorkbenchData();
       seed.workflows[0] = {
         ...seed.workflows[0],
+        platforms: ["bluesky"],
         lastRunRecord: {
           runId: "run-gap1",
           startedAt: "2026-12-27T01:00:00.000Z",

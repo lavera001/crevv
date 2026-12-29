@@ -17,11 +17,15 @@ mod dispatch;
 pub mod draft;
 pub mod draft_lint;
 pub mod engine;
+pub mod external_url;
 pub mod keyring;
 pub mod publish;
+pub mod publish_x;
 mod probe;
 pub mod session;
+pub mod x_auth;
 pub mod x_cost;
+mod x_crypto;
 
 #[cfg(test)]
 mod test_support;
