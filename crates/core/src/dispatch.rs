@@ -28,11 +28,17 @@ use crate::draft::{
     build_prompt, spawn_worker_with_settle, validate_request, AttemptShared, AttemptTerminal,
     DraftError, DraftFrame, DraftRegistry, DraftRequest, DraftState, FrameKind, TerminalSlot,
 };
-use crate::engine::cli_catalog::{scan_clis, CliScanParams};
+use crate::engine::cli_catalog::{
+    friendly_cli_name, resolve_cli_for_entry, scan_clis, CliScanParams,
+};
+use crate::engine::cli_exec::{
+    isolated_workdir, list_cli_models, run_cli_oneshot, test_cli, CliExecRequest, CliModelsParams,
+    CliTestParams, CLI_GEN_TIMEOUT,
+};
 use crate::engine::secret::{self as engine_secret, KeyRoot};
 use crate::engine::{
     delete_engine_entry, engine_list, engine_secret_set, find_engine, save_engine_entry,
-    EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
+    set_active_engine, EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
 };
 use crate::external_url::X_OAUTH2_CALLBACK_PORT;
 use crate::keyring::{KeyringStore, OsKeyringStore, SecretString};
@@ -636,7 +642,13 @@ struct EngineSecretUnlockParams {
 /// Engine job captured for one draft worker.
 enum DraftJob {
     Api(EngineConfig),
-    Cli { program: String, args: Vec<String> },
+    Cli {
+        cli_id: String,
+        display_name: String,
+        program: String,
+        model: Option<String>,
+        args: Vec<String>,
+    },
     Media(MediaJobSpec),
 }
 
@@ -979,6 +991,9 @@ impl Core {
             "draft.delete" => self.draft_delete(request),
             "engine.list" => self.engine_list(request),
             "engine.cli.scan" => self.engine_cli_scan(request),
+            "engine.cli.models" => self.engine_cli_models(request),
+            "engine.test_cli" => self.engine_test_cli(request),
+            "engine.set_active" => self.engine_set_active(request),
             "engine.config.save" => self.engine_config_save(request),
             "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
@@ -2379,13 +2394,33 @@ impl Core {
                         secret,
                     )
                 }
-                EngineKind::Cli => (
-                    DraftJob::Cli {
-                        program: entry.command.clone().unwrap_or_default(),
-                        args: entry.args.clone(),
-                    },
-                    String::new(),
-                ),
+                EngineKind::Cli => {
+                    let resolved = resolve_cli_for_entry(
+                        &entry.engine_id,
+                        entry.cli_id.as_deref(),
+                        entry.command.as_deref(),
+                    );
+                    let cli_id = entry
+                        .cli_id
+                        .clone()
+                        .or_else(|| resolved.map(|c| c.cli_id.to_string()))
+                        .unwrap_or_else(|| entry.engine_id.clone());
+                    let display_name = friendly_cli_name(
+                        &entry.engine_id,
+                        entry.cli_id.as_deref(),
+                        entry.command.as_deref(),
+                    );
+                    (
+                        DraftJob::Cli {
+                            cli_id,
+                            display_name,
+                            program: entry.command.clone().unwrap_or_default(),
+                            model: entry.model.clone(),
+                            args: entry.args.clone(),
+                        },
+                        String::new(),
+                    )
+                }
             };
             (j, s, entry.engine_id)
         };
@@ -2511,6 +2546,7 @@ impl Core {
             }
         };
 
+        let job_root = root.clone();
         let registry = Arc::clone(&self.drafts.registry);
         let job_secret = redact_secret.clone();
         let job_shared = Arc::clone(&shared);
@@ -2547,65 +2583,46 @@ impl Core {
                     };
                     run_generation(&config, &prompt, &mut redacting)
                 }
-                DraftJob::Cli { program, args } => {
+                DraftJob::Cli {
+                    cli_id,
+                    display_name,
+                    program,
+                    model,
+                    args,
+                } => {
                     if sink.cancelled() {
                         return Err(DraftError::Cancelled);
                     }
-                    // The CLI session layer takes `&mut AdapterSupervisor`.
-                    // Running it in the worker (own supervisor built from the
-                    // saved engine config) leaves the dispatch loop free to
-                    // accept `draft.cancel`/`ping`; the call itself runs on a
-                    // child thread so cancellation is observed promptly
-                    // instead of waiting out the adapter call timeout.
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    std::thread::Builder::new()
-                        .name("draft-cli-io".into())
-                        .spawn(move || {
-                            let display_name = PathBuf::from(&program)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("CLI engine")
-                                .to_string();
-                            let launch = LaunchSpec {
-                                program: PathBuf::from(program),
-                                args,
-                                env: Vec::new(),
-                            };
-                            let mut supervisor =
-                                AdapterSupervisor::new_with_launchers(Some(launch), None);
-                            let result = supervisor
-                                .ensure_cli()
-                                .and_then(|()| supervisor.invoke_cli(&prompt))
-                                .map_err(|err| match err {
-                                    AdapterError::CliCold | AdapterError::CliStopped => {
-                                        DraftError::EngineCold(format!(
-                                            "CLI engine ({display_name}) was not found or could not be started on this machine. Check Local CLI in Settings."
-                                        ))
-                                    }
-                                    other => adapter_to_draft_error(other),
-                                });
-                            let _ = tx.send(result);
-                        })
-                        .map_err(|_| DraftError::EngineCold("Failed to start CLI thread".into()))?;
-                    loop {
-                        match rx.recv_timeout(std::time::Duration::from_millis(10)) {
-                            Ok(Ok(stats)) => {
-                                if sink.cancelled() {
-                                    return Err(DraftError::Cancelled);
-                                }
-                                return run_cli_full_text(stats.output, sink);
+                    let workdir = isolated_workdir(&job_root).map_err(|err| {
+                        DraftError::EngineCold(format!(
+                            "Failed to prepare isolated working directory: {err}"
+                        ))
+                    })?;
+                    let req = CliExecRequest {
+                        cli_id,
+                        display_name,
+                        binary_path: PathBuf::from(program),
+                        prompt,
+                        model,
+                        extra_args: args,
+                        workdir,
+                        timeout: CLI_GEN_TIMEOUT,
+                    };
+                    let cancel_shared = Arc::clone(&job_shared);
+                    match run_cli_oneshot(&req, &|| cancel_shared.is_cancelled()) {
+                        Ok(out) => {
+                            if sink.cancelled() {
+                                return Err(DraftError::Cancelled);
                             }
-                            Ok(Err(err)) => return Err(err),
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                if sink.cancelled() {
-                                    return Err(DraftError::Cancelled);
-                                }
-                            }
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(DraftError::EngineCold("CLI thread exited unexpectedly".into()))
-                            }
+                            run_cli_full_text(out.text, sink)
                         }
+                        Err(err)
+                            if err.kind
+                                == crate::engine::cli_exec::CliExecErrorKind::Cancelled =>
+                        {
+                            Err(DraftError::Cancelled)
+                        }
+                        Err(err) => Err(DraftError::EngineCold(err.message)),
                     }
                 }
             }
@@ -3302,6 +3319,100 @@ impl Core {
             ),
             Err(err) => (
                 engine_error_response(request.id, "engine.cli.scan", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.cli.models`: refresh available models for a CLI, falling back
+    /// to its built-in list on failure.
+    fn engine_cli_models(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliModelsParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        format!("Invalid engine.cli.models params: {err}"),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        match list_cli_models(&root, &params) {
+            Ok(result) => (
+                ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.cli.models", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.test_cli`: send a short connection-test prompt to a local CLI.
+    fn engine_test_cli(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliTestParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        format!("Invalid engine.test_cli params: {err}"),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        match test_cli(&root, &params) {
+            Ok(result) => (
+                ok(request.id, serde_json::to_value(result).unwrap_or_default()),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.test_cli", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `engine.set_active`: set the single active local CLI without touching
+    /// saved command, args, or model.
+    fn engine_set_active(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "engineId")]
+            engine_id: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "Invalid engine.set_active params (engine_id required)",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        match set_active_engine(&root, &params.engine_id) {
+            Ok(active_engine_id) => (
+                ok(
+                    request.id,
+                    serde_json::json!({ "active_engine_id": active_engine_id }),
+                ),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                engine_error_response(request.id, "engine.set_active", err),
                 AfterResponse::Continue,
             ),
         }
@@ -6612,19 +6723,6 @@ fn store_error_response(id: u64, err: StoreError) -> JsonRpcResponse {
             serde_json::json!({ "kind": "conflict", "code": "updated_at_mismatch" }),
         ),
         _ => error(id, -32000, message),
-    }
-}
-
-fn adapter_to_draft_error(err: AdapterError) -> DraftError {
-    match err {
-        AdapterError::CliCold => DraftError::EngineCold(
-            "CLI engine was not found or could not be started on this machine. Check Local CLI in Settings.".into(),
-        ),
-        AdapterError::McpCold => DraftError::EngineCold("MCP session is not ready".into()),
-        AdapterError::CliStopped => DraftError::EngineCold(
-            "CLI engine has stopped or could not be started on this machine. Check Local CLI in Settings.".into(),
-        ),
-        AdapterError::McpToolError(peer) => DraftError::Peer(peer.to_string()),
     }
 }
 
@@ -10588,13 +10686,28 @@ for raw in sys.stdin:
     // --- CV-37 M3 / T2b: 11 new draft+engine routes -------------------------
 
     fn save_cli_engine(core: &mut Core, id: &str) {
-        let program = crate::test_support::fixture_path("cli-fixture");
+        let bin_dir = core.config_root().join("fake-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let program = bin_dir.join("pi");
+        if !program.exists() {
+            let script = r#"#!/bin/sh
+prompt=""
+for arg in "$@"; do prompt="$arg"; done
+if [ "$prompt" = "slow" ]; then
+  sleep 10
+fi
+printf 'cli:%s\n' "$prompt"
+"#;
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let (resp, _) = core.dispatch(&JsonRpcRequest::new(
             900,
             "engine.config.save",
             serde_json::json!({
                 "kind": "cli",
                 "engine_id": id,
+                "cli_id": "pi",
                 "command": program.to_string_lossy(),
                 "args": [],
             }),
@@ -12080,13 +12193,15 @@ for raw in sys.stdin:
         let mut params = EngineConfigSaveParams {
             kind: EngineKind::Api,
             engine_id: "e1".into(),
+            cli_id: None,
             command: None,
             args: None,
             base_url: Some("https://api.example.com/v1".into()),
-            model: Some("valid-model-name".into()),
+            model: Some(Some("valid-model-name".into())),
             price_per_call_usd: Some(0.42),
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         crate::engine::save_engine_entry(tmp.path(), &params).unwrap();
         crate::engine::engine_secret_set(
@@ -12157,13 +12272,15 @@ for raw in sys.stdin:
             &EngineConfigSaveParams {
                 kind: EngineKind::Api,
                 engine_id: "e1".into(),
+                cli_id: None,
                 command: None,
                 args: None,
                 base_url: Some("https://api.example.com/v1".into()),
-                model: Some("valid-model-name".into()),
+                model: Some(Some("valid-model-name".into())),
                 price_per_call_usd: None,
                 key_ref: None,
                 allow_private: false,
+                set_active: None,
             },
         )
         .unwrap();
@@ -13311,9 +13428,11 @@ for raw in sys.stdin:
         workbench_store::write_archive(&root, &serde_json::to_vec(&wb).unwrap(), false).unwrap();
         let eng = crate::engine::EngineConfig {
             version: 1,
+            active_engine_id: None,
             engines: vec![crate::engine::EngineEntry {
                 kind: EngineKind::Api,
                 engine_id: "byok-openai".into(),
+                cli_id: None,
                 command: None,
                 args: Vec::new(),
                 base_url: Some("https://api.openai.com/v1".into()),

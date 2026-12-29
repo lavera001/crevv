@@ -36,7 +36,12 @@ import { PageStates } from "../ui/PageStates";
 import { DarkSelect } from "../ui/DarkSelect";
 import { Modal } from "../ui/Modal";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
-import { notifyEnginesChanged } from "../../lib/engines";
+import {
+  engineDisplayName,
+  notifyEnginesChanged,
+  setCliTestState,
+  useCliTestStates,
+} from "../../lib/engines";
 import { clearDraftSyncCache } from "../../lib/draftSync";
 import { notifyPublishHistoryChanged } from "../../lib/publishHistory";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -73,11 +78,14 @@ import {
   backupExport,
   backupImport,
   backupReset,
+  engineCliModels,
   engineCliScan,
   engineConfigDelete,
   engineConfigSave,
   engineList,
   engineSecretSet,
+  engineSetActive,
+  engineTestCli,
   mediaProviderDelete,
   mediaProviderSave,
   mediaSecretSet,
@@ -428,7 +436,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [cliScanning, setCliScanning] = useState(false);
   const [cliScanError, setCliScanError] = useState<string | null>(null);
   const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
+  const [customArgsDrafts, setCustomArgsDrafts] = useState<Record<string, string>>({});
+  const [cliModelsById, setCliModelsById] = useState<Record<string, string[]>>({});
+  const [cliAdvancedOpen, setCliAdvancedOpen] = useState<Record<string, boolean>>({});
   const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
+  const cliTestStates = useCliTestStates();
   const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
   const [mediaPassphrase, setMediaPassphrase] = useState("");
@@ -788,29 +800,159 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     );
   };
 
-  const useCliRow = async (cli: CliScanRow) => {
+  const activateCliRow = async (cli: CliScanRow) => {
     const customPath = customPaths[cli.cli_id]?.trim();
     const command = customPath || cli.path || "";
-    if (!command) {
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    if (!cli.saved && !command) {
       act({ type: "ui/toast", text: `${cli.name} is not installed yet` });
       return;
     }
     setCliActionBusy(cli.cli_id);
     try {
-      await engineConfigSave({
-        kind: "cli",
-        engine_id: cli.engine_id ?? `cli-${cli.cli_id}`,
-        command,
-      });
+      if (cli.saved) {
+        await engineSetActive({ engine_id: engineId });
+      } else {
+        await engineConfigSave({
+          kind: "cli",
+          engine_id: engineId,
+          cli_id: cli.cli_id,
+          command,
+          set_active: true,
+        });
+      }
+      // Keep Home synced when switching Active CLI in Settings.
+      act({ type: "home/setEngine", engineId });
       notifyEnginesChanged();
       await runCliScan();
-      act({ type: "ui/toast", text: `Saved ${cli.name} to Crevv` });
+      act({ type: "ui/toast", text: `Activated ${cli.name}` });
     } catch (err) {
-      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save CLI config" });
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to activate CLI" });
     } finally {
       setCliActionBusy(null);
     }
   };
+
+  const saveCliModel = async (cli: CliScanRow, nextModel: string) => {
+    const modelValue = nextModel === "CLI default" ? "" : nextModel;
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    const customPath = customPaths[cli.cli_id]?.trim();
+    const command = customPath || cli.path || undefined;
+    if (!cli.saved && !command) {
+      act({ type: "ui/toast", text: `${cli.name} is not installed yet` });
+      return;
+    }
+    setCliScanRows((prev) =>
+      prev.map((row) =>
+        row.cli_id === cli.cli_id
+          ? { ...row, model: modelValue || null }
+          : row,
+      ),
+    );
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineConfigSave({
+        kind: "cli",
+        engine_id: engineId,
+        cli_id: cli.cli_id,
+        ...(cli.saved ? {} : { command, set_active: true }),
+        model: modelValue,
+      });
+      if (!cli.saved) {
+        act({ type: "home/setEngine", engineId });
+      }
+      notifyEnginesChanged();
+      await runCliScan();
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save CLI model" });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const saveCliCustomArgs = async (cli: CliScanRow) => {
+    const raw = customArgsDrafts[cli.cli_id] ?? (cli.custom_args ?? []).join(" ");
+    const parsedArgs = raw.trim() ? raw.trim().split(/\s+/).filter(Boolean) : [];
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    const command = customPaths[cli.cli_id]?.trim() || cli.path || undefined;
+    if (!cli.saved && !command) return;
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineConfigSave({
+        kind: "cli",
+        engine_id: engineId,
+        cli_id: cli.cli_id,
+        ...(cli.saved ? {} : { command, set_active: true }),
+        args: parsedArgs,
+      });
+      notifyEnginesChanged();
+      await runCliScan();
+      act({ type: "ui/toast", text: `Saved arguments for ${cli.name}` });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to save CLI arguments" });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const testCliRow = async (cli: CliScanRow) => {
+    if (cli.supported === false) {
+      const msg = `${cli.name} is not supported for generation yet.`;
+      setCliTestState(cli.cli_id, { status: "failed", error: msg });
+      return;
+    }
+    setCliTestState(cli.cli_id, { status: "testing" });
+    try {
+      const res = await engineTestCli({
+        cli_id: cli.cli_id,
+        ...(cli.model ? { model: cli.model } : {}),
+        ...(customPaths[cli.cli_id]?.trim() ? { custom_path: customPaths[cli.cli_id].trim() } : {}),
+      });
+      if (res?.ok) {
+        setCliTestState(cli.cli_id, {
+          status: "ok",
+          latencyMs: res.latency_ms,
+          replyPreview: res.reply_preview,
+        });
+      } else {
+        setCliTestState(cli.cli_id, {
+          status: "failed",
+          error: res?.error || `${cli.name} failed to respond.`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Connection test failed.";
+      setCliTestState(cli.cli_id, { status: "failed", error: msg });
+    }
+  };
+
+  const activeCliRow =
+    savedCliRows.find((c) => c.active) ??
+    savedCliRows.find((c) => c.saved) ??
+    savedCliRows[0] ??
+    null;
+
+  // Refresh dynamic model list when expanding a supported CLI card.
+  useEffect(() => {
+    if (section !== "models" || providerTab !== "local-cli") return;
+    if (!activeCliRow || !activeCliRow.supported) return;
+    const cid = activeCliRow.cli_id;
+    let cancelled = false;
+    void engineCliModels({
+      cli_id: cid,
+      ...(customPaths[cid]?.trim() ? { custom_path: customPaths[cid].trim() } : {}),
+    })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.models) || !res.models.length) return;
+        setCliModelsById((prev) => ({ ...prev, [cid]: res.models }));
+      })
+      .catch(() => {
+        // Keep built-in fallback list on refresh failure.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, providerTab, activeCliRow?.cli_id, activeCliRow?.supported]);
 
   const removeCliRow = async (cli: CliScanRow) => {
     const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
@@ -850,7 +992,6 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         c.status !== "installed" &&
         (!qCli || `${c.name} ${c.org} ${c.commands.join(" ")}`.toLowerCase().includes(qCli)),
     );
-    const modelOptions = Array.from(new Set(["CLI default", "claude-sonnet-4-5", "gpt-5.2", "gemini-4-hydrogen", "deepseek-v4.1-flash"]));
     return (
       <>
         <p className="section-sub" style={{ marginBottom: "14px" }}>Choose which CLI runs your prompts.</p>
@@ -873,21 +1014,51 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties} data-testid="setInstalledCliList">
           {savedClis.length ? savedClis.map((cli) => {
             const badge = cliStatusBadge(cli.status);
-            const active = cli.saved;
+            const active = activeCliRow?.cli_id === cli.cli_id;
             const versionLabel = cli.version ? cli.version : "Version unknown";
+            const currentModelLabel = cli.model?.trim() ? cli.model.trim() : "CLI default";
+            const mergedModels = Array.from(
+              new Set([
+                "CLI default",
+                ...(cliModelsById[cli.cli_id] ?? []),
+                ...(cli.builtin_models ?? []),
+                ...(cli.model?.trim() ? [cli.model.trim()] : []),
+              ]),
+            );
+            const testState = cliTestStates[cli.cli_id] ?? { status: "untested" };
+            const advOpen = Boolean(cliAdvancedOpen[cli.cli_id]);
+            if (!active) {
+              return (
+                <button
+                  type="button"
+                  key={cli.cli_id}
+                  className="cli-summary-row"
+                  data-testid={`setCliSummary-${cli.cli_id}`}
+                  disabled={cliActionBusy === cli.cli_id}
+                  onClick={() => { void activateCliRow(cli); }}
+                >
+                  <span className="od-row" style={{ "--od-gap": "10px", minWidth: 0 } as CSSProperties}>
+                    <CliLogoBox name={cli.name} size={28} />
+                    <span className="od-cluster" style={{ "--od-gap": "8px", minWidth: 0 } as CSSProperties}>
+                      <strong>{cli.name}</strong>
+                      <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`setCliVer-${cli.cli_id}`}>{versionLabel}</span>
+                      <span style={{ fontSize: "11.5px", color: "var(--ink-subtle)" }} data-testid={`setCliSummaryModel-${cli.cli_id}`}>Model {currentModelLabel}</span>
+                    </span>
+                  </span>
+                  <span className={`badge-pill ${badge.cls}`} data-testid={`setCliStatus-${cli.cli_id}`}>{badge.label}</span>
+                </button>
+              );
+            }
             return (
-              <div className={`cli-provider-card${active ? " selected" : ""}`} key={cli.cli_id} data-testid={`setCliCard-${cli.cli_id}`}>
+              <div className="cli-provider-card selected" key={cli.cli_id} data-testid={`setCliCard-${cli.cli_id}`}>
                 <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
                   <div className="od-row" style={{ "--od-gap": "11px", minWidth: 0 } as CSSProperties}>
-                    <span className="cli-logo-box" style={{ background: active ? "var(--sky-accent)" : "var(--ground-rail)", color: active ? "#0a0a0a" : "var(--ink-ui)" }}>{cli.name.slice(0, 1)}</span>
+                    <span className="cli-logo-box" style={{ background: "var(--sky-accent)", color: "#0a0a0a" }}>{cli.name.slice(0, 1)}</span>
                     <div style={{ minWidth: 0 }}>
                       <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                         <strong>{cli.name}</strong>
                         <span className="badge-pill badge-neutral">{cli.org}</span>
                         <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`setCliVer-${cli.cli_id}`}>{versionLabel}</span>
-                      </div>
-                      <div style={{ fontSize: "11.5px", color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                        {cli.path ?? "Path unknown"}{cli.source ? ` · ${cli.source}` : ""}
                       </div>
                       {cli.reason ? (
                         <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>{cli.reason}</div>
@@ -896,33 +1067,106 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                   <div className="od-cluster">
                     <span className={`badge-pill ${badge.cls}`} data-testid={`setCliStatus-${cli.cli_id}`}>{badge.label}</span>
-                    <button type="button" className="pill-btn pill-light pill-sm" data-testid={`setCliTest-${cli.cli_id}`} disabled={cliScanning} onClick={() => { void runCliScan(); }}>Test</button>
-                    <button type="button" className={`pill-btn ${active ? "pill-dark" : "pill-light"} pill-sm`} data-testid={`setCliUse-${cli.cli_id}`} disabled={cli.status !== "installed" || cliActionBusy === cli.cli_id} onClick={() => { void useCliRow(cli); }}>{active ? "Active" : "Use"}</button>
+                    <span className="badge-pill badge-active" data-testid={`setCliActiveBadge-${cli.cli_id}`}>Active</span>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`setCliTest-${cli.cli_id}`}
+                      disabled={testState.status === "testing" || cliScanning}
+                      onClick={() => { void testCliRow(cli); }}
+                    >
+                      Test
+                    </button>
+                  </div>
+                </div>
+                {testState.status === "testing" ? (
+                  <div className="cli-test-banner" data-testid={`setCliTestStatus-${cli.cli_id}`}>
+                    Testing connection...
+                  </div>
+                ) : testState.status === "ok" ? (
+                  <div className="cli-test-banner ok" data-testid={`setCliTestStatus-${cli.cli_id}`}>
+                    {cli.name} replied in {testState.latencyMs ?? 0} ms — &apos;{testState.replyPreview ?? ""}&apos;
+                  </div>
+                ) : testState.status === "failed" ? (
+                  <div className="cli-test-banner err" data-testid={`setCliTestStatus-${cli.cli_id}`}>
+                    {cli.name} test failed: {testState.error ?? "Unknown error"}
+                  </div>
+                ) : null}
+                <div style={{ marginTop: "12px", maxWidth: "360px" }}>
+                  <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`}>MODEL · Built-in list</label>
+                  <DarkSelect
+                    className="select"
+                    id={`cliModel-${cli.cli_id}`}
+                    value={currentModelLabel}
+                    disabled={cliActionBusy === cli.cli_id}
+                    data-testid={`setCliModel-${cli.cli_id}`}
+                    onChange={(e) => { void saveCliModel(cli, e.target.value); }}
+                  >
+                    {mergedModels.map((m) => <option value={m} key={m}>{m}</option>)}
+                  </DarkSelect>
+                </div>
+                <button
+                  type="button"
+                  className="cli-advanced-toggle"
+                  aria-expanded={advOpen}
+                  data-testid={`setCliAdvancedToggle-${cli.cli_id}`}
+                  onClick={() => setCliAdvancedOpen((prev) => ({ ...prev, [cli.cli_id]: !prev[cli.cli_id] }))}
+                >
+                  <span>{advOpen ? "▾" : "▸"} Advanced</span>
+                </button>
+                {advOpen ? (
+                  <div className="cli-advanced-panel" data-testid={`setCliAdvancedPanel-${cli.cli_id}`}>
+                    <div>
+                      <label className="field-label" htmlFor={`cliCustomPath-${cli.cli_id}`}>Custom binary path (absolute)</label>
+                      <input
+                        className="input"
+                        id={`cliCustomPath-${cli.cli_id}`}
+                        data-testid={`setCliCustomPath-${cli.cli_id}`}
+                        placeholder={cli.path ?? "/abs/path/to/binary"}
+                        value={customPaths[cli.cli_id] ?? ""}
+                        onChange={(e) => setCustomPaths((prev) => ({ ...prev, [cli.cli_id]: e.target.value }))}
+                        style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}
+                      />
+                    </div>
+                    <div className="od-row" style={{ gap: "8px", alignItems: "flex-end", flexWrap: "wrap" }}>
+                      <div style={{ flex: 1, minWidth: "200px" }}>
+                        <label className="field-label" htmlFor={`cliArgs-${cli.cli_id}`}>Extra CLI arguments (optional)</label>
+                        <input
+                          className="input"
+                          id={`cliArgs-${cli.cli_id}`}
+                          data-testid={`setCliArgs-${cli.cli_id}`}
+                          placeholder="--thinking low"
+                          value={customArgsDrafts[cli.cli_id] ?? (cli.custom_args ?? []).join(" ")}
+                          onChange={(e) => setCustomArgsDrafts((prev) => ({ ...prev, [cli.cli_id]: e.target.value }))}
+                          style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`setCliArgsSave-${cli.cli_id}`}
+                        disabled={cliActionBusy === cli.cli_id}
+                        onClick={() => { void saveCliCustomArgs(cli); }}
+                      >
+                        Save args
+                      </button>
+                    </div>
                     {cli.saved ? (
-                      <button type="button" className="pill-btn pill-danger pill-sm" aria-label="Remove from Crevv" data-testid={`setCliRemove-${cli.cli_id}`} disabled={cliActionBusy === cli.cli_id} onClick={() => { void removeCliRow(cli); }}><UiIcon name="trash" size={12} /> Remove from Crevv</button>
+                      <div className="od-row" style={{ justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          className="pill-btn pill-danger pill-sm"
+                          aria-label="Remove from Crevv"
+                          data-testid={`setCliRemove-${cli.cli_id}`}
+                          disabled={cliActionBusy === cli.cli_id}
+                          onClick={() => { void removeCliRow(cli); }}
+                        >
+                          <UiIcon name="trash" size={12} /> Remove from Crevv
+                        </button>
+                      </div>
                     ) : null}
                   </div>
-                </div>
-                <div className="od-row" style={{ gap: "8px", alignItems: "flex-end", marginTop: "10px", flexWrap: "wrap" }}>
-                  <div style={{ flex: 1, minWidth: "200px" }}>
-                    <label className="field-label" htmlFor={`cliCustomPath-${cli.cli_id}`}>Custom binary path (absolute)</label>
-                    <input
-                      className="input"
-                      id={`cliCustomPath-${cli.cli_id}`}
-                      data-testid={`setCliCustomPath-${cli.cli_id}`}
-                      placeholder={cli.path ?? "/abs/path/to/binary"}
-                      value={customPaths[cli.cli_id] ?? ""}
-                      onChange={(e) => setCustomPaths((prev) => ({ ...prev, [cli.cli_id]: e.target.value }))}
-                      style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}
-                    />
-                  </div>
-                  <div style={{ flex: 1, minWidth: "180px" }}>
-                    <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`}>MODEL · Built-in list</label>
-                    <DarkSelect className="select" id={`cliModel-${cli.cli_id}`} defaultValue="CLI default" data-testid={`setCliModel-${cli.cli_id}`}>
-                      {modelOptions.map((m) => <option value={m} key={m}>{m}</option>)}
-                    </DarkSelect>
-                  </div>
-                </div>
+                ) : null}
               </div>
             );
           }) : (
@@ -989,7 +1233,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                         data-testid={`setCliInstall-${c.cli_id}`}
                         onClick={() => {
                           if (c.status === "installed") {
-                            void useCliRow(c);
+                            void activateCliRow(c);
                           } else {
                             void copyInstallCommand(c);
                           }
@@ -2047,7 +2291,10 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     // about：从真实 store 读取统计，导入/重置后实时反映当前工作台数据。
     const currentData = store ?? createInitialWorkbenchData();
     const bytesApprox = JSON.stringify(currentData).length;
-    const activeCli = savedCliRows.find((c) => c.saved) ?? savedCliRows[0];
+    const activeCli = activeCliRow;
+    const activeCliName = activeCli
+      ? engineDisplayName({ kind: "cli", cli_id: activeCli.cli_id, name: activeCli.name, engine_id: activeCli.engine_id ?? undefined })
+      : "None configured";
     const lockedCount = s.memoryEnabled ? (s.memoryEntries ?? []).filter((m) => m.locked).length : 0;
     return (
       <>
@@ -2056,7 +2303,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="cards-2col">
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
             <div><strong>Version:</strong> Crevv Creator Studio</div>
-            <div><strong>Active CLI:</strong> {activeCli?.name ?? "None configured"}</div>
+            <div><strong>Active CLI:</strong> {activeCliName}</div>
             <div><strong>Storage Footprint:</strong> {formatBytes(bytesApprox)}</div>
           </div>
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>

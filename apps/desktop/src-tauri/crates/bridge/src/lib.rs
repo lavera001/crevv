@@ -26,7 +26,7 @@ pub use crevv_core::external_url::{
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 28] = [
+pub const BRIDGE_METHODS: [&str; 31] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -47,12 +47,15 @@ pub const BRIDGE_METHODS: [&str; 28] = [
     "draft.delete",
     "engine.list",
     "engine.cli.scan",
+    "engine.cli.models",
+    "engine.test_cli",
+    "engine.set_active",
     "engine.config.save",
     "engine.config.delete",
     "engine.secret.set",
     "engine.secret.unlock",
     "marketing.calendar.list",
-    // CV-70 · video generation boundary (owner review / O-4).
+    // Video generation boundary.
     "plugin.video_gen",
     "plugin.video_gen.status",
     "plugin.video_gen.cancel",
@@ -417,6 +420,21 @@ pub fn engine_cli_scan(params: serde_json::Value) -> BridgeResponse {
     forward("engine.cli.scan", params)
 }
 
+/// Refresh available model IDs for a local CLI, falling back to its built-in list.
+pub fn engine_cli_models(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.models", params)
+}
+
+/// Send a short real connection-test prompt to a local CLI.
+pub fn engine_test_cli(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.test_cli", params)
+}
+
+/// Persist the single active local CLI without rewriting command, args, or model.
+pub fn engine_set_active(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.set_active", params)
+}
+
 /// Validate + persist one engine entry (CLI command or api baseURL/model).
 pub fn engine_config_save(params: serde_json::Value) -> BridgeResponse {
     forward("engine.config.save", params)
@@ -718,7 +736,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 28);
+        assert_eq!(BRIDGE_METHODS.len(), 31);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -742,6 +760,9 @@ mod tests {
                 "draft.delete",
                 "engine.list",
                 "engine.cli.scan",
+                "engine.cli.models",
+                "engine.test_cli",
+                "engine.set_active",
                 "engine.config.save",
                 "engine.config.delete",
                 "engine.secret.set",
@@ -870,6 +891,9 @@ mod tests {
             "bridge_draft_delete",
             "bridge_engine_list",
             "bridge_engine_cli_scan",
+            "bridge_engine_cli_models",
+            "bridge_engine_test_cli",
+            "bridge_engine_set_active",
             "bridge_engine_config_save",
             "bridge_engine_config_delete",
             "bridge_engine_secret_set",
@@ -900,6 +924,9 @@ mod tests {
             "draft_delete",
             "engine_list",
             "engine_cli_scan",
+            "engine_cli_models",
+            "engine_test_cli",
+            "engine_set_active",
             "engine_config_save",
             "engine_config_delete",
             "engine_secret_set",

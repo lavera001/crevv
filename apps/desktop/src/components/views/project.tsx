@@ -33,7 +33,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
   overwriteSyncedDraft,
@@ -435,14 +435,14 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         <div className="od-row copilot-head">
           <div>
             <strong className="copilot-head-title">Project Copilot Chat</strong>
-            <div className="copilot-head-sub">Synced with {eng?.name ?? "No engine"} · updates Studio &amp; Canvas</div>
+            <div className="copilot-head-sub">Synced with {engineDisplayName(eng, "No engine")} · updates Studio &amp; Canvas</div>
           </div>
           <span className="badge-pill badge-sky">{eng ? engineKindLabel(eng) : "None"}</span>
         </div>
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
           {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => (
             <div key={m.id} className={`copilot-msg ${m.role}`}>
-              <div className="copilot-msg-author">{m.role === "user" ? (readAuthState().user?.name || "You") : (eng?.name ?? "Assistant")}</div>
+              <div className="copilot-msg-author">{m.role === "user" ? (readAuthState().user?.name || "You") : engineDisplayName(eng, "Assistant")}</div>
               <div className="copilot-msg-text">{m.text}</div>
             </div>
           ))}

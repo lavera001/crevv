@@ -29,8 +29,8 @@ use std::time::Duration;
 
 /// Frame queue capacity (CV-16 discipline). Above this, oldest frames drop.
 pub const QUEUE_CAP: usize = 256;
-/// Single CLI attempt budget, mirroring the adapter call timeout.
-pub const DRAFT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Single CLI attempt budget (matches API timeout for real non-interactive CLIs).
+pub const DRAFT_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Single api SSE attempt budget.
 pub const DRAFT_SSE_TIMEOUT: Duration = Duration::from_secs(120);
 

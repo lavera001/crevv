@@ -164,4 +164,16 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
 .engine-option { align-items: flex-start; flex-direction: column; gap: 2px; }
 .engine-option-head { width: 100%; justify-content: space-between; }
 .engine-option-desc { font-size: 11.5px; color: var(--ink-muted); }
+.engine-capsule { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; }
+.engine-capsule-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.engine-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+.engine-dot-ok { background: #22c55e; }
+.engine-dot-idle { background: #71717a; }
+.engine-dot-err { background: #ef4444; }
+.popover-divider { height: 1px; background: var(--rule-soft); margin: 8px 0; }
+.chat-msg-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 11px; border-radius: 10px; font-size: 12px;
+  border: 1px solid rgba(248, 113, 113, 0.35); background: rgba(239, 68, 68, 0.10); color: #fca5a5;
+}
 `;

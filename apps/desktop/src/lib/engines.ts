@@ -55,11 +55,156 @@ export function selectActiveEngine(
     const exact = engines.find((e) => e.engine_id === savedEngineId);
     if (exact) return exact;
   }
+  const activeCli = engines.find((e) => e.kind === "cli" && e.active);
+  if (activeCli) return activeCli;
   return engines[0] ?? null;
+}
+
+export function selectActiveCliEngine(engines: EngineListRow[]): EngineListRow | null {
+  const clis = engines.filter((e) => e.kind === "cli");
+  return clis.find((e) => e.active) ?? clis[0] ?? null;
 }
 
 export function engineKindLabel(engine: EngineListRow): "CLI" | "API" {
   return engine.kind === "api" ? "API" : "CLI";
+}
+
+const CLI_DISPLAY_NAMES: Record<string, string> = {
+  antigravity: "Antigravity",
+  agy: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex CLI",
+  devin: "Devin for Terminal",
+  opencode: "OpenCode",
+  "opencode-cli": "OpenCode",
+  hermes: "Hermes",
+  trae: "Trae CLI",
+  traecli: "Trae CLI",
+  grok: "Grok Build",
+  kimi: "Kimi CLI",
+  "cursor-agent": "Cursor Agent",
+  qwen: "Qwen Code",
+  qodercli: "Qoder CLI",
+  copilot: "GitHub Copilot CLI",
+  "gh-copilot": "GitHub Copilot CLI",
+  pi: "Pi",
+  "kiro-cli": "Kiro CLI",
+  kilo: "Kilo",
+  "vibe-acp": "Mistral Vibe CLI",
+  deepseek: "DeepSeek TUI",
+  aider: "Aider",
+  reasonix: "DeepSeek Reasonix",
+  amp: "Amp",
+  dsh: "DeepSeek Harness",
+  codebuddy: "Codebuddy Code",
+  mimo: "MiMo Code",
+  atomcode: "AtomCode CLI",
+};
+
+function commandBaseName(raw: string): string {
+  const parts = raw.split(/[\\/]/);
+  return (parts[parts.length - 1] ?? raw).trim();
+}
+
+function looksLikePath(raw: string): boolean {
+  return raw.includes("/") || raw.includes("\\");
+}
+
+/**
+ * Return a clean display name for any engine row. Legacy CLI entries whose
+ * `name` is an absolute path resolve via catalog id or basename so local
+ * filesystem paths are never rendered in selectors or chat UI.
+ */
+export function engineDisplayName(
+  engine: Partial<EngineListRow> | null | undefined,
+  fallback = "No engine",
+): string {
+  if (!engine) return fallback;
+  if (engine.kind === "api") {
+    return engine.name?.trim() || engine.engine_id?.trim() || fallback;
+  }
+  const rawName = engine.name?.trim() ?? "";
+  if (rawName && !looksLikePath(rawName)) {
+    return rawName;
+  }
+  const candidates = [
+    engine.cli_id?.trim(),
+    engine.engine_id?.trim(),
+    engine.engine_id?.startsWith("cli-") ? engine.engine_id.slice(4).trim() : undefined,
+    rawName ? commandBaseName(rawName) : undefined,
+    engine.path ? commandBaseName(engine.path) : undefined,
+  ].filter((c): c is string => Boolean(c));
+  for (const key of candidates) {
+    const matched = CLI_DISPLAY_NAMES[key] ?? CLI_DISPLAY_NAMES[key.toLowerCase()];
+    if (matched) return matched;
+  }
+  if (rawName) return commandBaseName(rawName) || fallback;
+  if (engine.path) return commandBaseName(engine.path) || fallback;
+  return engine.engine_id?.trim() || fallback;
+}
+
+export function engineModelLabel(engine: Partial<EngineListRow> | null | undefined): string {
+  const model = engine?.model?.trim();
+  return model && !model.toLowerCase().includes("cli default") ? model : "default";
+}
+
+export type CliConnectionTestState = {
+  status: "untested" | "testing" | "ok" | "failed";
+  latencyMs?: number;
+  replyPreview?: string | null;
+  error?: string | null;
+};
+
+const cliTestListeners = new Set<Listener>();
+let cliTestStates: Record<string, CliConnectionTestState> = {};
+
+function emitCliTest(): void {
+  cliTestListeners.forEach((listener) => listener());
+}
+
+export function resetCliTestStatesForTests(): void {
+  cliTestStates = {};
+  emitCliTest();
+}
+
+export function setCliTestState(cliId: string, state: CliConnectionTestState): void {
+  if (!cliId) return;
+  cliTestStates = { ...cliTestStates, [cliId]: state };
+  emitCliTest();
+}
+
+export function getCliTestState(cliId?: string | null): CliConnectionTestState {
+  if (!cliId) return { status: "untested" };
+  return cliTestStates[cliId] ?? { status: "untested" };
+}
+
+export function useCliTestStates(): Record<string, CliConnectionTestState> {
+  const [states, setStates] = useState<Record<string, CliConnectionTestState>>(() => cliTestStates);
+  useEffect(() => {
+    const onChange = () => setStates(cliTestStates);
+    cliTestListeners.add(onChange);
+    return () => {
+      cliTestListeners.delete(onChange);
+    };
+  }, []);
+  return states;
+}
+
+/** Mutually exclusive 3-state dot for Home composer capsule. */
+export function engineStatusDotKind(
+  engine: EngineListRow | null | undefined,
+  testStates: Record<string, CliConnectionTestState>,
+): "ok" | "idle" | "err" {
+  if (!engine) return "err";
+  if (engine.kind === "api") {
+    return engine.key_configured ? "ok" : "idle";
+  }
+  if (engine.installed === false) return "err";
+  const key = engine.cli_id || (engine.engine_id.startsWith("cli-") ? engine.engine_id.slice(4) : engine.engine_id);
+  const test = testStates[key];
+  if (test?.status === "failed") return "err";
+  if (test?.status === "ok") return "ok";
+  return "idle";
 }
 
 export function useAvailableEngines(): {

@@ -188,13 +188,20 @@ function sanitizeHint(value: unknown): string {
   const trimmed = value.trim();
   if (!trimmed) return GENERIC_HINT;
   if (KNOWN_HINTS.has(trimmed)) return trimmed;
-  // 含凭据形态或 URL 的内容一律折叠为通用错误。
-  if (/sk-|AIza|Bearer\s+|https?:\/\/|authorization|api_key/i.test(trimmed)) {
+  // Fold obvious credential shapes into the generic hint.
+  if (/sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|Bearer\s+\S+|authorization|api[_-]?key/i.test(trimmed)) {
     return GENERIC_HINT;
   }
-  // Allow concise safe English hints (zero credentials or URLs).
-  const looksLikeSafeText = /^[A-Za-z0-9_/*\-()[\]:,.'!?;\s]{2,180}$/.test(trimmed);
-  return looksLikeSafeText ? trimmed : GENERIC_HINT;
+  // Strip inline URLs instead of discarding the entire English error message.
+  const withoutUrls = trimmed
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!withoutUrls) return GENERIC_HINT;
+  // Allow concise safe English error hints including `=` and quotes.
+  const capped = withoutUrls.length > 360 ? `${withoutUrls.slice(0, 359)}…` : withoutUrls;
+  const looksLikeSafeText = /^[A-Za-z0-9_/*\-()[\]:,.'"`=!?;\s…]{2,360}$/.test(capped);
+  return looksLikeSafeText ? capped : GENERIC_HINT;
 }
 
 export function parseSecretLockedError(err: unknown): SecretLockedInfo | null {

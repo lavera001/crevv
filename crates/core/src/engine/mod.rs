@@ -16,6 +16,7 @@
 //! zero-change at the interface level).
 
 pub mod cli_catalog;
+pub mod cli_exec;
 pub mod secret;
 
 use std::path::{Path, PathBuf};
@@ -56,6 +57,8 @@ pub struct EngineEntry {
     pub kind: EngineKind,
     pub engine_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -87,6 +90,7 @@ impl EngineEntry {
         Self {
             kind,
             engine_id: engine_id.into(),
+            cli_id: None,
             command: None,
             args: Vec::new(),
             base_url: None,
@@ -103,6 +107,8 @@ impl EngineEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_engine_id: Option<String>,
     #[serde(default)]
     pub engines: Vec<EngineEntry>,
 }
@@ -111,9 +117,63 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             version: ENGINE_CONFIG_VERSION,
+            active_engine_id: None,
             engines: Vec::new(),
         }
     }
+}
+
+/// Resolve the active CLI engine id without mutating disk:
+/// 1. Persisted `active_engine_id` if it points to an existing CLI entry.
+/// 2. Optional `preferred_engine_id` (e.g. workbench `homeEngineId`) if it points to an existing CLI entry.
+/// 3. First saved CLI entry, or `None` if no CLI entries exist.
+pub fn resolve_active_engine_id(
+    config: &EngineConfig,
+    preferred_engine_id: Option<&str>,
+) -> Option<String> {
+    let is_saved_cli = |id: &str| {
+        config
+            .engines
+            .iter()
+            .any(|e| e.kind == EngineKind::Cli && e.engine_id == id)
+    };
+    if let Some(active) = config.active_engine_id.as_deref() {
+        if is_saved_cli(active) {
+            return Some(active.to_string());
+        }
+    }
+    if let Some(pref) = preferred_engine_id {
+        if is_saved_cli(pref) {
+            return Some(pref.to_string());
+        }
+    }
+    config
+        .engines
+        .iter()
+        .find(|e| e.kind == EngineKind::Cli)
+        .map(|e| e.engine_id.clone())
+}
+
+/// Set `active_engine_id` without modifying `command`, `args`, or `model`.
+pub fn set_active_engine(root: &Path, engine_id: &str) -> Result<String, EngineError> {
+    let id = engine_id.trim();
+    if id.is_empty() {
+        return Err(EngineError::InvalidParam("engine_id cannot be empty".into()));
+    }
+    let mut config = load_engine_config(root)?;
+    let entry = config
+        .engines
+        .iter()
+        .find(|e| e.engine_id == id)
+        .ok_or_else(|| EngineError::NotConfigured(id.to_string()))?;
+    if entry.kind != EngineKind::Cli {
+        return Err(EngineError::InvalidParam(format!(
+            "Engine `{id}` is not a CLI engine and cannot be set as active CLI"
+        )));
+    }
+    config.active_engine_id = Some(id.to_string());
+    save_engine_config(root, &config).map_err(EngineError::from)?;
+    Ok(id.to_string())
 }
 
 /// Why an engine-config operation failed. Same shape and role as
@@ -320,19 +380,25 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<(), String> {
 }
 
 /// Param shape of `engine.config.save` (SPEC §3.3 row 10).
+///
+/// On update of an existing entry, omitted `command`, `args`, `model`,
+/// `base_url`, and `price_per_call_usd` preserve their existing values.
+/// Passing an explicit `null` (or `""` for `model`) clears the optional field.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EngineConfigSaveParams {
     pub kind: EngineKind,
     #[serde(alias = "engineId")]
     pub engine_id: String,
+    #[serde(default, alias = "cliId")]
+    pub cli_id: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
-    #[serde(default)]
-    pub args: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub args: Option<Option<Vec<String>>>,
     #[serde(default, alias = "baseURL", alias = "baseUrl")]
     pub base_url: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub model: Option<Option<String>>,
     #[serde(default, alias = "pricePerCallUsd")]
     pub price_per_call_usd: Option<f64>,
     #[serde(default, alias = "keyRef")]
@@ -340,6 +406,28 @@ pub struct EngineConfigSaveParams {
     /// api engines: opt-in for private-network targets. Defaults to refuse.
     #[serde(default, alias = "allowPrivate")]
     pub allow_private: bool,
+    /// When true on a CLI save, also make this CLI the active engine.
+    #[serde(default, alias = "setActive")]
+    pub set_active: Option<bool>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
+fn normalize_model_value(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() || t.eq_ignore_ascii_case("cli default") {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    })
 }
 
 /// Apply `engine.config.save`: upsert one engine entry, persisting only the
@@ -354,12 +442,6 @@ pub fn save_engine_entry(
     validate_price_per_call(params.price_per_call_usd)
         .map_err(EngineError::InvalidParam)?;
     if params.kind == EngineKind::Cli {
-        if params.command.as_deref().unwrap_or("").trim().is_empty() {
-            return Err(EngineError::InvalidParam(format!(
-                "CLI engine `{}` command cannot be empty",
-                params.engine_id
-            )));
-        }
         if params.price_per_call_usd.is_some() {
             return Err(EngineError::InvalidParam(format!(
                 "CLI engine `{}` is a local command and cannot set pricePerCallUsd",
@@ -403,29 +485,102 @@ pub fn save_engine_entry(
                 existing.kind.as_str()
             )));
         }
-        existing.command = params.command.clone();
-        existing.args = params.args.clone().unwrap_or_default();
-        existing.base_url = params.base_url.clone();
-        existing.model = params.model.clone();
-        existing.price_per_call_usd = params.price_per_call_usd;
-        // keyRef set here only via engine.secret.set output; an explicit
-        // key_ref param would carry key material into the config face, so it
-        // is ignored — see `wire_key_ref` for the blessed path.
-        existing.allow_private = params.allow_private;
+        if params.kind == EngineKind::Cli {
+            if let Some(cmd) = params.command.as_ref() {
+                if cmd.trim().is_empty() {
+                    return Err(EngineError::InvalidParam(format!(
+                        "CLI engine `{}` command cannot be empty",
+                        params.engine_id
+                    )));
+                }
+                existing.command = Some(cmd.clone());
+            } else if existing.command.as_deref().unwrap_or("").trim().is_empty() {
+                return Err(EngineError::InvalidParam(format!(
+                    "CLI engine `{}` command cannot be empty",
+                    params.engine_id
+                )));
+            }
+            if let Some(cid) = params.cli_id.as_ref().filter(|s| !s.trim().is_empty()) {
+                existing.cli_id = Some(cid.trim().to_string());
+            } else if existing.cli_id.is_none() {
+                existing.cli_id = cli_catalog::resolve_cli_for_entry(
+                    &existing.engine_id,
+                    None,
+                    existing.command.as_deref(),
+                )
+                .map(|c| c.cli_id.to_string());
+            }
+            if let Some(args_patch) = &params.args {
+                existing.args = args_patch.clone().unwrap_or_default();
+            }
+            if let Some(model_patch) = &params.model {
+                existing.model = normalize_model_value(model_patch.clone());
+            }
+        } else {
+            existing.command = params.command.clone();
+            if let Some(args_patch) = &params.args {
+                existing.args = args_patch.clone().unwrap_or_default();
+            }
+            existing.base_url = params.base_url.clone();
+            if let Some(model_patch) = &params.model {
+                existing.model = model_patch.clone();
+            }
+            existing.price_per_call_usd = params.price_per_call_usd;
+            // keyRef set here only via engine.secret.set output; an explicit
+            // key_ref param would carry key material into the config face, so it
+            // is ignored — see `wire_key_ref` for the blessed path.
+            existing.allow_private = params.allow_private;
+        }
         existing.updated_at = Some(now);
         let saved = existing.clone();
+        if params.kind == EngineKind::Cli && params.set_active == Some(true) {
+            config.active_engine_id = Some(params.engine_id.clone());
+        }
         save_engine_config(root, &config).map_err(EngineError::from)?;
         Ok(saved)
     } else {
+        if params.kind == EngineKind::Cli && params.command.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(EngineError::InvalidParam(format!(
+                "CLI engine `{}` command cannot be empty",
+                params.engine_id
+            )));
+        }
         let mut entry = EngineEntry::new(params.kind, params.engine_id.clone());
         entry.command = params.command.clone();
-        entry.args = params.args.clone().unwrap_or_default();
+        entry.args = params.args.clone().flatten().unwrap_or_default();
         entry.base_url = params.base_url.clone();
-        entry.model = params.model.clone();
+        entry.model = if params.kind == EngineKind::Cli {
+            normalize_model_value(params.model.clone().flatten())
+        } else {
+            params.model.clone().flatten()
+        };
+        entry.cli_id = if params.kind == EngineKind::Cli {
+            params
+                .cli_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    cli_catalog::resolve_cli_for_entry(
+                        &entry.engine_id,
+                        None,
+                        entry.command.as_deref(),
+                    )
+                    .map(|c| c.cli_id.to_string())
+                })
+        } else {
+            None
+        };
         entry.price_per_call_usd = params.price_per_call_usd;
         entry.allow_private = params.allow_private;
         entry.created_at = Some(now.clone());
         entry.updated_at = Some(now);
+        if params.kind == EngineKind::Cli
+            && (params.set_active == Some(true) || config.active_engine_id.is_none())
+        {
+            config.active_engine_id = Some(entry.engine_id.clone());
+        }
         config.engines.push(entry.clone());
         save_engine_config(root, &config).map_err(EngineError::from)?;
         Ok(entry)
@@ -466,6 +621,18 @@ pub struct EngineListEntry {
     pub key_configured: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// CLI only: canonical catalog id when resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_id: Option<String>,
+    /// CLI only: whether this CLI is the currently active local CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    /// CLI only: whether non-interactive generation is verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported: Option<bool>,
+    /// CLI only: built-in fallback models for this CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin_models: Option<Vec<String>>,
 }
 
 /// Probe whether a CLI command exists on this machine via `PATH` search +
@@ -517,21 +684,51 @@ pub fn engine_list(
     key_root: &secret::KeyRoot,
 ) -> Result<Vec<EngineListEntry>, EngineError> {
     let config = load_engine_config(root)?;
+    let active_cli_id = resolve_active_engine_id(&config, None);
     let mut rows = Vec::with_capacity(config.engines.len());
     for engine in &config.engines {
         match engine.kind {
             EngineKind::Cli => {
                 let (installed, path) =
                     probe_cli_installed(engine.command.as_deref().unwrap_or(""));
+                let resolved = cli_catalog::resolve_cli_for_entry(
+                    &engine.engine_id,
+                    engine.cli_id.as_deref(),
+                    engine.command.as_deref(),
+                );
+                let name = cli_catalog::friendly_cli_name(
+                    &engine.engine_id,
+                    engine.cli_id.as_deref(),
+                    engine.command.as_deref(),
+                );
+                let cid = engine
+                    .cli_id
+                    .clone()
+                    .or_else(|| resolved.map(|e| e.cli_id.to_string()));
+                let supported = cid
+                    .as_deref()
+                    .map(cli_catalog::is_cli_supported)
+                    .unwrap_or(false);
+                let models: Vec<String> = cid
+                    .as_deref()
+                    .map(cli_catalog::builtin_models)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect();
                 rows.push(EngineListEntry {
                     kind: "cli",
                     engine_id: engine.engine_id.clone(),
-                    name: engine.command.clone().unwrap_or_default(),
+                    name,
                     price_per_call_usd: None,
                     installed: Some(installed),
                     path,
                     key_configured: None,
-                    model: None,
+                    model: engine.model.clone(),
+                    cli_id: cid,
+                    active: Some(active_cli_id.as_deref() == Some(engine.engine_id.as_str())),
+                    supported: Some(supported),
+                    builtin_models: Some(models),
                 });
             }
             EngineKind::Api => {
@@ -547,6 +744,10 @@ pub fn engine_list(
                     path: None,
                     key_configured: Some(secret::has_key(key_root, &engine.engine_id)),
                     model: engine.model.clone(),
+                    cli_id: None,
+                    active: None,
+                    supported: None,
+                    builtin_models: None,
                 });
             }
         }
@@ -591,6 +792,9 @@ pub fn delete_engine_entry(
     config.engines.retain(|e| e.engine_id != engine_id);
     let deleted = config.engines.len() != before;
     if deleted {
+        if config.active_engine_id.as_deref() == Some(engine_id) {
+            config.active_engine_id = None;
+        }
         save_engine_config(root, &config).map_err(EngineError::from)?;
     }
     let secret_deleted = if removed_api || secret::has_key(key_root, engine_id) {
@@ -667,13 +871,15 @@ mod tests {
         EngineConfigSaveParams {
             kind: EngineKind::Api,
             engine_id: engine_id.into(),
+            cli_id: None,
             command: None,
             args: None,
             base_url: Some("https://api.openai.com/v1".into()),
-            model: Some("gpt-test".into()),
+            model: Some(Some("gpt-test".into())),
             price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
+            set_active: None,
         }
     }
 
@@ -729,6 +935,7 @@ mod tests {
         let mut p = EngineConfigSaveParams {
             kind: EngineKind::Cli,
             engine_id: "c1".into(),
+            cli_id: None,
             command: None,
             args: None,
             base_url: None,
@@ -736,6 +943,7 @@ mod tests {
             price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         assert!(matches!(
             save_engine_entry(tmp.path(), &p),
@@ -756,6 +964,7 @@ mod tests {
         let mut cli = EngineConfigSaveParams {
             kind: EngineKind::Cli,
             engine_id: "cli".into(),
+            cli_id: None,
             command: Some("sh".into()),
             args: None,
             base_url: None,
@@ -763,6 +972,7 @@ mod tests {
             price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         cli.command = Some("sh".into());
         save_engine_entry(tmp.path(), &cli).unwrap();
@@ -913,6 +1123,7 @@ mod tests {
         let cli = EngineConfigSaveParams {
             kind: EngineKind::Cli,
             engine_id: "c1".into(),
+            cli_id: None,
             command: Some("sh".into()),
             args: None,
             base_url: None,
@@ -920,6 +1131,7 @@ mod tests {
             price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         save_engine_entry(tmp.path(), &cli).unwrap();
         let err = engine_secret_set(
@@ -1030,6 +1242,7 @@ mod tests {
         let mut p = EngineConfigSaveParams {
             kind: EngineKind::Cli,
             engine_id: "c-price".into(),
+            cli_id: None,
             command: Some("sh".into()),
             args: None,
             base_url: None,
@@ -1037,6 +1250,7 @@ mod tests {
             price_per_call_usd: Some(1.0),
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         assert!(matches!(
             save_engine_entry(tmp.path(), &p),
@@ -1080,6 +1294,7 @@ mod tests {
         let cli = EngineConfigSaveParams {
             kind: EngineKind::Cli,
             engine_id: "cli-claude".into(),
+            cli_id: None,
             command: Some("/usr/local/bin/claude".into()),
             args: None,
             base_url: None,
@@ -1087,6 +1302,7 @@ mod tests {
             price_per_call_usd: None,
             key_ref: None,
             allow_private: false,
+            set_active: None,
         };
         save_engine_entry(tmp.path(), &cli).unwrap();
         let del_cli = delete_engine_entry(tmp.path(), &keys, "cli-claude").unwrap();
@@ -1131,6 +1347,103 @@ mod tests {
                 deleted: false,
                 secret_deleted: false
             }
+        );
+    }
+
+    #[test]
+    fn legacy_engines_json_migrates_active_display_name_and_model() {
+        let tmp = tempdir().unwrap();
+        let keys = KeyRoot::under(tmp.path().join("keys"));
+        let legacy = serde_json::json!({
+            "version": 1,
+            "engines": [
+                {
+                    "kind": "cli",
+                    "engine_id": "cli-pi",
+                    "command": "/opt/tools/bin/pi"
+                },
+                {
+                    "kind": "cli",
+                    "engine_id": "cli-antigravity",
+                    "command": "/opt/tools/bin/agy",
+                    "model": "gemini-helium-high",
+                    "args": ["--effort", "high"]
+                }
+            ]
+        });
+        std::fs::write(
+            engine_config_path(tmp.path()),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let cfg = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(cfg.active_engine_id, None);
+        assert_eq!(
+            resolve_active_engine_id(&cfg, Some("cli-antigravity")).as_deref(),
+            Some("cli-antigravity")
+        );
+        assert_eq!(
+            resolve_active_engine_id(&cfg, Some("cli-crevv")).as_deref(),
+            Some("cli-pi")
+        );
+
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        let pi = rows.iter().find(|r| r.engine_id == "cli-pi").unwrap();
+        assert_eq!(pi.name, "Pi");
+        assert!(!pi.name.contains('/'));
+        assert_eq!(pi.active, Some(true));
+        assert_eq!(pi.model, None);
+        assert_eq!(pi.supported, Some(true));
+
+        let agy = rows.iter().find(|r| r.engine_id == "cli-antigravity").unwrap();
+        assert_eq!(agy.name, "Antigravity");
+        assert!(!agy.name.contains('/'));
+        assert_eq!(agy.active, Some(false));
+        assert_eq!(agy.model.as_deref(), Some("gemini-helium-high"));
+        assert_eq!(agy.supported, Some(true));
+
+        // set_active does not wipe command, args, or model.
+        set_active_engine(tmp.path(), "cli-antigravity").unwrap();
+        let updated = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(updated.active_engine_id.as_deref(), Some("cli-antigravity"));
+        let agy_entry = updated
+            .engines
+            .iter()
+            .find(|e| e.engine_id == "cli-antigravity")
+            .unwrap();
+        assert_eq!(agy_entry.model.as_deref(), Some("gemini-helium-high"));
+        assert_eq!(agy_entry.args, vec!["--effort", "high"]);
+
+        // Partial update via JSON omitting args/model preserves them; empty model clears.
+        let keep_params: EngineConfigSaveParams = serde_json::from_value(serde_json::json!({
+            "kind": "cli",
+            "engine_id": "cli-antigravity"
+        }))
+        .unwrap();
+        save_engine_entry(tmp.path(), &keep_params).unwrap();
+        let after_keep = find_engine(tmp.path(), "cli-antigravity").unwrap().unwrap();
+        assert_eq!(after_keep.model.as_deref(), Some("gemini-helium-high"));
+        assert_eq!(after_keep.args, vec!["--effort", "high"]);
+
+        let clear_model: EngineConfigSaveParams = serde_json::from_value(serde_json::json!({
+            "kind": "cli",
+            "engine_id": "cli-antigravity",
+            "model": ""
+        }))
+        .unwrap();
+        save_engine_entry(tmp.path(), &clear_model).unwrap();
+        let after_clear = find_engine(tmp.path(), "cli-antigravity").unwrap().unwrap();
+        assert_eq!(after_clear.model, None);
+        assert_eq!(after_clear.args, vec!["--effort", "high"]);
+
+        // Deleting the active CLI clears active_engine_id and falls back cleanly.
+        delete_engine_entry(tmp.path(), &keys, "cli-antigravity").unwrap();
+        let after_del = load_engine_config(tmp.path()).unwrap();
+        assert_eq!(after_del.active_engine_id, None);
+        assert_eq!(
+            resolve_active_engine_id(&after_del, None).as_deref(),
+            Some("cli-pi")
         );
     }
 }

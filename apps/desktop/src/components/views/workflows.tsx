@@ -15,7 +15,7 @@ import {
   type WorkflowStep,
 } from "../../bridge-contract.draft";
 import { draftRead, type EngineListRow, type PublishHistoryRecordWire } from "../../bridge";
-import { useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, useAvailableEngines } from "../../lib/engines";
 import {
   applyPublishErrorToRun,
   applyPublishSuccessToRun,
@@ -133,13 +133,14 @@ function formatLastRunHeader(record?: WorkflowRunRecord | null): string {
 
 function engineOptionLabel(engine: EngineListRow): string {
   const kindLabel = engine.kind === "api" ? "API" : "CLI";
+  const label = engineDisplayName(engine);
   if (engine.kind === "cli" && engine.installed !== true) {
-    return `${engine.name} · ${kindLabel} (not installed)`;
+    return `${label} · ${kindLabel} (not installed)`;
   }
   if (engine.kind === "api" && engine.key_configured !== true) {
-    return `${engine.name} · ${kindLabel} (no key configured)`;
+    return `${label} · ${kindLabel} (no key configured)`;
   }
-  return `${engine.name} · ${kindLabel}`;
+  return `${label} · ${kindLabel}`;
 }
 
 function SkeletonWorkflows() {

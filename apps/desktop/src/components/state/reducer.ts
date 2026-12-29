@@ -1412,7 +1412,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         ...t,
         messages: t.messages.map((m) => {
           if (m.draftId !== target) return m;
-          const { draftId: _drop, form: _dropForm, artifacts: _dropArt, genStatus: _dropStatus, ...rest } = m;
+          const { draftId: _drop, form: _dropForm, artifacts: _dropArt, genStatus: _dropStatus, genError: _dropErr, ...rest } = m;
           return rest;
         }),
       }));

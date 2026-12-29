@@ -596,48 +596,23 @@ fn spawn_core_for_m3(binary: &Path, socket: &Path) -> std::process::Child {
     child
 }
 
-/// A CLI stub script speaking the session line protocol: one JSON request
-/// line in, one JSON reply line out (`result.output`). Written into the temp
-/// HOME's bin dir, so nothing outside the temp dir is touched. The stub
-/// sleeps briefly so a cancel issued right after the ack lands mid-run.
-/// The base64 body of the stub shell script. Kept encoded so the Rust
-/// source carries exactly one quoting layer: the script itself replies to
-/// the session's request id (a process-wide counter, never fixed) with
-/// `{"result":{"output":"canary draft text"}}` after a short sleep.
-const STUB_SCRIPT_B64: &str = "IyEvYmluL3NoCnNsZWVwIDAuOApyZWFkIGxpbmUKaWQ9JChwcmludGYgJyVzJyAiJGxpbmUiIHwgc2VkICdzLy4qImlkIjpcKFswLTldKlwpLiovXDEvJykKcHJpbnRmICclc1xuJyAneyJqc29ucnBjIjoiMi4wIiwiaWQiOl9fSURfXywicmVzdWx0Ijp7Im91dHB1dCI6ImNhbmFyeSBkcmFmdCB0ZXh0In19JyB8IHNlZCAicy9fX0lEX18vJGlkLyIK";
-
-fn decode_base64_stub_script() -> String {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("base64")
-        .arg("-d")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn base64");
-    child
-        .stdin
-        .as_mut()
-        .expect("base64 stdin")
-        .write_all(STUB_SCRIPT_B64.as_bytes())
-        .expect("write base64 input");
-    let out = child.wait_with_output().expect("base64 output");
-    String::from_utf8(out.stdout).expect("stub script is utf-8")
-}
-
+/// A non-interactive `pi` CLI stub written into the temp HOME's bin dir so
+/// nothing outside the temp dir is touched. Verifies the non-interactive flags
+/// and sleeps briefly so the test can observe the queued placeholder frame and
+/// cancel mid-run.
 fn write_cli_stub(home: &Path, name: &str) -> PathBuf {
     let dir = home.join("bin");
     std::fs::create_dir_all(&dir).expect("stub bin dir");
     let path = dir.join(name);
-    // Reply shape the adapter layer parses: {"result":{"output":"..."}}.
-    // The session's request id comes from a process-wide counter, so the
-    // stub must echo the incoming id, not a fixed one (a mismatched id is a
-    // protocol error → CliStopped). Sleep first: the 生成中 placeholder frame
-    // is already queued, and the delay gives the test a window to observe
-    // running state / cancel.
-    // The stub script is stored base64-encoded (see decode_base64_stub_script)
-    // so no shell/Rust quoting layer can mangle the JSON reply line.
-    std::fs::write(&path, decode_base64_stub_script()).expect("write stub");
+    let script = r#"#!/bin/sh
+if [ "$1" != "--print" ] || [ "$2" != "--no-session" ] || [ "$3" != "--no-tools" ] || [ "$4" != "--mode" ] || [ "$5" != "text" ] || [ "$6" != "--" ]; then
+  echo "unexpected args: $*" >&2
+  exit 2
+fi
+sleep 0.8
+printf 'canary draft text\n'
+"#;
+    std::fs::write(&path, script).expect("write stub");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -877,7 +852,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
             .map(PathBuf::from)
             .expect("temp HOME")
             .as_path(),
-        "crevv-canary-cli",
+        "pi",
     );
     let mut child = std::process::Command::new(&binary)
         .arg("--socket")
@@ -899,14 +874,16 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
     let mut client = BridgeClient::connect(&socket).expect("connect");
     let _guard = M3OrphanGuard(&socket);
 
-    // Configure a CLI engine pointing at the stub.
+    // Configure a supported CLI engine pointing at the stub on PATH.
     let saved = m3_call(
         &mut client,
         "engine.config.save",
         serde_json::json!({
             "kind": "cli",
-            "engine_id": "canary-cli",
-            "command": "crevv-canary-cli"
+            "engine_id": "pi",
+            "cli_id": "pi",
+            "command": "pi",
+            "args": []
         }),
     );
     assert_eq!(saved["saved"], true);
@@ -917,7 +894,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
         "draft.generate",
         serde_json::json!({
             "engine": "cli",
-            "engine_id": "canary-cli",
+            "engine_id": "pi",
             "one_liner": "canary one liner",
             "request_id": 1001
         }),
@@ -1005,7 +982,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
     );
     assert_eq!(record["status"], "succeeded");
     assert_eq!(record["text"], "canary draft text");
-    assert_eq!(record["engine_id"], "canary-cli");
+    assert_eq!(record["engine_id"], "pi");
 
     // draft.list now has one row; cursor paging accepts the row id.
     let page = m3_call(&mut client, "draft.list", serde_json::json!({}));
@@ -1060,7 +1037,7 @@ fn m3_draft_generate_progress_status_cancel_chain_over_the_real_core() {
         "draft.generate",
         serde_json::json!({
             "engine": "cli",
-            "engine_id": "canary-cli",
+            "engine_id": "pi",
             "one_liner": "second canary",
             "request_id": 1002
         }),

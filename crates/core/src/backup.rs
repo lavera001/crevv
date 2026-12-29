@@ -1468,9 +1468,11 @@ mod tests {
 
         let eng = EngineConfig {
             version: 1,
+            active_engine_id: None,
             engines: vec![EngineEntry {
                 kind: EngineKind::Api,
                 engine_id: "byok-openai".into(),
+                cli_id: None,
                 command: None,
                 args: Vec::new(),
                 base_url: Some("https://api.openai.com/v1".into()),
