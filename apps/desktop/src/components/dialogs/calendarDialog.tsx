@@ -5,21 +5,36 @@
  * library 回填 / published 二次确认闸门）、Delete（忠于原型直接删除）。
  * 不负责：真实发布出网（CV-54）；不负责外壳与关闭路径。
  */
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { colors } from "../../tokens";
 import { MOCK_DESTINATIONS, addDaysLocalIso } from "../../bridge-contract.draft";
-import type { CalendarEvent } from "../../bridge-contract.draft";
-import type { CalendarEventWithDraft } from "../state/types";
+import type { CalendarEventWithDraft, WorkbenchData } from "../state/types";
 import type { PageId } from "../../nav";
 import { navigateTo } from "../navigate";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { createInitialWorkbenchUi } from "../state/initial";
+import { persistWorkbenchNow } from "../state/localSave";
+import { workbenchReducer } from "../state/reducer";
+import type { WorkbenchAction } from "../state/actions";
+import {
+  LOCKED_SCHEDULE_MESSAGE,
+  buildExecutingTransition,
+  buildPublishErrorTransition,
+  buildReconcileBlockedTransition,
+  buildReconcileConfirmedFailedTransition,
+  formatScheduleRunBadge,
+  hasScheduleAffectingChange,
+  isScheduleRunLocked,
+  makeScheduleIdempotencyKey,
+  reconcileCalendarScheduleRun,
+} from "../../lib/calendarScheduler";
 import {
   isPlatformLiveConnected,
   useBlueskyState,
 } from "../state/socialStatus";
 import { Modal } from "../ui/Modal";
-import { PublishConfirmModal } from "../ui/PublishConfirmModal";
+import { PublishConfirmModal, type PublishErrorInfo } from "../ui/PublishConfirmModal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogSelect, type DialogProps } from "./bits";
 
@@ -47,6 +62,8 @@ const STATUS_OPTIONS = [
 
 export function CalendarDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
+  const dataRef = useRef<WorkbenchData>(data);
+  dataRef.current = data;
   const dispatch = useWorkbenchDispatch();
   // CV-75 D12（D-16 选项 A）：兼容 project.tsx:231 的 {eventId,title} 旧载荷（不改 project.tsx）；
   // 命中同一 existing → Delete 渲染且 Save 走编辑而非新建重复事件。
@@ -93,10 +110,80 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   );
   const [armed, setArmed] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | undefined>(undefined);
 
   const bluesky = useBlueskyState();
   const persona = data.personas.find((p) => p.id === personaId);
   const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky));
+  const scheduleLocked = isScheduleRunLocked(existing?.scheduleRun);
+  const scheduleBadge = existing && existing.status !== "published" ? formatScheduleRunBadge(existing.scheduleRun) : null;
+
+  const applyAndPersist = async (action: WorkbenchAction): Promise<{ ok: boolean; error?: string }> => {
+    const nextStore = workbenchReducer(
+      {
+        data: dataRef.current,
+        ui: createInitialWorkbenchUi(),
+        past: [],
+        future: [],
+        dirty: false,
+        hydrated: true,
+      },
+      action,
+    );
+    dataRef.current = nextStore.data;
+    dispatch(action);
+    return persistWorkbenchNow(nextStore.data);
+  };
+
+  const handleReconcile = async () => {
+    if (!existing) return;
+    const result = await reconcileCalendarScheduleRun(existing);
+    const nowIso = new Date().toISOString();
+    const existingLog = existing.scheduleRun
+      ? (dataRef.current.calendar.scheduleRuns ?? []).find((r) => r.runId === existing.scheduleRun?.runId)
+      : undefined;
+    if (result.status === "published") {
+      await applyAndPersist({
+        type: "calendar/scheduleMarkPublished",
+        eventId: existing.id,
+        nowIso,
+        publishedUrl: result.publishedUrl,
+        recordId: result.record.record_id,
+        idempotencyKey: result.record.idempotency_key,
+      });
+      dispatch({ type: "ui/toast", text: `Verified "${existing.title}" is already published on Bluesky.` });
+      return;
+    }
+    if (result.status === "confirmed_failed") {
+      const cleared = buildReconcileConfirmedFailedTransition({
+        ev: existing,
+        existingLog,
+        recordId: result.record.record_id,
+        nowIso,
+      });
+      await applyAndPersist({
+        type: "calendar/scheduleUpdate",
+        eventId: existing.id,
+        runState: cleared.runState,
+        logEntry: cleared.logEntry,
+      });
+      dispatch({ type: "ui/toast", text: `Confirmed previous attempt failed for "${existing.title}". You can retry now.` });
+      return;
+    }
+    const blocked = buildReconcileBlockedTransition({
+      ev: existing,
+      existingLog,
+      result,
+      nowIso,
+    });
+    await applyAndPersist({
+      type: "calendar/scheduleUpdate",
+      eventId: existing.id,
+      runState: blocked.runState,
+      logEntry: blocked.logEntry,
+    });
+    dispatch({ type: "ui/toast", text: result.message });
+  };
 
   const importStudio = () => {
     setTitle(data.studio.title);
@@ -131,6 +218,10 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       assetIds: existing?.assetIds ?? (presetAsset ? [presetAsset.id] : []),
       ...(existing?.draftId ? { draftId: existing.draftId } : {}),
     };
+    if (existing && scheduleLocked && hasScheduleAffectingChange(existing, event)) {
+      dispatch({ type: "ui/toast", text: LOCKED_SCHEDULE_MESSAGE });
+      return;
+    }
     dispatch({
       type: "calendar/upsertEvent",
       event,
@@ -163,15 +254,19 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
 
   const remove = () => {
     if (!existing) return;
-    // 忠于原型 L9091–L9092：排期删除一步到位，无二次确认。
+    if (scheduleLocked) {
+      dispatch({ type: "ui/toast", text: LOCKED_SCHEDULE_MESSAGE });
+      return;
+    }
     dispatch({ type: "calendar/deleteEvent", eventId: existing.id });
     onClose();
   };
 
   const duplicate = () => {
     if (!existing) return;
-    const copy: CalendarEvent = {
-      ...existing,
+    const { scheduleRun: _stripped, ...base } = existing;
+    const copy: CalendarEventWithDraft = {
+      ...base,
       id: `ev-${Date.now()}`,
       date: addDaysLocalIso(existing.date, 1),
       status: "scheduled",
@@ -210,7 +305,12 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
 
   const publishNow = () => {
     if (!existing) return;
+    if (isScheduleRunLocked(existing.scheduleRun)) {
+      void handleReconcile();
+      return;
+    }
     if (existing.draftId && (existing.platforms ?? []).includes("bluesky")) {
+      setPendingIdempotencyKey(existing.scheduleRun?.idempotencyKey ?? makeScheduleIdempotencyKey(existing.id));
       setPublishModalOpen(true);
       return;
     }
@@ -300,6 +400,30 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
           </div>
         ) : null}
 
+        {scheduleBadge ? (
+          <div className="card-subtle od-row" data-testid="calendar-schedule-status" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6, padding: "8px 10px" }}>
+            <div className="od-stack" style={{ "--od-gap": "2px" } as CSSProperties}>
+              <span className="badge-pill badge-amber" style={{ alignSelf: "flex-start", fontSize: 10.5 }}>{scheduleBadge}</span>
+              {existing?.scheduleRun?.reason ? (
+                <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>{existing.scheduleRun.reason}</span>
+              ) : null}
+              {scheduleLocked ? (
+                <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>{LOCKED_SCHEDULE_MESSAGE}</span>
+              ) : null}
+            </div>
+            {scheduleLocked ? (
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm"
+                data-testid="calendar-dialog-check-history"
+                onClick={() => void handleReconcile()}
+              >
+                Check publish history
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div data-testid="calendar-confirm-note" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
           Final publishing always requires your manual confirmation.
         </div>
@@ -354,12 +478,72 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
           draftId={existing.draftId}
           postTitle={existing.title}
           previewText={existing.body}
+          idempotencyKey={pendingIdempotencyKey ?? existing.scheduleRun?.idempotencyKey}
           onClose={() => setPublishModalOpen(false)}
-          onPublished={() => {
-            dispatch({ type: "calendar/publishEvent", eventId: existing.id });
+          onBeforePost={async (idempotencyKey) => {
+            const latest = dataRef.current.calendar.events.find((x) => x.id === existing.id) ?? existing;
+            const prevRun = latest.scheduleRun;
+            const existingLog = prevRun
+              ? (dataRef.current.calendar.scheduleRuns ?? []).find((r) => r.runId === prevRun.runId)
+              : undefined;
+            const exec = buildExecutingTransition({
+              ev: latest,
+              existingLog,
+              idempotencyKey,
+              nowIso: new Date().toISOString(),
+            });
+            const persisted = await applyAndPersist({
+              type: "calendar/scheduleUpdate",
+              eventId: latest.id,
+              runState: exec.runState,
+              logEntry: exec.logEntry,
+            });
+            if (!persisted.ok) {
+              dispatch({
+                type: "calendar/scheduleUpdate",
+                eventId: latest.id,
+                runState: prevRun,
+                logEntry: existingLog,
+              });
+              return { ok: false, error: persisted.error };
+            }
+            return { ok: true };
+          }}
+          onPublished={(res) => {
+            void applyAndPersist({
+              type: "calendar/scheduleMarkPublished",
+              eventId: existing.id,
+              nowIso: new Date().toISOString(),
+              publishedUrl: res.url ?? undefined,
+              recordId: res.record_id,
+              idempotencyKey: pendingIdempotencyKey ?? existing.scheduleRun?.idempotencyKey,
+            });
             dispatch({ type: "ui/toast", text: `Published "${existing.title}" to Bluesky` });
             setPublishModalOpen(false);
             onClose();
+          }}
+          onError={(info: PublishErrorInfo) => {
+            const latest = dataRef.current.calendar.events.find((x) => x.id === existing.id) ?? existing;
+            const existingLog = latest.scheduleRun
+              ? (dataRef.current.calendar.scheduleRuns ?? []).find((r) => r.runId === latest.scheduleRun?.runId)
+              : undefined;
+            const errTx = buildPublishErrorTransition({
+              ev: latest,
+              existingLog,
+              error: info,
+              nowIso: new Date().toISOString(),
+            });
+            const action: WorkbenchAction = {
+              type: "calendar/scheduleUpdate",
+              eventId: latest.id,
+              runState: errTx.runState,
+              logEntry: errTx.logEntry,
+            };
+            if (errTx.needsImmediatePersist) {
+              void applyAndPersist(action);
+            } else {
+              dispatch(action);
+            }
           }}
         />
       ) : null}

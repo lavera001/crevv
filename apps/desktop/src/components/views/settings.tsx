@@ -49,6 +49,7 @@ import {
   MAX_ARCHIVE_BYTES,
   buildEnvelope,
   hydrateFromEnvelope,
+  persistWorkbenchNow,
   readDiskSlots,
   requestSkipNextHydrationWrite,
   setPersistenceSuspended,
@@ -57,6 +58,14 @@ import {
   validateWorkbenchData,
   withMemoryApiKeys,
 } from "../state/localSave";
+import { workbenchReducer } from "../state/reducer";
+import {
+  createDefaultSchedulerClock,
+  markPostImportScanPending,
+  resolveEventDueMs,
+  scanDueCalendarEvents,
+  setPostImportReviewNotice,
+} from "../../lib/calendarScheduler";
 import { hydrateWorkbench, serializeWorkbench } from "../state/persist";
 import { navigateTo } from "../navigate";
 import {
@@ -572,9 +581,59 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       if (!hydrated) {
         throw new Error("Imported workbench could not be reloaded from disk.");
       }
-      syncLocalStateFromWorkbench(hydrated.data, false);
+      const importNowIso = new Date().toISOString();
+      let importData = hydrated.data;
+      const tempStore: WorkbenchStore = {
+        data: importData,
+        ui: createInitialWorkbenchUi(),
+        past: [],
+        future: [],
+        dirty: false,
+        hydrated: true,
+      };
+      const normalizedStore = workbenchReducer(tempStore, {
+        type: "calendar/scheduleImportNormalize",
+        nowIso: importNowIso,
+      });
+      importData = normalizedStore.data;
+      let importChanged = normalizedStore.data !== hydrated.data;
+
+      // Mark overdue items past the 24h grace window as missed locally (zero network preflight).
+      const clock = createDefaultSchedulerClock();
+      const postImportActions: WorkbenchAction[] = [];
+      await scanDueCalendarEvents({
+        events: importData.calendar.events,
+        scheduleRuns: importData.calendar.scheduleRuns,
+        clock,
+        trigger: "startup_catch_up",
+        postImportOnly: true,
+        dispatch: (a) => postImportActions.push(a),
+        getLatestEvent: (eventId) => importData.calendar.events.find((ev) => ev.id === eventId),
+      });
+      if (postImportActions.length > 0) {
+        let curStore: WorkbenchStore = { ...normalizedStore, data: importData };
+        for (const a of postImportActions) {
+          curStore = workbenchReducer(curStore, a);
+        }
+        importData = curStore.data;
+        importChanged = true;
+      }
+
+      const hasPendingOverdue = importData.calendar.events.some((ev) => {
+        if (ev.status !== "scheduled" || ev.scheduleRun) return false;
+        const dueMs = resolveEventDueMs(ev, clock);
+        return dueMs !== null && clock.nowMs() >= dueMs;
+      });
+      markPostImportScanPending(true);
+      setPostImportReviewNotice(hasPendingOverdue);
+
+      syncLocalStateFromWorkbench(importData, false);
       requestSkipNextHydrationWrite();
-      act({ type: "persist/hydrate", data: hydrated.data });
+      act({ type: "persist/hydrate", data: importData });
+      if (importChanged) {
+        setPersistenceSuspended(false);
+        await persistWorkbenchNow(importData);
+      }
       clearDraftSyncCache();
       notifyEnginesChanged();
       await refreshEngines();

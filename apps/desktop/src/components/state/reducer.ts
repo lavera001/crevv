@@ -13,7 +13,23 @@
  */
 
 import type { WorkbenchAction } from "./actions";
-import type { CanvasNodeWithDraft, HistoryEntry, UndoSnapshot, WorkbenchStore } from "./types";
+import type {
+  CalendarEventWithDraft,
+  CalendarScheduleRunLogEntry,
+  CalendarScheduleRunState,
+  CanvasNodeWithDraft,
+  HistoryEntry,
+  UndoSnapshot,
+  WorkbenchStore,
+} from "./types";
+import {
+  LOCKED_SCHEDULE_MESSAGE,
+  hasScheduleAffectingChange,
+  isScheduleRunLocked,
+  matchesExpectedOccurrence,
+  pruneScheduleRuns,
+  upsertScheduleRunLog,
+} from "../../lib/calendarScheduler";
 import {
   defaultHeightForKind,
   defaultWidthForKind,
@@ -95,7 +111,7 @@ function syncStudioPlatforms(data: WorkbenchStore["data"]): WorkbenchStore["data
   return { ...data, studio: { ...data.studio, selectedPlatforms: next } };
 }
 
-/** 从快照恢复文档数据（undo / redo 共用）。保留各工作流当前的 lastRunRecord（运行记录不可撤销）。 */
+/** Preserve live workflow and calendar schedule execution records across undo/redo. */
 function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): WorkbenchStore["data"] {
   const currentRuns = new Map(data.workflows.map((w) => [w.id, w.lastRunRecord]));
   const workflows = snap.workflows.map((w) => {
@@ -104,6 +120,26 @@ function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): Workbe
     if (currentRun === w.lastRunRecord) return w;
     return { ...w, lastRunRecord: currentRun };
   });
+  const currentScheduleRuns = new Map(
+    data.calendar.events.map((ev) => [ev.id, ev.scheduleRun]),
+  );
+  const calendarEvents = snap.calendar.events.map((ev) => {
+    if (!currentScheduleRuns.has(ev.id)) return ev;
+    const liveRun = currentScheduleRuns.get(ev.id);
+    if (liveRun === ev.scheduleRun) return ev;
+    if (liveRun === undefined) {
+      const { scheduleRun: _removed, ...rest } = ev;
+      return rest;
+    }
+    return { ...ev, scheduleRun: liveRun };
+  });
+  const calendar = {
+    ...snap.calendar,
+    events: calendarEvents,
+    ...(data.calendar.scheduleRuns !== undefined
+      ? { scheduleRuns: data.calendar.scheduleRuns }
+      : {}),
+  };
   return {
     ...data,
     activeProjectId: snap.activeProjectId,
@@ -112,8 +148,144 @@ function applySnapshot(data: WorkbenchStore["data"], snap: UndoSnapshot): Workbe
     studioByProject: snap.studioByProject,
     canvas: snap.canvas,
     library: snap.library,
-    calendar: snap.calendar,
+    calendar,
     workflows,
+  };
+}
+
+function withBlockedScheduleToast(store: WorkbenchStore): WorkbenchStore {
+  return {
+    ...store,
+    ui: {
+      ...store.ui,
+      toast: { id: (store.ui.toast?.id ?? 0) + 1, text: LOCKED_SCHEDULE_MESSAGE },
+    },
+  };
+}
+
+function markScheduleRunSuperseded(
+  runs: CalendarScheduleRunLogEntry[] | undefined,
+  runState: CalendarScheduleRunState | undefined,
+  nowIso: string,
+): CalendarScheduleRunLogEntry[] | undefined {
+  if (!runState || !Array.isArray(runs)) return runs;
+  const idx = runs.findIndex((r) => r.runId === runState.runId);
+  if (idx < 0) return runs;
+  return runs.map((r, i) =>
+    i === idx ? { ...r, outcome: "superseded", finishedAt: r.finishedAt ?? nowIso } : r,
+  );
+}
+
+function markScheduleRunsDeleted(
+  runs: CalendarScheduleRunLogEntry[] | undefined,
+  eventIds: Set<string>,
+): CalendarScheduleRunLogEntry[] | undefined {
+  if (!eventIds.size || !Array.isArray(runs)) return runs;
+  let changed = false;
+  const next = runs.map((r) => {
+    if (!eventIds.has(r.eventId) || r.eventDeleted) return r;
+    changed = true;
+    return { ...r, eventDeleted: true };
+  });
+  return changed ? next : runs;
+}
+
+function normalizeCalendarTransientRuns(
+  calendar: WorkbenchStore["data"]["calendar"],
+  nowIso: string,
+  syncLogs: boolean,
+): { calendar: WorkbenchStore["data"]["calendar"]; changed: boolean } {
+  let changed = false;
+  let scheduleRuns = calendar.scheduleRuns;
+  const events = calendar.events.map((ev) => {
+    const run = ev.scheduleRun;
+    if (!run) return ev;
+    if (run.state === "due") {
+      changed = true;
+      const nextRun: CalendarScheduleRunState = {
+        ...run,
+        state: "failed",
+        updatedAt: nowIso,
+        reasonCode: "interrupted_during_preflight",
+        reason: "Interrupted during preflight before the app closed. Retry to check again.",
+      };
+      if (Array.isArray(scheduleRuns)) {
+        const idx = scheduleRuns.findIndex((r) => r.runId === run.runId);
+        if (idx >= 0) {
+          scheduleRuns = scheduleRuns.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  outcome: "failed",
+                  finishedAt: nowIso,
+                  reasonCode: nextRun.reasonCode,
+                  reason: nextRun.reason,
+                }
+              : r,
+          );
+        }
+      }
+      return { ...ev, scheduleRun: nextRun };
+    }
+    if (run.state === "executing") {
+      changed = true;
+      const nextRun: CalendarScheduleRunState = {
+        ...run,
+        state: "failed",
+        updatedAt: nowIso,
+        failureKind: "unknown_outcome",
+        reasonCode: "needs_reconcile",
+        reason: "Previous publish attempt did not finish. Check publish history before retrying.",
+        needsReconcile: true,
+      };
+      if (Array.isArray(scheduleRuns)) {
+        const idx = scheduleRuns.findIndex((r) => r.runId === run.runId);
+        if (idx >= 0) {
+          scheduleRuns = scheduleRuns.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  outcome: "failed",
+                  finishedAt: nowIso,
+                  failureKind: "unknown_outcome",
+                  reasonCode: nextRun.reasonCode,
+                  reason: nextRun.reason,
+                }
+              : r,
+          );
+        }
+      }
+      return { ...ev, scheduleRun: nextRun };
+    }
+    if (syncLogs && Array.isArray(scheduleRuns)) {
+      const idx = scheduleRuns.findIndex((r) => r.runId === run.runId);
+      if (idx >= 0 && scheduleRuns[idx].outcome !== run.state && scheduleRuns[idx].outcome !== "superseded") {
+        changed = true;
+        scheduleRuns = scheduleRuns.map((r, i) =>
+          i === idx
+            ? {
+                ...r,
+                outcome: run.state,
+                ...(run.reasonCode !== undefined ? { reasonCode: run.reasonCode } : {}),
+                ...(run.reason !== undefined ? { reason: run.reason } : {}),
+                ...(run.failureKind !== undefined ? { failureKind: run.failureKind } : {}),
+                ...(run.publishedUrl !== undefined ? { publishedUrl: run.publishedUrl } : {}),
+                attempts: run.attempts,
+              }
+            : r,
+        );
+      }
+    }
+    return ev;
+  });
+  if (!changed) return { calendar, changed: false };
+  return {
+    calendar: {
+      ...calendar,
+      events,
+      ...(scheduleRuns !== undefined ? { scheduleRuns: pruneScheduleRuns(scheduleRuns) } : {}),
+    },
+    changed: true,
   };
 }
 
@@ -440,7 +612,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const removedEventIds = new Set(
         d.calendar.events.filter((ev) => ev.projectId === action.projectId).map((ev) => ev.id),
       );
+      if (d.calendar.events.some((ev) => ev.projectId === action.projectId && isScheduleRunLocked(ev.scheduleRun))) {
+        return withBlockedScheduleToast(store);
+      }
       const events = d.calendar.events.filter((ev) => ev.projectId !== action.projectId);
+      const scheduleRuns = markScheduleRunsDeleted(d.calendar.scheduleRuns, removedEventIds);
       const removedAssetIds = new Set(
         d.library.filter((a) => a.projectId === action.projectId).map((a) => a.id),
       );
@@ -475,7 +651,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         studioByProject,
         chatThreads,
         canvas: { ...d.canvas, boards, activeBoardId },
-        calendar: { ...d.calendar, events },
+        calendar: {
+          ...d.calendar,
+          events,
+          ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+        },
         library,
         librarySelectedIds,
         libraryProjectFilter,
@@ -792,48 +972,80 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: syncStudioPlatforms({ ...store.data, personas, activePersonaId }), dirty: true };
     }
     case "calendar/upsertEvent": {
-      const ev = action.event;
+      const ev = action.event as CalendarEventWithDraft;
       if (!ev || !ev.id || !ev.title.trim()) {
         warnInvalid("calendar/upsertEvent: missing id or empty title");
         return store;
       }
-      const exists = store.data.calendar.events.some((x) => x.id === ev.id);
+      const prev = store.data.calendar.events.find((x) => x.id === ev.id);
+      const exists = Boolean(prev);
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      let nextEv: CalendarEventWithDraft = ev;
+      if (prev?.scheduleRun) {
+        const scheduleChanged = hasScheduleAffectingChange(prev, ev);
+        if (scheduleChanged) {
+          if (isScheduleRunLocked(prev.scheduleRun)) {
+            return withBlockedScheduleToast(store);
+          }
+          scheduleRuns = markScheduleRunSuperseded(scheduleRuns, prev.scheduleRun, new Date().toISOString());
+          const { scheduleRun: _dropped, ...clean } = ev;
+          nextEv = clean;
+        } else {
+          // Preserve scheduleRun on non-schedule edits even if caller rebuilt the event object.
+          nextEv = { ...ev, scheduleRun: prev.scheduleRun };
+        }
+      } else if (!exists && ev.scheduleRun) {
+        const { scheduleRun: _dropped, ...clean } = ev;
+        nextEv = clean;
+      }
       let events = exists
-        ? store.data.calendar.events.map((x) => (x.id === ev.id ? ev : x))
-        : [ev, ...store.data.calendar.events];
+        ? store.data.calendar.events.map((x) => (x.id === nextEv.id ? nextEv : x))
+        : [nextEv, ...store.data.calendar.events];
       let library = store.data.library;
       // 原型 L9068–L9086：新建事件生成 Library 素材回填 assetIds；
       // 编辑事件同步其 write 素材（title/body/tags/updated），无关联 write 素材则补建。
-      const writeTags = ev.hashtags.map((h) => h.replace(/^#/, ""));
+      const writeTags = nextEv.hashtags.map((h) => h.replace(/^#/, ""));
       if (!exists && action.createLibraryAsset) {
         // 新建：补建素材并回填到本次事件（不得写 events[0]，编辑时索引 0 未必是目标事件）。
         const asset: LibraryAssetT = {
-          id: action.newAssetId ?? `lib-${ev.id}`, projectId: ev.projectId, type: "write", title: ev.title,
-          body: ev.body, tags: writeTags, author: "Local user",
+          id: action.newAssetId ?? `lib-${nextEv.id}`, projectId: nextEv.projectId, type: "write", title: nextEv.title,
+          body: nextEv.body, tags: writeTags, author: "Local user",
           updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
         };
         library = [asset, ...library];
-        events = events.map((x) => (x.id === ev.id ? { ...x, assetIds: [asset.id] } : x));
-      } else if (exists && ev.assetIds.length) {
+        events = events.map((x) => (x.id === nextEv.id ? { ...x, assetIds: [asset.id] } : x));
+      } else if (exists && nextEv.assetIds.length) {
         // 编辑：优先同步调用方指定的 write 素材；否则在 assetIds 中找第一份 write 素材。
         const linked = store.data.library.find(
-          (x) => x.id === action.linkedAssetId && ev.assetIds.includes(x.id) && x.type === "write",
-        ) ?? store.data.library.find((x) => ev.assetIds.includes(x.id) && x.type === "write");
+          (x) => x.id === action.linkedAssetId && nextEv.assetIds.includes(x.id) && x.type === "write",
+        ) ?? store.data.library.find((x) => nextEv.assetIds.includes(x.id) && x.type === "write");
         if (linked) {
           library = library.map((x) =>
-            x.id === linked.id ? { ...x, title: ev.title, body: ev.body, tags: writeTags, updated: "Just now" } : x,
+            x.id === linked.id ? { ...x, title: nextEv.title, body: nextEv.body, tags: writeTags, updated: "Just now" } : x,
           );
         } else if (action.newAssetId) {
           const asset: LibraryAssetT = {
-            id: action.newAssetId, projectId: ev.projectId, type: "write", title: ev.title,
-            body: ev.body, tags: writeTags, author: "Local user",
+            id: action.newAssetId, projectId: nextEv.projectId, type: "write", title: nextEv.title,
+            body: nextEv.body, tags: writeTags, author: "Local user",
             updated: "Just now", pinned: false, imageSrc: "", w: 0, h: 0, alt: "", origin: "creator",
           };
           library = [asset, ...library];
-          events = events.map((x) => (x.id === ev.id ? { ...x, assetIds: [...x.assetIds, asset.id] } : x));
+          events = events.map((x) => (x.id === nextEv.id ? { ...x, assetIds: [...x.assetIds, asset.id] } : x));
         }
       }
-      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events }, library } };
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+          library,
+        },
+        dirty: true,
+      };
     }
     case "calendar/deleteEvent": {
       const removed = store.data.calendar.events.find((x) => x.id === action.eventId);
@@ -841,7 +1053,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`calendar/deleteEvent: unknown id "${action.eventId}"`);
         return store;
       }
+      if (isScheduleRunLocked(removed.scheduleRun)) {
+        return withBlockedScheduleToast(store);
+      }
       const events = store.data.calendar.events.filter((x) => x.id !== action.eventId);
+      const scheduleRuns = markScheduleRunsDeleted(store.data.calendar.scheduleRuns, new Set([action.eventId]));
       const workflows = store.data.workflows.map((wf) =>
         wf.lastRunReceipt?.eventId === action.eventId ? { ...wf, lastRunReceipt: undefined } : wf,
       );
@@ -852,7 +1068,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return p;
       });
       // CV-75 INV-75-03：删除是实质变更，补 dirty:true（既有 filter 语义不变）。
-      return { ...store, data: { ...store.data, calendar: { ...store.data.calendar, events }, workflows, plans }, dirty: true };
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+          workflows,
+          plans,
+        },
+        dirty: true,
+      };
     }
     case "asset/create": {
       const a = action.asset;
@@ -1918,13 +2147,28 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, calendar } };
     }
     case "calendar/moveEvent": {
-      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) {
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target) {
         warnInvalid(`calendar/moveEvent: unknown eventId "${action.eventId}"`);
         return store;
       }
+      if (target.date === action.date) return store;
+      if (isScheduleRunLocked(target.scheduleRun)) {
+        return withBlockedScheduleToast(store);
+      }
+      const scheduleRuns = markScheduleRunSuperseded(
+        store.data.calendar.scheduleRuns,
+        target.scheduleRun,
+        new Date().toISOString(),
+      );
       const calendar = {
         ...store.data.calendar,
-        events: store.data.calendar.events.map((e) => (e.id === action.eventId ? { ...e, date: action.date } : e)),
+        events: store.data.calendar.events.map((e) => {
+          if (e.id !== action.eventId) return e;
+          const { scheduleRun: _dropped, ...rest } = e;
+          return { ...rest, date: action.date };
+        }),
+        ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
       };
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
@@ -1937,16 +2181,28 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
     case "calendar/bindDraft": {
-      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) return store;
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target) return store;
+      if ((target.draftId ?? "") === (action.draftId ?? "")) return store;
+      if (isScheduleRunLocked(target.scheduleRun)) {
+        return withBlockedScheduleToast(store);
+      }
+      const scheduleRuns = markScheduleRunSuperseded(
+        store.data.calendar.scheduleRuns,
+        target.scheduleRun,
+        new Date().toISOString(),
+      );
       const calendar = {
         ...store.data.calendar,
         events: store.data.calendar.events.map((e) => {
           if (e.id !== action.eventId) return e;
-          const next = { ...e } as typeof e & { draftId?: string };
+          const { scheduleRun: _dropped, ...rest } = e;
+          const next = { ...rest } as CalendarEventWithDraft;
           if (action.draftId) next.draftId = action.draftId;
           else delete next.draftId;
           return next;
         }),
+        ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
       };
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
@@ -1957,9 +2213,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`calendar/copyEvent: duplicate id "${action.newId}"`);
         return store;
       }
+      const { scheduleRun: _stripped, ...copyBase } = src;
       return {
         ...store,
-        data: { ...store.data, calendar: { ...store.data.calendar, events: [...store.data.calendar.events, { ...src, id: action.newId }] } },
+        data: { ...store.data, calendar: { ...store.data.calendar, events: [...store.data.calendar.events, { ...copyBase, id: action.newId }] } },
         dirty: true,
       };
     }
@@ -1973,6 +2230,18 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid("calendar/writePlanSlots: duplicate generated event id");
         return store;
       }
+      const replaced = store.data.calendar.events.filter((ev) => ev.planId === action.planId);
+      if (replaced.some((ev) => isScheduleRunLocked(ev.scheduleRun))) {
+        return withBlockedScheduleToast(store);
+      }
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      const nowIso = new Date().toISOString();
+      const replacedIds = new Set<string>();
+      for (const oldEv of replaced) {
+        replacedIds.add(oldEv.id);
+        scheduleRuns = markScheduleRunSuperseded(scheduleRuns, oldEv.scheduleRun, nowIso);
+      }
+      scheduleRuns = markScheduleRunsDeleted(scheduleRuns, replacedIds);
       const made: CalendarEventT[] = action.events.map((e) => ({
         id: e.id,
         planId: action.planId,
@@ -1992,7 +2261,15 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, preparedAt: action.preparedAt } : p));
       return {
         ...store,
-        data: { ...store.data, plans, calendar: { ...store.data.calendar, events } },
+        data: {
+          ...store.data,
+          plans,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
         dirty: true,
       };
     }
@@ -2461,12 +2738,29 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return fb;
       };
       if (drafts.length) {
-        const nextEvents = events.map((e) =>
-          e.status === "draft"
-            ? { ...e, status: "scheduled", date: nextOpen(), time: sanitizeHHMM(e.time, "18:00") }
-            : e,
-        );
-        return { ...store, data: { ...store.data, calendar: { ...cal, events: nextEvents } }, dirty: true };
+        if (drafts.some((e) => isScheduleRunLocked(e.scheduleRun))) {
+          return withBlockedScheduleToast(store);
+        }
+        let scheduleRuns = cal.scheduleRuns;
+        const nowIso = new Date().toISOString();
+        const nextEvents = events.map((e) => {
+          if (e.status !== "draft") return e;
+          scheduleRuns = markScheduleRunSuperseded(scheduleRuns, e.scheduleRun, nowIso);
+          const { scheduleRun: _dropped, ...rest } = e;
+          return { ...rest, status: "scheduled", date: nextOpen(), time: sanitizeHHMM(e.time, "18:00") };
+        });
+        return {
+          ...store,
+          data: {
+            ...store.data,
+            calendar: {
+              ...cal,
+              events: nextEvents,
+              ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+            },
+          },
+          dirty: true,
+        };
       }
       // 无 drafts：把 Studio bundle 落库为一条 scheduled 事件（原型 :8945-8949）。
       if (!action.newEventId) {
@@ -2535,6 +2829,185 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return {
         ...store,
         data: { ...store.data, library, calendar: { ...cal, events: [...events, event] } },
+        dirty: true,
+      };
+    }
+    // ------------------------------------------------------------------
+    // Calendar scheduled execution (non-undoable; never calls pushHistory)
+    // ------------------------------------------------------------------
+    case "calendar/scheduleUpdate": {
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target) return store;
+      if (action.expectedOccurrence && !matchesExpectedOccurrence(target, action.expectedOccurrence)) {
+        return store;
+      }
+      const events = store.data.calendar.events.map((e) => {
+        if (e.id !== action.eventId) return e;
+        const nextStatus = action.eventStatus ?? e.status;
+        if (action.runState === undefined) {
+          const { scheduleRun: _dropped, ...rest } = e;
+          return { ...rest, status: nextStatus };
+        }
+        return { ...e, status: nextStatus, scheduleRun: action.runState };
+      });
+      const scheduleRuns = action.logEntry
+        ? upsertScheduleRunLog(store.data.calendar.scheduleRuns, action.logEntry)
+        : store.data.calendar.scheduleRuns;
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
+        dirty: action.markDirty === false ? store.dirty : true,
+      };
+    }
+    case "calendar/scheduleRecoverStartup": {
+      const normalized = normalizeCalendarTransientRuns(store.data.calendar, action.nowIso, true);
+      if (!normalized.changed) return store;
+      return {
+        ...store,
+        data: { ...store.data, calendar: normalized.calendar },
+        dirty: true,
+      };
+    }
+    case "calendar/scheduleImportNormalize": {
+      const normalized = normalizeCalendarTransientRuns(store.data.calendar, action.nowIso, false);
+      if (!normalized.changed) return store;
+      return {
+        ...store,
+        data: { ...store.data, calendar: normalized.calendar },
+        dirty: true,
+      };
+    }
+    case "calendar/scheduleMarkPublished": {
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target) return store;
+      const prevRun = target.scheduleRun;
+      const nextRun: CalendarScheduleRunState | undefined = prevRun
+        ? {
+            ...prevRun,
+            state: "succeeded",
+            updatedAt: action.nowIso,
+            ...(action.idempotencyKey ? { idempotencyKey: action.idempotencyKey } : {}),
+            ...(action.recordId ? { recordId: action.recordId } : {}),
+            ...(action.publishedUrl ? { publishedUrl: action.publishedUrl } : {}),
+            needsReconcile: false,
+            failureKind: undefined,
+            reasonCode: undefined,
+            reason: undefined,
+          }
+        : undefined;
+      const events = store.data.calendar.events.map((e) =>
+        e.id === action.eventId
+          ? {
+              ...e,
+              status: "published",
+              ...(nextRun ? { scheduleRun: nextRun } : {}),
+            }
+          : e,
+      );
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      if (prevRun && Array.isArray(scheduleRuns)) {
+        const idx = scheduleRuns.findIndex((r) => r.runId === prevRun.runId);
+        if (idx >= 0) {
+          scheduleRuns = scheduleRuns.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  outcome: "succeeded",
+                  finishedAt: action.nowIso,
+                  ...(action.publishedUrl ? { publishedUrl: action.publishedUrl } : {}),
+                  failureKind: undefined,
+                  reasonCode: undefined,
+                  reason: undefined,
+                }
+              : r,
+          );
+        }
+      }
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
+        dirty: true,
+      };
+    }
+    case "calendar/scheduleCancel": {
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target || !target.scheduleRun) return store;
+      if (isScheduleRunLocked(target.scheduleRun)) {
+        return withBlockedScheduleToast(store);
+      }
+      const nextRun: CalendarScheduleRunState = {
+        ...target.scheduleRun,
+        state: "canceled",
+        updatedAt: action.nowIso,
+        reason: "Canceled by user.",
+      };
+      const events = store.data.calendar.events.map((e) =>
+        e.id === action.eventId ? { ...e, scheduleRun: nextRun } : e,
+      );
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      if (Array.isArray(scheduleRuns)) {
+        const idx = scheduleRuns.findIndex((r) => r.runId === nextRun.runId);
+        if (idx >= 0) {
+          scheduleRuns = scheduleRuns.map((r, i) =>
+            i === idx
+              ? { ...r, outcome: "canceled", finishedAt: action.nowIso, reason: "Canceled by user." }
+              : r,
+          );
+        }
+      }
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
+        dirty: true,
+      };
+    }
+    case "calendar/scheduleMarkSuperseded": {
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target || !target.scheduleRun) return store;
+      if (isScheduleRunLocked(target.scheduleRun)) {
+        return withBlockedScheduleToast(store);
+      }
+      const scheduleRuns = markScheduleRunSuperseded(
+        store.data.calendar.scheduleRuns,
+        target.scheduleRun,
+        action.nowIso,
+      );
+      const events = store.data.calendar.events.map((e) => {
+        if (e.id !== action.eventId) return e;
+        const { scheduleRun: _dropped, ...rest } = e;
+        return rest;
+      });
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
         dirty: true,
       };
     }
