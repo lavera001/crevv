@@ -17,8 +17,8 @@ use bech32::{Bech32, Hrp};
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use chacha20::XChaCha20;
 use k256::ecdh::diffie_hellman;
-use k256::schnorr::signature::Signer;
-use k256::schnorr::SigningKey;
+use k256::schnorr::signature::{Signer, Verifier};
+use k256::schnorr::{Signature, SigningKey, VerifyingKey};
 use k256::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -180,6 +180,31 @@ pub fn compute_event_id(
     sha256_bytes(serialized.as_bytes())
 }
 
+/// Generate a random 32-byte secp256k1 secret key for the local NIP-46 client identity.
+pub fn generate_client_secret_key() -> Result<[u8; 32], &'static str> {
+    for _ in 0..16 {
+        let mut bytes = [0u8; 32];
+        fill_random(&mut bytes).map_err(|_| "OS CSPRNG unavailable.")?;
+        if SecretKey::from_slice(&bytes).is_ok() {
+            return Ok(bytes);
+        }
+    }
+    Err("Could not generate a valid NIP-46 client key.")
+}
+
+/// Decode a 64-character hex secp256k1 secret key into 32 bytes.
+pub fn decode_secret_hex(raw: &str) -> Result<[u8; 32], &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 {
+        return Err("Stored NIP-46 client key has invalid length.");
+    }
+    let decoded = hex_decode(trimmed).ok_or("Stored NIP-46 client key is not valid hex.")?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&decoded);
+    SecretKey::from_slice(&out).map_err(|_| "Stored NIP-46 client key is invalid.")?;
+    Ok(out)
+}
+
 /// Build and BIP-340 Schnorr-sign a Nostr event locally (Kind 1 text note or Kind 24133 NIP-46 RPC).
 pub fn sign_nostr_event(
     secret_bytes: &[u8; 32],
@@ -202,6 +227,39 @@ pub fn sign_nostr_event(
         content,
         sig: hex_encode(&sig.to_bytes()),
     })
+}
+
+/// Verify a Nostr event's canonical lowercase hex fields, NIP-01 ID, and BIP-340 signature.
+pub fn verify_nostr_event(event: &NostrEvent) -> Result<(), &'static str> {
+    let is_lower_hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if event.pubkey.len() != 64 || !is_lower_hex(&event.pubkey) {
+        return Err("Signed Nostr event has an invalid public key.");
+    }
+    if event.id.len() != 64 || !is_lower_hex(&event.id) {
+        return Err("Signed Nostr event has an invalid event ID.");
+    }
+    if event.sig.len() != 128 || !is_lower_hex(&event.sig) {
+        return Err("Signed Nostr event has an invalid signature.");
+    }
+    let pk_bytes = hex_decode(&event.pubkey).ok_or("Signed Nostr event has an invalid public key.")?;
+    let sig_bytes = hex_decode(&event.sig).ok_or("Signed Nostr event has an invalid signature.")?;
+    let expected_id = compute_event_id(
+        &event.pubkey,
+        event.created_at,
+        event.kind,
+        &event.tags,
+        &event.content,
+    );
+    if event.id != hex_encode(&expected_id) {
+        return Err("Signed Nostr event ID does not match event contents.");
+    }
+    let verifying = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|_| "Signed Nostr event has an invalid public key.")?;
+    let sig = Signature::try_from(sig_bytes.as_slice())
+        .map_err(|_| "Signed Nostr event has an invalid signature.")?;
+    verifying
+        .verify(&expected_id, &sig)
+        .map_err(|_| "Signed Nostr event signature verification failed.")
 }
 
 /// Derive NIP-44 v2 conversation key using secp256k1 ECDH + HKDF-Extract("nip44-v2").
@@ -467,6 +525,227 @@ impl NostrRelayTransport for TlsNostrRelayTransport {
     }
 }
 
+/// Structured NIP-46 RPC failure categories (messages never echo secrets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Nip46Error {
+    ApprovalRequired(&'static str),
+    InvalidEvent(&'static str),
+    Transport(&'static str),
+}
+
+impl Nip46Error {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::ApprovalRequired(_) => "remote_signer_approval_required",
+            Self::InvalidEvent(_) => "invalid_signed_event",
+            Self::Transport(_) => "remote_signer_unreachable",
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::ApprovalRequired(m) | Self::InvalidEvent(m) | Self::Transport(m) => m,
+        }
+    }
+}
+
+fn nip46_send_rpc(
+    transport: &mut dyn NostrRelayTransport,
+    relays: &[String],
+    client_secret: &[u8; 32],
+    remote_signer_pubkey: &str,
+    method: &str,
+    params: Value,
+    now_secs: u64,
+) -> Result<String, Nip46Error> {
+    let signer_pk = remote_signer_pubkey.to_ascii_lowercase();
+    if signer_pk.len() != 64 || hex_decode(&signer_pk).is_none() {
+        return Err(Nip46Error::InvalidEvent(
+            "NIP-46 remote signer pubkey is invalid.",
+        ));
+    }
+    let (client_pubkey, _) = pubkey_hex_from_secret(client_secret)
+        .map_err(|_| Nip46Error::InvalidEvent("Local NIP-46 client key is invalid."))?;
+    let conv_key = nip44_conversation_key(client_secret, &signer_pk)
+        .map_err(|_| Nip46Error::InvalidEvent("Could not derive NIP-44 session key."))?;
+
+    let mut id_bytes = [0u8; 16];
+    fill_random(&mut id_bytes)
+        .map_err(|_| Nip46Error::Transport("OS CSPRNG unavailable."))?;
+    let req_id = hex_encode(&id_bytes);
+    let rpc_payload = serde_json::to_string(&json!({
+        "id": req_id,
+        "method": method,
+        "params": params,
+    }))
+    .map_err(|_| Nip46Error::InvalidEvent("Could not encode NIP-46 request."))?;
+    let encrypted = nip44_encrypt(&conv_key, &rpc_payload)
+        .map_err(|_| Nip46Error::InvalidEvent("Could not encrypt NIP-46 request."))?;
+    let req_event = sign_nostr_event(
+        client_secret,
+        now_secs,
+        24133,
+        vec![vec!["p".into(), signer_pk.clone()]],
+        encrypted,
+    )
+    .map_err(|_| Nip46Error::InvalidEvent("Could not sign NIP-46 request."))?;
+
+    let mut valid_relays = 0usize;
+    let mut saw_no_response = false;
+    let mut last_invalid: Option<&'static str> = None;
+
+    for relay in relays {
+        if validate_nostr_relay_url(relay).is_err() {
+            continue;
+        }
+        valid_relays += 1;
+        match transport.nip46_rpc(relay, &req_event, &signer_pk) {
+            Ok(Some(resp_event)) => {
+                if resp_event.kind != 24133
+                    || !resp_event.pubkey.eq_ignore_ascii_case(&signer_pk)
+                    || !resp_event.tags.iter().any(|t| {
+                        t.first().map(String::as_str) == Some("p")
+                            && t.get(1)
+                                .map(|v| v.eq_ignore_ascii_case(&client_pubkey))
+                                .unwrap_or(false)
+                    })
+                {
+                    last_invalid = Some("NIP-46 signer returned an unexpected response event.");
+                    continue;
+                }
+                if verify_nostr_event(&resp_event).is_err() {
+                    last_invalid = Some("NIP-46 signer response signature verification failed.");
+                    continue;
+                }
+                let Ok(decrypted) = nip44_decrypt(&conv_key, &resp_event.content) else {
+                    last_invalid = Some("Could not decrypt NIP-46 signer response.");
+                    continue;
+                };
+                let Ok(body) = serde_json::from_str::<Value>(&decrypted) else {
+                    last_invalid = Some("NIP-46 signer returned malformed JSON.");
+                    continue;
+                };
+                if body.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
+                    last_invalid = Some("NIP-46 signer response did not match the request.");
+                    continue;
+                }
+                let result_str = body.get("result").and_then(Value::as_str);
+                if result_str == Some("auth_url") {
+                    return Err(Nip46Error::ApprovalRequired(
+                        "NIP-46 remote signer requires approval. Approve the request in your signer app and try again.",
+                    ));
+                }
+                let has_error = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if has_error {
+                    return Err(Nip46Error::ApprovalRequired(
+                        "NIP-46 remote signer has not approved this request yet. Approve the request in your signer app and try again.",
+                    ));
+                }
+                let Some(result) = result_str else {
+                    last_invalid = Some("NIP-46 signer response is missing a result.");
+                    continue;
+                };
+                return Ok(result.to_string());
+            }
+            Ok(None) => {
+                saw_no_response = true;
+            }
+            Err(_) => {}
+        }
+    }
+
+    if valid_relays == 0 {
+        return Err(Nip46Error::Transport(
+            "No valid public wss:// relay is configured for the NIP-46 remote signer.",
+        ));
+    }
+    if let Some(msg) = last_invalid {
+        return Err(Nip46Error::InvalidEvent(msg));
+    }
+    if saw_no_response {
+        return Err(Nip46Error::ApprovalRequired(
+            "NIP-46 remote signer did not respond. Open your signer app, approve the request, and try again.",
+        ));
+    }
+    Err(Nip46Error::Transport(
+        "Could not reach the NIP-46 remote signer relay. Make sure your signer app is online, approve any pending request, and try again.",
+    ))
+}
+
+/// Perform the NIP-46 `connect` handshake with the configured remote signer.
+pub fn nip46_connect(
+    transport: &mut dyn NostrRelayTransport,
+    config: &BunkerConfig,
+    client_secret: &[u8; 32],
+    now_secs: u64,
+) -> Result<(), Nip46Error> {
+    let params = match config.secret.as_deref() {
+        Some(secret) => json!([config.remote_signer_pubkey, secret]),
+        None => json!([config.remote_signer_pubkey]),
+    };
+    let result = nip46_send_rpc(
+        transport,
+        &config.relays,
+        client_secret,
+        &config.remote_signer_pubkey,
+        "connect",
+        params,
+        now_secs,
+    )?;
+    if result == "ack" || config.secret.as_deref() == Some(result.as_str()) {
+        return Ok(());
+    }
+    Err(Nip46Error::ApprovalRequired(
+        "NIP-46 remote signer did not confirm the connection. Approve the request in your signer app and try again.",
+    ))
+}
+
+/// Request a NIP-46 `sign_event` signature for an unsigned event and strictly
+/// verify the returned signed event ID, BIP-340 signature, and contents.
+pub fn nip46_sign_event(
+    transport: &mut dyn NostrRelayTransport,
+    config: &BunkerConfig,
+    client_secret: &[u8; 32],
+    created_at: u64,
+    kind: u16,
+    tags: &[Vec<String>],
+    content: &str,
+) -> Result<NostrEvent, Nip46Error> {
+    let unsigned = serde_json::to_string(&json!({
+        "kind": kind,
+        "content": content,
+        "tags": tags,
+        "created_at": created_at,
+    }))
+    .map_err(|_| Nip46Error::InvalidEvent("Could not serialize unsigned Nostr event."))?;
+    let result = nip46_send_rpc(
+        transport,
+        &config.relays,
+        client_secret,
+        &config.remote_signer_pubkey,
+        "sign_event",
+        json!([unsigned]),
+        created_at,
+    )?;
+    let signed: NostrEvent = serde_json::from_str(&result)
+        .map_err(|_| Nip46Error::InvalidEvent("NIP-46 signer returned an invalid signed event."))?;
+    verify_nostr_event(&signed).map_err(Nip46Error::InvalidEvent)?;
+    if signed.kind != kind
+        || signed.content != content
+        || signed.tags != tags
+        || signed.created_at != created_at
+    {
+        return Err(Nip46Error::InvalidEvent(
+            "NIP-46 signer returned an event that does not match the requested note.",
+        ));
+    }
+    Ok(signed)
+}
+
 /// Publish a signed Kind 1 event across configured relays. Succeeds when at
 /// least one relay responds with `["OK", event_id, true]`.
 pub fn publish_event_to_relays(
@@ -568,5 +847,28 @@ mod tests {
         assert_eq!(publish_event_to_relays(&mut mock, &relays, &ev).unwrap(), 1);
         let mut fail_mock = MockRelay { accept_first: false };
         assert!(publish_event_to_relays(&mut fail_mock, &relays, &ev).is_err());
+    }
+
+    #[test]
+    fn verify_nostr_event_accepts_valid_and_rejects_tampering() {
+        let secret = [11u8; 32];
+        let ev = sign_nostr_event(&secret, 1700000000, 1, vec![vec!["t".into(), "nostr".into()]], "hi".into()).unwrap();
+        assert!(verify_nostr_event(&ev).is_ok());
+
+        let mut bad_content = ev.clone();
+        bad_content.content = "tampered".into();
+        assert!(verify_nostr_event(&bad_content).is_err());
+
+        let mut bad_sig = ev;
+        bad_sig.sig = "0".repeat(128);
+        assert!(verify_nostr_event(&bad_sig).is_err());
+    }
+
+    #[test]
+    fn client_secret_key_generation_and_hex_round_trip() {
+        let sk = generate_client_secret_key().unwrap();
+        let hex = hex_encode(&sk);
+        assert_eq!(decode_secret_hex(&hex).unwrap(), sk);
+        assert!(decode_secret_hex("deadbeef").is_err());
     }
 }

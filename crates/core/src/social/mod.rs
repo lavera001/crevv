@@ -126,6 +126,8 @@ pub struct SocialAccountMeta {
     pub chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bunker_connected_at: Option<String>,
     pub updated_at: String,
 }
 

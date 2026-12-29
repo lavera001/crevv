@@ -23,7 +23,8 @@ use crate::social::http::{
     SocialHttpRequest, SocialHttpTransport,
 };
 use crate::social::nostr::{
-    decode_nsec, encode_npub, parse_bunker_url, parse_relay_list, pubkey_hex_from_secret,
+    decode_nsec, decode_secret_hex, encode_npub, generate_client_secret_key, nip46_connect,
+    nip46_sign_event, parse_bunker_url, parse_relay_list, pubkey_hex_from_secret,
     publish_event_to_relays, sign_nostr_event, NostrRelayTransport,
 };
 use crate::social::{
@@ -32,7 +33,21 @@ use crate::social::{
     SocialPreflightOutcome, SocialPublishOutcome, SocialPublishRequest, SocialStatusInfo,
     SocialTarget,
 };
-use crate::x_crypto::{base64_encode, base64url_encode, hex_decode, hmac_sha256, percent_encode};
+use crate::x_crypto::{
+    base64_encode, base64url_encode, hex_decode, hex_encode, hmac_sha256, percent_encode,
+};
+
+fn ensure_bunker_client_secret(keyring: &dyn KeyringStore) -> Result<[u8; 32], SocialAdapterError> {
+    if let Some(existing) = load_secret(keyring, "nostr", "bunker_client_key")? {
+        if let Ok(bytes) = decode_secret_hex(existing.expose()) {
+            return Ok(bytes);
+        }
+    }
+    let bytes = generate_client_secret_key()
+        .map_err(|m| SocialAdapterError::new("keyring_error", m))?;
+    save_secret_bounded(keyring, "nostr", "bunker_client_key", &hex_encode(&bytes))?;
+    Ok(bytes)
+}
 
 fn req_str(params: &Value, key: &str) -> Result<String, SocialAdapterError> {
     params
@@ -247,6 +262,7 @@ pub fn connect_platform(
                 };
                 let short_pk = format!("{}…", &parsed.remote_signer_pubkey[..12]);
                 save_secret_bounded(keyring, "nostr", "bunker", &bunker_url)?;
+                ensure_bunker_client_secret(keyring)?;
                 delete_secret(keyring, "nostr", "nsec");
                 let meta = SocialAccountMeta {
                     platform: "nostr".into(),
@@ -279,6 +295,7 @@ pub fn connect_platform(
                     .map_err(|m| SocialAdapterError::new("invalid_credentials", m))?;
                 save_secret_bounded(keyring, "nostr", "nsec", &nsec)?;
                 delete_secret(keyring, "nostr", "bunker");
+                delete_secret(keyring, "nostr", "bunker_client_key");
                 let handle = format!("{}…{}", &npub[..10], &npub[npub.len() - 6..]);
                 let meta = SocialAccountMeta {
                     platform: "nostr".into(),
@@ -1123,6 +1140,7 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
     for slot in [
         "token",
         "bunker",
+        "bunker_client_key",
         "nsec",
         "jwt",
         "api_key",
@@ -1662,23 +1680,42 @@ pub fn publish_platform(
             })
         }
         "nostr" => {
-            if meta.auth_mode == "bunker" {
-                return Err(SocialAdapterError::new(
-                    "remote_signer_required",
-                    "NIP-46 bunker:// signing requires an active remote signer session. Approve the signing request in your signer app.",
-                ));
-            }
-            let nsec = load_secret(keyring, "nostr", "nsec")?
-                .ok_or_else(|| SocialAdapterError::new("not_connected", "Missing Nostr key."))?;
-            let secret_bytes = decode_nsec(nsec.expose())
-                .map_err(|m| SocialAdapterError::new("invalid_credentials", m))?;
             let tags: Vec<Vec<String>> = req
                 .tags
                 .iter()
                 .map(|t| vec!["t".into(), t.trim().to_ascii_lowercase()])
                 .collect();
-            let event = sign_nostr_event(&secret_bytes, now_secs, 1, tags, req.text.clone())
-                .map_err(|m| SocialAdapterError::new("signing_failed", m))?;
+            let event = if meta.auth_mode == "bunker" {
+                let bunker_url = load_secret(keyring, "nostr", "bunker")?
+                    .ok_or_else(|| SocialAdapterError::new("not_connected", "Missing Nostr bunker URI."))?;
+                let bunker_config = parse_bunker_url(bunker_url.expose())
+                    .map_err(|m| SocialAdapterError::new("invalid_credentials", m))?;
+                let client_secret = ensure_bunker_client_secret(keyring)?;
+                if meta.bunker_connected_at.is_none() {
+                    nip46_connect(relay, &bunker_config, &client_secret, now_secs)
+                        .map_err(|e| SocialAdapterError::new(e.kind(), e.message()))?;
+                    let mut updated = meta.clone();
+                    updated.bunker_connected_at = Some(rfc3339_now());
+                    save_meta(root, &updated)?;
+                }
+                nip46_sign_event(
+                    relay,
+                    &bunker_config,
+                    &client_secret,
+                    now_secs,
+                    1,
+                    &tags,
+                    &req.text,
+                )
+                .map_err(|e| SocialAdapterError::new(e.kind(), e.message()))?
+            } else {
+                let nsec = load_secret(keyring, "nostr", "nsec")?
+                    .ok_or_else(|| SocialAdapterError::new("not_connected", "Missing Nostr key."))?;
+                let secret_bytes = decode_nsec(nsec.expose())
+                    .map_err(|m| SocialAdapterError::new("invalid_credentials", m))?;
+                sign_nostr_event(&secret_bytes, now_secs, 1, tags, req.text.clone())
+                    .map_err(|m| SocialAdapterError::new("signing_failed", m))?
+            };
             publish_event_to_relays(relay, &meta.relays, &event)
                 .map_err(|m| SocialAdapterError::unknown(m))?;
             Ok(SocialPublishOutcome {
@@ -2436,5 +2473,325 @@ mod tests {
         let body = seen_body.lock().unwrap();
         assert!(body.contains("\"status\":\"draft\""));
         assert!(!body.contains("<script"));
+    }
+
+    enum MockSignerMode {
+        Valid,
+        NoResponse,
+        AuthUrl,
+        ErrorWithSecret,
+        TamperedSignedEvent,
+        RejectRelays,
+    }
+
+    struct MockNip46Relay {
+        signer_secret: [u8; 32],
+        user_secret: [u8; 32],
+        mode: MockSignerMode,
+        methods_seen: Vec<String>,
+        published_events: Vec<NostrEvent>,
+        last_connect_secret: Option<String>,
+    }
+
+    impl NostrRelayTransport for MockNip46Relay {
+        fn publish_event(&mut self, _relay: &str, event: &NostrEvent) -> Result<bool, &'static str> {
+            self.published_events.push(event.clone());
+            Ok(!matches!(self.mode, MockSignerMode::RejectRelays))
+        }
+
+        fn nip46_rpc(
+            &mut self,
+            _relay: &str,
+            request_event: &NostrEvent,
+            expected_sender: &str,
+        ) -> Result<Option<NostrEvent>, &'static str> {
+            use crate::social::nostr::{nip44_conversation_key, nip44_decrypt, nip44_encrypt};
+            let (signer_pk, _) = pubkey_hex_from_secret(&self.signer_secret)?;
+            assert_eq!(signer_pk, expected_sender);
+            if matches!(self.mode, MockSignerMode::NoResponse) {
+                return Ok(None);
+            }
+            let conv = nip44_conversation_key(&self.signer_secret, &request_event.pubkey)?;
+            let req_json: Value = serde_json::from_str(&nip44_decrypt(&conv, &request_event.content)?)
+                .map_err(|_| "bad req json")?;
+            let id = req_json["id"].as_str().unwrap_or_default().to_string();
+            let method = req_json["method"].as_str().unwrap_or_default().to_string();
+            self.methods_seen.push(method.clone());
+
+            let resp_body = match (&self.mode, method.as_str()) {
+                (MockSignerMode::AuthUrl, _) => json!({
+                    "id": id,
+                    "result": "auth_url",
+                    "error": "https://signer.example/approve?token=topsecret_auth_tok"
+                }),
+                (MockSignerMode::ErrorWithSecret, _) => json!({
+                    "id": id,
+                    "error": "denied: topsecret_bunker_tok"
+                }),
+                (_, "connect") => {
+                    self.last_connect_secret = req_json["params"].get(1).and_then(Value::as_str).map(str::to_string);
+                    json!({ "id": id, "result": "ack" })
+                }
+                (MockSignerMode::TamperedSignedEvent, "sign_event") => {
+                    let unsigned: Value = serde_json::from_str(req_json["params"][0].as_str().unwrap()).unwrap();
+                    let tags: Vec<Vec<String>> = serde_json::from_value(unsigned["tags"].clone()).unwrap();
+                    let mut ev = sign_nostr_event(
+                        &self.user_secret,
+                        unsigned["created_at"].as_u64().unwrap(),
+                        unsigned["kind"].as_u64().unwrap() as u16,
+                        tags,
+                        unsigned["content"].as_str().unwrap().to_string(),
+                    )?;
+                    ev.content = "tampered content".into();
+                    json!({ "id": id, "result": serde_json::to_string(&ev).unwrap() })
+                }
+                (_, "sign_event") => {
+                    let unsigned: Value = serde_json::from_str(req_json["params"][0].as_str().unwrap()).unwrap();
+                    let tags: Vec<Vec<String>> = serde_json::from_value(unsigned["tags"].clone()).unwrap();
+                    let ev = sign_nostr_event(
+                        &self.user_secret,
+                        unsigned["created_at"].as_u64().unwrap(),
+                        unsigned["kind"].as_u64().unwrap() as u16,
+                        tags,
+                        unsigned["content"].as_str().unwrap().to_string(),
+                    )?;
+                    json!({ "id": id, "result": serde_json::to_string(&ev).unwrap() })
+                }
+                _ => json!({ "id": id, "error": "unsupported" }),
+            };
+
+            let enc = nip44_encrypt(&conv, &resp_body.to_string())?;
+            let resp_ev = sign_nostr_event(
+                &self.signer_secret,
+                request_event.created_at,
+                24133,
+                vec![vec!["p".into(), request_event.pubkey.clone()]],
+                enc,
+            )?;
+            Ok(Some(resp_ev))
+        }
+    }
+
+    #[test]
+    fn nostr_bunker_connect_and_publish_succeed_with_mock_signer() {
+        let tmp = tempdir().unwrap();
+        let kr = MemoryKeyring::new();
+        let mut http = MockHttp {
+            handler: Box::new(|_| unreachable!("nostr must not use HTTP transport")),
+        };
+        let signer_secret = [21u8; 32];
+        let user_secret = [22u8; 32];
+        let (signer_pk, _) = pubkey_hex_from_secret(&signer_secret).unwrap();
+        let (user_pk, _) = pubkey_hex_from_secret(&user_secret).unwrap();
+        let secret_token = "topsecret_bunker_tok";
+        let bunker_url = format!("bunker://{signer_pk}?relay=wss%3A%2F%2Frelay.damus.io&secret={secret_token}");
+
+        let status = connect_platform(
+            "nostr",
+            &json!({ "bunker_url": bunker_url }),
+            tmp.path(),
+            &kr,
+            &mut http,
+            1700000000,
+        )
+        .unwrap();
+        assert_eq!(status.auth_mode.as_deref(), Some("bunker"));
+
+        // Local client keypair generated and stored ONLY in OS Keychain.
+        let client_key_hex = load_secret(&kr, "nostr", "bunker_client_key")
+            .unwrap()
+            .expect("client keypair must be stored in keyring")
+            .expose()
+            .to_string();
+        assert_eq!(client_key_hex.len(), 64);
+
+        // Reconnecting with bunker:// preserves existing client keypair.
+        connect_platform(
+            "nostr",
+            &json!({ "bunker_url": bunker_url }),
+            tmp.path(),
+            &kr,
+            &mut http,
+            1700000001,
+        )
+        .unwrap();
+        assert_eq!(
+            load_secret(&kr, "nostr", "bunker_client_key").unwrap().unwrap().expose(),
+            client_key_hex
+        );
+
+        let meta_raw = std::fs::read_to_string(tmp.path().join("social/nostr.json")).unwrap();
+        assert!(!meta_raw.contains(secret_token));
+        assert!(!meta_raw.contains(&client_key_hex));
+        assert!(!meta_raw.contains("bunker://"));
+        let status_json = status.to_json().to_string();
+        assert!(!status_json.contains(secret_token));
+        assert!(!status_json.contains(&client_key_hex));
+        assert!(!status_json.contains("bunker://"));
+
+        let mut mock = MockNip46Relay {
+            signer_secret,
+            user_secret,
+            mode: MockSignerMode::Valid,
+            methods_seen: vec![],
+            published_events: vec![],
+            last_connect_secret: None,
+        };
+        let req = SocialPublishRequest {
+            text: "Hello from NIP-46".into(),
+            tags: vec!["Nostr".into()],
+            publish_mode: "publish".into(),
+            ..Default::default()
+        };
+        let out = publish_platform("nostr", &req, tmp.path(), &kr, &mut http, &mut mock, 1700000100).unwrap();
+        assert_eq!(mock.methods_seen, vec!["connect", "sign_event"]);
+        assert_eq!(mock.last_connect_secret.as_deref(), Some(secret_token));
+        assert_eq!(mock.published_events.len(), 1);
+        assert_eq!(mock.published_events[0].kind, 1);
+        assert_eq!(mock.published_events[0].pubkey, user_pk);
+        assert_eq!(mock.published_events[0].content, "Hello from NIP-46");
+        assert_eq!(mock.published_events[0].tags, vec![vec!["t".to_string(), "nostr".to_string()]]);
+        assert_eq!(out.external_id, mock.published_events[0].id);
+        let out_json = serde_json::to_string(&out).unwrap();
+        assert!(!out_json.contains(secret_token));
+        assert!(!out_json.contains(&client_key_hex));
+
+        // Second publish reuses the connected session without re-sending connect.
+        let _ = publish_platform("nostr", &req, tmp.path(), &kr, &mut http, &mut mock, 1700000200).unwrap();
+        assert_eq!(mock.methods_seen, vec!["connect", "sign_event", "sign_event"]);
+
+        // Disconnect removes bunker URI and client keypair from OS Keychain.
+        disconnect_platform("nostr", tmp.path(), &kr);
+        assert!(load_secret(&kr, "nostr", "bunker").unwrap().is_none());
+        assert!(load_secret(&kr, "nostr", "bunker_client_key").unwrap().is_none());
+    }
+
+    #[test]
+    fn nostr_bunker_fails_clearly_without_response_approval_or_valid_sig() {
+        let secret_token = "topsecret_bunker_tok";
+        let signer_secret = [31u8; 32];
+        let user_secret = [32u8; 32];
+        let (signer_pk, _) = pubkey_hex_from_secret(&signer_secret).unwrap();
+        let bunker_url = format!("bunker://{signer_pk}?relay=wss%3A%2F%2Frelay.damus.io&secret={secret_token}");
+        let req = SocialPublishRequest {
+            text: "Wait for signer".into(),
+            publish_mode: "publish".into(),
+            ..Default::default()
+        };
+
+        for (mode, expected_kind, check_no_publish) in [
+            (MockSignerMode::NoResponse, "remote_signer_approval_required", true),
+            (MockSignerMode::AuthUrl, "remote_signer_approval_required", true),
+            (MockSignerMode::ErrorWithSecret, "remote_signer_approval_required", true),
+            (MockSignerMode::TamperedSignedEvent, "invalid_signed_event", true),
+            (MockSignerMode::RejectRelays, "unknown_outcome", false),
+        ] {
+            let tmp = tempdir().unwrap();
+            let kr = MemoryKeyring::new();
+            let mut http = MockHttp {
+                handler: Box::new(|_| unreachable!("nostr must not use HTTP transport")),
+            };
+            connect_platform(
+                "nostr",
+                &json!({ "bunker_url": bunker_url }),
+                tmp.path(),
+                &kr,
+                &mut http,
+                1700000000,
+            )
+            .unwrap();
+            let client_key_hex = load_secret(&kr, "nostr", "bunker_client_key")
+                .unwrap()
+                .unwrap()
+                .expose()
+                .to_string();
+            let mut mock = MockNip46Relay {
+                signer_secret,
+                user_secret,
+                mode,
+                methods_seen: vec![],
+                published_events: vec![],
+                last_connect_secret: None,
+            };
+            let err = publish_platform("nostr", &req, tmp.path(), &kr, &mut http, &mut mock, 1700000100)
+                .unwrap_err();
+            assert_eq!(err.kind, expected_kind);
+            if check_no_publish {
+                assert!(!err.uncertain_outcome);
+                assert!(mock.published_events.is_empty());
+            }
+            if expected_kind == "remote_signer_approval_required" {
+                let meta = load_meta(tmp.path(), "nostr").unwrap().unwrap();
+                assert!(meta.bunker_connected_at.is_none());
+                assert!(
+                    err.message.to_ascii_lowercase().contains("approve")
+                        && err.message.to_ascii_lowercase().contains("signer app"),
+                    "expected approval guidance, got: {}",
+                    err.message
+                );
+            }
+            assert!(!err.message.contains(secret_token));
+            assert!(!err.message.contains("topsecret_auth_tok"));
+            assert!(!err.message.contains(&client_key_hex));
+            assert!(!err.message.contains("bunker://"));
+        }
+    }
+
+    #[test]
+    fn nostr_nsec_publish_still_works_and_does_not_echo_key() {
+        let tmp = tempdir().unwrap();
+        let kr = MemoryKeyring::new();
+        let mut http = MockHttp {
+            handler: Box::new(|_| unreachable!("nostr must not use HTTP transport")),
+        };
+        let sk_bytes = [41u8; 32];
+        let hrp = bech32::Hrp::parse("nsec").unwrap();
+        let nsec = bech32::encode::<bech32::Bech32>(hrp, &sk_bytes).unwrap();
+        let (expected_pk, _) = pubkey_hex_from_secret(&sk_bytes).unwrap();
+
+        let status = connect_platform(
+            "nostr",
+            &json!({ "auth_mode": "nsec", "nsec": nsec }),
+            tmp.path(),
+            &kr,
+            &mut http,
+            1700000000,
+        )
+        .unwrap();
+        assert_eq!(status.auth_mode.as_deref(), Some("nsec"));
+        assert!(!status.to_json().to_string().contains(&nsec));
+
+        let mut mock = MockNip46Relay {
+            signer_secret: [51u8; 32],
+            user_secret: [52u8; 32],
+            mode: MockSignerMode::Valid,
+            methods_seen: vec![],
+            published_events: vec![],
+            last_connect_secret: None,
+        };
+        let out = publish_platform(
+            "nostr",
+            &SocialPublishRequest {
+                text: "Local nsec post".into(),
+                publish_mode: "publish".into(),
+                ..Default::default()
+            },
+            tmp.path(),
+            &kr,
+            &mut http,
+            &mut mock,
+            1700000100,
+        )
+        .unwrap();
+        assert!(mock.methods_seen.is_empty());
+        assert_eq!(
+            mock.published_events.len(),
+            crate::social::nostr::DEFAULT_NOSTR_RELAYS.len()
+        );
+        assert!(mock.published_events.iter().all(|ev| ev.pubkey == expected_pk));
+        assert_eq!(out.external_id, mock.published_events[0].id);
+        assert!(!serde_json::to_string(&out).unwrap().contains(&nsec));
+        let meta_raw = std::fs::read_to_string(tmp.path().join("social/nostr.json")).unwrap();
+        assert!(!meta_raw.contains(&nsec));
     }
 }
