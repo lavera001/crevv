@@ -67,6 +67,8 @@ export interface PublishConfirmModalProps {
   pureMedia?: boolean;
   /** Multi-slot mode (Campaigns). When provided, renders per-slot preflight & results. */
   slots?: PublishSlotItem[];
+  /** Single-post mode: optional hook invoked right before publish.post; returning false or { ok: false } aborts sending. */
+  onBeforePost?: (idempotencyKey: string) => Promise<boolean | { ok: boolean; error?: string }>;
   onClose: () => void;
   onPublished?: (result: PublishPostResult) => void;
   onSlotPublished?: (slotId: string, result: PublishPostResult) => void;
@@ -159,6 +161,7 @@ export function PublishConfirmModal({
   mediaArtifacts = [],
   pureMedia = false,
   slots,
+  onBeforePost,
   onClose,
   onPublished,
   onSlotPublished,
@@ -294,7 +297,31 @@ export function PublishConfirmModal({
   const publishOneSlot = async (slot: PublishSlotItem) => {
     const rt = runtimeMap[slot.slotId];
     if (!rt || !slot.draftId || !rt.draftUpdatedAt || rt.publishing) return;
-    patchSlot(slot.slotId, { publishing: true, error: null });
+    if (!isBatch && onBeforePost) {
+      patchSlot(slot.slotId, { publishing: true, error: null });
+      try {
+        const verdict = await onBeforePost(rt.idempotencyKey);
+        const allowed = typeof verdict === "boolean" ? verdict : verdict?.ok === true;
+        if (!allowed) {
+          const msg =
+            (typeof verdict === "object" && verdict?.error) ||
+            "Could not save publish state before sending. Publish was aborted.";
+          patchSlot(slot.slotId, {
+            publishing: false,
+            error: { message: msg },
+          });
+          return;
+        }
+      } catch (err) {
+        patchSlot(slot.slotId, {
+          publishing: false,
+          error: extractErrorState(err),
+        });
+        return;
+      }
+    } else {
+      patchSlot(slot.slotId, { publishing: true, error: null });
+    }
     try {
       const res = await publishPost({
         platform: "bluesky",

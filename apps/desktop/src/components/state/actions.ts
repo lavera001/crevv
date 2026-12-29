@@ -78,7 +78,7 @@ export type WorkbenchAction =
   // CV-49 其余弹窗（SPEC-DESKTOP-DIALOGS-001；id 全部由调用方生成）
   | { type: "persona/upsert"; persona: Persona; isNew: boolean }
   | { type: "persona/delete"; personaId: string; fallbackId: string }
-  | { type: "calendar/upsertEvent"; event: CalendarEvent; createLibraryAsset: boolean; linkedAssetId?: string; newAssetId?: string }
+  | { type: "calendar/upsertEvent"; event: CalendarEvent | import("./types").CalendarEventWithDraft; createLibraryAsset: boolean; linkedAssetId?: string; newAssetId?: string }
   | { type: "calendar/deleteEvent"; eventId: string }
   | { type: "asset/create"; asset: LibraryAsset }
   | { type: "asset/update"; assetId: string; patch: Partial<LibraryAsset> }
@@ -298,6 +298,34 @@ export type WorkbenchAction =
   | { type: "calendar/setFocusedDate"; date: string }
   | { type: "calendar/setAgendaScope"; scope: "month" | "all" }
   | { type: "calendar/autoSlot"; newAssetId: string; newEventId: string }
+  // Calendar scheduled execution (non-undoable; never calls pushHistory)
+  | {
+      type: "calendar/scheduleUpdate";
+      eventId: string;
+      runState: import("./types").CalendarScheduleRunState | undefined;
+      logEntry?: import("./types").CalendarScheduleRunLogEntry;
+      eventStatus?: string;
+      expectedOccurrence?: {
+        date: string;
+        time: string;
+        draftId?: string;
+        platforms: string[];
+        status: string;
+      };
+      markDirty?: boolean;
+    }
+  | { type: "calendar/scheduleRecoverStartup"; nowIso: string }
+  | { type: "calendar/scheduleImportNormalize"; nowIso: string }
+  | {
+      type: "calendar/scheduleMarkPublished";
+      eventId: string;
+      nowIso: string;
+      publishedUrl?: string;
+      recordId?: string;
+      idempotencyKey?: string;
+    }
+  | { type: "calendar/scheduleCancel"; eventId: string; nowIso: string }
+  | { type: "calendar/scheduleMarkSuperseded"; eventId: string; nowIso: string }
   // Canvas：Skill 面板开合（ui.canvasSkillOpen）/搜索词（ui.canvasSkillQuery）/
   // 启停写 canvas.skills[].enabled；节点锁与删除（原型 #canvasFloatDeleteBtn /
   // #canvasDeleteNodeBtn / [data-canvas-lock-node]）。

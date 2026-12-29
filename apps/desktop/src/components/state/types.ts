@@ -83,10 +83,83 @@ export interface CanvasStateWithFrames extends Omit<CanvasState, "boards"> {
   boards: CanvasBoardWithFrame[];
 }
 
-/** CalendarEvent extended with optional core draftId binding. */
+export type CalendarScheduleRunStatus =
+  | "due"
+  | "awaiting_confirmation"
+  | "executing"
+  | "succeeded"
+  | "failed"
+  | "missed"
+  | "canceled";
+
+export type CalendarScheduleRunTrigger =
+  | "on_time"
+  | "startup_catch_up"
+  | "manual_retry"
+  | "manual_review";
+
+export type CalendarScheduleRunOutcome = CalendarScheduleRunStatus | "superseded";
+
+export interface CalendarScheduleRunManualAction {
+  trigger: "manual_retry" | "manual_review";
+  at: string;
+}
+
+export interface CalendarScheduleRunPreflightSummary {
+  ok: boolean;
+  blocking: string[];
+  warnings: string[];
+}
+
+/** Current scheduled execution state attached to a calendar event (sole source of truth). */
+export interface CalendarScheduleRunState {
+  state: CalendarScheduleRunStatus;
+  occurrenceKey: string;
+  dueAtLocal: string;
+  updatedAt: string;
+  attempts: number;
+  reasonCode?: string;
+  reason?: string;
+  failureKind?: string;
+  idempotencyKey?: string;
+  recordId?: string;
+  publishedUrl?: string;
+  runId: string;
+  needsReconcile?: boolean;
+}
+
+/** Persisted audit entry stored in calendar.scheduleRuns (capped at 500 entries). */
+export interface CalendarScheduleRunLogEntry {
+  runId: string;
+  eventId: string;
+  eventTitle: string;
+  occurrenceKey: string;
+  dueAtLocal: string;
+  trigger: CalendarScheduleRunTrigger;
+  startedAt: string;
+  finishedAt?: string;
+  outcome: CalendarScheduleRunOutcome;
+  preflight?: CalendarScheduleRunPreflightSummary;
+  failureKind?: string;
+  reasonCode?: string;
+  reason?: string;
+  publishedUrl?: string;
+  attempts: number;
+  manualActions?: CalendarScheduleRunManualAction[];
+  eventDeleted?: boolean;
+}
+
+/** CalendarEvent extended with optional core draftId binding and scheduled execution state. */
 export type CalendarEventWithDraft = import("../../bridge-contract.draft").CalendarEvent & {
   draftId?: string;
+  scheduleRun?: CalendarScheduleRunState;
 };
+
+/** CalendarState extended with optional schedule execution log entries. */
+export interface CalendarStateWithScheduleRuns extends Omit<CalendarState, "events"> {
+  events: CalendarEventWithDraft[];
+  scheduleRuns?: CalendarScheduleRunLogEntry[];
+}
 
 /**
  * CV-50：ChatMessage 的 Quick Post 结果卡扩展。冻结的 ChatMessage 只有 id/role/text，
@@ -288,7 +361,7 @@ export interface WorkbenchData {
   /// 单实例语义一致——同一 id 再点即停，换 id 即切换）。
   libraryPlayingId: string | null;
   // Calendar / Campaigns / Workflows
-  calendar: CalendarState;
+  calendar: CalendarStateWithScheduleRuns;
   plans: Campaign[];
   activePlanId: string;
   workflows: WorkflowWithRun[];
@@ -341,7 +414,7 @@ export interface UndoSnapshot {
   studioByProject: Record<string, StudioMediaState>;
   canvas: CanvasStateWithFrames;
   library: LibraryAsset[];
-  calendar: CalendarState;
+  calendar: CalendarStateWithScheduleRuns;
   workflows: WorkflowWithRun[];
 }
 

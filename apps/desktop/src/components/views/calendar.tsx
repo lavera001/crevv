@@ -12,9 +12,9 @@
  * 数据全部来自 bridge-contract.draft.ts 的 mock（日历事件 + 两条 plan）。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MOCK_DESTINATIONS, getLocalTodayParts, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
-import { createInitialWorkbenchData } from "../state/initial";
+import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../state/initial";
 import {
   MARKETING_CALENDAR_DEFAULT_SELECTION,
   MARKETING_CALENDAR_STORAGE_KEY,
@@ -28,10 +28,30 @@ import {
   useWorkbenchDispatchOptional,
 } from "../state/WorkbenchProvider";
 import { isPlatformLiveConnected, useBlueskyState, type BlueskyConnectionState } from "../state/socialStatus";
+import { persistWorkbenchNow } from "../state/localSave";
+import { workbenchReducer } from "../state/reducer";
 import type { WorkbenchAction } from "../state/actions";
-import type { CalendarEventWithDraft } from "../state/types";
+import type {
+  CalendarEventWithDraft,
+  CalendarScheduleRunLogEntry,
+  WorkbenchData,
+} from "../state/types";
+import {
+  buildExecutingTransition,
+  buildPublishErrorTransition,
+  buildReconcileBlockedTransition,
+  buildReconcileConfirmedFailedTransition,
+  createDefaultSchedulerClock,
+  executeSchedulePreflightForEvent,
+  formatScheduleRunBadge,
+  hasPostImportReviewNotice,
+  isScheduleRunLocked,
+  makeScheduleIdempotencyKey,
+  reconcileCalendarScheduleRun,
+  setPostImportReviewNotice,
+} from "../../lib/calendarScheduler";
 import { PageStates } from "../ui/PageStates";
-import { PublishConfirmModal, type PublishSlotItem } from "../ui/PublishConfirmModal";
+import { PublishConfirmModal, type PublishErrorInfo, type PublishSlotItem } from "../ui/PublishConfirmModal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
@@ -129,6 +149,27 @@ function KpiStrip({ events, statusFilter, onFilter }: { events: CalendarEvent[];
   );
 }
 
+function scheduleBadgeClass(ev: CalendarEventWithDraft): string {
+  const run = ev.scheduleRun;
+  if (!run) return "badge-neutral";
+  if (run.needsReconcile) return "badge-amber";
+  if (run.state === "awaiting_confirmation") return "badge-amber";
+  if (run.state === "executing") return "badge-sky";
+  if (run.state === "failed" || run.state === "missed") return "badge-danger";
+  if (run.state === "succeeded") return "badge-active";
+  return "badge-neutral";
+}
+
+function scheduleRunFilterKey(ev: CalendarEventWithDraft): "awaiting" | "failed" | "missed" | "needs_check" | null {
+  const run = ev.scheduleRun;
+  if (!run || ev.status === "published") return null;
+  if (run.state === "executing" || run.needsReconcile) return "needs_check";
+  if (run.state === "awaiting_confirmation") return "awaiting";
+  if (run.state === "failed") return "failed";
+  if (run.state === "missed") return "missed";
+  return null;
+}
+
 /// 原型 month 视图的事件 chip。
 function EventChip({
   ev,
@@ -139,8 +180,12 @@ function EventChip({
   onStudio,
   onCopy,
   onDragDay,
+  onReconcile,
+  onRetry,
+  onReviewNow,
+  onDismiss,
 }: {
-  ev: CalendarEvent;
+  ev: CalendarEventWithDraft;
   testid: string;
   onOpen?: () => void;
   onPublish?: () => void;
@@ -148,21 +193,32 @@ function EventChip({
   onStudio?: () => void;
   onCopy?: () => void;
   onDragDay?: (iso: string) => void;
+  onReconcile?: () => void;
+  onRetry?: () => void;
+  onReviewNow?: () => void;
+  onDismiss?: () => void;
 }) {
   const published = ev.status === "published";
+  const run = ev.scheduleRun;
+  const runBadge = !published ? formatScheduleRunBadge(run) : null;
+  const locked = isScheduleRunLocked(run);
   return (
     <div
       className={`cal-ev-chip ${ev.status}`}
-      draggable
+      draggable={!locked}
       data-testid={testid}
       data-cal-drag-ev={ev.id}
       onClick={onOpen}
       onDragStart={(e) => {
+        if (locked) {
+          e.preventDefault();
+          return;
+        }
         e.dataTransfer.setData("text/plain", ev.id);
         e.dataTransfer.effectAllowed = "move";
       }}
       onDragEnd={(e) => {
-        // 真实拖放由目标格的 onDrop 处理（见下）；这里只兼容从 DOM 位置推断的旧路径。
+        if (locked) return;
         const iso = e.dataTransfer.getData("application/x-crevv-calendar-date");
         if (iso && iso !== ev.date) onDragDay?.(iso);
       }}
@@ -178,12 +234,43 @@ function EventChip({
           ))}
         </span>
       </div>
-        <button type="button" className="od-truncate" data-testid={`${testid}-title`} style={{ width: "100%", textAlign: "left", fontWeight: 700 }} onClick={(e) => { e.stopPropagation(); onOpen?.(); }}>
-          {ev.title}
-        </button>
+      <button type="button" className="od-truncate" data-testid={`${testid}-title`} style={{ width: "100%", textAlign: "left", fontWeight: 700 }} onClick={(e) => { e.stopPropagation(); onOpen?.(); }}>
+        {ev.title}
+      </button>
+      {runBadge ? (
+        <span
+          className={`badge-pill ${scheduleBadgeClass(ev)}`}
+          data-testid={`${testid}-schedule-badge`}
+          title={run?.reason || runBadge}
+          style={{ fontSize: "9.5px", padding: "1px 5px", alignSelf: "flex-start" }}
+        >
+          {runBadge}
+        </span>
+      ) : null}
       <div className="cal-chip-actions">
         {published ? (
           <span style={{ fontSize: "10.5px", opacity: 0.75 }}>Live</span>
+        ) : locked ? (
+          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-check-history`} onClick={(e) => { e.stopPropagation(); onReconcile?.(); }}>
+            Check publish history
+          </button>
+        ) : run?.state === "awaiting_confirmation" ? (
+          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-publish`} onClick={(e) => { e.stopPropagation(); onPublish?.(); }}>
+            Review &amp; Publish
+          </button>
+        ) : run?.state === "failed" ? (
+          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-retry`} onClick={(e) => { e.stopPropagation(); onRetry?.(); }}>
+            Retry
+          </button>
+        ) : run?.state === "missed" ? (
+          <>
+            <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-review-now`} onClick={(e) => { e.stopPropagation(); onReviewNow?.(); }}>
+              Review now
+            </button>
+            <button type="button" style={{ fontSize: "10px", fontWeight: 700 }} data-testid={`${testid}-dismiss`} onClick={(e) => { e.stopPropagation(); onDismiss?.(); }}>
+              Dismiss
+            </button>
+          </>
         ) : (
           <button type="button" style={{ fontSize: "10.5px", fontWeight: 700, textDecoration: "underline" }} data-testid={`${testid}-publish`} onClick={(e) => { e.stopPropagation(); onPublish?.(); }}>
             Publish
@@ -228,46 +315,159 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const bluesky = useBlueskyState();
   const emptyFallback = createInitialWorkbenchData();
   const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
+  const dataRef = useRef<WorkbenchData>(wb as unknown as WorkbenchData);
+  dataRef.current = wb as unknown as WorkbenchData;
   const act = (a: WorkbenchAction) => dispatch?.(a);
   const cal = wb.calendar;
+  const scheduleRuns: CalendarScheduleRunLogEntry[] = Array.isArray(cal.scheduleRuns)
+    ? cal.scheduleRuns
+    : [];
   const plans = store?.plans ?? [];
   const stamp = () => Date.now().toString(36);
   const [publishEventTarget, setPublishEventTarget] = useState<CalendarEventWithDraft | null>(null);
   const [publishPlanSlots, setPublishPlanSlots] = useState<PublishSlotItem[] | null>(null);
+  const [scheduleFilter, setScheduleFilter] = useState<"all" | "awaiting" | "failed" | "missed" | "needs_check">("all");
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [importPromptVisible, setImportPromptVisible] = useState(() => hasPostImportReviewNotice());
 
-  /// Write draft slots for a plan. Never fabricates "published" status without a real publish.
-  const writePlanSlots = (plan: Campaign, status: "draft") => {
-    const times = planTimes(plan);
-    const events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }> = [];
-    planDateList(plan).forEach((iso, di) => {
-      times.forEach((time, ti) => {
-        events.push({
-          id: `ev-${plan.id}-${di}-${ti}-${stamp()}`,
-          date: iso,
-          time,
-          title: `${plan.name} · ${String(di + 1).padStart(2, "0")}.${ti + 1}`,
-          body: `Batch slot from “${plan.name}” — ${plan.perDay}/day for ${plan.days} days.`,
-          personaId: plan.personaId,
-          platforms: [...(plan.platforms || [])],
-          assetIds: [...(plan.assetIds || [])],
-        });
+  const applyAndPersist = async (action: WorkbenchAction): Promise<{ ok: boolean; error?: string }> => {
+    const nextStore = workbenchReducer(
+      {
+        data: dataRef.current,
+        ui: createInitialWorkbenchUi(),
+        past: [],
+        future: [],
+        dirty: false,
+        hydrated: true,
+      },
+      action,
+    );
+    dataRef.current = nextStore.data;
+    act(action);
+    return persistWorkbenchNow(nextStore.data);
+  };
+
+  const handleReconcileEvent = async (ev: CalendarEventWithDraft) => {
+    const result = await reconcileCalendarScheduleRun(ev);
+    const nowIso = new Date().toISOString();
+    const existingLog = ev.scheduleRun
+      ? scheduleRuns.find((r) => r.runId === ev.scheduleRun?.runId)
+      : undefined;
+    if (result.status === "published") {
+      await applyAndPersist({
+        type: "calendar/scheduleMarkPublished",
+        eventId: ev.id,
+        nowIso,
+        publishedUrl: result.publishedUrl,
+        recordId: result.record.record_id,
+        idempotencyKey: result.record.idempotency_key,
       });
+      act({ type: "ui/toast", text: `Verified "${ev.title}" is already published on Bluesky.` });
+      return;
+    }
+    if (result.status === "confirmed_failed") {
+      const cleared = buildReconcileConfirmedFailedTransition({
+        ev,
+        existingLog,
+        recordId: result.record.record_id,
+        nowIso,
+      });
+      await applyAndPersist({
+        type: "calendar/scheduleUpdate",
+        eventId: ev.id,
+        runState: cleared.runState,
+        logEntry: cleared.logEntry,
+      });
+      act({ type: "ui/toast", text: `Confirmed previous attempt failed for "${ev.title}". You can retry now.` });
+      return;
+    }
+    const blocked = buildReconcileBlockedTransition({
+      ev,
+      existingLog,
+      result,
+      nowIso,
     });
-    act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: "Prepared just now" });
+    await applyAndPersist({
+      type: "calendar/scheduleUpdate",
+      eventId: ev.id,
+      runState: blocked.runState,
+      logEntry: blocked.logEntry,
+    });
+    act({ type: "ui/toast", text: result.message });
+  };
+
+  const handleRetryOrReview = async (ev: CalendarEventWithDraft, trigger: "manual_retry" | "manual_review") => {
+    if (isScheduleRunLocked(ev.scheduleRun)) {
+      await handleReconcileEvent(ev);
+      return;
+    }
+    const existingLog = ev.scheduleRun
+      ? scheduleRuns.find((r) => r.runId === ev.scheduleRun?.runId)
+      : undefined;
+    await executeSchedulePreflightForEvent({
+      ev,
+      existingLog,
+      trigger,
+      clock: createDefaultSchedulerClock(),
+      dispatch: act,
+      getLatestEvent: (eventId) => dataRef.current.calendar.events.find((x) => x.id === eventId),
+    });
+  };
+
+  const handleCancelScheduleRun = (ev: CalendarEventWithDraft) => {
+    if (isScheduleRunLocked(ev.scheduleRun)) {
+      act({ type: "ui/toast", text: "Check publish history before canceling this run." });
+      return;
+    }
+    act({ type: "calendar/scheduleCancel", eventId: ev.id, nowIso: new Date().toISOString() });
+    act({ type: "ui/toast", text: `Canceled schedule run for "${ev.title}".` });
+  };
+
+  const openPublishModalForEvent = (ev: CalendarEventWithDraft) => {
+    if (!ev.scheduleRun?.idempotencyKey) {
+      const idempotencyKey = makeScheduleIdempotencyKey(ev.id);
+      const nextEv: CalendarEventWithDraft = {
+        ...ev,
+        scheduleRun: ev.scheduleRun
+          ? { ...ev.scheduleRun, idempotencyKey }
+          : {
+              state: "awaiting_confirmation",
+              occurrenceKey: `${ev.id}|${ev.date}T${ev.time}|${ev.draftId ?? ""}`,
+              dueAtLocal: `${ev.date}T${ev.time}`,
+              updatedAt: new Date().toISOString(),
+              attempts: 1,
+              runId: `srun-${ev.id}-${stamp()}`,
+              idempotencyKey,
+            },
+      };
+      setPublishEventTarget(nextEv);
+      return;
+    }
+    setPublishEventTarget(ev);
   };
 
   const openPlanPublish = (plan: Campaign) => {
     const slots = cal.events.filter((ev) => ev.planId === plan.id) as CalendarEventWithDraft[];
-    const hasPublishable = slots.some((sl) => sl.draftId && (sl.platforms ?? []).includes("bluesky"));
-    if (!hasPublishable) {
+    const lockedSlots = slots.filter((sl) => isScheduleRunLocked(sl.scheduleRun));
+    const eligibleSlots = slots.filter((sl) => !isScheduleRunLocked(sl.scheduleRun));
+    if (lockedSlots.length > 0) {
       act({
         type: "ui/toast",
-        text: "Not yet published — bind saved drafts in Campaigns or open in Studio to publish.",
+        text: `Skipped ${lockedSlots.length} slot(s) that are publishing or need a publish history check. Check them individually first.`,
       });
+    }
+    const hasPublishable = eligibleSlots.some((sl) => sl.draftId && (sl.platforms ?? []).includes("bluesky"));
+    if (!hasPublishable) {
+      if (lockedSlots.length === 0) {
+        act({
+          type: "ui/toast",
+          text: "Not yet published — bind saved drafts in Campaigns or open in Studio to publish.",
+        });
+      }
       return;
     }
     setPublishPlanSlots(
-      slots.map((sl) => ({
+      eligibleSlots.map((sl) => ({
         slotId: sl.id,
         title: sl.title,
         date: sl.date,
@@ -284,7 +484,23 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     const qOk = !q || `${ev.title} ${ev.body} ${(ev.hashtags || []).join(" ")}`.toLowerCase().includes(q);
     return perOk && platOk && qOk;
   });
-  const filteredEvents = cal.statusFilter && cal.statusFilter !== "all" ? scopedEvents.filter((ev) => ev.status === cal.statusFilter) : scopedEvents;
+  const statusFilteredEvents = cal.statusFilter && cal.statusFilter !== "all" ? scopedEvents.filter((ev) => ev.status === cal.statusFilter) : scopedEvents;
+  const filteredEvents =
+    scheduleFilter === "all"
+      ? statusFilteredEvents
+      : statusFilteredEvents.filter((ev) => scheduleRunFilterKey(ev as CalendarEventWithDraft) === scheduleFilter);
+
+  const runCounts = {
+    awaiting: cal.events.filter((ev) => scheduleRunFilterKey(ev as CalendarEventWithDraft) === "awaiting").length,
+    failed: cal.events.filter((ev) => scheduleRunFilterKey(ev as CalendarEventWithDraft) === "failed").length,
+    missed: cal.events.filter((ev) => scheduleRunFilterKey(ev as CalendarEventWithDraft) === "missed").length,
+    needs_check: cal.events.filter((ev) => scheduleRunFilterKey(ev as CalendarEventWithDraft) === "needs_check").length,
+  };
+  const hasAnyRunAttention =
+    runCounts.awaiting > 0 || runCounts.failed > 0 || runCounts.missed > 0 || runCounts.needs_check > 0;
+  const sortedScheduleRuns = [...scheduleRuns].sort((a, b) =>
+    a.startedAt !== b.startedAt ? b.startedAt.localeCompare(a.startedAt) : b.runId.localeCompare(a.runId),
+  );
 
   // CV-58: read the persisted region selection and fetch marketing marks
   // read-only. A malformed stored value falls back to the default selection
@@ -348,11 +564,37 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     : cal.viewMode === "agenda" && cal.agendaScope === "all" ? "All Scheduled & Published"
     : `${MONTH_NAMES[cal.month]} ${cal.year}`;
 
+  /// Write draft slots for a plan. Never fabricates "published" status without a real publish.
+  const writePlanSlots = (plan: Campaign, status: "draft") => {
+    const times = planTimes(plan);
+    const events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }> = [];
+    planDateList(plan).forEach((iso, di) => {
+      times.forEach((time, ti) => {
+        events.push({
+          id: `ev-${plan.id}-${di}-${ti}-${stamp()}`,
+          date: iso,
+          time,
+          title: `${plan.name} · ${String(di + 1).padStart(2, "0")}.${ti + 1}`,
+          body: `Batch slot from “${plan.name}” — ${plan.perDay}/day for ${plan.days} days.`,
+          personaId: plan.personaId,
+          platforms: [...(plan.platforms || [])],
+          assetIds: [...(plan.assetIds || [])],
+        });
+      });
+    });
+    act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: "Prepared just now" });
+  };
+
   /// Only open real publish modal when bound to a saved draft and targeting Bluesky.
+  /// Always reconcile via publish.history first when executing or needsReconcile is set.
   const onPublish = (rawEv: CalendarEvent) => {
     const ev = rawEv as CalendarEventWithDraft;
+    if (isScheduleRunLocked(ev.scheduleRun)) {
+      void handleReconcileEvent(ev);
+      return;
+    }
     if (ev.draftId && (ev.platforms ?? []).includes("bluesky")) {
-      setPublishEventTarget(ev);
+      openPublishModalForEvent(ev);
       return;
     }
     act({
@@ -496,6 +738,130 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
       <div className="cal-kpi-strip" data-testid="cal-kpi-strip">
         <KpiStrip events={cal.events} statusFilter={cal.statusFilter ?? "all"} onFilter={(key) => act({ type: "calendar/setFilter", key: "statusFilter", value: key })} />
       </div>
+      {(hasAnyRunAttention || importPromptVisible || scheduleRuns.length > 0) ? (
+        <div className="card od-stack" data-testid="cal-schedule-banner" style={{ padding: "10px 14px", "--od-gap": "8px" } as React.CSSProperties}>
+          <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+            <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+              <strong style={{ fontSize: "12.5px" }}>Schedule execution</strong>
+              {runCounts.awaiting > 0 ? (
+                <button
+                  type="button"
+                  className={`badge-pill ${scheduleFilter === "awaiting" ? "badge-dark" : "badge-amber"}`}
+                  data-testid="cal-banner-filter-awaiting"
+                  onClick={() => setScheduleFilter((cur) => (cur === "awaiting" ? "all" : "awaiting"))}
+                >
+                  {runCounts.awaiting} Due · needs confirmation
+                </button>
+              ) : null}
+              {runCounts.failed > 0 ? (
+                <button
+                  type="button"
+                  className={`badge-pill ${scheduleFilter === "failed" ? "badge-dark" : "badge-danger"}`}
+                  data-testid="cal-banner-filter-failed"
+                  onClick={() => setScheduleFilter((cur) => (cur === "failed" ? "all" : "failed"))}
+                >
+                  {runCounts.failed} Failed
+                </button>
+              ) : null}
+              {runCounts.needs_check > 0 ? (
+                <button
+                  type="button"
+                  className={`badge-pill ${scheduleFilter === "needs_check" ? "badge-dark" : "badge-amber"}`}
+                  data-testid="cal-banner-filter-needs-check"
+                  onClick={() => setScheduleFilter((cur) => (cur === "needs_check" ? "all" : "needs_check"))}
+                >
+                  {runCounts.needs_check} Needs check
+                </button>
+              ) : null}
+              {runCounts.missed > 0 ? (
+                <button
+                  type="button"
+                  className={`badge-pill ${scheduleFilter === "missed" ? "badge-dark" : "badge-danger"}`}
+                  data-testid="cal-banner-filter-missed"
+                  onClick={() => setScheduleFilter((cur) => (cur === "missed" ? "all" : "missed"))}
+                >
+                  {runCounts.missed} Missed
+                </button>
+              ) : null}
+              {scheduleFilter !== "all" ? (
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="cal-banner-filter-clear"
+                  onClick={() => setScheduleFilter("all")}
+                >
+                  Clear filter
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="pill-btn pill-outline pill-sm"
+              data-testid="cal-schedule-activity-toggle"
+              onClick={() => setActivityOpen((prev) => !prev)}
+            >
+              Schedule activity ({scheduleRuns.length})
+            </button>
+          </div>
+          {importPromptVisible ? (
+            <div className="od-row" data-testid="cal-post-import-banner" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "12px", color: "var(--ink-muted)" }}>
+              <span>Backup imported. Overdue scheduled posts were not auto-checked — review them manually before publishing.</span>
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="cal-post-import-dismiss"
+                onClick={() => {
+                  setPostImportReviewNotice(false);
+                  setImportPromptVisible(false);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+          {activityOpen ? (
+            <div className="od-stack" data-testid="cal-schedule-activity-panel" style={{ "--od-gap": "6px", maxHeight: "260px", overflowY: "auto", borderTop: "1px solid var(--rule-soft)", paddingTop: "8px" } as React.CSSProperties}>
+              {sortedScheduleRuns.length ? (
+                sortedScheduleRuns.map((entry) => {
+                  const safeUrl = entry.publishedUrl && /^https:\/\//.test(entry.publishedUrl) ? entry.publishedUrl : null;
+                  return (
+                    <div
+                      key={entry.runId}
+                      className="card-subtle od-row"
+                      data-testid={`cal-activity-row-${entry.runId}`}
+                      style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "12px", padding: "8px 10px" }}
+                    >
+                      <div className="od-stack" style={{ "--od-gap": "2px", minWidth: 0 } as React.CSSProperties}>
+                        <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+                          <strong>{entry.eventTitle}</strong>
+                          <span className="badge-pill badge-neutral" style={{ fontSize: "10px" }}>{entry.outcome}</span>
+                          <span style={{ fontSize: "11px", color: "var(--ink-muted)" }}>{entry.trigger}</span>
+                          {entry.eventDeleted ? (
+                            <span className="badge-pill badge-neutral" style={{ fontSize: "10px" }}>Event deleted</span>
+                          ) : null}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
+                          Due {entry.dueAtLocal} · Attempts {entry.attempts}
+                          {entry.reason ? ` · ${entry.reason}` : ""}
+                        </div>
+                      </div>
+                      {safeUrl ? (
+                        <a href={safeUrl} target="_blank" rel="noreferrer" style={{ fontSize: "11.5px", textDecoration: "underline" }}>
+                          View post
+                        </a>
+                      ) : null}
+                    </div>
+                  );
+                })
+              ) : (
+                <div style={{ fontSize: "12px", color: "var(--ink-muted)" }} data-testid="cal-schedule-activity-empty">
+                  No scheduled execution activity yet.
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="card" style={{ padding: "14px 16px" }}>
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
           <div className="od-cluster">
@@ -560,7 +926,12 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                     <span style={{ fontSize: "12px", fontWeight: 700 }}>{DAY_LABELS[i]} {iso.slice(5).replace("-", "·")}</span>
                     <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px", fontSize: "11px" }} data-testid={`calAdd-${iso}`} aria-label={`Schedule on ${iso}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { date: iso } })}>+</button>
                   </div>
-                  {dayEvs.length ? dayEvs.map((ev) => (
+                  {dayEvs.length ? dayEvs.map((rawEv) => {
+                    const ev = rawEv as CalendarEventWithDraft;
+                    const run = ev.scheduleRun;
+                    const runBadge = ev.status !== "published" ? formatScheduleRunBadge(run) : null;
+                    const locked = isScheduleRunLocked(run);
+                    return (
                     <div className={`cal-ev-chip ${ev.status}`} key={ev.id} data-testid={`cal-week-event-${ev.id}`} data-cal-drag-ev={ev.id}>
                       <div className="od-row" style={{ justifyContent: "space-between", gap: "4px" }}>
                         <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", fontWeight: 700 }}>{formatDisplayTime(ev.time)}</span>
@@ -571,16 +942,30 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                         </span>
                       </div>
                       <button type="button" style={{ textAlign: "left", fontWeight: 700, fontSize: "11.5px" }} className="od-clamp-2" data-testid={`cal-week-event-${ev.id}-title`} onClick={() => onOpenEvent(ev)}>{ev.title}</button>
-                      <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "3px" }}>
-                        {ev.status !== "published" ? (
-                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Publish</button>
-                        ) : (
+                      {runBadge ? (
+                        <span className={`badge-pill ${scheduleBadgeClass(ev)}`} data-testid={`cal-week-event-${ev.id}-schedule-badge`} style={{ fontSize: "9.5px", padding: "1px 5px", alignSelf: "flex-start" }}>
+                          {runBadge}
+                        </span>
+                      ) : null}
+                      <div className="od-row" style={{ justifyContent: "space-between", paddingTop: "3px", flexWrap: "wrap", gap: "4px" }}>
+                        {ev.status === "published" ? (
                           <span style={{ fontSize: "10px" }}>Live</span>
+                        ) : locked ? (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-check-history`} onClick={() => void handleReconcileEvent(ev)}>Check publish history</button>
+                        ) : run?.state === "awaiting_confirmation" ? (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Review &amp; Publish</button>
+                        ) : run?.state === "failed" ? (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-retry`} onClick={() => void handleRetryOrReview(ev, "manual_retry")}>Retry</button>
+                        ) : run?.state === "missed" ? (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-review-now`} onClick={() => void handleRetryOrReview(ev, "manual_review")}>Review now</button>
+                        ) : (
+                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Publish</button>
                         )}
                         <button type="button" style={{ fontSize: "10px", fontWeight: 700 }} data-testid={`cal-week-event-${ev.id}-studio`} onClick={() => onStudio(ev)}>Studio ›</button>
                       </div>
                     </div>
-                  )) : (
+                    );
+                  }) : (
                     <div style={{ fontSize: "11.5px", color: "var(--ink-subtle)", padding: "8px 2px" }}>Open slot</div>
                   )}
                 </div>
@@ -598,13 +983,22 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                 <button type="button" className={`seg-tab${cal.agendaScope === "all" ? " active" : ""}`} style={{ padding: "4px 10px", fontSize: "11.5px" }} data-testid="cal-agenda-scope-all" onClick={() => act({ type: "calendar/setAgendaScope", scope: "all" })}>All Dates</button>
               </div>
             </div>
-            {agendaList.length ? agendaList.map((ev) => {
+            {agendaList.length ? agendaList.map((rawEv) => {
+              const ev = rawEv as CalendarEventWithDraft;
               const per = wb.personas.find((p) => p.id === ev.personaId) ?? wb.personas[0];
+              const run = ev.scheduleRun;
+              const runBadge = ev.status !== "published" ? formatScheduleRunBadge(run) : null;
+              const locked = isScheduleRunLocked(run);
               return (
                 <div className="card-subtle od-row" key={ev.id} data-testid={`cal-agenda-row-${ev.id}`} style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
                   <div className="od-stack" style={{ "--od-gap": "4px", flex: "1 1 320px" } as React.CSSProperties}>
                     <div className="od-cluster">
                       <span className={`badge-pill ${ev.status === "published" ? "badge-active" : ev.status === "scheduled" ? "badge-sky" : "badge-neutral"}`}>{ev.status}</span>
+                      {runBadge ? (
+                        <span className={`badge-pill ${scheduleBadgeClass(ev)}`} data-testid={`cal-agenda-schedule-badge-${ev.id}`}>
+                          {runBadge}
+                        </span>
+                      ) : null}
                       <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}>{ev.date} {formatDisplayTime(ev.time)}</span>
                       <span className="badge-pill badge-neutral">{per?.name ?? "—"}</span>
                       {ev.bundleSummary ? <span className="badge-pill badge-violet">{ev.bundleSummary}</span> : null}
@@ -614,9 +1008,34 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                     <strong style={{ fontSize: "14.5px" }}>{ev.title}</strong>
                     <span className="od-clamp-2" style={{ fontSize: "12.5px", color: "var(--ink-muted)" }}>{ev.body}</span>
+                    {run?.reason ? (
+                      <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`cal-agenda-reason-${ev.id}`}>
+                        {run.reason}
+                      </span>
+                    ) : null}
                   </div>
-                  <div className="od-cluster">
-                    {ev.status !== "published" ? <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-publish-${ev.id}`} onClick={() => onPublish(ev)}>Publish Now</button> : null}
+                  <div className="od-cluster" style={{ flexWrap: "wrap" }}>
+                    {ev.status === "published" ? null : locked ? (
+                      <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`cal-agenda-check-history-${ev.id}`} onClick={() => void handleReconcileEvent(ev)}>Check publish history</button>
+                    ) : run?.state === "awaiting_confirmation" ? (
+                      <>
+                        <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-publish-${ev.id}`} onClick={() => onPublish(ev)}>Review &amp; Publish</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-cancel-run-${ev.id}`} onClick={() => handleCancelScheduleRun(ev)}>Cancel schedule run</button>
+                      </>
+                    ) : run?.state === "failed" ? (
+                      <>
+                        <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-retry-${ev.id}`} onClick={() => void handleRetryOrReview(ev, "manual_retry")}>Retry</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-cancel-run-${ev.id}`} onClick={() => handleCancelScheduleRun(ev)}>Cancel schedule run</button>
+                      </>
+                    ) : run?.state === "missed" ? (
+                      <>
+                        <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-review-now-${ev.id}`} onClick={() => void handleRetryOrReview(ev, "manual_review")}>Review now</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-reschedule-${ev.id}`} onClick={() => onOpenEvent(ev)}>Reschedule</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-dismiss-${ev.id}`} onClick={() => handleCancelScheduleRun(ev)}>Dismiss</button>
+                      </>
+                    ) : (
+                      <button type="button" className="pill-btn pill-dark pill-sm" data-testid={`cal-agenda-publish-${ev.id}`} onClick={() => onPublish(ev)}>Publish Now</button>
+                    )}
                     <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-move-${ev.id}`} onClick={() => onMove(ev)}>+1d</button>
                     <button type="button" className="pill-btn pill-sky pill-sm" data-testid={`cal-agenda-studio-${ev.id}`} onClick={() => onStudio(ev)}>Open in Studio</button>
                     <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-duplicate-${ev.id}`} onClick={() => onCopy(ev)}>Duplicate</button>
@@ -674,7 +1093,9 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                       </button>
                     </div>
                   </div>
-                  {cell.dayEvs.map((ev) => (
+                  {cell.dayEvs.map((rawEv) => {
+                    const ev = rawEv as CalendarEventWithDraft;
+                    return (
                     <EventChip
                       key={ev.id}
                       ev={ev}
@@ -685,8 +1106,13 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                       onCopy={() => onCopy(ev)}
                       onStudio={() => onStudio(ev)}
                       onDragDay={(iso) => onDragDay(ev, iso)}
+                      onReconcile={() => void handleReconcileEvent(ev)}
+                      onRetry={() => void handleRetryOrReview(ev, "manual_retry")}
+                      onReviewNow={() => void handleRetryOrReview(ev, "manual_review")}
+                      onDismiss={() => handleCancelScheduleRun(ev)}
                     />
-                  ))}
+                    );
+                  })}
                   {(marksByDate.get(cell.iso) ?? []).map((mark) => {
                     const title = `${mark.name} — ${mark.content_angles.join(" · ")}`;
                     return (
@@ -730,10 +1156,73 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           draftId={publishEventTarget.draftId}
           postTitle={publishEventTarget.title}
           previewText={publishEventTarget.body}
+          idempotencyKey={publishEventTarget.scheduleRun?.idempotencyKey}
           onClose={() => setPublishEventTarget(null)}
-          onPublished={() => {
-            act({ type: "calendar/publishEvent", eventId: publishEventTarget.id });
+          onBeforePost={async (idempotencyKey) => {
+            const latest = dataRef.current.calendar.events.find((x) => x.id === publishEventTarget.id) ?? publishEventTarget;
+            const prevRun = latest.scheduleRun;
+            const existingLog = prevRun
+              ? (dataRef.current.calendar.scheduleRuns ?? []).find((r) => r.runId === prevRun.runId)
+              : undefined;
+            const nowIso = new Date().toISOString();
+            const exec = buildExecutingTransition({
+              ev: latest,
+              existingLog,
+              idempotencyKey,
+              nowIso,
+            });
+            const persisted = await applyAndPersist({
+              type: "calendar/scheduleUpdate",
+              eventId: latest.id,
+              runState: exec.runState,
+              logEntry: exec.logEntry,
+            });
+            if (!persisted.ok) {
+              // Persist failed before publish.post: revert state and abort sending.
+              act({
+                type: "calendar/scheduleUpdate",
+                eventId: latest.id,
+                runState: prevRun,
+                logEntry: existingLog,
+              });
+              return { ok: false, error: persisted.error };
+            }
+            return { ok: true };
+          }}
+          onPublished={(res) => {
+            const nowIso = new Date().toISOString();
+            void applyAndPersist({
+              type: "calendar/scheduleMarkPublished",
+              eventId: publishEventTarget.id,
+              nowIso,
+              publishedUrl: res.url ?? undefined,
+              recordId: res.record_id,
+              idempotencyKey: publishEventTarget.scheduleRun?.idempotencyKey,
+            });
             act({ type: "ui/toast", text: `Published "${publishEventTarget.title}" to Bluesky` });
+          }}
+          onError={(info: PublishErrorInfo) => {
+            const latest = dataRef.current.calendar.events.find((x) => x.id === publishEventTarget.id) ?? publishEventTarget;
+            const existingLog = latest.scheduleRun
+              ? (dataRef.current.calendar.scheduleRuns ?? []).find((r) => r.runId === latest.scheduleRun?.runId)
+              : undefined;
+            const errTx = buildPublishErrorTransition({
+              ev: latest,
+              existingLog,
+              error: info,
+              nowIso: new Date().toISOString(),
+            });
+            const action: WorkbenchAction = {
+              type: "calendar/scheduleUpdate",
+              eventId: latest.id,
+              runState: errTx.runState,
+              logEntry: errTx.logEntry,
+            };
+            if (errTx.needsImmediatePersist) {
+              void applyAndPersist(action);
+            } else {
+              act(action);
+            }
           }}
         />
       ) : null}
