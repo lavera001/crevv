@@ -31,11 +31,19 @@ import { WorkbenchProvider, useWorkbenchHotkeys } from "./state/WorkbenchProvide
 import type { WorkbenchData } from "./state/types";
 import { SocialStatusProvider } from "./state/socialStatus";
 import { WorkbenchLocalSave } from "./state/localSaveHooks";
+import {
+  DesktopTitlebarDragStrip,
+  isMacTauriDesktop,
+  useDesktopTitlebar,
+} from "./desktopTitlebar";
 
 export function AppWithAuth({ initialWorkbenchData }: { initialWorkbenchData?: WorkbenchData } = {}) {
   const [auth, setAuth] = useState<AuthSnapshot>(() => readAuthState());
   const [toast, setToast] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const macDesktop = isMacTauriDesktop();
+
+  useDesktopTitlebar();
 
   useEffect(() => {
     if (auth.signedIn) shellRef.current?.focus();
@@ -56,7 +64,12 @@ export function AppWithAuth({ initialWorkbenchData }: { initialWorkbenchData?: W
   };
 
   if (!auth.signedIn) {
-    return <AuthGate initial={auth} onSignIn={handleSignIn} />;
+    return (
+      <>
+        {macDesktop ? <DesktopTitlebarDragStrip variant="overlay" /> : null}
+        <AuthGate initial={auth} onSignIn={handleSignIn} />
+      </>
+    );
   }
 
   return (

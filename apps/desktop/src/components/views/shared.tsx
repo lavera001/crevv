@@ -26,6 +26,7 @@ import {
 import { redoWithToast, undoWithToast } from "../state/historyUi";
 import { saveDraftNow } from "../state/localSave";
 import { canRedo, canUndo } from "../state/selectors";
+import { desktopDragRegion } from "../desktopTitlebar";
 
 export type ViewState = "populated" | "loading" | "empty" | "error";
 
@@ -86,9 +87,10 @@ export function PageFrame({
       }
     });
   };
+  const dragRegion = desktopDragRegion();
   return (
     <div className="main-area" data-testid={`page-${id}`}>
-      <div className="mobile-bar">
+      <div className="mobile-bar" data-tauri-drag-region={dragRegion}>
         <button
           type="button"
           className="pill-btn pill-light pill-sm"
@@ -106,7 +108,7 @@ export function PageFrame({
         </button>
         <span className="mobile-brand" aria-hidden="true">crevv</span>
       </div>
-      <header className="topbar">
+      <header className="topbar" data-tauri-drag-region={dragRegion}>
         <div>
           <div className="od-cluster topbar-title-row">
             <h1 className="page-title" data-testid="page-title">{title}</h1>
