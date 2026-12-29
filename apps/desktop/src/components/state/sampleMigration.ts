@@ -1,22 +1,29 @@
 /**
  * sampleMigration.ts — One-time cleanup for legacy factory-sample archives.
  *
- * Compares a loaded workbench archive against the exact legacy factory sample:
- * - Ignores calendar.year, calendar.month, calendar.todayIso, calendar.focusedDate.
- * - Verifies calendar event dates and campaign plan start dates by day offset
- *   relative to calendar.todayIso.
- * - Deep-compares all other collections and fields (excluding settings).
- * - If strictly unchanged from the factory sample, replaces content with the
- *   clean empty workspace while preserving the user's settings.
- * - If ANY user content exists or was modified, leaves the archive untouched.
- * - Runs at most once, guarded by a persisted migration marker.
+ * v2 performs a precise per-item purge guarded by
+ * `crevv_empty_workspace_migrated_v2`:
+ * - Runs once for every archive regardless of whether the v1 marker exists.
+ * - For each collection, removes an item whose id belongs to the legacy
+ *   factory sample ONLY when it is unchanged from the factory sample
+ *   (calendar events and campaign plans compare dates by day offset relative
+ *   to the saved calendar.todayIso).
+ * - Resets studio and drops factory studioByProject entries only when they
+ *   still equal the factory studio document.
+ * - Keeps all user-created items, user-edited factory items, built-in plugins,
+ *   settings, and UI preferences untouched.
+ * - Repairs any active pointers/selections that referenced a removed item.
+ *
+ * v1 helpers remain exported for backward compatibility with existing callers
+ * and tests.
  */
 
 import { MOCK_WORKBENCH, addDaysLocalIso, getLocalTodayParts } from "../../bridge-contract.draft";
-import { createInitialWorkbenchData } from "./initial";
+import { createEmptyStudio } from "./initial";
 import type { WorkbenchData } from "./types";
 
 export const SAMPLE_MIGRATION_MARKER_KEY = "crevv_empty_workspace_migrated_v1";
+export const SAMPLE_PURGE_MIGRATION_MARKER_KEY = "crevv_empty_workspace_migrated_v2";
 
 const SAMPLE_EVENT_OFFSETS = [0, 2, -2, 4] as const;
 const SAMPLE_PLAN_OFFSETS = [1, 3] as const;
@@ -254,26 +261,317 @@ export function markSampleMigrationRun(storage: MigrationMarkerStorage | null = 
   }
 }
 
+export function hasSamplePurgeMigrationRun(storage: MigrationMarkerStorage | null = defaultMarkerStorage()): boolean {
+  try {
+    return storage?.getItem(SAMPLE_PURGE_MIGRATION_MARKER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markSamplePurgeMigrationRun(storage: MigrationMarkerStorage | null = defaultMarkerStorage()): void {
+  try {
+    storage?.setItem(SAMPLE_PURGE_MIGRATION_MARKER_KEY, "1");
+  } catch {
+    // Non-fatal if storage is unavailable.
+  }
+}
+
+function purgeUnchangedById<T extends { id: string }>(
+  items: T[] | undefined,
+  factoryItems: T[],
+  matches: (candidate: T, factoryItem: T, factoryIndex: number) => boolean = deepEqual,
+): { next: T[]; removed: Set<string> } {
+  const removed = new Set<string>();
+  if (!Array.isArray(items)) {
+    return { next: [], removed };
+  }
+  const byId = new Map<string, { item: T; index: number }>();
+  factoryItems.forEach((item, index) => {
+    byId.set(item.id, { item, index });
+  });
+  const next: T[] = [];
+  for (const item of items) {
+    const entry = item && typeof item === "object" ? byId.get(item.id) : undefined;
+    if (entry && matches(item, entry.item, entry.index)) {
+      removed.add(item.id);
+    } else {
+      next.push(item);
+    }
+  }
+  return { next, removed };
+}
+
+/**
+ * Purges unchanged legacy factory sample items across all workbench modules
+ * while preserving user-created items, user-edited factory items, plugins,
+ * settings, and UI preferences. Never mutates `data`.
+ */
+export function purgeLegacyFactorySamples(
+  data: WorkbenchData,
+): { changed: boolean; data: WorkbenchData } {
+  if (!data || typeof data !== "object") {
+    return { changed: false, data };
+  }
+  const rawToday = data.calendar?.todayIso;
+  const savedToday = typeof rawToday === "string" && parseLocalIsoDayMs(rawToday) !== null ? rawToday : null;
+  const baseline = buildLegacyFactorySample(savedToday ?? undefined);
+
+  let changed = false;
+
+  const workspacesRes = purgeUnchangedById(data.workspaces, baseline.workspaces);
+  if (workspacesRes.removed.size > 0) changed = true;
+
+  const projectsRes = purgeUnchangedById(data.projects, baseline.projects);
+  if (projectsRes.removed.size > 0) changed = true;
+
+  const personasRes = purgeUnchangedById(data.personas, baseline.personas);
+  if (personasRes.removed.size > 0) changed = true;
+
+  const libraryRes = purgeUnchangedById(data.library, baseline.library);
+  if (libraryRes.removed.size > 0) changed = true;
+
+  const workflowsRes = purgeUnchangedById(data.workflows, baseline.workflows);
+  if (workflowsRes.removed.size > 0) changed = true;
+
+  // Match both legacy MOCK_COMMUNITY entries and the former createDefaultCommunity()
+  // catalog entries (which forced saved: false). User edits to any other field or
+  // toggling saved on a non-saved factory template are preserved.
+  const communityRes = purgeUnchangedById(
+    data.community,
+    baseline.community,
+    (candidate, factoryItem) =>
+      deepEqual(candidate, factoryItem) || deepEqual(candidate, { ...factoryItem, saved: false }),
+  );
+  if (communityRes.removed.size > 0) changed = true;
+
+  const chatThreadsRes = purgeUnchangedById(data.chatThreads, baseline.chatThreads);
+  if (chatThreadsRes.removed.size > 0) changed = true;
+
+  const notificationsRes = purgeUnchangedById(data.notifications, baseline.notifications);
+  if (notificationsRes.removed.size > 0) changed = true;
+
+  const homeLocalFilesRes = purgeUnchangedById(data.homeLocalFiles, baseline.homeLocalFiles);
+  if (homeLocalFilesRes.removed.size > 0) changed = true;
+
+  const homeLinkedToolsRes = purgeUnchangedById(data.homeLinkedTools, baseline.homeLinkedTools);
+  if (homeLinkedToolsRes.removed.size > 0) changed = true;
+
+  // Campaign plans: compare startDate by day offset relative to saved todayIso.
+  const plansRes = purgeUnchangedById(data.plans, baseline.plans, (candidate, factoryItem, idx) => {
+    if (savedToday === null) return false;
+    const expectedOffset = SAMPLE_PLAN_OFFSETS[idx] ?? dayOffset(baseline.calendar.todayIso, factoryItem.startDate);
+    if (dayOffset(savedToday, candidate.startDate) !== expectedOffset) return false;
+    const { startDate: _cs, ...candRest } = candidate;
+    const { startDate: _bs, ...baseRest } = factoryItem;
+    return deepEqual(candRest, baseRest);
+  });
+  if (plansRes.removed.size > 0) changed = true;
+
+  // Calendar events: keep any event with scheduleRun state or referenced in scheduleRuns;
+  // compare date by day offset relative to saved todayIso.
+  const calExt = data.calendar as (typeof data.calendar & {
+    scheduleRuns?: Array<{ eventId?: string }>;
+  }) | undefined;
+  const scheduledEventIds = new Set<string>();
+  if (Array.isArray(calExt?.scheduleRuns)) {
+    for (const run of calExt.scheduleRuns) {
+      if (typeof run?.eventId === "string") scheduledEventIds.add(run.eventId);
+    }
+  }
+  const eventsRes = data.calendar && typeof data.calendar === "object"
+    ? purgeUnchangedById(data.calendar.events, baseline.calendar.events, (candidate, factoryItem, idx) => {
+        if (savedToday === null) return false;
+        if ((candidate as { scheduleRun?: unknown }).scheduleRun !== undefined) return false;
+        if (scheduledEventIds.has(candidate.id)) return false;
+        const expectedOffset = idx < SAMPLE_EVENT_OFFSETS.length
+          ? SAMPLE_EVENT_OFFSETS[idx]
+          : dayOffset(baseline.calendar.todayIso, factoryItem.date);
+        if (dayOffset(savedToday, candidate.date) !== expectedOffset) return false;
+        const { date: _cd, ...candRest } = candidate;
+        const { date: _bd, ...baseRest } = factoryItem;
+        return deepEqual(candRest, baseRest);
+      })
+    : { next: [], removed: new Set<string>() };
+  if (eventsRes.removed.size > 0) changed = true;
+
+  // Canvas boards and skills.
+  const boardsRes = data.canvas && typeof data.canvas === "object"
+    ? purgeUnchangedById(data.canvas.boards, baseline.canvas.boards)
+    : { next: [], removed: new Set<string>() };
+  if (boardsRes.removed.size > 0) changed = true;
+
+  const skillsRes = data.canvas && typeof data.canvas === "object"
+    ? purgeUnchangedById(data.canvas.skills, baseline.canvas.skills)
+    : { next: [], removed: new Set<string>() };
+  if (skillsRes.removed.size > 0) changed = true;
+
+  let nextActiveBoardId = data.canvas?.activeBoardId ?? "";
+  if (data.canvas && boardsRes.removed.has(data.canvas.activeBoardId)) {
+    nextActiveBoardId = boardsRes.next[0]?.id ?? "";
+    changed = true;
+  }
+
+  // Closed loop signals and analytics.
+  const signalsRes = data.closedLoop && typeof data.closedLoop === "object"
+    ? purgeUnchangedById(data.closedLoop.signals, baseline.closedLoop.signals)
+    : { next: [], removed: new Set<string>() };
+  if (signalsRes.removed.size > 0) changed = true;
+
+  const analyticsRes = data.closedLoop && typeof data.closedLoop === "object"
+    ? purgeUnchangedById(data.closedLoop.analytics, baseline.closedLoop.analytics)
+    : { next: [], removed: new Set<string>() };
+  if (analyticsRes.removed.size > 0) changed = true;
+
+  let nextSelectedSignalId = data.closedLoop?.selectedSignalId ?? "";
+  if (data.closedLoop && signalsRes.removed.has(data.closedLoop.selectedSignalId)) {
+    nextSelectedSignalId = signalsRes.next[0]?.id ?? "";
+    changed = true;
+  }
+
+  // Studio singleton and studioByProject entries.
+  let nextStudio = data.studio;
+  if (deepEqual(data.studio, baseline.studio)) {
+    nextStudio = createEmptyStudio();
+    changed = true;
+  }
+
+  let nextStudioByProject = data.studioByProject;
+  if (data.studioByProject && typeof data.studioByProject === "object") {
+    const keptEntries: Array<[string, WorkbenchData["studioByProject"][string]]> = [];
+    let droppedProjectStudio = false;
+    for (const [projectId, doc] of Object.entries(data.studioByProject)) {
+      const factoryDoc = baseline.studioByProject?.[projectId];
+      if (factoryDoc !== undefined && deepEqual(doc, factoryDoc)) {
+        droppedProjectStudio = true;
+      } else {
+        keptEntries.push([projectId, doc]);
+      }
+    }
+    if (droppedProjectStudio) {
+      nextStudioByProject = Object.fromEntries(keptEntries);
+      changed = true;
+    }
+  }
+
+  // Active pointers and selection arrays (only update when pointing to a removed item).
+  const nextActiveWorkspaceId = workspacesRes.removed.has(data.activeWorkspaceId)
+    ? (workspacesRes.next[0]?.id ?? "")
+    : data.activeWorkspaceId;
+  if (nextActiveWorkspaceId !== data.activeWorkspaceId) changed = true;
+
+  const nextActiveProjectId = projectsRes.removed.has(data.activeProjectId)
+    ? (projectsRes.next[0]?.id ?? "")
+    : data.activeProjectId;
+  if (nextActiveProjectId !== data.activeProjectId) changed = true;
+
+  const nextActivePersonaId = personasRes.removed.has(data.activePersonaId)
+    ? (personasRes.next[0]?.id ?? "")
+    : data.activePersonaId;
+  if (nextActivePersonaId !== data.activePersonaId) changed = true;
+
+  const nextActivePlanId = plansRes.removed.has(data.activePlanId)
+    ? (plansRes.next[0]?.id ?? "")
+    : data.activePlanId;
+  if (nextActivePlanId !== data.activePlanId) changed = true;
+
+  const nextActiveWorkflowId = workflowsRes.removed.has(data.activeWorkflowId)
+    ? (workflowsRes.next[0]?.id ?? "")
+    : data.activeWorkflowId;
+  if (nextActiveWorkflowId !== data.activeWorkflowId) changed = true;
+
+  const nextActiveThreadId = chatThreadsRes.removed.has(data.activeThreadId)
+    ? (chatThreadsRes.next[0]?.id ?? "")
+    : data.activeThreadId;
+  if (nextActiveThreadId !== data.activeThreadId) changed = true;
+
+  const nextLibraryPlayingId = data.libraryPlayingId !== null && libraryRes.removed.has(data.libraryPlayingId)
+    ? null
+    : data.libraryPlayingId;
+  if (nextLibraryPlayingId !== data.libraryPlayingId) changed = true;
+
+  const nextLibrarySelectedIds = Array.isArray(data.librarySelectedIds)
+    ? data.librarySelectedIds.filter((id) => !libraryRes.removed.has(id))
+    : [];
+  if (Array.isArray(data.librarySelectedIds) && nextLibrarySelectedIds.length !== data.librarySelectedIds.length) {
+    changed = true;
+  }
+
+  const nextChatAttachedIds = Array.isArray(data.chatAttachedIds)
+    ? data.chatAttachedIds.filter((id) => !libraryRes.removed.has(id) && !homeLocalFilesRes.removed.has(id))
+    : [];
+  if (Array.isArray(data.chatAttachedIds) && nextChatAttachedIds.length !== data.chatAttachedIds.length) {
+    changed = true;
+  }
+
+  if (!changed) {
+    return { changed: false, data };
+  }
+
+  return {
+    changed: true,
+    data: {
+      ...data,
+      workspaces: workspacesRes.removed.size > 0 ? workspacesRes.next : data.workspaces,
+      projects: projectsRes.removed.size > 0 ? projectsRes.next : data.projects,
+      personas: personasRes.removed.size > 0 ? personasRes.next : data.personas,
+      activeWorkspaceId: nextActiveWorkspaceId,
+      activeProjectId: nextActiveProjectId,
+      activePersonaId: nextActivePersonaId,
+      chatThreads: chatThreadsRes.removed.size > 0 ? chatThreadsRes.next : data.chatThreads,
+      activeThreadId: nextActiveThreadId,
+      homeLinkedTools: homeLinkedToolsRes.removed.size > 0 ? homeLinkedToolsRes.next : data.homeLinkedTools,
+      chatAttachedIds: nextChatAttachedIds,
+      homeLocalFiles: homeLocalFilesRes.removed.size > 0 ? homeLocalFilesRes.next : data.homeLocalFiles,
+      studio: nextStudio,
+      studioByProject: nextStudioByProject,
+      canvas: data.canvas && (boardsRes.removed.size > 0 || skillsRes.removed.size > 0 || nextActiveBoardId !== data.canvas.activeBoardId)
+        ? {
+            ...data.canvas,
+            activeBoardId: nextActiveBoardId,
+            boards: boardsRes.removed.size > 0 ? boardsRes.next : data.canvas.boards,
+            skills: skillsRes.removed.size > 0 ? skillsRes.next : data.canvas.skills,
+          }
+        : data.canvas,
+      library: libraryRes.removed.size > 0 ? libraryRes.next : data.library,
+      librarySelectedIds: nextLibrarySelectedIds,
+      libraryPlayingId: nextLibraryPlayingId,
+      calendar: data.calendar && eventsRes.removed.size > 0
+        ? {
+            ...data.calendar,
+            events: eventsRes.next,
+          }
+        : data.calendar,
+      plans: plansRes.removed.size > 0 ? plansRes.next : data.plans,
+      activePlanId: nextActivePlanId,
+      workflows: workflowsRes.removed.size > 0 ? workflowsRes.next : data.workflows,
+      activeWorkflowId: nextActiveWorkflowId,
+      closedLoop: data.closedLoop && (signalsRes.removed.size > 0 || analyticsRes.removed.size > 0 || nextSelectedSignalId !== data.closedLoop.selectedSignalId)
+        ? {
+            ...data.closedLoop,
+            selectedSignalId: nextSelectedSignalId,
+            signals: signalsRes.removed.size > 0 ? signalsRes.next : data.closedLoop.signals,
+            analytics: analyticsRes.removed.size > 0 ? analyticsRes.next : data.closedLoop.analytics,
+          }
+        : data.closedLoop,
+      community: communityRes.removed.size > 0 ? communityRes.next : data.community,
+      notifications: notificationsRes.removed.size > 0 ? notificationsRes.next : data.notifications,
+    },
+  };
+}
+
 export function maybeMigrateLegacySampleArchive(
   data: WorkbenchData,
   options?: { storage?: MigrationMarkerStorage | null; forceCheck?: boolean },
 ): { migrated: boolean; data: WorkbenchData } {
   const storage = options?.storage === undefined ? defaultMarkerStorage() : options.storage;
-  if (!options?.forceCheck && hasSampleMigrationRun(storage)) {
+  if (!options?.forceCheck && hasSamplePurgeMigrationRun(storage)) {
     return { migrated: false, data };
   }
-  const matches = isLegacyFactorySample(data);
-  markSampleMigrationRun(storage);
-  if (!matches) {
-    return { migrated: false, data };
-  }
-  const clean = createInitialWorkbenchData();
+  const purged = purgeLegacyFactorySamples(data);
+  markSamplePurgeMigrationRun(storage);
   return {
-    migrated: true,
-    data: {
-      ...clean,
-      // Preserve user settings while clearing factory sample content.
-      settings: data.settings,
-    },
+    migrated: purged.changed,
+    data: purged.data,
   };
 }

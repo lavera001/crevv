@@ -14,7 +14,7 @@ import {
   WORKBENCH_WRITE_COMMAND,
   resetLocalSaveForTests,
 } from "../src/components/state/localSave";
-import { SAMPLE_MIGRATION_MARKER_KEY } from "../src/components/state/sampleMigration";
+import { SAMPLE_PURGE_MIGRATION_MARKER_KEY } from "../src/components/state/sampleMigration";
 import { WorkbenchLocalSave } from "../src/components/state/localSaveHooks";
 import {
   useWorkbenchData,
@@ -182,7 +182,7 @@ beforeEach(() => {
   dataRef = null;
   storeRef = null;
   resetLocalSaveForTests();
-  try { localStorage.setItem(SAMPLE_MIGRATION_MARKER_KEY, "1"); } catch {}
+  try { localStorage.setItem(SAMPLE_PURGE_MIGRATION_MARKER_KEY, "1"); } catch {}
 });
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); setInvoke(originalInvoke); resetLocalSaveForTests(); });
 

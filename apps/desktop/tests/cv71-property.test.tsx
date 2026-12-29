@@ -113,9 +113,9 @@ async function flushMicrotasks(n = 6): Promise<void> {
 
 describe(`CV-71 Property tests (seed=0x${SEED.toString(16)})`, () => {
   beforeEach(() => {
-  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
     localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {

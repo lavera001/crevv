@@ -69,11 +69,16 @@ function communityThumb(c: CommunityTemplate, idx: number) {
 /// 原型 buildCommunityCardsHtml()（L6619）：filter（all/type + saved + 搜索）→
 /// remixes 降序 → 卡片列表；无结果时空态卡。默认态下全量 5 卡。
 /// CV-50 M01–M04：列表由共享筛选态派生，卡片按钮接真实写回。
-function communityCards(list: CommunityTemplate[], act: (a: WorkbenchAction) => void, go: (nav: Parameters<typeof navigateTo>[0]) => void) {
+function communityCards(
+  list: CommunityTemplate[],
+  act: (a: WorkbenchAction) => void,
+  go: (nav: Parameters<typeof navigateTo>[0]) => void,
+  hasAny = list.length > 0,
+) {
   if (!list.length) {
     return (
       <div className="card" style={{ gridColumn: "1/-1", textAlign: "center", padding: "30px" }}>
-        <p className="section-sub">No community workflows match this filter.</p>
+        <p className="section-sub">{hasAny ? "No community workflows match this filter." : "No community workflows yet."}</p>
       </div>
     );
   }
@@ -194,7 +199,7 @@ export function CommunityView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
       </div>
-      <div className="cards-3col" id="comCardsGrid" data-testid="comCardsGrid">{communityCards(list, act, go)}</div>
+      <div className="cards-3col" id="comCardsGrid" data-testid="comCardsGrid">{communityCards(list, act, go, community.length > 0)}</div>
     </div>
   );
 

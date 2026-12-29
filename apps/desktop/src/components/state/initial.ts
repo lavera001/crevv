@@ -3,12 +3,11 @@
  *
  * Production launches, corrupt-archive fallbacks, field repairs, and Settings
  * Reset all start from an empty workspace with zero sample user content.
- * Built-in catalogs (plugins and community templates) are preserved with no
- * fabricated saved/installed/key/latency state.
+ * The built-in plugin catalog is preserved with no fabricated installed,
+ * enabled, key, or latency state. Community templates start empty.
  */
 
 import {
-  MOCK_COMMUNITY,
   MOCK_PLUGINS,
   getLocalTodayParts,
 } from "../../bridge-contract.draft";
@@ -26,10 +25,7 @@ export function createDefaultPlugins() {
 }
 
 export function createDefaultCommunity() {
-  return MOCK_COMMUNITY.map((tpl) => ({
-    ...tpl,
-    saved: false,
-  }));
+  return [];
 }
 
 export function createEmptyStudio() {

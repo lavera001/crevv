@@ -220,6 +220,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   dataRef = null; storeRef = null;
   resetLocalSaveForTests();
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
 });
 afterEach(() => {
   cleanup();

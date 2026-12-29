@@ -169,7 +169,7 @@ function makeStore(data: WorkbenchData = createInitialWorkbenchData()): Workbenc
 }
 
 beforeEach(() => {
-  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   dispatchRef = null;
@@ -178,7 +178,7 @@ beforeEach(() => {
   resetLocalSaveForTests();
   installDisk();
   localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
 });
 
 afterEach(() => {
