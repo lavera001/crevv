@@ -63,6 +63,7 @@ const UI_ICON_PATHS: Record<string, string> = {
   sidebarCollapse: '<rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/>',
   bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/>',
   // cv48 只增：账户浮层的 Switch account / Sign Out 行图标（原型 uiIcon 字面量）。
   switchUser: '<circle cx="8.4" cy="7.3" r="3.3"/><path d="M2.6 20c0-3.5 2.6-5.6 5.8-5.6s5.8 2.1 5.8 5.6"/><path d="M15.9 7.4h5.3"/><path d="M19 5.2 21.3 7.4 19 9.6"/><path d="M21.2 16.6h-5.3"/><path d="M18.1 14.4 15.8 16.6 18.1 18.8"/>',

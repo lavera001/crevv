@@ -40,7 +40,18 @@ import { navigateTo } from "../navigate";
 import {
   createDraftSession, type DraftPhase, type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineConfigSave, type EngineListRow } from "../../bridge";
+import {
+  engineDisplayName,
+  engineKindLabel,
+  engineModelLabel,
+  engineStatusDotKind,
+  notifyEnginesChanged,
+  selectActiveCliEngine,
+  selectActiveEngine,
+  useAvailableEngines,
+  useCliTestStates,
+} from "../../lib/engines";
 import {
   defaultTitleFromText,
   deleteSyncedDraft,
@@ -202,6 +213,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   // 保留原型默认态全部字段（workflows / homeLocalFiles / homeLinkedTools / engine 等），外观零漂移。
   // 两个 optional hook 在无 Provider 时返回 null；所有写回经 dispatch?.() 安全空转。
   const { engines } = useAvailableEngines();
+  const cliTestStates = useCliTestStates();
   const emptyFallback = createInitialWorkbenchData();
   const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
@@ -209,6 +221,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
   const eng = selectActiveEngine(engines, wb.homeEngineId);
+  const activeCliEng = selectActiveCliEngine(engines);
+  const apiEngines = engines.filter((e) => e.kind === "api");
+  const engDotKind = engineStatusDotKind(eng, cliTestStates);
   const [popover, setPopover] = useState<Popover>(null);
 
   const wsThreads = (wb.chatThreads ?? []).filter((t) => !t.workspaceId || t.workspaceId === wb.activeWorkspaceId);
@@ -484,6 +499,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 patch: {
                   form: snap.form ?? form,
                   genStatus: "succeeded",
+                  genError: undefined,
                   ...(snap.artifacts && snap.artifacts.length > 0 ? { artifacts: snap.artifacts } : {}),
                 },
               });
@@ -491,11 +507,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             void readSyncedDraft(snap.draftId).catch(() => {});
           }
         } else if (snap.phase === "cancelled") {
-          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "cancelled" } });
+          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "cancelled", genError: undefined } });
           setGenError(`Stopped; kept ${snap.keptChars} characters`);
         } else if (snap.phase === "failed") {
-          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "failed" } });
-          setGenError(snap.error ?? "Generation failed. Retry or check engine settings.");
+          const message = snap.error ?? "Generation failed. Retry or check engine settings.";
+          if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "failed", genError: message } });
+          setGenError(message);
         }
       },
     });
@@ -516,6 +533,39 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   function cancelGeneration() {
     void genSessionRef.current?.cancel();
+  }
+
+  async function updateCliModel(target: EngineListRow, nextModel: string) {
+    const cliId = target.cli_id || (target.engine_id.startsWith("cli-") ? target.engine_id.slice(4) : undefined);
+    try {
+      await engineConfigSave({
+        kind: "cli",
+        engine_id: target.engine_id,
+        ...(cliId ? { cli_id: cliId } : {}),
+        model: nextModel,
+      });
+      notifyEnginesChanged();
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to update model" });
+    } finally {
+      setPopover(null);
+    }
+  }
+
+  function retryMessageGeneration(msgText: string, msgId: string) {
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      return;
+    }
+    act({ type: "chat/updateMessage", messageId: msgId, patch: { genError: undefined, genStatus: "running" } });
+    genMessageIdRef.current = msgId;
+    startHomeGeneration(msgText, eng.kind, eng.engine_id, msgId, "text");
+  }
+
+  function openExecutionSettings() {
+    setPopover(null);
+    act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+    go("settings");
   }
 
   function retryGeneration() {
@@ -674,7 +724,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               <span className="home-path-num">1</span>
               <span className="home-path-label">{HOME_STEPS[0].label}</span>
             </span>
-            <strong className="home-path-value od-truncate">{eng?.name ?? "No engine"}</strong>
+            <strong className="home-path-value od-truncate">{engineDisplayName(eng, "No engine")}</strong>
             <span className="home-path-sub">
               {savedCliCount} CLI{savedCliCount === 1 ? "" : "s"} · {savedApiCount} API · {homeAdapters} account{homeAdapters === 1 ? "" : "s"}
             </span>
@@ -893,6 +943,29 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             <div key={msg.id} className={`chat-msg ${msg.role}`}>
               <div className="chat-bubble od-stack" data-testid={`chat-bubble-${index + 1}`}>
                 <div>{msg.text}</div>
+                {msg.genError ? (
+                  <div className="chat-msg-error" data-testid={`chat-msg-error-${msg.id}`}>
+                    <span>{msg.genError}</span>
+                    {msg.role === "user" ? (
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`chat-msg-retry-${msg.id}`}
+                        onClick={() => retryMessageGeneration(msg.text, msg.id)}
+                      >
+                        Retry
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`chat-msg-settings-${msg.id}`}
+                      onClick={openExecutionSettings}
+                    >
+                      Open execution settings
+                    </button>
+                  </div>
+                ) : null}
                 {qp ? (() => {
                   const qpLang = wb.settings?.general?.language ?? "EN";
                   const addTagFromInput = () => {
@@ -1639,49 +1712,110 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
               </span>
             ) : null}
             <span className="pop-anchor">
-              <button type="button" className="pill-btn pill-outline pill-sm" data-testid="homeEnginePickerBtn" aria-expanded={popover === "engine"} onClick={() => setPopover(popover === "engine" ? null : "engine")}>
+              <button
+                type="button"
+                className="pill-btn pill-outline pill-sm engine-capsule"
+                data-testid="homeEnginePickerBtn"
+                aria-expanded={popover === "engine"}
+                title={eng ? engineDisplayName(eng) : "No engine configured"}
+                onClick={() => setPopover(popover === "engine" ? null : "engine")}
+              >
                 {eng ? (
                   <>
-                    <span className={`badge-pill ${eng.kind === "cli" ? "badge-sky" : "badge-active"} engine-kind-badge`}>{engineKindLabel(eng)}</span>
-                    <span>{eng.name}</span>
+                    <span className={`engine-dot engine-dot-${engDotKind}`} data-testid="homeEngineStatusDot" data-status={engDotKind} />
+                    <UiIcon name={eng.kind === "cli" ? "terminal" : "sparkles"} size={12} />
+                    <span className="engine-capsule-label">
+                      {eng.kind === "cli" ? engineModelLabel(eng) : (eng.model?.trim() || engineDisplayName(eng))}
+                    </span>
                   </>
                 ) : (
                   <span>No engine configured</span>
                 )}
               </button>
               {popover === "engine" ? (
-                <div className="composer-popover align-right">
-                  <div className="field-label popover-label">Choose CLI Runner or API Engine ({engines.length} available)</div>
-                  {engines.length ? engines.map((e) => (
-                    <button
-                      type="button"
-                      key={e.engine_id}
-                      className={`popover-option${e.engine_id === eng?.engine_id ? " active" : ""} engine-option`}
-                      data-testid={`homeEngineOption-${e.engine_id}`}
-                      onClick={() => {
-                        act({ type: "home/setEngine", engineId: e.engine_id });
-                        setPopover(null);
-                      }}
-                    >
-                      <div className="od-row engine-option-head">
-                        <strong>{e.name}</strong>
-                        <span className={`badge-pill ${e.kind === "cli" ? "badge-sky" : "badge-active"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
-                      </div>
-                      <span className="engine-option-desc">{e.kind === "cli" ? (e.installed === false ? "CLI not detected" : "Local CLI") : (e.key_configured ? "Key saved" : "No key configured")}</span>
-                    </button>
-                  )) : (
-                    <button
-                      type="button"
-                      className="popover-option"
-                      onClick={() => {
-                        setPopover(null);
-                        act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
-                        go("settings");
-                      }}
-                    >
-                      <span>Configure a writing engine in Settings</span>
-                    </button>
-                  )}
+                <div className="composer-popover align-right" data-testid="homeEnginePopover">
+                  {eng?.kind === "cli" ? (
+                    <>
+                      <div className="field-label popover-label">{engineDisplayName(eng)} models</div>
+                      <button
+                        type="button"
+                        className={`popover-option${!eng.model?.trim() ? " active" : ""}`}
+                        data-testid="homeModelOption-default"
+                        onClick={() => { void updateCliModel(eng, ""); }}
+                      >
+                        <span>Default (CLI config)</span>
+                        {!eng.model?.trim() ? <span>✓</span> : null}
+                      </button>
+                      {(eng.builtin_models ?? []).map((modelId) => {
+                        const selected = eng.model?.trim() === modelId;
+                        return (
+                          <button
+                            type="button"
+                            key={modelId}
+                            className={`popover-option${selected ? " active" : ""}`}
+                            data-testid={`homeModelOption-${modelId}`}
+                            onClick={() => { void updateCliModel(eng, modelId); }}
+                          >
+                            <span className="od-truncate">{modelId}</span>
+                            {selected ? <span>✓</span> : null}
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : activeCliEng ? (
+                    <>
+                      <div className="field-label popover-label">Active Local CLI</div>
+                      <button
+                        type="button"
+                        className="popover-option engine-option"
+                        data-testid={`homeEngineOption-${activeCliEng.engine_id}`}
+                        onClick={() => {
+                          act({ type: "home/setEngine", engineId: activeCliEng.engine_id });
+                          setPopover(null);
+                        }}
+                      >
+                        <div className="od-row engine-option-head">
+                          <strong>{engineDisplayName(activeCliEng)}</strong>
+                          <span className="badge-pill badge-sky">{engineKindLabel(activeCliEng)} · {engineModelLabel(activeCliEng)}</span>
+                        </div>
+                        <span className="engine-option-desc">{activeCliEng.installed === false ? "CLI not detected" : "Local CLI"}</span>
+                      </button>
+                    </>
+                  ) : null}
+                  {apiEngines.length ? (
+                    <>
+                      <div className="popover-divider" />
+                      <div className="field-label popover-label">API engines</div>
+                      {apiEngines.map((e) => (
+                        <button
+                          type="button"
+                          key={e.engine_id}
+                          className={`popover-option${e.engine_id === eng?.engine_id ? " active" : ""} engine-option`}
+                          data-testid={`homeEngineOption-${e.engine_id}`}
+                          onClick={() => {
+                            act({ type: "home/setEngine", engineId: e.engine_id });
+                            setPopover(null);
+                          }}
+                        >
+                          <div className="od-row engine-option-head">
+                            <strong>{engineDisplayName(e)}</strong>
+                            <span className="badge-pill badge-active">{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
+                          </div>
+                          <span className="engine-option-desc">{e.key_configured ? "Key saved" : "No key configured"}</span>
+                        </button>
+                      ))}
+                    </>
+                  ) : null}
+                  <div className="popover-divider" />
+                  <button
+                    type="button"
+                    className="popover-option"
+                    data-testid="homeOpenExecSettings"
+                    onClick={openExecutionSettings}
+                  >
+                    <span>Open execution settings</span>
+                    <UiIcon name="sliders" size={12} />
+                  </button>
                 </div>
               ) : null}
             </span>

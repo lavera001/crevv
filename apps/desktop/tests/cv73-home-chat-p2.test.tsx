@@ -938,13 +938,16 @@ describe("CV-73 H24 引擎菜单", () => {
     try {
       const ui = mount();
       await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
-      const before = ui.state();
       await click(ui.getByTestId("homeEnginePickerBtn"));
-      const current = ui.getByTestId(`homeEngineOption-${before.engineId}`);
+      const apiOption = ui.getByTestId("homeEngineOption-byok-openai");
+      await click(apiOption);
+      const afterSwitch = ui.state();
+      expect(afterSwitch.engineId).toBe("byok-openai");
+      await click(ui.getByTestId("homeEnginePickerBtn"));
+      const current = ui.getByTestId("homeEngineOption-byok-openai");
       expect(current.className).toContain("active");
-      const beforeState = ui.state();
       await click(current);
-      expect(ui.state().dirty).toBe(beforeState.dirty);
+      expect(ui.state().dirty).toBe(afterSwitch.dirty);
     } finally {
       setInvoke(prev);
       resetEnginesCacheForTests();
@@ -973,7 +976,9 @@ describe("CV-73 H24 引擎菜单", () => {
       const rerendered = mount(roundTrip(ui.data()));
       await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
       expect(rerendered.state().engineId).toBe(newId);
-      expect(rerendered.getByTestId("homeEnginePickerBtn").textContent).toContain(other.querySelector("strong")?.textContent ?? "");
+      const pickerBtn = rerendered.getByTestId("homeEnginePickerBtn");
+      expect(pickerBtn.textContent).toContain("gpt-4o");
+      expect(pickerBtn.getAttribute("title")).toBe(other.querySelector("strong")?.textContent ?? "");
     } finally {
       setInvoke(prev);
       resetEnginesCacheForTests();

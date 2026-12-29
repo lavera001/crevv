@@ -42,7 +42,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
   isDraftConflictError,
@@ -2863,7 +2863,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                                 ))}
                             </>
                           ) : engines.length ? engines.map((e) => (
-                            <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {e.name}</option>
+                            <option key={e.engine_id} value={e.engine_id}>{engineKindLabel(e)} · {engineDisplayName(e)}</option>
                           )) : <option value="">No engine configured</option>}
                         </DarkSelect>
                       </>

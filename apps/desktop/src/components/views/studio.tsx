@@ -24,7 +24,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   createSyncedDraft,
   defaultTitleFromText,
@@ -828,7 +828,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   >
                     {engines.length ? engines.map((row) => (
                       <option key={row.engine_id} value={row.engine_id}>
-                        {engineKindLabel(row)} · {row.name}
+                        {engineKindLabel(row)} · {engineDisplayName(row)}
                         {row.kind === "cli"
                           ? row.installed === false ? " — CLI not detected" : ""
                           : row.key_configured ? "" : " — No key configured"}

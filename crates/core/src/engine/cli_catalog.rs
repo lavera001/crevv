@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::adapter_config::rfc3339_now;
-use crate::engine::{load_engine_config, EngineError, EngineKind};
+use crate::engine::{load_engine_config, resolve_active_engine_id, EngineError, EngineKind};
 
 /// Default per-CLI timeout for the read-only `--version` probe.
 pub const DEFAULT_VERSION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -307,6 +307,92 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
     },
 ];
 
+/// Built-in fallback model lists for verified local CLIs.
+pub fn builtin_models(cli_id: &str) -> &'static [&'static str] {
+    match cli_id {
+        "antigravity" => &[
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+            "gemini-helium-medium",
+            "gemini-helium-low",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-low",
+        ],
+        "opencode" => &[
+            "anthropic/claude-sonnet-4-5",
+            "openai/gpt-5",
+            "google/gemini-2.5-pro",
+        ],
+        "pi" => &["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro"],
+        _ => &[],
+    }
+}
+
+/// Whether non-interactive execution is verified for a catalog CLI.
+pub fn is_cli_supported(cli_id: &str) -> bool {
+    matches!(cli_id, "antigravity" | "opencode" | "pi")
+}
+
+/// Look up a catalog entry by `cli_id`.
+pub fn lookup_cli(cli_id: &str) -> Option<&'static CliCatalogEntry> {
+    CLI_CATALOG.iter().find(|e| e.cli_id == cli_id)
+}
+
+/// Extract the filename component of a command string or absolute path.
+pub fn command_basename(command: &str) -> &str {
+    command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .trim()
+}
+
+/// Match a persisted engine entry to its canonical catalog entry in order:
+/// explicit `cli_id`, `engine_id` (with or without `cli-` prefix), then
+/// command basename.
+pub fn resolve_cli_for_entry(
+    engine_id: &str,
+    cli_id: Option<&str>,
+    command: Option<&str>,
+) -> Option<&'static CliCatalogEntry> {
+    if let Some(cid) = cli_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(entry) = lookup_cli(cid) {
+            return Some(entry);
+        }
+    }
+    if let Some(entry) = lookup_cli(engine_id) {
+        return Some(entry);
+    }
+    if let Some(stripped) = engine_id.strip_prefix("cli-") {
+        if let Some(entry) = lookup_cli(stripped) {
+            return Some(entry);
+        }
+    }
+    if let Some(cmd) = command.map(command_basename).filter(|s| !s.is_empty()) {
+        if let Some(entry) = CLI_CATALOG
+            .iter()
+            .find(|e| e.commands.iter().any(|c| *c == cmd))
+        {
+            return Some(entry);
+        }
+    }
+    None
+}
+
+/// Return a human-friendly display name for a CLI engine, never exposing a
+/// directory path.
+pub fn friendly_cli_name(engine_id: &str, cli_id: Option<&str>, command: Option<&str>) -> String {
+    if let Some(entry) = resolve_cli_for_entry(engine_id, cli_id, command) {
+        return entry.name.to_string();
+    }
+    if let Some(cmd) = command.map(command_basename).filter(|s| !s.is_empty()) {
+        return cmd.to_string();
+    }
+    engine_id.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliScanStatus {
@@ -353,6 +439,11 @@ pub struct CliScanRow {
     pub engine_id: Option<String>,
     pub reason: Option<String>,
     pub version: Option<String>,
+    pub supported: bool,
+    pub builtin_models: Vec<String>,
+    pub active: bool,
+    pub model: Option<String>,
+    pub custom_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -402,13 +493,12 @@ pub(crate) fn scan_clis_with(
     }
 
     let saved_config = load_engine_config(root)?;
-    let mut saved_by_cli: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for entry in saved_config.engines {
-        if entry.kind != EngineKind::Cli {
-            continue;
-        }
-        saved_by_cli.insert(entry.engine_id.clone(), (entry.engine_id, entry.command));
-    }
+    let active_engine_id = resolve_active_engine_id(&saved_config, None);
+    let saved_clis: Vec<_> = saved_config
+        .engines
+        .into_iter()
+        .filter(|e| e.kind == EngineKind::Cli)
+        .collect();
 
     struct Resolved {
         status: CliScanStatus,
@@ -418,20 +508,43 @@ pub(crate) fn scan_clis_with(
         engine_id: Option<String>,
         reason: Option<String>,
         probe_path: Option<PathBuf>,
+        active: bool,
+        model: Option<String>,
+        custom_args: Vec<String>,
     }
 
     let resolved: Vec<Resolved> = catalog
         .iter()
         .map(|entry| {
-            let (saved, engine_id, saved_cmd) = match saved_by_cli.get(entry.cli_id) {
-                Some((id, cmd)) => (true, Some(id.clone()), cmd.clone()),
-                None => {
+            // Match saved CLI records in order: explicit cli_id, engine_id / cli-{cli_id},
+            // then command basename.
+            let matched = saved_clis
+                .iter()
+                .find(|e| e.cli_id.as_deref() == Some(entry.cli_id))
+                .or_else(|| {
                     let prefixed = format!("cli-{}", entry.cli_id);
-                    match saved_by_cli.get(&prefixed) {
-                        Some((id, cmd)) => (true, Some(id.clone()), cmd.clone()),
-                        None => (false, None, None),
-                    }
-                }
+                    saved_clis
+                        .iter()
+                        .find(|e| e.engine_id == entry.cli_id || e.engine_id == prefixed)
+                })
+                .or_else(|| {
+                    saved_clis.iter().find(|e| {
+                        e.command
+                            .as_deref()
+                            .map(command_basename)
+                            .is_some_and(|base| entry.commands.contains(&base))
+                    })
+                });
+            let (saved, engine_id, saved_cmd, active, model, custom_args) = match matched {
+                Some(e) => (
+                    true,
+                    Some(e.engine_id.clone()),
+                    e.command.clone(),
+                    active_engine_id.as_deref() == Some(e.engine_id.as_str()),
+                    e.model.clone(),
+                    e.args.clone(),
+                ),
+                None => (false, None, None, false, None, Vec::new()),
             };
 
             let custom_override = params
@@ -451,6 +564,9 @@ pub(crate) fn scan_clis_with(
                         engine_id,
                         reason: None,
                         probe_path: Some(candidate),
+                        active,
+                        model,
+                        custom_args,
                     },
                     CandidateCheck::NotLaunchable(reason) => Resolved {
                         status: CliScanStatus::FoundNotLaunchable,
@@ -460,6 +576,9 @@ pub(crate) fn scan_clis_with(
                         engine_id,
                         reason: Some(reason),
                         probe_path: None,
+                        active,
+                        model,
+                        custom_args,
                     },
                     CandidateCheck::Missing => Resolved {
                         status: CliScanStatus::NotFound,
@@ -469,6 +588,9 @@ pub(crate) fn scan_clis_with(
                         engine_id,
                         reason: Some("Custom path does not exist".to_string()),
                         probe_path: None,
+                        active,
+                        model,
+                        custom_args,
                     },
                     CandidateCheck::Error(reason) => Resolved {
                         status: CliScanStatus::Error,
@@ -478,6 +600,9 @@ pub(crate) fn scan_clis_with(
                         engine_id,
                         reason: Some(reason),
                         probe_path: None,
+                        active,
+                        model,
+                        custom_args,
                     },
                 };
             }
@@ -491,6 +616,9 @@ pub(crate) fn scan_clis_with(
                     engine_id,
                     reason: Some("No CLI command configured".to_string()),
                     probe_path: None,
+                    active,
+                    model,
+                    custom_args,
                 };
             }
 
@@ -527,6 +655,9 @@ pub(crate) fn scan_clis_with(
                                         engine_id,
                                         reason: None,
                                         probe_path: Some(candidate),
+                                        active,
+                                        model,
+                                        custom_args,
                                     };
                                 }
                                 CandidateCheck::NotLaunchable(reason) => {
@@ -565,6 +696,9 @@ pub(crate) fn scan_clis_with(
                     engine_id,
                     reason: Some(reason),
                     probe_path: None,
+                    active,
+                    model,
+                    custom_args,
                 }
             } else {
                 Resolved {
@@ -575,6 +709,9 @@ pub(crate) fn scan_clis_with(
                     engine_id,
                     reason: Some("Not found on PATH or standard install locations".to_string()),
                     probe_path: None,
+                    active,
+                    model,
+                    custom_args,
                 }
             }
         })
@@ -649,6 +786,14 @@ pub(crate) fn scan_clis_with(
                 engine_id: res.engine_id,
                 reason,
                 version,
+                supported: is_cli_supported(entry.cli_id),
+                builtin_models: builtin_models(entry.cli_id)
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                active: res.active,
+                model: res.model,
+                custom_args: res.custom_args,
             }
         })
         .collect();
@@ -798,12 +943,12 @@ fn wait_for_pipes(
 }
 
 #[cfg(unix)]
-mod process_tree {
+pub(crate) mod process_tree {
     use std::process::{Child, Command, ExitStatus};
 
     const SIGKILL: i32 = 9;
     const EINTR: i32 = 4;
-    pub(super) const ETXTBSY: i32 = 26;
+    pub(crate) const ETXTBSY: i32 = 26;
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     const P_PID: i32 = 1;
@@ -822,7 +967,7 @@ mod process_tree {
         fn waitid(idtype: i32, id: u32, infop: *mut u64, options: i32) -> i32;
     }
 
-    pub(super) enum ExitState {
+    pub(crate) enum ExitState {
         Running,
         #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
         ExitedUnreaped,
@@ -830,25 +975,25 @@ mod process_tree {
         Reaped(ExitStatus),
     }
 
-    pub(super) fn configure_command(cmd: &mut Command) {
+    pub(crate) fn configure_command(cmd: &mut Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
 
-    pub(super) struct ProcessTreeGuard {
+    pub(crate) struct ProcessTreeGuard {
         pid: u32,
         reaped: bool,
     }
 
     impl ProcessTreeGuard {
-        pub(super) fn new(child: &Child) -> Self {
+        pub(crate) fn new(child: &Child) -> Self {
             Self {
                 pid: child.id(),
                 reaped: false,
             }
         }
 
-        pub(super) fn kill_tree(&mut self) {
+        pub(crate) fn kill_tree(&mut self) {
             if self.reaped {
                 return;
             }
@@ -861,7 +1006,7 @@ mod process_tree {
             }
         }
 
-        pub(super) fn poll_exit(&mut self, child: &mut Child) -> std::io::Result<ExitState> {
+        pub(crate) fn poll_exit(&mut self, child: &mut Child) -> std::io::Result<ExitState> {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let _ = child;
@@ -906,7 +1051,7 @@ mod process_tree {
             }
         }
 
-        pub(super) fn reap(&mut self, child: &mut Child) -> std::io::Result<ExitStatus> {
+        pub(crate) fn reap(&mut self, child: &mut Child) -> std::io::Result<ExitStatus> {
             self.reaped = true;
             child.wait()
         }
@@ -922,7 +1067,7 @@ mod process_tree {
 }
 
 #[cfg(windows)]
-mod process_tree {
+pub(crate) mod process_tree {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use std::process::{Child, Command, ExitStatus};
@@ -986,22 +1131,22 @@ mod process_tree {
         fn CloseHandle(object: Handle) -> Bool;
     }
 
-    pub(super) enum ExitState {
+    pub(crate) enum ExitState {
         Running,
         #[allow(dead_code)]
         ExitedUnreaped,
         Reaped(ExitStatus),
     }
 
-    pub(super) fn configure_command(_cmd: &mut Command) {}
+    pub(crate) fn configure_command(_cmd: &mut Command) {}
 
-    pub(super) struct ProcessTreeGuard {
+    pub(crate) struct ProcessTreeGuard {
         handle: Handle,
         terminated: bool,
     }
 
     impl ProcessTreeGuard {
-        pub(super) fn new(child: &Child) -> Self {
+        pub(crate) fn new(child: &Child) -> Self {
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if handle.is_null() {
                 return Self {
@@ -1048,7 +1193,7 @@ mod process_tree {
             }
         }
 
-        pub(super) fn kill_tree(&mut self) {
+        pub(crate) fn kill_tree(&mut self) {
             if !self.handle.is_null() && !self.terminated {
                 self.terminated = true;
                 unsafe {
@@ -1057,14 +1202,14 @@ mod process_tree {
             }
         }
 
-        pub(super) fn poll_exit(&mut self, child: &mut Child) -> std::io::Result<ExitState> {
+        pub(crate) fn poll_exit(&mut self, child: &mut Child) -> std::io::Result<ExitState> {
             match child.try_wait()? {
                 Some(status) => Ok(ExitState::Reaped(status)),
                 None => Ok(ExitState::Running),
             }
         }
 
-        pub(super) fn reap(&mut self, child: &mut Child) -> std::io::Result<ExitStatus> {
+        pub(crate) fn reap(&mut self, child: &mut Child) -> std::io::Result<ExitStatus> {
             self.kill_tree();
             child.wait()
         }
@@ -1090,6 +1235,7 @@ fn spawn_probe_command(path: &Path) -> std::io::Result<Child> {
     loop {
         let mut cmd = Command::new(path);
         cmd.arg("--version")
+            .env("PATH", crate::engine::cli_exec::augmented_path(Some(path)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

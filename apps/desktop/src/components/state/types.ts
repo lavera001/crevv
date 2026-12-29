@@ -189,6 +189,7 @@ export interface ChatMessageExtra {
   form?: import("../../lib/draftMedia").DraftForm;
   artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];
   genStatus?: "running" | "succeeded" | "failed" | "cancelled";
+  genError?: string;
 }
 
 export type ChatMessageWithExtra = ChatMessage & ChatMessageExtra;

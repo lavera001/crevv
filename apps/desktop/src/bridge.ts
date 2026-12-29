@@ -55,6 +55,9 @@ export type CrevvMethod =
   | "draft.delete"
   | "engine.list"
   | "engine.cli.scan"
+  | "engine.cli.models"
+  | "engine.test_cli"
+  | "engine.set_active"
   | "engine.config.save"
   | "engine.config.delete"
   | "engine.secret.set"
@@ -164,6 +167,16 @@ export function errorHint(code: number | undefined, message?: string, method?: C
         return message?.trim()
           ? message
           : "Generation failed. Check your engine settings and try again.";
+      }
+      if (
+        method === "engine.test_cli" ||
+        method === "engine.set_active" ||
+        method === "engine.cli.models" ||
+        method === "engine.config.save"
+      ) {
+        return message?.trim()
+          ? message
+          : "Engine request failed. Check your Local CLI settings and try again.";
       }
       if (
         method === "publish.preflight" ||
@@ -347,6 +360,10 @@ export type EngineListRow = {
   path?: string;
   key_configured?: boolean;
   model?: string;
+  cli_id?: string;
+  active?: boolean;
+  supported?: boolean;
+  builtin_models?: string[];
 };
 
 export type EngineListResult = {
@@ -398,6 +415,25 @@ export type CliScanRow = {
   engine_id: string | null;
   reason: string | null;
   version: string | null;
+  supported?: boolean;
+  builtin_models?: string[];
+  active?: boolean;
+  model?: string | null;
+  custom_args?: string[];
+};
+
+export type EngineTestCliResult = {
+  ok: boolean;
+  latency_ms: number;
+  reply_preview: string | null;
+  error: string | null;
+  error_kind: string | null;
+};
+
+export type CliModelsResult = {
+  cli_id: string;
+  models: string[];
+  source: "cli" | "builtin";
 };
 
 export type CliScanResult = {
@@ -417,16 +453,54 @@ export function engineCliScan(params?: {
   ) as Promise<CliScanResult>;
 }
 
+/// Refresh available model IDs for a local CLI, falling back to built-in models.
+export function engineCliModels(params: {
+  cli_id: string;
+  custom_path?: string;
+}): Promise<CliModelsResult> {
+  return callBridge(
+    "bridge_engine_cli_models",
+    { params },
+    "engine.cli.models",
+  ) as Promise<CliModelsResult>;
+}
+
+/// Run a real short connection test against a local CLI.
+export function engineTestCli(params: {
+  cli_id: string;
+  model?: string;
+  custom_path?: string;
+}): Promise<EngineTestCliResult> {
+  return callBridge(
+    "bridge_engine_test_cli",
+    { params },
+    "engine.test_cli",
+  ) as Promise<EngineTestCliResult>;
+}
+
+/// Set the single active local CLI without overwriting command, args, or model.
+export function engineSetActive(params: {
+  engine_id: string;
+}): Promise<{ active_engine_id: string }> {
+  return callBridge(
+    "bridge_engine_set_active",
+    { params },
+    "engine.set_active",
+  ) as Promise<{ active_engine_id: string }>;
+}
+
 /// Validate + persist one engine entry; resolves { saved: true, engine }.
 export function engineConfigSave(params: {
   kind: string;
   engine_id: string;
+  cli_id?: string;
   command?: string;
-  args?: string[];
+  args?: string[] | null;
   base_url?: string;
-  model?: string;
+  model?: string | null;
   key_ref?: string;
   allow_private?: boolean;
+  set_active?: boolean;
 }): Promise<unknown> {
   return callBridge("bridge_engine_config_save", { params }, "engine.config.save");
 }

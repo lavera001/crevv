@@ -21,7 +21,7 @@ import {
   getLocalTodayParts,
   MOCK_DESTINATIONS,
 } from "../../bridge-contract.draft";
-import { selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import { createInitialWorkbenchData } from "../state/initial";
 import { draftList, type DraftRecordWire } from "../../bridge";
 import { layout, spacing } from "../../tokens";
@@ -274,7 +274,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     });
     setPublishSlots(items);
   };
-  const runsOnName = activeEngine?.name ?? "No engine configured";
+  const runsOnName = engineDisplayName(activeEngine, "No engine configured");
   const personaConnectedCount = countLiveConnectedChannels(bluesky, xState);
   const assetChips = (plan.assetIds || []).map((id) => {
     const it = wb.library.find((x) => x.id === id);

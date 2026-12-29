@@ -189,9 +189,9 @@ describe("Core wiring: Settings Local CLI", () => {
     expect(document.body.textContent).toContain("Coming soon");
     expect(document.body.textContent).not.toContain(LOCAL_NOTE_BADGE);
 
-    // Use calls engine.config.save with kind: "cli" and real path.
+    // Clicking a collapsed installed CLI row activates & saves it with set_active.
     await act(async () => {
-      view.getByTestId("setCliUse-antigravity").click();
+      view.getByTestId("setCliSummary-antigravity").click();
     });
     await flush();
     const saveCall = captured.find((c) => c.command === "bridge_engine_config_save");
@@ -199,11 +199,17 @@ describe("Core wiring: Settings Local CLI", () => {
       params: {
         kind: "cli",
         engine_id: "cli-antigravity",
+        cli_id: "antigravity",
         command: "/Users/test/.local/bin/agy",
+        set_active: true,
       },
     });
 
-    // Remove from Crevv calls engine.config.delete.
+    // Remove from Crevv lives under Advanced on the active card.
+    await act(async () => {
+      view.getByTestId("setCliAdvancedToggle-codex").click();
+    });
+    await flush();
     const removeBtn = view.getByTestId("setCliRemove-codex");
     expect(removeBtn.textContent).toContain("Remove from Crevv");
     await act(async () => {
