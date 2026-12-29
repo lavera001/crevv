@@ -20,7 +20,7 @@ fn main() {
     std::thread::spawn(|| {
         let _ = crevv_desktop_bridge::ensure_core_responding();
     });
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .register_uri_scheme_protocol("crevv-artifact", |_ctx, request| {
             let uri = request.uri();
             let raw_path = uri.path().trim_start_matches('/');
@@ -102,6 +102,14 @@ fn main() {
             commands::bridge_artifact_read,
             commands::bridge_plugin_host_script_run,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|_app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            let _ = crevv_desktop_bridge::shutdown();
+        }
+    });
 }

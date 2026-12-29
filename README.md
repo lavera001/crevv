@@ -68,7 +68,7 @@ cargo test --workspace
 cargo run -p crevv-core --bin crevv-bench
 ```
 
-The desktop shell and UI are in the repository under `apps/desktop/`; installer packages have not been published yet. See `apps/desktop/README.md`.
+The desktop shell and UI are in the repository under `apps/desktop/`; signed installer packages and GitHub Releases have not been published yet. For macOS local packaging, verification, and installation instructions, see [docs/install.md](docs/install.md) and `apps/desktop/README.md`.
 
 ## Benchmark
 

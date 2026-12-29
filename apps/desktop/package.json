@@ -9,7 +9,8 @@
     "build": "vite build",
     "test": "node scripts/check-english-ui.mjs && vitest run",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:build": "tauri build --bundles app,dmg -- --locked"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
