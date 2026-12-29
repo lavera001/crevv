@@ -19,7 +19,10 @@ import {
   socialXOAuth2Poll,
   socialXOAuth2Start,
 } from "../../bridge";
+
+export { BLUESKY_APP_PASSWORDS_URL };
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
+import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PLATFORM_NAME, PlatformMark } from "../icons";
 import type { SocialAccountPatch } from "../state/actions";
 import {
@@ -1036,6 +1039,67 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
             </strong>
           </div>
         </div>
+        <div
+          data-testid="social-bluesky-guidance"
+          style={{
+            display: "grid",
+            gap: spacing.md,
+            padding: spacing.xl,
+            borderRadius: radius.inner,
+            background: colors.fieldBg,
+            border: `1px solid ${colors.ruleMid}`,
+          }}
+        >
+          <div style={{ display: "grid", gap: spacing.xs }}>
+            <div
+              style={{
+                fontSize: typeTokens.label,
+                fontWeight: 600,
+                color: colors.amber,
+                lineHeight: 1.4,
+              }}
+            >
+              Do not enter your main Bluesky account password.
+            </div>
+            <div
+              style={{
+                fontSize: typeTokens.caption,
+                color: colors.inkMuted,
+                lineHeight: 1.45,
+              }}
+            >
+              Use an App Password instead. Go to{" "}
+              <span style={{ color: colors.inkUi }}>
+                Settings → Privacy and Security → App Passwords → Add App Password.
+              </span>{" "}
+              Then copy and paste the generated password below.
+            </div>
+          </div>
+          <div className="od-row" style={{ flexWrap: "wrap", gap: spacing.md }}>
+            <button
+              type="button"
+              title={BLUESKY_APP_PASSWORDS_URL}
+              data-testid="social-bluesky-open-passwords-btn"
+              onClick={() => void openOfficialPage(BLUESKY_APP_PASSWORDS_URL)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: spacing.sm,
+                padding: `${spacing.sm} ${spacing.xl}`,
+                borderRadius: radius.pill,
+                background: colors.accentSoft,
+                border: `1px solid ${colors.accentTint28}`,
+                color: colors.accent,
+                fontSize: typeTokens.label,
+                fontWeight: 600,
+                cursor: "pointer",
+                transition: "background 140ms ease, border-color 140ms ease",
+              }}
+            >
+              Open Bluesky App Passwords ↗
+            </button>
+          </div>
+        </div>
         <DialogInput
           id="social-handle"
           label="Bluesky handle"
@@ -1064,22 +1128,9 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
           >
             Use a Bluesky app password, not your main Bluesky password.
           </div>
-          <div className="od-row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11.5, color: "var(--ink-muted)", flex: 1, minWidth: 180 }}>
-              Create one in Bluesky: Settings → Privacy and Security → App Passwords → Add App Password.
-            </span>
-            <button
-              type="button"
-              className="pill-btn pill-light pill-sm"
-              data-testid="social-bluesky-open-passwords-btn"
-              onClick={() => void openOfficialPage(BLUESKY_APP_PASSWORDS_URL)}
-            >
-              Open Bluesky App Passwords ↗
-            </button>
-          </div>
         </div>
         <DialogNote id="social-auth-note">
-          Sign in explicitly with your Bluesky handle and app password.
+          Sign in explicitly with your Bluesky handle and an App Password (not your main password).
         </DialogNote>
         {renderExternalFallback()}
         {authError ? (

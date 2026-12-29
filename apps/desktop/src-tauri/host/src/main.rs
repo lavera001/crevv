@@ -106,6 +106,7 @@ fn main() {
             commands::bridge_media_secret_unlock,
             commands::bridge_artifact_read,
             commands::bridge_plugin_host_script_run,
+            commands::open_bluesky_app_passwords,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

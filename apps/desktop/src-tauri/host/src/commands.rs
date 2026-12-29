@@ -369,6 +369,51 @@ pub fn bridge_plugin_host_script_run(params: serde_json::Value) -> BridgeRespons
     plugin_host_script_run(params)
 }
 
+const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
+
+fn run_opener(program: &str, args: &[&str]) -> Result<(), String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|err| format!("Failed to launch system browser opener: {err}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.is_empty() {
+        Err(format!(
+            "System browser opener exited with status {}",
+            output.status
+        ))
+    } else {
+        Err(format!("System browser opener failed: {stderr}"))
+    }
+}
+
+#[tauri::command]
+pub fn open_bluesky_app_passwords() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return run_opener("/usr/bin/open", &[BLUESKY_APP_PASSWORDS_URL]);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return run_opener("xdg-open", &[BLUESKY_APP_PASSWORDS_URL]);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return run_opener(
+            "rundll32",
+            &["url.dll,FileProtocolHandler", BLUESKY_APP_PASSWORDS_URL],
+        );
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("Opening external links is not supported on this platform.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +462,32 @@ mod tests {
             }
             BridgeResponse::Ok { .. } => panic!("transport error mapped to ok"),
         }
+    }
+
+    #[test]
+    fn bluesky_app_passwords_url_is_fixed_https() {
+        assert_eq!(
+            BLUESKY_APP_PASSWORDS_URL,
+            "https://bsky.app/settings/app-passwords"
+        );
+    }
+
+    #[test]
+    fn run_opener_reports_missing_binary() {
+        let err = run_opener("/nonexistent/crevv-browser-opener", &[]).unwrap_err();
+        assert!(
+            err.contains("Failed to launch system browser opener"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_opener_reports_nonzero_exit_status() {
+        let err = run_opener("/usr/bin/false", &[]).unwrap_err();
+        assert!(
+            err.contains("exited with status"),
+            "unexpected error message: {err}"
+        );
     }
 }

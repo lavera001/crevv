@@ -3272,7 +3272,7 @@ impl Core {
         }
     }
 
-    /// `engine.cli.scan`: read-only scan of the canonical 29-entry CLI catalog
+    /// `engine.cli.scan`: read-only scan of the canonical 28-entry CLI catalog
     /// with concurrent `--version` probes (3s timeout per CLI).
     fn engine_cli_scan(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         if !request.params.is_object() {
@@ -12367,7 +12367,7 @@ for raw in sys.stdin:
         ));
         assert_eq!(resp.error.unwrap().code, -32602);
 
-        // Valid scan returns 29 entries.
+        // Valid scan returns 28 entries.
         let (resp, _) = core.dispatch(&cv70_request(
             3,
             "engine.cli.scan",
@@ -12375,7 +12375,10 @@ for raw in sys.stdin:
         ));
         let res = resp.result.unwrap();
         assert!(res["scanned_at"].as_str().is_some());
-        assert_eq!(res["clis"].as_array().unwrap().len(), 29);
+        let clis = res["clis"].as_array().unwrap();
+        assert_eq!(clis.len(), 28);
+        assert!(clis.iter().all(|c| c["cli_id"] != "crevv"));
+        assert!(clis.iter().any(|c| c["cli_id"] == "claude"));
 
         // Delete missing engine is idempotent.
         let (resp, _) = core.dispatch(&cv70_request(
