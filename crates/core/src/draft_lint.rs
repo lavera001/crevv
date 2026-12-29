@@ -48,10 +48,23 @@ pub enum Platform {
     Threads,
     Instagram,
     LinkedIn,
+    Mastodon,
+    Nostr,
+    Lemmy,
+    Farcaster,
+    WordPress,
+    Ghost,
+    Devto,
+    Hashnode,
+    Medium,
+    Tumblr,
+    Telegram,
+    Discord,
+    Slack,
 }
 
 impl Platform {
-    /// Maximum post length for this platform.
+    /// Maximum post length for this platform (UTF-8 bytes for byte-capped platforms).
     pub fn max_length(self) -> usize {
         match self {
             Platform::X => 280,
@@ -59,6 +72,19 @@ impl Platform {
             Platform::Threads => 500,
             Platform::Instagram => 2200,
             Platform::LinkedIn => 3000,
+            Platform::Mastodon => 500,
+            Platform::Nostr => 8000,
+            Platform::Lemmy => 10_000,
+            Platform::Farcaster => 320,
+            Platform::WordPress => 100_000,
+            Platform::Ghost => 100_000,
+            Platform::Devto => 100_000,
+            Platform::Hashnode => 100_000,
+            Platform::Medium => 100_000,
+            Platform::Tumblr => 1_000_000,
+            Platform::Telegram => 4096,
+            Platform::Discord => 2000,
+            Platform::Slack => 40_000,
         }
     }
 
@@ -70,6 +96,19 @@ impl Platform {
             Platform::Threads => "Threads",
             Platform::Instagram => "Instagram",
             Platform::LinkedIn => "LinkedIn",
+            Platform::Mastodon => "Mastodon",
+            Platform::Nostr => "Nostr",
+            Platform::Lemmy => "Lemmy",
+            Platform::Farcaster => "Farcaster",
+            Platform::WordPress => "WordPress",
+            Platform::Ghost => "Ghost",
+            Platform::Devto => "Dev.to",
+            Platform::Hashnode => "Hashnode",
+            Platform::Medium => "Medium",
+            Platform::Tumblr => "Tumblr",
+            Platform::Telegram => "Telegram",
+            Platform::Discord => "Discord",
+            Platform::Slack => "Slack",
         }
     }
 
@@ -81,6 +120,19 @@ impl Platform {
             "threads" => Some(Platform::Threads),
             "instagram" | "ig" => Some(Platform::Instagram),
             "linkedin" => Some(Platform::LinkedIn),
+            "mastodon" => Some(Platform::Mastodon),
+            "nostr" => Some(Platform::Nostr),
+            "lemmy" => Some(Platform::Lemmy),
+            "farcaster" | "warpcast" => Some(Platform::Farcaster),
+            "wordpress" | "wp" => Some(Platform::WordPress),
+            "ghost" => Some(Platform::Ghost),
+            "devto" | "dev.to" => Some(Platform::Devto),
+            "hashnode" => Some(Platform::Hashnode),
+            "medium" => Some(Platform::Medium),
+            "tumblr" => Some(Platform::Tumblr),
+            "telegram" | "tg" => Some(Platform::Telegram),
+            "discord" => Some(Platform::Discord),
+            "slack" => Some(Platform::Slack),
             _ => None,
         }
     }
@@ -716,16 +768,17 @@ pub fn x_weighted_length(text: &str) -> usize {
     weighted_x_length(&chars, &links)
 }
 
-/// Platform length limit. X uses weighted counting; other platforms count
-/// grapheme clusters.
+/// Platform length limit. X uses weighted counting; Farcaster/Nostr/Tumblr count
+/// UTF-8 bytes; other platforms count grapheme clusters.
 pub fn check_length(text: &str, platform: Platform) -> Vec<Issue> {
     let chars: Vec<char> = text.chars().collect();
-    let measured = match platform {
+    let (measured, unit) = match platform {
         Platform::X => {
             let links = scan_links(&chars);
-            weighted_x_length(&chars, &links)
+            (weighted_x_length(&chars, &links), "character")
         }
-        _ => grapheme_count(&chars),
+        Platform::Farcaster | Platform::Nostr | Platform::Tumblr => (text.len(), "byte"),
+        _ => (grapheme_count(&chars), "character"),
     };
     let limit = platform.max_length();
     if measured > limit {
@@ -734,8 +787,9 @@ pub fn check_length(text: &str, platform: Platform) -> Vec<Issue> {
             severity: Severity::Error,
             char_offset: 0,
             message: format!(
-                "Exceeds {} character limit: {} / {}",
+                "Exceeds {} {} limit: {} / {}",
                 platform.name(),
+                unit,
                 measured,
                 limit
             ),
@@ -793,6 +847,19 @@ fn hashtag_limit(platform: Platform) -> (usize, Severity) {
         Platform::Threads => (1, Severity::Error),
         Platform::Instagram => (30, Severity::Error),
         Platform::LinkedIn => (5, Severity::Warn),
+        Platform::Mastodon => (5, Severity::Warn),
+        Platform::Nostr => (10, Severity::Warn),
+        Platform::Lemmy => (5, Severity::Warn),
+        Platform::Farcaster => (3, Severity::Warn),
+        Platform::WordPress => (10, Severity::Warn),
+        Platform::Ghost => (10, Severity::Warn),
+        Platform::Devto => (4, Severity::Error),
+        Platform::Hashnode => (5, Severity::Warn),
+        Platform::Medium => (5, Severity::Warn),
+        Platform::Tumblr => (30, Severity::Warn),
+        Platform::Telegram => (10, Severity::Warn),
+        Platform::Discord => (10, Severity::Warn),
+        Platform::Slack => (10, Severity::Warn),
     }
 }
 

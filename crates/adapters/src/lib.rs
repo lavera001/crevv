@@ -21,12 +21,14 @@ mod supervisor;
 mod test_support;
 
 pub use mcp_session::{
-    parse_mcp_call_input, validate_mcp_headers, DecliningElicitationHandler,
-    DecliningSamplingHandler, ElicitAction, ElicitRequestParams, ElicitResult, ElicitationHandler,
-    ElicitationHandlerError, FailingElicitationHandler, FailingSamplingHandler,
-    FixedElicitationHandler, FixedSamplingHandler, InputRequiredResult, ListChangedKind, LogLevel,
-    LogNotification, McpCallRequest, McpEra, ModelHint, ModelPreferences, Root, RootNotification,
-    RootsListChangedParams, RootsListParams, RootsListResult, SamplingContent,
+    build_public_https_agent, build_public_https_agent_with_lookup, is_ip_allowed, parse_mcp_call_input,
+    resolve_public_host_443, validate_mcp_headers, validate_public_url_443,
+    DecliningElicitationHandler, DecliningSamplingHandler, DnsLookup, ElicitAction,
+    ElicitRequestParams, ElicitResult, ElicitationHandler, ElicitationHandlerError,
+    FailingElicitationHandler, FailingSamplingHandler, FixedElicitationHandler,
+    FixedSamplingHandler, InputRequiredResult, ListChangedKind, LogLevel, LogNotification,
+    McpCallRequest, McpEra, ModelHint, ModelPreferences, PinnedDnsResolver, Root,
+    RootNotification, RootsListChangedParams, RootsListParams, RootsListResult, SamplingContent,
     SamplingCreateMessageParams, SamplingCreateMessageRequest, SamplingCreateMessageResponse,
     SamplingHandler, SamplingHandlerError, SamplingMessage, SamplingMessageContent,
     SUPPORTED_MCP_VERSIONS,

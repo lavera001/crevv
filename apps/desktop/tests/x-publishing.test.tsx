@@ -143,7 +143,7 @@ describe("PersonaView X card & Coming soon isolation", () => {
 
     expect(view.getByTestId("personaConnect-x").textContent).toBe("Connect");
     expect(view.getByTestId("personaConnect-bluesky").textContent).toBe("Connect");
-    expect(view.getByTestId("persona-group-1").children.length).toBe(2);
+    expect(view.getByTestId("persona-group-1").children.length).toBe(15);
     expect(view.getByTestId("persona-group-2").textContent).toContain("Coming soon");
     expect(document.querySelector('[data-testid="personaConnect-instagram"]')).toBeNull();
   });
@@ -984,7 +984,7 @@ describe("All 7 publish entry points support X without hardcoded Bluesky rejecti
 
     const home = renderApp(<HomeView />, data);
     await flushEffects();
-    expect(home.getByTestId("home-step-destinations").textContent).toContain("39 more coming soon");
+    expect(home.getByTestId("home-step-destinations").textContent).toContain("26 more coming soon");
     cleanup();
 
     renderApp(<CalendarView />, data);

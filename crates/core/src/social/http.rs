@@ -1,0 +1,231 @@
+//! Synchronous HTTPS transport seam for batch-1 social adapters.
+//!
+//! Production transport strictly reuses `crevv_adapters::validate_public_url_443`
+//! and `crevv_adapters::build_public_https_agent` (`allow_private = false`,
+//! `literal_loopback = false`, port 443 only, no proxy, no redirects).
+//! Errors never echo request URLs (which may contain bot tokens or webhook secrets)
+//! or authorization headers.
+
+use std::io::Read;
+use std::time::Duration;
+
+use serde_json::Value;
+use ureq::http::header::{AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const SOCIAL_USER_AGENT: &str = "Crevv/0.1 (desktop publisher)";
+
+#[derive(Debug, Clone)]
+pub struct SocialHttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub form_encoded: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SocialHttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+impl SocialHttpResponse {
+    pub fn json(&self) -> Option<Value> {
+        serde_json::from_str(&self.body).ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocialHttpErrorKind {
+    InvalidUrl,
+    Network,
+    Timeout,
+    ResponseTooLarge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocialHttpError {
+    pub kind: SocialHttpErrorKind,
+    /// Fixed secret-free message (never contains request URL or headers).
+    pub message: &'static str,
+}
+
+pub trait SocialHttpTransport: Send {
+    fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError>;
+}
+
+/// Production HTTP transport backed by `crevv_adapters::build_public_https_agent`.
+pub struct PinnedSocialHttpTransport;
+
+impl SocialHttpTransport for PinnedSocialHttpTransport {
+    fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
+        let (_parsed, literal_ip) = crevv_adapters::validate_public_url_443(&req.url, "https")
+            .map_err(|_| SocialHttpError {
+                kind: SocialHttpErrorKind::InvalidUrl,
+                message: "Endpoint must be a public HTTPS URL on port 443.",
+            })?;
+
+        let agent = crevv_adapters::build_public_https_agent(literal_ip, DEFAULT_TIMEOUT);
+
+        let result = match req.method.as_str() {
+            "GET" => {
+                let mut builder = agent.get(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
+                for (k, v) in &req.headers {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+                builder.call()
+            }
+            "POST" => {
+                let mut builder = agent.post(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
+                let mut has_ct = false;
+                for (k, v) in &req.headers {
+                    if k.eq_ignore_ascii_case("content-type") {
+                        has_ct = true;
+                    }
+                    if k.eq_ignore_ascii_case("authorization") {
+                        builder = builder.header(AUTHORIZATION, v.as_str());
+                    } else {
+                        builder = builder.header(k.as_str(), v.as_str());
+                    }
+                }
+                if !has_ct {
+                    let ct = if req.form_encoded {
+                        "application/x-www-form-urlencoded"
+                    } else {
+                        "application/json"
+                    };
+                    builder = builder.header(CONTENT_TYPE, ct);
+                }
+                let payload = req.body.as_deref().unwrap_or("");
+                builder.send(payload)
+            }
+            _ => {
+                return Err(SocialHttpError {
+                    kind: SocialHttpErrorKind::InvalidUrl,
+                    message: "Unsupported HTTP method.",
+                });
+            }
+        };
+
+        let response = result.map_err(|err| {
+            let is_timeout = matches!(err, ureq::Error::Timeout(_));
+            if is_timeout {
+                SocialHttpError {
+                    kind: SocialHttpErrorKind::Timeout,
+                    message: "Request timed out.",
+                }
+            } else {
+                SocialHttpError {
+                    kind: SocialHttpErrorKind::Network,
+                    message: "Network request failed.",
+                }
+            }
+        })?;
+
+        let status = response.status().as_u16();
+        let mut reader = response.into_body().into_reader().take((MAX_RESPONSE_BYTES + 1) as u64);
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).map_err(|_| SocialHttpError {
+            kind: SocialHttpErrorKind::Network,
+            message: "Failed reading server response.",
+        })?;
+        if buf.len() > MAX_RESPONSE_BYTES {
+            return Err(SocialHttpError {
+                kind: SocialHttpErrorKind::ResponseTooLarge,
+                message: "Server response exceeded size limit.",
+            });
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
+        Ok(SocialHttpResponse { status, body })
+    }
+}
+
+/// Normalize and strictly validate a user-entered self-hosted instance/site URL.
+/// Rejects non-HTTPS, non-443 ports, userinfo, private/loopback/local hosts,
+/// queries, and fragments. Returns `(origin_without_trailing_slash, host)`.
+pub fn normalize_public_instance_url(raw: &str) -> Result<(String, String), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Instance domain is required.");
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let (parsed, _literal_ip) = crevv_adapters::validate_public_url_443(&with_scheme, "https")
+        .map_err(|_| "Only public HTTPS domains on port 443 are allowed.")?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Instance URL must not include query parameters or fragments.");
+    }
+    let host = parsed
+        .host_str()
+        .ok_or("Instance domain is required.")?
+        .to_ascii_lowercase();
+    if host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".localhost")
+        || host.ends_with(".internal")
+        || !host.contains('.')
+    {
+        return Err("Instance must be a public domain name.");
+    }
+    let path = parsed.path().trim_end_matches('/');
+    if path.contains("..") || path.contains('\\') {
+        return Err("Invalid instance path.");
+    }
+    let base = if path.is_empty() {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}{path}")
+    };
+    Ok((base, host))
+}
+
+/// Validate a Discord incoming webhook URL strictly.
+pub fn validate_discord_webhook_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let (parsed, _) = crevv_adapters::validate_public_url_443(trimmed, "https")
+        .map_err(|_| "Webhook URL must be a valid Discord HTTPS webhook.")?;
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        host.as_str(),
+        "discord.com" | "ptb.discord.com" | "canary.discord.com"
+    ) {
+        return Err("Webhook URL must point to discord.com.");
+    }
+    if !parsed.path().starts_with("/api/webhooks/") || parsed.path().len() <= "/api/webhooks/".len() {
+        return Err("Webhook URL must start with /api/webhooks/.");
+    }
+    if let Some(q) = parsed.query() {
+        if q != "wait=true" {
+            return Err("Webhook URL may only include ?wait=true.");
+        }
+    }
+    if parsed.fragment().is_some() {
+        return Err("Webhook URL must not include a fragment.");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validate a Slack incoming webhook URL strictly.
+pub fn validate_slack_webhook_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let (parsed, _) = crevv_adapters::validate_public_url_443(trimmed, "https")
+        .map_err(|_| "Webhook URL must be a valid Slack HTTPS webhook.")?;
+    if parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref() != Some("hooks.slack.com") {
+        return Err("Webhook URL must point to hooks.slack.com.");
+    }
+    if !parsed.path().starts_with("/services/") || parsed.path().len() <= "/services/".len() {
+        return Err("Webhook URL must start with /services/.");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Webhook URL must not include query parameters or fragments.");
+    }
+    Ok(trimmed.to_string())
+}

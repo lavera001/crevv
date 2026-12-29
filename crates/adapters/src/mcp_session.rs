@@ -26,7 +26,11 @@ use crate::{AdapterError, AdapterKind, SessionStats};
 mod http_session;
 
 pub(crate) use http_session::validate_http_config;
-pub use http_session::validate_mcp_headers;
+pub use http_session::{
+    build_public_https_agent, build_public_https_agent_with_lookup, is_ip_allowed,
+    resolve_public_host_443, validate_mcp_headers, validate_public_url_443, DnsLookup,
+    PinnedDnsResolver,
+};
 
 /// Protocol versions this implementation speaks, newest first.
 ///

@@ -64,9 +64,14 @@ export type CrevvMethod =
   | "engine.secret.unlock"
   // M4 publish closure (CV-68). Names and shapes follow plan §6.3(b) and are
   // still subject to owner review / M2 protocol freeze — not a frozen contract.
+  | "social.platforms"
   | "social.connect"
   | "social.status"
   | "social.disconnect"
+  | "social.probe_permissions"
+  | "social.oauth2.start"
+  | "social.oauth2.poll"
+  | "social.oauth2.cancel"
   | "social.x.oauth2.start"
   | "social.x.oauth2.poll"
   | "social.x.oauth2.cancel"
@@ -648,7 +653,11 @@ export type SocialConnectParams =
       api_secret: string;
       access_token: string;
       access_token_secret: string;
-    };
+    }
+  | ({
+      platform: string;
+      auth_mode?: string;
+    } & Record<string, unknown>);
 
 export type XOAuth2StartResult = {
   authorize_url: string;
@@ -765,15 +774,146 @@ export type XEstimatedCost = {
   verified_at: string;
 };
 
+export type AiMediaKindWire =
+  | "none"
+  | "text_only"
+  | "realistic_image"
+  | "realistic_video"
+  | "realistic_audio";
+
+export type AiDisclosureHintWire = {
+  should_nudge: boolean;
+  supports_api_label: boolean;
+  message: string;
+};
+
+export type AuthFieldDescriptorWire = {
+  key: string;
+  label: string;
+  secret: boolean;
+  required: boolean;
+  placeholder: string;
+  help?: string;
+  advanced?: boolean;
+};
+
+export type AuthModeDescriptorWire = {
+  id: string;
+  label: string;
+  recommended: boolean;
+  url_kind: "static" | "instance_template" | "oauth2_dynamic";
+  official_url: string;
+  requires_instance_host: boolean;
+  hint?: string;
+  warning?: string;
+  fields: AuthFieldDescriptorWire[];
+};
+
+export type PlatformCapabilitiesWire = {
+  max_length: number;
+  length_unit: "graphemes" | "bytes" | "chars" | "weighted";
+  media_caption_limit?: number;
+  max_tags?: number;
+  supports_title: boolean;
+  requires_title: boolean;
+  supports_tags: boolean;
+  supports_target_selector: boolean;
+  target_label?: string;
+  supports_draft_mode: boolean;
+  default_publish_mode: string;
+  content_format: "plain" | "markdown" | "html" | "mrkdwn" | "npf";
+  supports_manual_import?: boolean;
+  manual_import_url?: string;
+  supports_test_draft?: boolean;
+  supports_permission_probe?: boolean;
+  supports_dynamic_limit?: boolean;
+};
+
+export type PlatformStrategyCardWire = {
+  rewrite_guide: string;
+  hook_guide: string;
+  link_and_compliance_guide: string;
+  preflight_summary: string;
+  recommended_formats: string[];
+  auto_adapt_prompt_hint: string;
+  preflight_rules: string[];
+};
+
+export type PlatformMetricsCapabilityWire = {
+  mode: "api_available" | "partial" | "none";
+  summary: string;
+  fields: string[];
+  honest_note: string;
+};
+
+export type PlatformDescriptorWire = {
+  id: string;
+  display_name: string;
+  category: string;
+  batch: number;
+  notice?: string;
+  auth_modes: AuthModeDescriptorWire[];
+  capabilities: PlatformCapabilitiesWire;
+  ai_disclosure: {
+    requires_label_or_throttles: boolean;
+    has_api_label_field: boolean;
+    tip_message?: string;
+  };
+  strategy: PlatformStrategyCardWire;
+  metrics_capability: PlatformMetricsCapabilityWire;
+};
+
+export type SocialPlatformsResult = {
+  platforms: PlatformDescriptorWire[];
+};
+
+export function socialPlatforms(): Promise<SocialPlatformsResult> {
+  return callBridge("bridge_social_platforms", {}, "social.platforms") as Promise<SocialPlatformsResult>;
+}
+
+export function socialProbePermissions(params: {
+  platform: string;
+}): Promise<{ ok: boolean; can_post?: boolean | null; summary: string }> {
+  return callBridge("bridge_social_probe_permissions", { params }, "social.probe_permissions") as Promise<{
+    ok: boolean;
+    can_post?: boolean | null;
+    summary: string;
+  }>;
+}
+
+export function socialOAuth2Start(params: Record<string, unknown>): Promise<{
+  platform?: string;
+  authorize_url: string;
+  flow_id: string;
+  expires_at: number;
+}> {
+  return callBridge("bridge_social_oauth2_start", { params }, "social.oauth2.start") as Promise<{
+    platform?: string;
+    authorize_url: string;
+    flow_id: string;
+    expires_at: number;
+  }>;
+}
+
+export function socialOAuth2Poll(params: { flow_id: string }): Promise<Record<string, unknown>> {
+  return callBridge("bridge_social_oauth2_poll", { params }, "social.oauth2.poll") as Promise<Record<string, unknown>>;
+}
+
+export function socialOAuth2Cancel(params: { flow_id: string }): Promise<{ cancelled: boolean }> {
+  return callBridge("bridge_social_oauth2_cancel", { params }, "social.oauth2.cancel") as Promise<{
+    cancelled: boolean;
+  }>;
+}
+
 export type PublishPreflightResult = {
   ok: boolean;
   platform: string;
-  account: { handle: string; did?: string; user_id?: string } | null;
+  account: { handle: string; did?: string; user_id?: string; account_id?: string } | null;
   connection: "connected" | "disconnected" | "unreachable" | "expired" | "unsupported";
   checks: PublishPreflightCheck[];
   graphemes: number;
   grapheme_limit: number;
-  length_unit?: "graphemes" | "weighted";
+  length_unit?: "graphemes" | "weighted" | "bytes" | "chars";
   bytes: number;
   byte_limit: number;
   links: PublishPreflightLink[];
@@ -781,6 +921,7 @@ export type PublishPreflightResult = {
   draft_updated_at?: string;
   already_published?: PublishAlreadyPublished;
   estimated_cost?: XEstimatedCost;
+  ai_disclosure_hint?: AiDisclosureHintWire;
 };
 
 export type PublishPostResult = {
@@ -800,8 +941,8 @@ export type PublishHistoryRecordWire = {
   record_id: string;
   platform: string;
   draft_id: string;
-  did: string;
-  rkey: string;
+  did?: string;
+  rkey?: string;
   idempotency_key: string;
   text_sha256: string;
   status: "sending" | "published" | "failed" | "unknown";
@@ -814,6 +955,11 @@ export type PublishHistoryRecordWire = {
   created_at: string;
   updated_at: string;
   duplicate_of?: string;
+  target_id?: string;
+  instance_host?: string;
+  title_sha256?: string;
+  publish_mode?: "publish" | "draft" | string;
+  ai_disclosure_selected?: boolean;
 };
 
 export type PublishHistoryResult = {
@@ -821,11 +967,18 @@ export type PublishHistoryResult = {
 };
 
 /// Server-verified preflight: platform support, connection state, draft status,
-/// length limits, link candidates, cost estimate (X), and duplicate detection.
+/// length limits, link candidates, cost estimate (X), AI disclosure tip, and duplicate detection.
 export function publishPreflight(params: {
   platform: string;
   draft_id?: string;
   text?: string;
+  title?: string;
+  tags?: string[];
+  target_id?: string;
+  publish_mode?: "publish" | "draft";
+  content_format?: string;
+  ai_media_kind?: AiMediaKindWire;
+  ai_disclosure_selected?: boolean;
 }): Promise<PublishPreflightResult> {
   return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
@@ -839,6 +992,13 @@ export function publishPost(params: {
   idempotency_key: string;
   allow_duplicate?: boolean;
   resolve_unknown?: "retry";
+  title?: string;
+  tags?: string[];
+  target_id?: string;
+  publish_mode?: "publish" | "draft";
+  content_format?: string;
+  ai_media_kind?: AiMediaKindWire;
+  ai_disclosure_selected?: boolean;
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
 }

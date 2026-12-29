@@ -20,8 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use crevv_core::external_url::{
-    validate_external_url, ExternalUrlRejected, BLUESKY_APP_PASSWORDS_URL,
-    X_DEVELOPER_CONSOLE_URL, X_OAUTH2_AUTHORIZE_URL, X_OAUTH2_CALLBACK_PORT, X_OAUTH2_REDIRECT_URI,
+    validate_external_url, ExternalUrlRejected, BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL,
+    DISCORD_DEV_PORTAL_URL, DISCORD_WEBHOOK_GUIDE_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
+    MEDIUM_IMPORT_URL, NOSTR_GUIDE_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL, TUMBLR_APPS_URL,
+    TUMBLR_OAUTH2_AUTHORIZE_URL, X_DEVELOPER_CONSOLE_URL, X_OAUTH2_AUTHORIZE_URL,
+    X_OAUTH2_CALLBACK_PORT, X_OAUTH2_REDIRECT_URI,
 };
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
@@ -479,6 +482,10 @@ pub fn plugin_video_gen_cancel(params: serde_json::Value) -> BridgeResponse {
 // No dedicated error code is introduced; a publish failure keeps its
 // classification in `data.kind` on the existing BridgeResponse error shape.
 
+pub fn social_platforms() -> BridgeResponse {
+    forward("social.platforms", serde_json::json!({}))
+}
+
 pub fn social_connect(params: serde_json::Value) -> BridgeResponse {
     forward("social.connect", params)
 }
@@ -489,6 +496,22 @@ pub fn social_status(params: serde_json::Value) -> BridgeResponse {
 
 pub fn social_disconnect(params: serde_json::Value) -> BridgeResponse {
     forward("social.disconnect", params)
+}
+
+pub fn social_probe_permissions(params: serde_json::Value) -> BridgeResponse {
+    forward("social.probe_permissions", params)
+}
+
+pub fn social_oauth2_start(params: serde_json::Value) -> BridgeResponse {
+    forward("social.oauth2.start", params)
+}
+
+pub fn social_oauth2_poll(params: serde_json::Value) -> BridgeResponse {
+    forward("social.oauth2.poll", params)
+}
+
+pub fn social_oauth2_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("social.oauth2.cancel", params)
 }
 
 pub fn social_x_oauth2_start(params: serde_json::Value) -> BridgeResponse {
@@ -544,7 +567,7 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
 }
 
 // --- Media provider, secret, artifact & host-script forwards --------------
-// Kept outside the fixed 28-method BRIDGE_METHODS contract (same as workbench.*
+// Kept outside the fixed 31-method BRIDGE_METHODS contract (same as workbench.*
 // / social.* / backup.*).
 
 pub fn media_provider_list() -> BridgeResponse {

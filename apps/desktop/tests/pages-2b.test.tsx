@@ -135,10 +135,10 @@ describe("batch 2b — persona", () => {
     expect(getByTestId("persona-profile").textContent).toContain("0 connected channels");
     expect(getByTestId("persona-info-blocks").textContent).toContain("RedNote / Xiaohongshu");
     expect(getByTestId("persona-info-blocks").textContent).toContain("Blocks: crypto, get rich quick, drop-shipping");
-    // No mock connected accounts on boot; Bluesky and X sit in the connectable group,
-    // all other 39 destinations are Coming soon with zero local-note mock badges.
-    expect(getByTestId("persona-group-1").children.length).toBe(2);
-    expect(getByTestId("persona-group-2").children.length).toBe(29);
+    // No mock connected accounts on boot; Bluesky, X, and batch-1 platforms sit in the connectable group,
+    // all remaining 26 destinations are Coming soon with zero local-note mock badges.
+    expect(getByTestId("persona-group-1").children.length).toBe(15);
+    expect(getByTestId("persona-group-2").children.length).toBe(16);
     expect(getByTestId("persona-group-3").children.length).toBe(10);
     expect(getByTestId("persona-group-1").textContent).toContain("Connect");
     expect(getByTestId("persona-group-1").textContent).not.toContain("Local note only");

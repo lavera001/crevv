@@ -1,0 +1,1387 @@
+//! Single declarative platform registry for all live-connectable social platforms.
+//!
+//! Core owns capabilities, auth methods, official URLs, AI-disclosure rules,
+//! strategy cards, and honest metrics capabilities. The desktop frontend renders
+//! from `social.platforms` without maintaining a duplicate rule table in TypeScript.
+
+use serde::{Deserialize, Serialize};
+
+use crate::external_url::{
+    BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
+    DISCORD_WEBHOOK_GUIDE_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, MEDIUM_IMPORT_URL,
+    NOSTR_GUIDE_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL, TUMBLR_APPS_URL,
+    X_DEVELOPER_CONSOLE_URL,
+};
+
+/// Ordered list of all 15 platforms supported by the registry.
+pub const ALL_PLATFORM_IDS: &[&str] = &[
+    "bluesky",
+    "x",
+    "mastodon",
+    "nostr",
+    "lemmy",
+    "farcaster",
+    "wordpress",
+    "ghost",
+    "devto",
+    "hashnode",
+    "medium",
+    "tumblr",
+    "telegram",
+    "discord",
+    "slack",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LengthUnit {
+    Graphemes,
+    Bytes,
+    Chars,
+    Weighted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentFormat {
+    Plain,
+    Markdown,
+    Html,
+    Mrkdwn,
+    Npf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlKind {
+    Static,
+    InstanceTemplate,
+    Oauth2Dynamic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricsMode {
+    ApiAvailable,
+    Partial,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiMediaKind {
+    #[default]
+    None,
+    TextOnly,
+    RealisticImage,
+    RealisticVideo,
+    RealisticAudio,
+}
+
+impl AiMediaKind {
+    pub fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim).unwrap_or("none") {
+            "" | "none" => Some(Self::None),
+            "text_only" => Some(Self::TextOnly),
+            "realistic_image" => Some(Self::RealisticImage),
+            "realistic_video" => Some(Self::RealisticVideo),
+            "realistic_audio" => Some(Self::RealisticAudio),
+            _ => None,
+        }
+    }
+
+    pub fn is_realistic_ai_media(self) -> bool {
+        matches!(
+            self,
+            Self::RealisticImage | Self::RealisticVideo | Self::RealisticAudio
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthFieldDescriptor {
+    pub key: String,
+    pub label: String,
+    pub secret: bool,
+    pub required: bool,
+    pub placeholder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    #[serde(default)]
+    pub advanced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthModeDescriptor {
+    pub id: String,
+    pub label: String,
+    pub recommended: bool,
+    pub url_kind: UrlKind,
+    /// Exact static official URL, or template containing `{instance}` for self-hosted platforms.
+    pub official_url: String,
+    pub requires_instance_host: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    pub fields: Vec<AuthFieldDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformCapabilities {
+    pub max_length: usize,
+    pub length_unit: LengthUnit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_caption_limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tags: Option<usize>,
+    pub supports_title: bool,
+    pub requires_title: bool,
+    pub supports_tags: bool,
+    pub supports_target_selector: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_label: Option<String>,
+    pub supports_draft_mode: bool,
+    pub default_publish_mode: String,
+    pub content_format: ContentFormat,
+    #[serde(default)]
+    pub supports_manual_import: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_import_url: Option<String>,
+    #[serde(default)]
+    pub supports_test_draft: bool,
+    #[serde(default)]
+    pub supports_permission_probe: bool,
+    #[serde(default)]
+    pub supports_dynamic_limit: bool,
+}
+
+/// Platform-level AI disclosure rule.
+///
+/// Only set `requires_label_or_throttles = true` when the **platform itself**
+/// mandates AI labeling or limits/throttles distribution of undisclosed realistic
+/// AI media. Community, server, or instance-level policies must NOT set this flag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiDisclosurePolicy {
+    pub requires_label_or_throttles: bool,
+    pub has_api_label_field: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiDisclosureHint {
+    pub should_nudge: bool,
+    pub supports_api_label: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategyCard {
+    pub rewrite_guide: String,
+    pub hook_guide: String,
+    pub link_and_compliance_guide: String,
+    pub preflight_summary: String,
+    pub recommended_formats: Vec<String>,
+    pub auto_adapt_prompt_hint: String,
+    pub preflight_rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsCapability {
+    pub mode: MetricsMode,
+    pub summary: String,
+    pub fields: Vec<String>,
+    pub honest_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformDescriptor {
+    pub id: String,
+    pub display_name: String,
+    pub category: String,
+    pub batch: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    pub auth_modes: Vec<AuthModeDescriptor>,
+    pub capabilities: PlatformCapabilities,
+    pub ai_disclosure: AiDisclosurePolicy,
+    pub strategy: StrategyCard,
+    pub metrics_capability: MetricsCapability,
+}
+
+fn field(
+    key: &str,
+    label: &str,
+    secret: bool,
+    required: bool,
+    placeholder: &str,
+    help: Option<&str>,
+    advanced: bool,
+) -> AuthFieldDescriptor {
+    AuthFieldDescriptor {
+        key: key.to_string(),
+        label: label.to_string(),
+        secret,
+        required,
+        placeholder: placeholder.to_string(),
+        help: help.map(str::to_string),
+        advanced,
+    }
+}
+
+/// Evaluate whether to show a mild, non-blocking AI disclosure tip.
+///
+/// Follows the strict rule:
+/// - Plain text (`none` or `text_only`): never show or nudge.
+/// - Realistic AI media (`realistic_image`/`realistic_video`/`realistic_audio`):
+///   nudge ONLY when the platform itself mandates labeling or throttles
+///   undisclosed AI content. Never forces labeling and never blocks publishing.
+pub fn evaluate_ai_disclosure_hint(
+    platform_id: &str,
+    ai_media_kind: AiMediaKind,
+    _ai_disclosure_selected: bool,
+) -> AiDisclosureHint {
+    if !ai_media_kind.is_realistic_ai_media() {
+        return AiDisclosureHint {
+            should_nudge: false,
+            supports_api_label: false,
+            message: String::new(),
+        };
+    }
+    let Some(desc) = platform_descriptor(platform_id) else {
+        return AiDisclosureHint {
+            should_nudge: false,
+            supports_api_label: false,
+            message: String::new(),
+        };
+    };
+    if !desc.ai_disclosure.requires_label_or_throttles {
+        return AiDisclosureHint {
+            should_nudge: false,
+            supports_api_label: desc.ai_disclosure.has_api_label_field,
+            message: String::new(),
+        };
+    }
+    let message = desc.ai_disclosure.tip_message.clone().unwrap_or_else(|| {
+        if desc.ai_disclosure.has_api_label_field {
+            format!(
+                "Tip: {} expects or favors labeling realistic AI-generated media. Turning on an AI label is recommended, but it's your choice.",
+                desc.display_name
+            )
+        } else {
+            format!(
+                "Tip: This platform expects labeling for realistic AI-generated media. Its API has no built-in label toggle, so consider adding a brief note or marking it in {} after posting.",
+                desc.display_name
+            )
+        }
+    });
+    AiDisclosureHint {
+        should_nudge: true,
+        supports_api_label: desc.ai_disclosure.has_api_label_field,
+        message,
+    }
+}
+
+/// Look up a single platform descriptor by ID.
+pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
+    let key = platform_id.trim().to_ascii_lowercase();
+    all_platform_descriptors().into_iter().find(|p| p.id == key)
+}
+
+/// Return all 15 declarative platform descriptors in UI display order.
+pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
+    vec![
+        bluesky_descriptor(),
+        x_descriptor(),
+        mastodon_descriptor(),
+        nostr_descriptor(),
+        lemmy_descriptor(),
+        farcaster_descriptor(),
+        wordpress_descriptor(),
+        ghost_descriptor(),
+        devto_descriptor(),
+        hashnode_descriptor(),
+        medium_descriptor(),
+        tumblr_descriptor(),
+        telegram_descriptor(),
+        discord_descriptor(),
+        slack_descriptor(),
+    ]
+}
+
+fn no_platform_ai_rule() -> AiDisclosurePolicy {
+    AiDisclosurePolicy {
+        requires_label_or_throttles: false,
+        has_api_label_field: false,
+        tip_message: None,
+    }
+}
+
+fn bluesky_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "bluesky".into(),
+        display_name: "Bluesky".into(),
+        category: "microblog".into(),
+        batch: 0,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "app_password".into(),
+            label: "App Password".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: BLUESKY_APP_PASSWORDS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Create a dedicated app password instead of using your main password.".into()),
+            warning: None,
+            fields: vec![
+                field("identifier", "Handle or email", false, true, "you.bsky.social", None, false),
+                field("password", "App password", true, true, "xxxx-xxxx-xxxx-xxxx", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 300,
+            length_unit: LengthUnit::Graphemes,
+            media_caption_limit: None,
+            max_tags: Some(3),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Stay within 300 graphemes. Write conversational, concise posts without filler or hashtag stuffing.".into(),
+            hook_guide: "Lead with a concrete observation or question that fits in the first two lines.".into(),
+            link_and_compliance_guide: "Direct links work well without algorithmic penalty; add one short sentence of context.".into(),
+            preflight_summary: "300-grapheme limit, valid HTTPS links, at most 3 hashtags.".into(),
+            recommended_formats: vec!["short_post".into(), "thread".into()],
+            auto_adapt_prompt_hint: "Condense to under 300 graphemes with a direct conversational opening and clean line breaks.".into(),
+            preflight_rules: vec!["grapheme_limit_300".into(), "bsky_link_facets".into(), "hashtag_limit_3".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "AT Protocol exposes reply, repost, and like counts via public endpoints.".into(),
+            fields: vec!["replyCount".into(), "repostCount".into(), "likeCount".into()],
+            honest_note: "No native impression count is exposed by Bluesky APIs.".into(),
+        },
+    }
+}
+
+fn x_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "x".into(),
+        display_name: "X".into(),
+        category: "microblog".into(),
+        batch: 0,
+        notice: None,
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 (Browser)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: X_DEVELOPER_CONSOLE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Register http://127.0.0.1:53682/callback as the callback URI in your X Developer App.".into()),
+                warning: None,
+                fields: vec![
+                    field("client_id", "Client ID", false, true, "Your OAuth 2.0 Client ID", None, false),
+                    field("client_secret", "Client Secret (optional)", true, false, "Only for confidential apps", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "oauth1".into(),
+                label: "OAuth 1.0a (Developer Keys)".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: X_DEVELOPER_CONSOLE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Use your app's Read & Write consumer keys and access tokens.".into()),
+                warning: None,
+                fields: vec![
+                    field("api_key", "API Key", true, true, "Consumer key", None, false),
+                    field("api_secret", "API Key Secret", true, true, "Consumer secret", None, false),
+                    field("access_token", "Access Token", true, true, "User access token", None, false),
+                    field("access_token_secret", "Access Token Secret", true, true, "User token secret", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 280,
+            length_unit: LengthUnit::Weighted,
+            media_caption_limit: None,
+            max_tags: Some(2),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Weighted 280-character limit (CJK and emoji count as 2, URLs count as 23). Punchy, crisp sentences.".into(),
+            hook_guide: "Open with tension, data, or a sharp takeaway in the first 120 characters.".into(),
+            link_and_compliance_guide: "Links take a flat 23 weighted chars. Avoid stuffing more than 2 hashtags.".into(),
+            preflight_summary: "Weighted 280-char check, API write cost estimate, hashtag limit (2).".into(),
+            recommended_formats: vec!["short_post".into(), "punchy_thread".into()],
+            auto_adapt_prompt_hint: "Rewrite for X's weighted 280-char limit with a sharp hook and at most 2 hashtags.".into(),
+            preflight_rules: vec!["weighted_280".into(), "x_cost_estimate".into(), "hashtag_limit_2".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Public metrics available depending on X API tier and credit budget.".into(),
+            fields: vec!["like_count".into(), "retweet_count".into(), "reply_count".into()],
+            honest_note: "Metrics reads may incur API usage charges on paid X tiers.".into(),
+        },
+    }
+}
+
+fn mastodon_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "mastodon".into(),
+        display_name: "Mastodon".into(),
+        category: "federated".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 PKCE (Dynamic)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: "https://{instance}/oauth/authorize".into(),
+                requires_instance_host: true,
+                hint: Some("Registers an app dynamically on your Mastodon instance over public HTTPS (port 443).".into()),
+                warning: None,
+                fields: vec![
+                    field("instance_url", "Instance domain", false, true, "mastodon.social", Some("Public HTTPS domain only (no private IPs or custom ports)."), false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "access_token".into(),
+                label: "Access Token".into(),
+                recommended: false,
+                url_kind: UrlKind::InstanceTemplate,
+                official_url: "https://{instance}/settings/applications".into(),
+                requires_instance_host: true,
+                hint: Some("Create an application with read + write:statuses scopes in your instance settings.".into()),
+                warning: None,
+                fields: vec![
+                    field("instance_url", "Instance domain", false, true, "mastodon.social", Some("Public HTTPS domain only (port 443)."), false),
+                    field("access_token", "Access token", true, true, "Paste your app access token", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 500,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: true,
+        },
+        // Instance-level rules must NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Default 500-char limit (fetched dynamically from GET /api/v2/instance). Keep sentences short, direct, and low-hype.".into(),
+            hook_guide: "Open with your observation immediately; consider spoiler_text (CW) to fold long context or sensitive topics.".into(),
+            link_and_compliance_guide: "Direct links are not throttled; include one sentence of context and check your instance's local rules.".into(),
+            preflight_summary: "Dynamic instance character limit, CamelCase hashtag accessibility check, alt-text reminder for media.".into(),
+            recommended_formats: vec!["toot".into(), "cw_summary".into()],
+            auto_adapt_prompt_hint: "Format for Mastodon's conversational tone under the instance character limit with CamelCase hashtags.".into(),
+            preflight_rules: vec!["mastodon_dynamic_char_limit".into(), "mastodon_camelcase_hashtags".into(), "mastodon_cw_support".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::ApiAvailable,
+            summary: "Mastodon exposes replies, boosts, and favourites via GET /api/v1/statuses/:id.".into(),
+            fields: vec!["replies_count".into(), "reblogs_count".into(), "favourites_count".into()],
+            honest_note: "No algorithmic impression or reach metric exists on Mastodon.".into(),
+        },
+    }
+}
+
+fn nostr_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "nostr".into(),
+        display_name: "Nostr".into(),
+        category: "federated".into(),
+        batch: 1,
+        notice: Some("Prefers NIP-46 remote signer (bunker://) so your private key stays off this device.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "bunker".into(),
+                label: "NIP-46 Remote Signer (bunker://)".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: NOSTR_GUIDE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Recommended: paste your bunker:// URI from a NIP-46 signer. Only public wss:// port 443 relays are allowed.".into()),
+                warning: None,
+                fields: vec![
+                    field("bunker_url", "Bunker URI", true, true, "bunker://<pubkey>?relay=wss://...&secret=...", None, false),
+                    field("relays", "Relays (comma-separated)", false, false, "wss://relay.damus.io,wss://nos.lol", Some("Optional override; must be public wss:// relays on port 443."), false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "nsec".into(),
+                label: "Local Private Key (nsec — Advanced)".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: NOSTR_GUIDE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Stored only in your OS Keychain. Prefer NIP-46 bunker:// whenever possible.".into()),
+                warning: Some("Security notice: entering your nsec stores your permanent private key locally in the OS Keychain. Consider using a NIP-46 remote signer (bunker://) instead.".into()),
+                fields: vec![
+                    field("nsec", "Private key (nsec1...)", true, true, "nsec1...", Some("Never leaves your OS Keychain; used solely to sign Kind 1 events locally."), true),
+                    field("relays", "Relays (comma-separated)", false, false, "wss://relay.damus.io,wss://nos.lol", Some("Public wss:// relays on port 443 only."), false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 8000,
+            length_unit: LengthUnit::Bytes,
+            media_caption_limit: None,
+            max_tags: Some(10),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Kind 1 notes have no 280-char cap, but chronological feeds favor tight, verifiable notes under 1–2 short paragraphs.".into(),
+            hook_guide: "Put the main conclusion or verifiable fact in the first two lines.".into(),
+            link_and_compliance_guide: "Direct links are welcome; avoid spamming duplicate notes across relays and never paste keys or secrets.".into(),
+            preflight_summary: "Non-empty note, UTF-8 byte & relay payload size check, public wss:// relay validation.".into(),
+            recommended_formats: vec!["kind1_note".into()],
+            auto_adapt_prompt_hint: "Keep it crisp and factual for a chronological Nostr Kind 1 feed with the takeaway in the first two lines.".into(),
+            preflight_rules: vec!["nostr_event_size".into(), "nostr_wss_relay_validation".into(), "nostr_secret_scan".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Relay confirmation count only (OK true responses).".into(),
+            fields: vec!["relay_ok_count".into()],
+            honest_note: "Nostr has no centralized analytics or impression API.".into(),
+        },
+    }
+}
+
+fn lemmy_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "lemmy".into(),
+        display_name: "Lemmy".into(),
+        category: "federated".into(),
+        batch: 1,
+        notice: Some("Password and optional 2FA TOTP are used once to obtain a JWT and are never saved.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "password_jwt".into(),
+            label: "Instance Login (JWT)".into(),
+            recommended: true,
+            url_kind: UrlKind::InstanceTemplate,
+            official_url: "https://{instance}/login".into(),
+            requires_instance_host: true,
+            hint: Some("Logs in via /api/v3/user/login and stores only the returned JWT in your OS Keychain.".into()),
+            warning: None,
+            fields: vec![
+                field("instance_url", "Instance domain", false, true, "lemmy.world", Some("Public HTTPS domain only (port 443)."), false),
+                field("username_or_email", "Username or email", false, true, "your_handle", None, false),
+                field("password", "Password (one-time)", true, true, "Used once, never stored", None, false),
+                field("totp_2fa_token", "2FA TOTP (optional)", true, false, "6-digit code", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 10000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Community".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        // Community rules vary and MUST NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Forum post with required title + Markdown body. Drop marketing tone; focus on substance and discussion value.".into(),
+            hook_guide: "Write an accurate, calm title (avoid ALL CAPS or clickbait) and close with an open question.".into(),
+            link_and_compliance_guide: "Always summarize shared links instead of dropping bare URLs. Follow the target community's rules.".into(),
+            preflight_summary: "Required community_id, required title (non-clickbait check), Markdown context check.".into(),
+            recommended_formats: vec!["forum_post".into(), "link_with_summary".into()],
+            auto_adapt_prompt_hint: "Rewrite as an informative Lemmy forum post with a factual title, brief summary, and discussion question.".into(),
+            preflight_rules: vec!["lemmy_community_required".into(), "lemmy_title_required".into(), "lemmy_bare_link_warn".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::ApiAvailable,
+            summary: "GET /api/v3/post returns score, upvotes, downvotes, and comments.".into(),
+            fields: vec!["score".into(), "upvotes".into(), "downvotes".into(), "comments".into()],
+            honest_note: "View/impression counts are not provided by Lemmy API v3.".into(),
+        },
+    }
+}
+
+fn farcaster_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "farcaster".into(),
+        display_name: "Farcaster".into(),
+        category: "social".into(),
+        batch: 1,
+        notice: Some("Uses Neynar BYOK (API Key + approved Managed Signer UUID). Complete signer approval and check free-tier limits in the Neynar console.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "neynar_byok".into(),
+            label: "Neynar API Key + Signer UUID".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: FARCASTER_NEYNAR_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Open dev.neynar.com to create an API key and approve a Managed Signer.".into()),
+            warning: Some("Neynar write API limits and managed signer approval policies change periodically. Verify signer status is Approved.".into()),
+            fields: vec![
+                field("neynar_api_key", "Neynar API Key", true, true, "NEYNAR_API_KEY", None, false),
+                field("signer_uuid", "Managed Signer UUID", true, true, "Approved signer UUID", None, false),
+                field("channel_id", "Default channel ID (optional)", false, false, "e.g. dev", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 320,
+            length_unit: LengthUnit::Bytes,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Channel".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        // Community reports must NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Standard casts are capped at 320 UTF-8 bytes (emoji and CJK consume 3–4 bytes each). Keep it builder-friendly and crisp.".into(),
+            hook_guide: "Lead with a strong first sentence and a concise prompt or question suited for channel feeds.".into(),
+            link_and_compliance_guide: "URLs generate embed previews; avoid link shorteners and duplicate casts.".into(),
+            preflight_summary: "Strict UTF-8 byte length <= 320 bytes and embed URL validation.".into(),
+            recommended_formats: vec!["cast".into()],
+            auto_adapt_prompt_hint: "Compress into a tight Farcaster cast strictly under 320 UTF-8 bytes with a clear builder takeaway.".into(),
+            preflight_rules: vec!["farcaster_utf8_320_bytes".into(), "farcaster_embed_url_check".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Neynar exposes likes, recasts, and replies (counts against API credits).".into(),
+            fields: vec!["likes_count".into(), "recasts_count".into(), "replies_count".into()],
+            honest_note: "Impressions are not available; reads consume Neynar API credits.".into(),
+        },
+    }
+}
+
+fn wordpress_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "wordpress".into(),
+        display_name: "WordPress".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: Some("Self-hosted WordPress.org sites only (Application Passwords). WordPress.com OAuth is planned for a later batch.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "application_password".into(),
+            label: "Application Password (Self-hosted)".into(),
+            recommended: true,
+            url_kind: UrlKind::InstanceTemplate,
+            official_url: "https://{instance}/wp-admin/profile.php#application-passwords-section".into(),
+            requires_instance_host: true,
+            hint: Some("Requires WordPress 5.6+ over public HTTPS (port 443) with REST API enabled.".into()),
+            warning: None,
+            fields: vec![
+                field("site_url", "Site URL", false, true, "https://blog.example.com", Some("Public HTTPS WordPress.org domain (port 443)."), false),
+                field("username", "WordPress username", false, true, "admin", None, false),
+                field("app_password", "Application password", true, true, "xxxx xxxx xxxx xxxx xxxx xxxx", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Long-form HTML converted from Markdown. Use h2/h3 hierarchy and short 3–4 line paragraphs.".into(),
+            hook_guide: "Aim for a clear SEO-friendly title (<= 65 chars) and answer the reader's core question in paragraph one.".into(),
+            link_and_compliance_guide: "Use descriptive anchor text (avoid 'click here'). Raw unsafe HTML is sanitized automatically.".into(),
+            preflight_summary: "Required title, duplicate <h1> warning, dangerous HTML check, draft/publish mode.".into(),
+            recommended_formats: vec!["article_html".into(), "tutorial".into()],
+            auto_adapt_prompt_hint: "Structure as a WordPress article using h2/h3 subheadings, concise paragraphs, and an SEO title under 65 chars.".into(),
+            preflight_rules: vec!["wp_title_required".into(), "wp_h1_duplicate_warn".into(), "html_sanitization_check".into(), "draft_publish_mode".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Returns post ID, permalink, and comment_count when enabled.".into(),
+            fields: vec!["post_id".into(), "link".into(), "comment_count".into()],
+            honest_note: "Traffic/view analytics depend on site plugins (e.g., Jetpack/GA) and are not built into core REST.".into(),
+        },
+    }
+}
+
+fn ghost_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "ghost".into(),
+        display_name: "Ghost".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "admin_api_key".into(),
+            label: "Custom Integration Admin API Key".into(),
+            recommended: true,
+            url_kind: UrlKind::InstanceTemplate,
+            official_url: "https://{instance}/ghost/#/settings/integrations".into(),
+            requires_instance_host: true,
+            hint: Some("Create a Custom Integration and copy the Admin API Key in id:secret hex format.".into()),
+            warning: None,
+            fields: vec![
+                field("site_url", "Ghost site URL", false, true, "https://news.example.com", Some("Public HTTPS domain (port 443)."), false),
+                field("admin_api_key", "Admin API Key", true, true, "<id>:<hex-secret>", Some("Signed locally with short-lived HS256 JWT (aud: /admin/)."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(10),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Publication-grade long-form HTML sent to Ghost via ?source=html (converted to Lexical).".into(),
+            hook_guide: "Pair a concise headline with a strong opening lede built for newsletter opens and retention.".into(),
+            link_and_compliance_guide: "Great for subscriber CTAs and reference links. Complex scripts are stripped before upload.".into(),
+            preflight_summary: "Required title, HS256 key format check, HTML sanitization, duplicate <h1> warning, draft/publish mode.".into(),
+            recommended_formats: vec!["newsletter".into(), "essay".into()],
+            auto_adapt_prompt_hint: "Shape as a Ghost publication post with a clean headline, strong lede, and clear section rhythm.".into(),
+            preflight_rules: vec!["ghost_title_required".into(), "ghost_h1_duplicate_warn".into(), "html_sanitization_check".into(), "draft_publish_mode".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Returns post id, uuid, url, and publication status.".into(),
+            fields: vec!["id".into(), "uuid".into(), "url".into(), "status".into()],
+            honest_note: "Ghost Admin API does not expose general external social reach metrics.".into(),
+        },
+    }
+}
+
+fn devto_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "devto".into(),
+        display_name: "Dev.to".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "api_key".into(),
+            label: "Forem API Key".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: DEVTO_API_KEYS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Generate a Forem API key under Settings -> Extensions.".into()),
+            warning: None,
+            fields: vec![
+                field("api_key", "Dev.to API Key", true, true, "Your Forem API key", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(4),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        // Optional cover-image note only; must NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Technical Markdown with code examples, context, steps, and takeaways. Maximum 4 lowercase alphanumeric tags.".into(),
+            hook_guide: "State the problem, tool, and reader outcome within the first three lines.".into(),
+            link_and_compliance_guide: "Include the full article rather than link-only promo; set canonical URL if cross-posting.".into(),
+            preflight_summary: "Required title, <= 4 lowercase alphanumeric tags, fenced code-block balance, draft/publish mode.".into(),
+            recommended_formats: vec!["technical_guide".into(), "tutorial_markdown".into()],
+            auto_adapt_prompt_hint: "Format as a Dev.to technical Markdown article with problem/outcome intro, code fences, and up to 4 lowercase alphanumeric tags.".into(),
+            preflight_rules: vec!["devto_title_required".into(), "devto_tags_max_4_alnum".into(), "markdown_fence_balance".into(), "draft_publish_mode".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::ApiAvailable,
+            summary: "GET /api/articles/:id returns reactions, comments, and page views for your posts.".into(),
+            fields: vec!["public_reactions_count".into(), "positive_reactions_count".into(), "comments_count".into(), "page_views_count".into()],
+            honest_note: "Write rate limit is roughly 10 requests per 30 seconds.".into(),
+        },
+    }
+}
+
+fn hashnode_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "hashnode".into(),
+        display_name: "Hashnode".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "pat".into(),
+            label: "Personal Access Token".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: HASHNODE_TOKENS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Generate a PAT at hashnode.com/settings/developer. Your publications are loaded automatically.".into()),
+            warning: None,
+            fields: vec![
+                field("pat", "Personal Access Token", true, true, "Your Hashnode PAT", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: true,
+            target_label: Some("Publication".into()),
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Developer-focused Markdown with structured headings that build a clean table of contents.".into(),
+            hook_guide: "Use a problem-oriented title and concise subtitle for developer discovery and SEO.".into(),
+            link_and_compliance_guide: "Supports canonical URLs back to your primary blog; avoid link stuffing.".into(),
+            preflight_summary: "Required title, required publicationId, valid tag format, draft/publish mode.".into(),
+            recommended_formats: vec!["dev_blog_markdown".into()],
+            auto_adapt_prompt_hint: "Structure as a Hashnode technical article with clean TOC headings and a problem-focused title.".into(),
+            preflight_rules: vec!["hashnode_title_required".into(), "hashnode_publication_required".into(), "draft_publish_mode".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "GraphQL exposes views, reactionCount, and responseCount depending on token scope.".into(),
+            fields: vec!["views".into(), "reactionCount".into(), "responseCount".into()],
+            honest_note: "Some metrics depend on GraphQL field availability for the publication.".into(),
+        },
+    }
+}
+
+fn medium_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "medium".into(),
+        display_name: "Medium".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: Some("Medium no longer issues new Integration Tokens. Existing legacy tokens continue to work; new users can copy Markdown and open Medium Import.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Copy Markdown + Medium Import".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: MEDIUM_IMPORT_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Medium stopped issuing new Integration Tokens. Use Copy Markdown + Open Medium Import to publish.".into()),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "legacy_token".into(),
+                label: "Legacy Integration Token".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: MEDIUM_IMPORT_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Only for users who already hold an existing Medium Integration Token.".into()),
+                warning: Some("Medium no longer issues new Integration Tokens or accepts new API integrations.".into()),
+                fields: vec![
+                    field("integration_token", "Legacy Integration Token", true, true, "Existing token only", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: true,
+            manual_import_url: Some(MEDIUM_IMPORT_URL.into()),
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        // Platform itself limits distribution (Boost / Partner Program) for undisclosed AI content.
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: false,
+            tip_message: Some(
+                "Tip: Medium limits distribution for undisclosed realistic AI media. Its API has no built-in label toggle, so consider noting it when importing or publishing in Medium."
+                    .into(),
+            ),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Narrative essay or case study in Markdown with airy paragraphs and crisp subheadings.".into(),
+            hook_guide: "Open with a strong story or counterintuitive insight in a magazine-style headline and subtitle.".into(),
+            link_and_compliance_guide: "No new Integration Tokens are issued; check canonical URL and Partner Program rules when importing.".into(),
+            preflight_summary: "Legacy token vs Import flow check, required title, tag limit (5), draft/publish mode.".into(),
+            recommended_formats: vec!["essay".into(), "case_study".into()],
+            auto_adapt_prompt_hint: "Shape as a Medium narrative essay with a magazine headline, airy paragraphs, and clear subheadings.".into(),
+            preflight_rules: vec!["medium_legacy_or_import".into(), "medium_title_required".into(), "medium_tags_max_5".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No public stats API available.".into(),
+            fields: vec![],
+            honest_note: "Medium provides no stats read API; view Reads, Views, and Claps directly in Medium Stats.".into(),
+        },
+    }
+}
+
+fn tumblr_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "tumblr".into(),
+        display_name: "Tumblr".into(),
+        category: "blog".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "oauth2".into(),
+            label: "OAuth 2.0 PKCE".into(),
+            recommended: true,
+            url_kind: UrlKind::Oauth2Dynamic,
+            official_url: TUMBLR_APPS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Register http://127.0.0.1:53682/callback as the redirect URL in your Tumblr OAuth app.".into()),
+            warning: None,
+            fields: vec![
+                field("client_id", "OAuth 2.0 Client ID", false, true, "Your Tumblr client_id", None, false),
+                field("client_secret", "OAuth 2.0 Client Secret", true, true, "Your Tumblr client_secret", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 1_000_000,
+            length_unit: LengthUnit::Bytes,
+            media_caption_limit: None,
+            max_tags: Some(30),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: true,
+            target_label: Some("Blog".into()),
+            supports_draft_mode: true,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Npf,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+        },
+        // Optional community tag culture; must NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "NPF rich text blocks (1 MB payload cap). Conversational, visual, interest-driven tone where tags drive discovery.".into(),
+            hook_guide: "Lead with voice, emotion, or the core hook in the opening lines; use natural-phrase tags.".into(),
+            link_and_compliance_guide: "Direct links work, though readers prefer self-contained posts over link-only teasers.".into(),
+            preflight_summary: "1 MB NPF payload check, required blog-identifier, tag sanitization, draft/publish mode.".into(),
+            recommended_formats: vec!["npf_text".into(), "essay_short".into()],
+            auto_adapt_prompt_hint: "Write in an expressive Tumblr NPF style with readable short blocks and natural-phrase tags.".into(),
+            preflight_rules: vec!["tumblr_npf_1mb".into(), "tumblr_blog_required".into(), "tumblr_tag_sanitize".into(), "draft_publish_mode".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "API v2 exposes combined note_count (likes + reblogs + replies).".into(),
+            fields: vec!["note_count".into()],
+            honest_note: "Impressions/reach are not exposed by the Tumblr API.".into(),
+        },
+    }
+}
+
+fn telegram_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "telegram".into(),
+        display_name: "Telegram Channel".into(),
+        category: "channel".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![AuthModeDescriptor {
+            id: "bot_token".into(),
+            label: "Bot Token + Channel ID".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: TELEGRAM_BOTFATHER_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Create a bot via @BotFather and add it as an administrator with post permissions on your channel.".into()),
+            warning: None,
+            fields: vec![
+                field("bot_token", "Bot API Token", true, true, "123456789:AA...", None, false),
+                field("chat_id", "Channel @username or chat_id", false, true, "@mychannel or -1001234567890", None, false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 4096,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: Some(1024),
+            max_tags: None,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: true,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Channel broadcast: 4,096 chars max for text (1,024 chars for media captions). Use bold leads and tight bullets.".into(),
+            hook_guide: "Put a bold headline or takeaway on line one so push-notification previews land cleanly.".into(),
+            link_and_compliance_guide: "Supports inline HTML/MarkdownV2 links; unescaped MarkdownV2 characters trigger HTTP 400 errors.".into(),
+            preflight_summary: "4,096 / 1,024 char limit, HTML/MarkdownV2 escaping preflight, chat_id format check.".into(),
+            recommended_formats: vec!["channel_broadcast".into()],
+            auto_adapt_prompt_hint: "Format as a scannable Telegram channel update under 4,096 chars with a bold first line and concise bullets.".into(),
+            preflight_rules: vec!["telegram_char_4096".into(), "telegram_markdownv2_escape".into(), "telegram_chat_id_format".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Returns message_id and public t.me link when available.".into(),
+            fields: vec!["message_id".into(), "public_url".into()],
+            honest_note: "Telegram Bot API does not expose channel view or forward counts in real time.".into(),
+        },
+    }
+}
+
+fn discord_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "discord".into(),
+        display_name: "Discord Channel".into(),
+        category: "channel".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "webhook".into(),
+                label: "Incoming Webhook URL".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: DISCORD_WEBHOOK_GUIDE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Fastest setup: create a webhook in Channel Settings -> Integrations -> Webhooks.".into()),
+                warning: Some("Your webhook URL acts like a password. It is stored only in your OS Keychain and never echoed.".into()),
+                fields: vec![
+                    field("webhook_url", "Incoming Webhook URL", true, true, "https://discord.com/api/webhooks/...", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "bot_token".into(),
+                label: "Bot Token + Channel ID".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: DISCORD_DEV_PORTAL_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Grant the bot Send Messages permission in the target channel.".into()),
+                warning: None,
+                fields: vec![
+                    field("bot_token", "Bot Token", true, true, "Discord bot token", None, false),
+                    field("channel_id", "Channel ID", false, true, "18-20 digit channel ID", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 2000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: true,
+            supports_dynamic_limit: false,
+        },
+        // Server rules must NOT auto-trigger AI tips.
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "2,000-char max message body (6,000 chars total with embeds). Ideal for changelogs, announcements, and community updates.".into(),
+            hook_guide: "Start with a clear bold heading and concise bullet points. Avoid noisy @everyone/@here pings.".into(),
+            link_and_compliance_guide: "Wrap URLs in <...> to suppress unwanted embeds. Webhook URLs are never echoed in errors or text.".into(),
+            preflight_summary: "2,000-char cap, strict webhook host/path validation, @everyone/@here warning (disabled by default).".into(),
+            recommended_formats: vec!["announcement".into(), "changelog".into()],
+            auto_adapt_prompt_hint: "Format for Discord under 2,000 chars with bold title, crisp bullets, and no @everyone/@here mentions.".into(),
+            preflight_rules: vec!["discord_char_2000".into(), "discord_webhook_host_check".into(), "discord_everyone_warn".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Returns message id when ?wait=true is used.".into(),
+            fields: vec!["message_id".into()],
+            honest_note: "Discord Incoming Webhooks provide no engagement or impression metrics.".into(),
+        },
+    }
+}
+
+fn slack_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "slack".into(),
+        display_name: "Slack Channel".into(),
+        category: "channel".into(),
+        batch: 1,
+        notice: None,
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "webhook".into(),
+                label: "Incoming Webhook URL".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: SLACK_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Enable Incoming Webhooks in your Slack app and paste the hooks.slack.com/services/... URL.".into()),
+                warning: Some("Your webhook URL acts like a password and is stored only in your OS Keychain.".into()),
+                fields: vec![
+                    field("webhook_url", "Incoming Webhook URL", true, true, "https://hooks.slack.com/services/...", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "bot_token".into(),
+                label: "Bot Token (xoxb-) + Channel ID".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: SLACK_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Requires the chat:write OAuth scope on your workspace app.".into()),
+                warning: None,
+                fields: vec![
+                    field("bot_token", "Bot Token (xoxb-...)", true, true, "xoxb-...", None, false),
+                    field("channel_id", "Channel ID", false, true, "C0123456789", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 40_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Mrkdwn,
+            supports_manual_import: false,
+            manual_import_url: None,
+            supports_test_draft: false,
+            supports_permission_probe: true,
+            supports_dynamic_limit: false,
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Slack mrkdwn syntax uses *bold* (not **bold**) and <https://...|Label> links. Lead with status or action items.".into(),
+            hook_guide: "Keep the first line concise (FYI / Action needed / Update) so busy workspace channels can scan quickly.".into(),
+            link_and_compliance_guide: "Avoid accidental <!channel> or <!here> broadcasts unless genuinely urgent.".into(),
+            preflight_summary: "mrkdwn **bold** syntax detection, length/block reminder, <!channel>/<!here> warning.".into(),
+            recommended_formats: vec!["workspace_update".into()],
+            auto_adapt_prompt_hint: "Format in Slack mrkdwn (*single asterisks* for bold, <url|label> links) with status-first bullets.".into(),
+            preflight_rules: vec!["slack_mrkdwn_bold_warn".into(), "slack_channel_mention_warn".into(), "slack_length_check".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Incoming Webhooks return only ok acknowledgement.".into(),
+            fields: vec![],
+            honest_note: "Incoming Webhooks have no stats API; bot reaction reads are optional and not enabled in batch 1.".into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn registry_contains_all_15_platforms_with_distinct_strategies() {
+        let all = all_platform_descriptors();
+        assert_eq!(all.len(), 15);
+
+        let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
+        for expected in ALL_PLATFORM_IDS {
+            assert!(ids.contains(expected), "missing platform {expected}");
+        }
+
+        // Every platform must have a unique rewrite guide and preflight rule set.
+        let rewrite_guides: HashSet<&str> =
+            all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
+        assert_eq!(rewrite_guides.len(), 15, "rewrite guides must be distinct");
+
+        let preflight_sets: HashSet<Vec<String>> =
+            all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
+        assert_eq!(preflight_sets.len(), 15, "preflight rules must be distinct");
+    }
+
+    #[test]
+    fn ai_disclosure_policy_matches_strict_platform_only_rule() {
+        // Plain text and none MUST never nudge on any platform.
+        for id in ALL_PLATFORM_IDS {
+            assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::None, false).should_nudge);
+            assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, false).should_nudge);
+            assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, true).should_nudge);
+        }
+
+        // Community/server/instance rules MUST NOT auto-trigger tips.
+        for community in [
+            "mastodon",
+            "nostr",
+            "lemmy",
+            "farcaster",
+            "wordpress",
+            "ghost",
+            "devto",
+            "hashnode",
+            "tumblr",
+            "telegram",
+            "discord",
+            "slack",
+            "bluesky",
+            "x",
+        ] {
+            let hint = evaluate_ai_disclosure_hint(community, AiMediaKind::RealisticImage, true);
+            assert!(
+                !hint.should_nudge,
+                "{community} must not auto-trigger AI disclosure tip"
+            );
+        }
+
+        // Medium has platform-level distribution policy for undisclosed AI media.
+        let medium_hint = evaluate_ai_disclosure_hint("medium", AiMediaKind::RealisticImage, true);
+        assert!(medium_hint.should_nudge);
+        assert!(!medium_hint.supports_api_label);
+        assert!(medium_hint.message.contains("Medium"));
+    }
+
+    #[test]
+    fn registry_does_not_leak_internal_ids_or_banned_deai_terms() {
+        let json = serde_json::to_string(&all_platform_descriptors()).unwrap();
+        assert!(!json.contains("CV-"));
+        assert!(!json.contains("_briefs"));
+        assert!(!json.contains("_reports"));
+        assert!(!json.contains("crevv-wt"));
+        assert!(!json.contains("/Users/"));
+    }
+}

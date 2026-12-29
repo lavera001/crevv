@@ -57,6 +57,24 @@ const BASE_SECRET_KEYS: &[&str] = &[
     "password",
     "authorization",
     "privatekey",
+    "nsec",
+    "bunker_url",
+    "bunker",
+    "webhook_url",
+    "webhookurl",
+    "bot_token",
+    "bottoken",
+    "admin_api_key",
+    "adminapikey",
+    "signer_uuid",
+    "signeruuid",
+    "neynar_api_key",
+    "neynarapikey",
+    "pat",
+    "integration_token",
+    "integrationtoken",
+    "totp",
+    "totp_2fa_token",
 ];
 
 const HISTORY_EXTRA_SECRET_KEYS: &[&str] = &[
@@ -81,6 +99,17 @@ const HISTORY_EXTRA_SECRET_KEYS: &[&str] = &[
     "bearer",
     "oauth_token",
     "oauth_token_secret",
+    "nsec",
+    "bunker_url",
+    "webhook_url",
+    "bot_token",
+    "admin_api_key",
+    "signer_uuid",
+    "neynar_api_key",
+    "pat",
+    "integration_token",
+    "totp",
+    "totp_2fa_token",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +218,19 @@ fn contains_token_prefix(text: &str) -> bool {
         ("ghp_", 20, TokenPrefixMode::AlphaNum),
         ("xoxb-", 16, TokenPrefixMode::AlphaNumHyphen),
         ("Bearer ", 16, TokenPrefixMode::Bearer),
+        ("nsec1", 20, TokenPrefixMode::AlphaNum),
+        ("bunker://", 16, TokenPrefixMode::Bearer),
     ];
+
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("hooks.slack.com/services/")
+        || lower.contains("discord.com/api/webhooks/")
+        || lower.contains("ptb.discord.com/api/webhooks/")
+        || lower.contains("canary.discord.com/api/webhooks/")
+        || contains_telegram_bot_token(text)
+    {
+        return true;
+    }
 
     for (prefix, min_len, mode) in RULES {
         let mut search_from = 0;
@@ -210,6 +251,37 @@ fn contains_token_prefix(text: &str) -> bool {
                 }
             }
             search_from = idx + prefix.len();
+        }
+    }
+    false
+}
+
+/// Detect Telegram Bot API token shape `\d{8,10}:[A-Za-z0-9_-]{35}`.
+fn contains_telegram_bot_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b':' {
+            continue;
+        }
+        let mut d_start = i;
+        while d_start > 0 && bytes[d_start - 1].is_ascii_digit() {
+            d_start -= 1;
+        }
+        let digit_len = i - d_start;
+        if !(8..=10).contains(&digit_len) {
+            continue;
+        }
+        if d_start > 0 && bytes[d_start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let mut t_end = i + 1;
+        while t_end < bytes.len()
+            && (bytes[t_end].is_ascii_alphanumeric() || bytes[t_end] == b'_' || bytes[t_end] == b'-')
+        {
+            t_end += 1;
+        }
+        if t_end - (i + 1) >= 35 {
+            return true;
         }
     }
     false
@@ -1449,6 +1521,11 @@ mod tests {
             created_at: created_at.to_string(),
             updated_at: created_at.to_string(),
             duplicate_of: None,
+            target_id: None,
+            instance_host: None,
+            title_sha256: None,
+            publish_mode: None,
+            ai_disclosure_selected: None,
         }
     }
 
