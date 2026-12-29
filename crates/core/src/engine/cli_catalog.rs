@@ -1,7 +1,7 @@
 //! Canonical CLI catalog and read-only machine scan (`engine.cli.scan`).
 //!
 //! Responsibilities:
-//! - Single source of truth for all 29 supported CLI entries (26 agent + 3 platform).
+//! - Single source of truth for all 28 supported CLI entries (25 agent + 3 platform).
 //! - Read-only binary discovery in order: custom path -> process PATH -> standard dirs.
 //! - Concurrent, shell-free `<binary> --version` probe with a 3-second per-CLI timeout.
 //!
@@ -49,9 +49,9 @@ pub struct CliCatalogEntry {
     pub destination: Option<&'static str>,
 }
 
-/// Canonical 29-entry catalog (26 agent CLIs + 3 platform CLIs).
+/// Canonical 28-entry catalog (25 agent CLIs + 3 platform CLIs).
 pub const CLI_CATALOG: &[CliCatalogEntry] = &[
-    // Agent CLIs (26)
+    // Agent CLIs (25)
     CliCatalogEntry {
         cli_id: "antigravity",
         name: "Antigravity",
@@ -59,15 +59,6 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         group: CliGroup::Agent,
         org: "Google Antigravity",
         install_hint: "Install Antigravity CLI from your provider docs",
-        destination: None,
-    },
-    CliCatalogEntry {
-        cli_id: "crevv",
-        name: "Crevv CLI",
-        commands: &["crevv"],
-        group: CliGroup::Agent,
-        org: "Workbench runner",
-        install_hint: "Install Crevv CLI from release binaries",
         destination: None,
     },
     CliCatalogEntry {
@@ -1376,14 +1367,17 @@ mod tests {
     }
 
     #[test]
-    fn canonical_catalog_has_29_entries() {
-        assert_eq!(CLI_CATALOG.len(), 29);
+    fn canonical_catalog_has_28_entries() {
+        assert_eq!(CLI_CATALOG.len(), 28);
         let agents = CLI_CATALOG.iter().filter(|e| e.group == CliGroup::Agent).count();
         let platforms = CLI_CATALOG.iter().filter(|e| e.group == CliGroup::Platform).count();
-        assert_eq!(agents, 26);
+        assert_eq!(agents, 25);
         assert_eq!(platforms, 3);
+        assert!(CLI_CATALOG.iter().all(|e| e.cli_id != "crevv"));
         let agy = CLI_CATALOG.iter().find(|e| e.cli_id == "antigravity").unwrap();
         assert!(agy.commands.contains(&"agy"));
+        assert!(CLI_CATALOG.iter().any(|e| e.cli_id == "claude"));
+        assert!(CLI_CATALOG.iter().any(|e| e.cli_id == "douyin-open-cli"));
         let x = CLI_CATALOG.iter().find(|e| e.cli_id == "x-adapter-slot").unwrap();
         assert!(x.commands.is_empty());
         let yt = CLI_CATALOG.iter().find(|e| e.cli_id == "youtube-adapter-slot").unwrap();
