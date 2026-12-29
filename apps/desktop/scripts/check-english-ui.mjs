@@ -360,7 +360,13 @@ function checkCapabilitiesAndHtml() {
   if (JSON.stringify(cap.windows) !== JSON.stringify([expectedLabel])) {
     throw new Error(`Capability windows mismatch: got ${JSON.stringify(cap.windows)}, expected [${expectedLabel}]`);
   }
-  const expectedPerms = ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy"];
+  const expectedPerms = [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-start-dragging",
+  ];
   const actualPerms = [...(cap.permissions ?? [])].sort();
   if (JSON.stringify(actualPerms) !== JSON.stringify(expectedPerms)) {
     throw new Error(`Capability permissions mismatch: got ${JSON.stringify(actualPerms)}`);

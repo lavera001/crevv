@@ -32,6 +32,11 @@ import {
 } from "./state/WorkbenchProvider";
 import { registerNavigator } from "./navigate";
 import { NavIcon, UiIcon } from "./icons";
+import {
+  DesktopTitlebarDragStrip,
+  desktopDragRegion,
+  isMacTauriDesktop,
+} from "./desktopTitlebar";
 
 type Props = {
   active: PageId;
@@ -99,6 +104,8 @@ export function Sidebar({ active, onNavigate }: Props) {
   const visibleProjects = data.projects.filter(
     (p) => p.workspaceId === data.activeWorkspaceId && (!p.personaId || p.personaId === data.activePersonaId),
   );
+  const macDesktop = isMacTauriDesktop();
+  const dragRegion = desktopDragRegion();
 
   return (
     <>
@@ -114,8 +121,9 @@ export function Sidebar({ active, onNavigate }: Props) {
         data-testid="sidebar"
         aria-label="Main navigation"
       >
+        {macDesktop ? <DesktopTitlebarDragStrip variant="sidebar" /> : null}
         <div className="sidebar-top">
-        <div className="brand-bar">
+        <div className="brand-bar" data-tauri-drag-region={dragRegion}>
           <div className="brand-left">
             <button type="button" className="brand-lockup-btn" aria-label="crevv — Home" onClick={() => navigate("home")}>
               <BrandLockup />

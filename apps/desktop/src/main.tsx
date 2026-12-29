@@ -3,8 +3,10 @@ import { AppWithAuth } from "./components/AppWithAuth";
 import { setInvoke, type BridgeResult } from "./bridge";
 import { installGlobalStyles } from "./styles";
 import { installCloseHandler } from "./windowClose";
+import { installDesktopTitlebar } from "./components/desktopTitlebar";
 
 installGlobalStyles();
+installDesktopTitlebar();
 installCloseHandler();
 
 // Wire the Tauri invoke bridge when running inside the desktop host.

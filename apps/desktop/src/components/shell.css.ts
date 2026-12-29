@@ -850,4 +850,82 @@ button.od-truncate { min-height: 24px; display: inline-flex; align-items: center
 .pm-18 { width: 28px; height: 28px; }
 .pm-18 svg { width: 18px; height: 18px; }
 .plat-mark-fallback.pm-18 { font-size: 11px; }
+
+/* macOS Tauri overlay titlebar safe area (inactive in plain browsers and on Windows/Linux). */
+.sidebar-titlebar-drag,
+.desktop-titlebar-drag-overlay {
+  display: none;
+}
+
+html.is-macos-tauri {
+  --macos-titlebar-h: 36px;
+}
+
+html.is-macos-tauri .sidebar {
+  padding-top: 0;
+  gap: 6px;
+}
+
+html.is-macos-tauri .sidebar-titlebar-drag {
+  display: block;
+  flex: 0 0 var(--macos-titlebar-h);
+  height: var(--macos-titlebar-h);
+  align-self: stretch;
+  margin: 0 -12px;
+  width: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  background: transparent;
+}
+
+html.is-macos-tauri .sidebar.sidebar-collapsed {
+  width: 80px;
+  padding-top: 0;
+}
+
+html.is-macos-tauri .sidebar.sidebar-collapsed .sidebar-titlebar-drag {
+  margin: 0 -8px;
+}
+
+html.is-macos-tauri .sidebar.sidebar-collapsed .account-flyout {
+  left: 88px;
+}
+
+html.is-macos-tauri .sidebar-top {
+  padding-top: 2px;
+}
+
+html.is-macos-tauri .sidebar-top > * {
+  flex-shrink: 0;
+}
+
+html.is-macos-tauri .desktop-titlebar-drag-overlay {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--macos-titlebar-h);
+  z-index: 25;
+  user-select: none;
+  -webkit-user-select: none;
+  background: transparent;
+}
+
+html.is-macos-tauri .auth-gate {
+  padding-top: calc(24px + var(--macos-titlebar-h));
+}
+
+html.is-macos-tauri [data-testid="app"] > main > :not(.main-area) {
+  padding-top: var(--macos-titlebar-h);
+}
+
+@media (max-width: 920px) {
+  html.is-macos-tauri .mobile-bar {
+    padding-top: var(--macos-titlebar-h);
+  }
+  html.is-macos-tauri .sidebar.open {
+    padding-top: 0;
+  }
+}
 `;
