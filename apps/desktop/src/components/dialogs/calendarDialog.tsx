@@ -30,8 +30,10 @@ import {
   reconcileCalendarScheduleRun,
 } from "../../lib/calendarScheduler";
 import {
+  isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useXState,
 } from "../state/socialStatus";
 import { Modal } from "../ui/Modal";
 import { PublishConfirmModal, type PublishErrorInfo } from "../ui/PublishConfirmModal";
@@ -113,8 +115,9 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | undefined>(undefined);
 
   const bluesky = useBlueskyState();
+  const xState = useXState();
   const persona = data.personas.find((p) => p.id === personaId);
-  const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky));
+  const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky, xState));
   const scheduleLocked = isScheduleRunLocked(existing?.scheduleRun);
   const scheduleBadge = existing && existing.status !== "published" ? formatScheduleRunBadge(existing.scheduleRun) : null;
 
@@ -151,7 +154,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
         recordId: result.record.record_id,
         idempotencyKey: result.record.idempotency_key,
       });
-      dispatch({ type: "ui/toast", text: `Verified "${existing.title}" is already published on Bluesky.` });
+      dispatch({ type: "ui/toast", text: `Verified "${existing.title}" is already published on ${result.record.platform === "x" ? "X" : "Bluesky"}.` });
       return;
     }
     if (result.status === "confirmed_failed") {
@@ -309,14 +312,14 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       void handleReconcile();
       return;
     }
-    if (existing.draftId && (existing.platforms ?? []).includes("bluesky")) {
+    if (existing.draftId && (existing.platforms ?? []).some((p) => isPlatformLiveConnectable(p))) {
       setPendingIdempotencyKey(existing.scheduleRun?.idempotencyKey ?? makeScheduleIdempotencyKey(existing.id));
       setPublishModalOpen(true);
       return;
     }
     dispatch({
       type: "ui/toast",
-      text: "Not yet published — open in Studio to save a draft and publish to Bluesky.",
+      text: "Not yet published — open in Studio to save a draft and publish to Bluesky or X.",
     });
   };
 
@@ -510,6 +513,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
             return { ok: true };
           }}
           onPublished={(res) => {
+            const label = res.platform === "x" ? "X" : "Bluesky";
             void applyAndPersist({
               type: "calendar/scheduleMarkPublished",
               eventId: existing.id,
@@ -518,9 +522,21 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
               recordId: res.record_id,
               idempotencyKey: pendingIdempotencyKey ?? existing.scheduleRun?.idempotencyKey,
             });
-            dispatch({ type: "ui/toast", text: `Published "${existing.title}" to Bluesky` });
+            dispatch({ type: "ui/toast", text: `Published "${existing.title}" to ${label}` });
             setPublishModalOpen(false);
             onClose();
+          }}
+          onPlatformPublished={(platform, res) => {
+            const label = platform === "x" ? "X" : "Bluesky";
+            void applyAndPersist({
+              type: "calendar/scheduleMarkPublished",
+              eventId: existing.id,
+              nowIso: new Date().toISOString(),
+              publishedUrl: res.url ?? undefined,
+              recordId: res.record_id,
+              idempotencyKey: pendingIdempotencyKey ?? existing.scheduleRun?.idempotencyKey,
+            });
+            dispatch({ type: "ui/toast", text: `Published "${existing.title}" to ${label}` });
           }}
           onError={(info: PublishErrorInfo) => {
             const latest = dataRef.current.calendar.events.find((x) => x.id === existing.id) ?? existing;

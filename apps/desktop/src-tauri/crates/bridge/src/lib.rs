@@ -19,6 +19,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub use crevv_core::external_url::{
+    validate_external_url, ExternalUrlRejected, BLUESKY_APP_PASSWORDS_URL,
+    X_DEVELOPER_CONSOLE_URL, X_OAUTH2_AUTHORIZE_URL, X_OAUTH2_CALLBACK_PORT, X_OAUTH2_REDIRECT_URI,
+};
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
@@ -469,12 +473,28 @@ pub fn social_disconnect(params: serde_json::Value) -> BridgeResponse {
     forward("social.disconnect", params)
 }
 
+pub fn social_x_oauth2_start(params: serde_json::Value) -> BridgeResponse {
+    forward("social.x.oauth2.start", params)
+}
+
+pub fn social_x_oauth2_poll(params: serde_json::Value) -> BridgeResponse {
+    forward("social.x.oauth2.poll", params)
+}
+
+pub fn social_x_oauth2_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("social.x.oauth2.cancel", params)
+}
+
 pub fn publish_preflight(params: serde_json::Value) -> BridgeResponse {
     forward("publish.preflight", params)
 }
 
 pub fn publish_post(params: serde_json::Value) -> BridgeResponse {
     forward("publish.post", params)
+}
+
+pub fn publish_resolve_unknown(params: serde_json::Value) -> BridgeResponse {
+    forward("publish.resolve_unknown", params)
 }
 
 pub fn publish_test_post(params: serde_json::Value) -> BridgeResponse {

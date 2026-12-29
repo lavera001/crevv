@@ -170,14 +170,24 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
   });
 
   it("loads no external http(s) resources from src/**", async () => {
+    const allowedConstants = new Set([
+      "https://bsky.app/settings/app-passwords",
+      "https://developer.x.com/en/portal/dashboard",
+      "http://127.0.0.1:53682/callback",
+    ]);
     const files = import.meta.glob("../src/**/*.{ts,tsx}", {
       eager: true,
       query: "?raw",
       import: "default",
     }) as Record<string, string>;
-    const offenders = Object.entries(files).filter(([, source]) =>
-      /https?:\/\//.test(source),
-    );
+    const offenders = Object.entries(files).filter(([name, source]) => {
+      const matches = source.match(/https?:\/\/[^\s"'`)>]+/g) ?? [];
+      if (matches.length === 0) return false;
+      if (name === "../src/bridge.ts") {
+        return matches.some((url) => !allowedConstants.has(url));
+      }
+      return true;
+    });
     expect(offenders.map(([name]) => name)).toEqual([]);
   });
 });

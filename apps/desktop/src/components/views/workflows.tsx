@@ -56,7 +56,7 @@ import {
   useWorkbenchUiOptional,
 } from "../state/WorkbenchProvider";
 import { retryWorkbenchLoad, useWorkbenchReadError } from "../state/localSaveHooks";
-import { useSocialStatusOptional } from "../state/socialStatus";
+import { isPlatformLiveConnectable, useSocialStatusOptional } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
 import type {
   StudioMediaState,
@@ -353,6 +353,19 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       : social?.bluesky.status === "unreachable"
         ? "Unable to connect to Bluesky"
         : "Bluesky not connected";
+  const xStatusLabel =
+    social?.x.status === "connected"
+      ? `X connected${social.x.handle ? ` (@${social.x.handle})` : ""}`
+      : social?.x.status === "expired"
+        ? "X authorization expired"
+        : social?.x.status === "unreachable"
+          ? "Unable to connect to X"
+          : "X not connected";
+  const resolveWorkflowPublishPlatforms = (saved: string[] | undefined): string[] => {
+    const list = Array.from(new Set(saved ?? []));
+    if (list.some((p) => isPlatformLiveConnectable(p))) return list;
+    return Array.from(new Set(["bluesky", ...list]));
+  };
 
   const activePersona = store?.personas.find((p) => p.id === store.activePersonaId);
   const activeProjectId = store?.activeProjectId || undefined;
@@ -515,8 +528,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
     setPublishChecking(true);
     try {
+      const targetPublishPlatforms = resolveWorkflowPublishPlatforms(wf.platforms);
+      const liveTargetPlatforms = targetPublishPlatforms.filter((p) => isPlatformLiveConnectable(p));
       const check = await reconcilePublishHistory({
         draftId,
+        platforms: liveTargetPlatforms,
         localKey,
         localRecordId,
         localFailureKind,
@@ -561,7 +577,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           reconcileKey: explicitReconcileKey,
           unknownCount: check.unknownCount,
         });
-        const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+        const platforms = targetPublishPlatforms;
         setPublishModal({
           stepId: targetStep.stepId,
           draftId,
@@ -599,7 +615,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         if (check.olderOnly) {
           setPublishNotice({
             kind: "older_unknown",
-            message: check.message ?? "Found an earlier unknown-outcome record; verify on Bluesky first",
+            message: check.message ?? "Found an earlier unknown-outcome record; verify on the platform first",
             record: check.record,
             reconcileKey: check.idempotencyKey,
             unknownCount: check.unknownCount,
@@ -613,7 +629,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           reconcileKey: check.idempotencyKey,
           unknownCount: check.unknownCount,
         });
-        const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+        const platforms = targetPublishPlatforms;
         setPublishModal({
           stepId: targetStep.stepId,
           draftId,
@@ -630,7 +646,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
         dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: cleared });
       }
       setPublishNotice(null);
-      const platforms = Array.from(new Set(["bluesky", ...(wf.platforms ?? [])]));
+      const platforms = targetPublishPlatforms;
       setPublishModal({
         stepId: targetStep.stepId,
         draftId,
@@ -701,13 +717,19 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const showPendingPublishCard = Boolean(
     runRecord && !enabledApprovalPending && (runRecord.pendingPublish || publishStepRec),
   );
-  const nonBlueskyPlatforms = (wf.platforms ?? []).filter((p) => p !== "bluesky");
+  const unsupportedPlatforms = (wf.platforms ?? []).filter((p) => !isPlatformLiveConnectable(p));
+  const publishTargetPlatforms = resolveWorkflowPublishPlatforms(wf.platforms);
+  const publishTargetLabel = publishTargetPlatforms
+    .filter((p) => isPlatformLiveConnectable(p))
+    .map((p) => (p === "x" ? "X" : "Bluesky"))
+    .join(" & ") || "Bluesky";
 
-  // Always include bluesky in Targets row (never truncated at 7 items).
+  // Always include live-connectable platforms (Bluesky, X) in Targets row (never truncated).
   const targetPlatformIds = Array.from(
     new Set([
       ...MOCK_DESTINATIONS.slice(0, 8).map((d) => d.id),
       "bluesky",
+      "x",
       ...(wf.platforms ?? []),
     ]),
   );
@@ -903,9 +925,15 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             {targetPlatformIds.map((pid) => {
               const on = (wf.platforms || []).includes(pid);
               const isBluesky = pid === "bluesky";
+              const isX = pid === "x";
               const title = isBluesky
                 ? `${PLATFORM_NAME[pid] ?? pid} · ${blueskyStatusLabel}`
-                : `${PLATFORM_NAME[pid] ?? pid} · Coming soon`;
+                : isX
+                  ? `${PLATFORM_NAME[pid] ?? pid} · ${xStatusLabel}`
+                  : `${PLATFORM_NAME[pid] ?? pid} · Coming soon`;
+              const isConnected =
+                (isBluesky && social?.bluesky.status === "connected" && !blueskyProbeFailed) ||
+                (isX && social?.x.status === "connected");
               return (
                 <span
                   key={pid}
@@ -916,7 +944,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   data-testid={`wfTarget-${pid}`}
                 >
                   <PlatformMark id={pid} size={10} /> {PLATFORM_SHORT[pid] ?? pid}
-                  {isBluesky && social?.bluesky.status === "connected" && !blueskyProbeFailed ? " · Connected" : ""}
+                  {isConnected ? " · Connected" : ""}
                 </span>
               );
             })}
@@ -993,9 +1021,13 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                 <div className="od-cluster">
                   <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Awaiting publish confirmation</span>
-                  <strong style={{ fontSize: "13.5px" }}>Confirm before publishing to Bluesky</strong>
+                  <strong style={{ fontSize: "13.5px" }}>Confirm before publishing to {publishTargetLabel}</strong>
                 </div>
-                <span className="badge-pill badge-neutral">{blueskyStatusLabel}</span>
+                <span className="badge-pill badge-neutral">
+                  {publishTargetPlatforms.includes("x") && !publishTargetPlatforms.includes("bluesky")
+                    ? xStatusLabel
+                    : blueskyStatusLabel}
+                </span>
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>
                 Draft ID: <code>{activePendingDraftId ?? "none"}</code>
@@ -1009,8 +1041,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               ) : null}
               <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
                 Nothing is published until you confirm; this step never publishes automatically.
-                {nonBlueskyPlatforms.length > 0
-                  ? ` Saved platforms without real publish support yet: ${nonBlueskyPlatforms.map((p) => PLATFORM_NAME[p] ?? p).join(", ")}.`
+                {unsupportedPlatforms.length > 0
+                  ? ` Saved platforms without real publish support yet: ${unsupportedPlatforms.map((p) => PLATFORM_NAME[p] ?? p).join(", ")}.`
                   : ""}
               </div>
 
@@ -1392,7 +1424,20 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
             const next = applyPublishSuccessToRun(latest, publishModal.stepId, {
               record_id: res.record_id,
               url: res.url,
-              uri: res.uri,
+              uri: res.uri ?? "",
+              draft_id: publishModal.draftId,
+            });
+            runRecordRef.current = next;
+            dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+            setPublishNotice(null);
+          }}
+          onPlatformPublished={(_platform, res) => {
+            const latest = runRecordRef.current;
+            if (!dispatch || !latest) return;
+            const next = applyPublishSuccessToRun(latest, publishModal.stepId, {
+              record_id: res.record_id,
+              url: res.url,
+              uri: res.uri ?? "",
               draft_id: publishModal.draftId,
             });
             runRecordRef.current = next;
@@ -1409,9 +1454,29 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               const savedStep = next.steps.find((s) => s.stepId === publishModal.stepId);
               const savedKey = savedStep?.idempotencyKey ?? errInfo.idempotencyKey;
               const savedRecId = savedStep?.recordId ?? next.pendingPublish?.recordId;
+              const acctLabel = errInfo.platform === "x" ? "X" : "Bluesky";
               setPublishNotice((prev) => ({
                 kind: "conflict",
-                message: `Idempotency key conflict detected (draft text or Bluesky account changed); previous unknown-outcome record${savedRecId ? ` (${savedRecId})` : ""} is not yet reconciled. Sending with a new key was blocked to prevent duplicates; verify on Bluesky or switch back to the original account/draft and retry reconciliation.`,
+                message: `Idempotency key conflict detected (draft text or ${acctLabel} account changed); previous unknown-outcome record${savedRecId ? ` (${savedRecId})` : ""} is not yet reconciled. Sending with a new key was blocked to prevent duplicates; verify on ${acctLabel} or switch back to the original account/draft and retry reconciliation.`,
+                record: prev?.record,
+                reconcileKey: savedKey,
+              }));
+            }
+          }}
+          onPlatformError={(_platform, errInfo: PublishErrorInfo) => {
+            const latest = runRecordRef.current;
+            if (!dispatch || !latest) return;
+            const next = applyPublishErrorToRun(latest, publishModal.stepId, errInfo);
+            runRecordRef.current = next;
+            dispatch({ type: "workflow/setRunRecord", workflowId: wf.id, record: next });
+            if (errInfo.isConflict) {
+              const savedStep = next.steps.find((s) => s.stepId === publishModal.stepId);
+              const savedKey = savedStep?.idempotencyKey ?? errInfo.idempotencyKey;
+              const savedRecId = savedStep?.recordId ?? next.pendingPublish?.recordId;
+              const acctLabel = errInfo.platform === "x" ? "X" : "Bluesky";
+              setPublishNotice((prev) => ({
+                kind: "conflict",
+                message: `Idempotency key conflict detected (draft text or ${acctLabel} account changed); previous unknown-outcome record${savedRecId ? ` (${savedRecId})` : ""} is not yet reconciled. Sending with a new key was blocked to prevent duplicates; verify on ${acctLabel} or switch back to the original account/draft and retry reconciliation.`,
                 record: prev?.record,
                 reconcileKey: savedKey,
               }));

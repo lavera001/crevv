@@ -68,6 +68,19 @@ const HISTORY_EXTRA_SECRET_KEYS: &[&str] = &[
     "auth",
     "credentials",
     "session",
+    "api_key",
+    "api_secret",
+    "api_key_secret",
+    "consumer_key",
+    "consumer_secret",
+    "access_token",
+    "access_token_secret",
+    "client_secret",
+    "refresh_token",
+    "code_verifier",
+    "bearer",
+    "oauth_token",
+    "oauth_token_secret",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1847,6 +1860,30 @@ mod tests {
                 _ => unreachable!(),
             };
             assert!(ok, "field {key} expected {kind}, got {val:?}");
+        }
+    }
+
+    #[test]
+    fn history_secret_scanner_recognizes_x_secret_keys() {
+        for key in [
+            "api_key",
+            "api_secret",
+            "api_key_secret",
+            "consumer_key",
+            "consumer_secret",
+            "access_token",
+            "access_token_secret",
+            "client_secret",
+            "refresh_token",
+            "code_verifier",
+            "bearer",
+            "oauth_token",
+            "oauth_token_secret",
+        ] {
+            assert!(
+                is_secret_key_name(key, true),
+                "backup history scanner must flag X secret key {key}"
+            );
         }
     }
 }

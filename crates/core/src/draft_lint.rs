@@ -709,6 +709,13 @@ fn weighted_x_length(chars: &[char], links: &[LinkSpan]) -> usize {
 // Rule: length
 // ---------------------------------------------------------------------------
 
+/// Compute X's weighted character count (links = 23, CJK/emoji = 2, rest = 1).
+pub fn x_weighted_length(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let links = scan_links(&chars);
+    weighted_x_length(&chars, &links)
+}
+
 /// Platform length limit. X uses weighted counting; other platforms count
 /// grapheme clusters.
 pub fn check_length(text: &str, platform: Platform) -> Vec<Issue> {

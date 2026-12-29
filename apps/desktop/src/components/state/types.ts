@@ -290,7 +290,7 @@ export interface WorkflowStepRunRecord {
 
 export interface WorkflowPendingPublish {
   draftId: string;
-  platform: "bluesky";
+  platform: "bluesky" | "x";
   createdAt: string;
   /** All succeeded media artifacts produced in this run (shown in confirmation, never uploaded as post body). */
   artifacts?: import("../../lib/draftMedia").DraftArtifactWire[];

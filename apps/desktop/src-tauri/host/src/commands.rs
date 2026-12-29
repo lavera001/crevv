@@ -13,8 +13,9 @@ use crevv_desktop_bridge::{
     marketing_calendar_list, media_provider_delete, media_provider_list, media_provider_save,
     media_secret_set, media_secret_unlock, ping, plugin_host_script_run, plugin_video_gen,
     plugin_video_gen_cancel, plugin_video_gen_status, publish_history, publish_post,
-    publish_preflight, publish_test_post, shutdown, social_connect, social_disconnect,
-    social_status, BridgeClient, BridgeError, BridgeResponse,
+    publish_preflight, publish_resolve_unknown, publish_test_post, shutdown, social_connect,
+    social_disconnect, social_status, social_x_oauth2_cancel, social_x_oauth2_poll,
+    social_x_oauth2_start, validate_external_url, BridgeClient, BridgeError, BridgeResponse,
 };
 
 #[tauri::command]
@@ -246,6 +247,21 @@ pub fn bridge_social_disconnect(params: serde_json::Value) -> BridgeResponse {
 }
 
 #[tauri::command]
+pub fn bridge_social_x_oauth2_start(params: serde_json::Value) -> BridgeResponse {
+    social_x_oauth2_start(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_x_oauth2_poll(params: serde_json::Value) -> BridgeResponse {
+    social_x_oauth2_poll(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_x_oauth2_cancel(params: serde_json::Value) -> BridgeResponse {
+    social_x_oauth2_cancel(params)
+}
+
+#[tauri::command]
 pub fn bridge_publish_preflight(params: serde_json::Value) -> BridgeResponse {
     publish_preflight(params)
 }
@@ -253,6 +269,44 @@ pub fn bridge_publish_preflight(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_publish_post(params: serde_json::Value) -> BridgeResponse {
     publish_post(params)
+}
+
+#[tauri::command]
+pub fn bridge_publish_resolve_unknown(params: serde_json::Value) -> BridgeResponse {
+    publish_resolve_unknown(params)
+}
+
+/// Controlled external browser launcher restricted to the exact allowlist in
+/// `crevv_core::external_url::validate_external_url`.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url).map_err(|e| e.to_string())?;
+    open_with_system_browser(&validated)
+        .map_err(|_| "Could not open the link in your browser. Please copy and open it manually.".to_string())
+}
+
+fn open_with_system_browser(validated_url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(validated_url)
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(validated_url)
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", validated_url])
+            .spawn()
+            .map(|_| ())
+    }
 }
 
 #[tauri::command]
