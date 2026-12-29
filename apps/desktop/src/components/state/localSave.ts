@@ -583,14 +583,17 @@ export async function loadWorkbench(options?: {
 
   const fromBackup = hydrateFromEnvelope(slots.backup);
   if (fromBackup) {
-    const syncedBackup = syncCalendarToToday(fromBackup.data);
+    const sampleCheck = maybeMigrateLegacySampleArchive(fromBackup.data, {
+      storage: options?.migrationStorage,
+    });
+    const syncedBackup = syncCalendarToToday(sampleCheck.data);
     emitNotice(CORRUPTION_NOTICE);
     await saveWorkbench(storeOf(syncedBackup), { repair: true });
     return {
       data: syncedBackup,
       recovered: true,
       source: "backup",
-      migrated: fromBackup.migrated,
+      migrated: fromBackup.migrated || sampleCheck.migrated,
       repaired: fromBackup.repaired,
       notice: CORRUPTION_NOTICE,
     };
