@@ -175,9 +175,15 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
       query: "?raw",
       import: "default",
     }) as Record<string, string>;
-    const offenders = Object.entries(files).filter(([, source]) =>
-      /https?:\/\//.test(source),
-    );
+    // User-initiated external settings link (never auto-loaded).
+    const allowedExternalLinks = new Map<string, string[]>([
+      ["../src/components/dialogs/socialAuthDialog.tsx", ["https://bsky.app/settings/app-passwords"]],
+    ]);
+    const offenders = Object.entries(files).filter(([name, source]) => {
+      const allowed = allowedExternalLinks.get(name) ?? [];
+      const scrubbed = allowed.reduce((text, url) => text.split(url).join(""), source);
+      return /https?:\/\//.test(scrubbed);
+    });
     expect(offenders.map(([name]) => name)).toEqual([]);
   });
 });

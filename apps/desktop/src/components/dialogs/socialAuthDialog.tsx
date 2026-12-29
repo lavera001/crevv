@@ -4,9 +4,10 @@
  * All other platforms are read-only "Coming soon" notices; existing local notes
  * stored on `persona.accounts` are never deleted or overwritten.
  */
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type MouseEvent } from "react";
 import { BridgeCallError, socialConnect, socialDisconnect } from "../../bridge";
 import { MOCK_DESTINATIONS } from "../../bridge-contract.draft";
+import { colors, fonts, radius, spacing, type as typeTokens } from "../../tokens";
 import { PLATFORM_NAME, PlatformMark } from "../icons";
 import type { SocialAccountPatch } from "../state/actions";
 import {
@@ -19,6 +20,15 @@ import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvid
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogNote, type DialogProps } from "./bits";
+
+export const BLUESKY_APP_PASSWORDS_URL = "https://bsky.app/settings/app-passwords";
+export const OPEN_BLUESKY_APP_PASSWORDS_CMD = "open_bluesky_app_passwords";
+
+function extractOpenErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (typeof err === "string" && err.trim()) return err.trim();
+  return "Could not open your system browser automatically.";
+}
 
 function classifyBlueskyError(err: unknown, secret: string): string {
   const raw =
@@ -83,9 +93,46 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
   const [handle, setHandle] = useState(isBluesky ? (bluesky.handle ?? "") : "");
   const [appPassword, setAppPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [openingAppPasswords, setOpeningAppPasswords] = useState(false);
+  const [openAppPasswordsError, setOpenAppPasswordsError] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [blueskyState, setBlueskyState] = useState<"idle" | "pending" | "connected" | "failed">(
     blueskyConnected ? "connected" : "idle",
   );
+
+  const handleOpenAppPasswords = async (event: MouseEvent<HTMLAnchorElement>) => {
+    const tauriInvoke =
+      typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
+    if (typeof tauriInvoke !== "function") {
+      setOpenAppPasswordsError(null);
+      return;
+    }
+    event.preventDefault();
+    if (openingAppPasswords) return;
+    setOpenAppPasswordsError(null);
+    setCopyStatus("idle");
+    setOpeningAppPasswords(true);
+    try {
+      await tauriInvoke(OPEN_BLUESKY_APP_PASSWORDS_CMD);
+    } catch (err) {
+      setOpenAppPasswordsError(extractOpenErrorMessage(err));
+    } finally {
+      setOpeningAppPasswords(false);
+    }
+  };
+
+  const handleCopyAppPasswordsUrl = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        setCopyStatus("failed");
+        return;
+      }
+      await navigator.clipboard.writeText(BLUESKY_APP_PASSWORDS_URL);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("failed");
+    }
+  };
 
   const write = (account: SocialAccountPatch, toast: string) => {
     dispatch({
@@ -209,9 +256,135 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
             <strong>{platformName}{persona ? ` for ${persona.name}` : ""}</strong>
           </div>
         </div>
+        <div
+          data-testid="social-bluesky-guidance"
+          style={{
+            display: "grid",
+            gap: spacing.md,
+            padding: spacing.xl,
+            borderRadius: radius.inner,
+            background: colors.fieldBg,
+            border: `1px solid ${colors.ruleMid}`,
+          }}
+        >
+          <div style={{ display: "grid", gap: spacing.xs }}>
+            <div
+              style={{
+                fontSize: typeTokens.label,
+                fontWeight: 600,
+                color: colors.amber,
+                lineHeight: 1.4,
+              }}
+            >
+              Do not enter your main Bluesky account password.
+            </div>
+            <div
+              style={{
+                fontSize: typeTokens.caption,
+                color: colors.inkMuted,
+                lineHeight: 1.45,
+              }}
+            >
+              Use an App Password instead. Go to{" "}
+              <span style={{ color: colors.inkUi }}>
+                Settings → Privacy and Security → App Passwords → Add App Password
+              </span>
+              , then copy and paste the generated password below.
+            </div>
+          </div>
+          <div className="od-row" style={{ flexWrap: "wrap", gap: spacing.md }}>
+            <a
+              href={BLUESKY_APP_PASSWORDS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={BLUESKY_APP_PASSWORDS_URL}
+              data-testid="social-open-app-passwords"
+              aria-disabled={openingAppPasswords || undefined}
+              onClick={handleOpenAppPasswords}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: spacing.sm,
+                padding: `${spacing.sm} ${spacing.xl}`,
+                borderRadius: radius.pill,
+                background: colors.accentSoft,
+                border: `1px solid ${colors.accentTint28}`,
+                color: colors.accent,
+                fontSize: typeTokens.label,
+                fontWeight: 600,
+                textDecoration: "none",
+                cursor: openingAppPasswords ? "progress" : "pointer",
+                opacity: openingAppPasswords ? 0.72 : 1,
+                transition: "background 140ms ease, border-color 140ms ease",
+              }}
+            >
+              {openingAppPasswords ? "Opening Bluesky…" : "Open Bluesky App Passwords ↗"}
+            </a>
+          </div>
+          {openAppPasswordsError ? (
+            <div
+              role="alert"
+              data-testid="social-open-app-passwords-error"
+              style={{
+                display: "grid",
+                gap: spacing.sm,
+                padding: spacing.md,
+                borderRadius: radius.chip,
+                background: colors.redBg,
+                border: `1px solid ${colors.danger}`,
+                color: colors.redInk,
+                fontSize: typeTokens.caption,
+                lineHeight: 1.4,
+              }}
+            >
+              <div>
+                Could not open your browser automatically. Open this address manually:{" "}
+                <span style={{ color: colors.inkMuted }}>{openAppPasswordsError}</span>
+              </div>
+              <div
+                className="od-row"
+                style={{
+                  justifyContent: "space-between",
+                  gap: spacing.md,
+                  flexWrap: "wrap",
+                }}
+              >
+                <code
+                  data-testid="social-app-passwords-url"
+                  style={{
+                    fontFamily: fonts.mono,
+                    fontSize: typeTokens.label,
+                    color: colors.inkStrong,
+                    background: colors.consoleBg,
+                    border: `1px solid ${colors.consoleBorder}`,
+                    borderRadius: radius.small,
+                    padding: `${spacing.xs} ${spacing.md}`,
+                    userSelect: "all",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {BLUESKY_APP_PASSWORDS_URL}
+                </code>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="social-copy-app-passwords-url"
+                  onClick={handleCopyAppPasswordsUrl}
+                >
+                  {copyStatus === "copied"
+                    ? "Copied"
+                    : copyStatus === "failed"
+                      ? "Copy failed"
+                      : "Copy URL"}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
         <DialogInput
           id="social-handle"
           label="Bluesky handle"
+          placeholder="yourname.bsky.social"
           value={handle}
           onChange={(val) => {
             setHandle(val);
@@ -222,6 +395,7 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
           <DialogInput
             id="social-app-password"
             label="App password"
+            placeholder="xxxx-xxxx-xxxx-xxxx"
             value={appPassword}
             onChange={(val) => {
               setAppPassword(val);
@@ -231,7 +405,7 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
           />
         </div>
         <DialogNote id="social-auth-note">
-          Sign in explicitly with your Bluesky handle and app password.
+          Sign in explicitly with your Bluesky handle and an App Password (not your main password).
         </DialogNote>
         {authError ? (
           <div
