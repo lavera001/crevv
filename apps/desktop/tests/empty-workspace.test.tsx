@@ -4,14 +4,16 @@ import { BridgeCallError, errorHint, setInvoke } from "../src/bridge";
 import { Sidebar } from "../src/components/Sidebar";
 import { DialogHost } from "../src/components/dialogs/DialogHost";
 import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
-import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { createEmptyStudio, createInitialWorkbenchData } from "../src/components/state/initial";
 import {
+  CORRUPTION_NOTICE,
   loadWorkbench,
   resetLocalSaveForTests,
   validateWorkbenchData,
 } from "../src/components/state/localSave";
 import {
   SAMPLE_MIGRATION_MARKER_KEY,
+  SAMPLE_PURGE_MIGRATION_MARKER_KEY,
   buildLegacyFactorySample,
   isLegacyFactorySample,
   maybeMigrateLegacySampleArchive,
@@ -62,14 +64,21 @@ describe("Empty workspace defaults and safe rendering", () => {
     expect(data.projects).toEqual([]);
     expect(data.personas).toEqual([]);
     expect(data.chatThreads).toEqual([]);
+    expect(data.homeLocalFiles).toEqual([]);
+    expect(data.homeLinkedTools).toEqual([]);
+    expect(data.studio).toEqual(createEmptyStudio());
+    expect(data.studioByProject).toEqual({});
     expect(data.canvas.boards).toEqual([]);
+    expect(data.canvas.skills).toEqual([]);
     expect(data.library).toEqual([]);
     expect(data.calendar.events).toEqual([]);
     expect(data.plans).toEqual([]);
     expect(data.workflows).toEqual([]);
     expect(data.closedLoop.signals).toEqual([]);
     expect(data.closedLoop.analytics).toEqual([]);
+    expect(data.closedLoop.selectedSignalId).toBe("");
     expect(data.notifications).toEqual([]);
+    expect(data.community).toEqual([]);
     expect(data.settings.apiKeys).toEqual([]);
     expect(data.settings.installedClis).toEqual([]);
     expect(data.settings.memoryEntries).toEqual([]);
@@ -81,10 +90,6 @@ describe("Empty workspace defaults and safe rendering", () => {
       expect(p.status).toBe("Not Installed");
       expect(p.keyId).toBe("");
       expect(p.lastPing).toBe("");
-    }
-    expect(data.community.length).toBeGreaterThan(0);
-    for (const tpl of data.community) {
-      expect(tpl.saved).toBe(false);
     }
     const validated = validateWorkbenchData(data);
     expect(validated?.repaired).toEqual([]);
@@ -264,11 +269,26 @@ describe("Empty workspace defaults and safe rendering", () => {
       cleanup();
     }
   });
+
+  it("renders Community view with an empty state when community list is empty", async () => {
+    setInvoke(async () => ({ ok: true, result: { main: null, backup: null, engines: [], drafts: [], events: [] } }));
+    const { getByTestId } = render(
+      <WorkbenchProvider>
+        <CommunityView />
+      </WorkbenchProvider>,
+    );
+    await flushEffects();
+    const grid = getByTestId("comCardsGrid");
+    expect(grid.textContent).toContain("No community workflows yet.");
+    expect(grid.querySelector('[data-testid="com-card-0"]')).toBeNull();
+  });
 });
 
-describe("One-time legacy sample archive migration", () => {
-  it("clears an unmodified factory sample archive and preserves backup via repair=false", async () => {
+describe("One-time legacy sample archive migration (v2 precise purge)", () => {
+  it("clears an unmodified factory sample archive completely while preserving settings and plugins", async () => {
     const sample = buildLegacyFactorySample("2026-12-20");
+    sample.settings.general.language = "zh-Hant";
+    const expectedPlugins = structuredClone(sample.plugins);
     const envelope = JSON.stringify({
       schemaVersion: 1,
       savedAt: "2026-12-20T00:00:00.000Z",
@@ -293,11 +313,40 @@ describe("One-time legacy sample archive migration", () => {
     expect(res.notice).toBeNull();
     expect(res.data.workspaces).toEqual([]);
     expect(res.data.projects).toEqual([]);
+    expect(res.data.personas).toEqual([]);
+    expect(res.data.plans).toEqual([]);
+    expect(res.data.library).toEqual([]);
+    expect(res.data.workflows).toEqual([]);
+    expect(res.data.community).toEqual([]);
+    expect(res.data.canvas.boards).toEqual([]);
+    expect(res.data.canvas.skills).toEqual([]);
+    expect(res.data.canvas.activeBoardId).toBe("");
+    expect(res.data.calendar.events).toEqual([]);
+    expect(res.data.chatThreads).toEqual([]);
+    expect(res.data.notifications).toEqual([]);
+    expect(res.data.homeLocalFiles).toEqual([]);
+    expect(res.data.homeLinkedTools).toEqual([]);
+    expect(res.data.closedLoop.signals).toEqual([]);
+    expect(res.data.closedLoop.analytics).toEqual([]);
+    expect(res.data.closedLoop.selectedSignalId).toBe("");
+    expect(res.data.studio).toEqual(createEmptyStudio());
+    expect(res.data.studioByProject).toEqual({});
+    expect(res.data.activeWorkspaceId).toBe("");
+    expect(res.data.activeProjectId).toBe("");
+    expect(res.data.activePersonaId).toBe("");
+    expect(res.data.activePlanId).toBe("");
+    expect(res.data.activeWorkflowId).toBe("");
+    expect(res.data.activeThreadId).toBe("");
+    expect(res.data.libraryPlayingId).toBeNull();
+    expect(res.data.librarySelectedIds).toEqual([]);
+    expect(res.data.chatAttachedIds).toEqual([]);
+    expect(res.data.settings.general.language).toBe("zh-Hant");
+    expect(res.data.plugins).toEqual(expectedPlugins);
     expect(writes).toHaveLength(1);
     expect(writes[0].repair).toBe(false);
-    expect(storage.map.get(SAMPLE_MIGRATION_MARKER_KEY)).toBe("1");
+    expect(storage.map.get(SAMPLE_PURGE_MIGRATION_MARKER_KEY)).toBe("1");
 
-    // Second startup does not re-run migration.
+    // Second startup does not re-run v2 migration (idempotent).
     const second = maybeMigrateLegacySampleArchive(sample, { storage });
     expect(second.migrated).toBe(false);
     expect(second.data.workspaces.length).toBeGreaterThan(0);
@@ -312,18 +361,170 @@ describe("One-time legacy sample archive migration", () => {
     expect(isLegacyFactorySample(badOffset)).toBe(false);
   });
 
-  it("preserves user-modified archives untouched and retains settings on pure sample", () => {
+  it("runs even when v1 marker exists, purges unchanged samples, keeps user items/edits/settings, and fixes pointers", () => {
     const sample = buildLegacyFactorySample("2026-12-28");
-    const edited = structuredClone(sample);
-    edited.projects[0].name = "My Real Project";
-    expect(maybeMigrateLegacySampleArchive(edited, { storage: memoryStorage() }).migrated).toBe(false);
+    const mixed = structuredClone(sample);
+    // Simulate a user who edited one factory project and added content in several modules.
+    mixed.projects[0].name = "My Real Project";
+    mixed.projects.push({
+      ...structuredClone(sample.projects[1]),
+      id: "prj-user-1",
+      name: "User Project",
+    });
+    mixed.personas.push({
+      ...structuredClone(sample.personas[0]),
+      id: "per-user-1",
+      name: "User Persona",
+    });
+    mixed.library.push({
+      ...structuredClone(sample.library[0]),
+      id: "lib-user-1",
+      title: "User Asset",
+    });
+    mixed.workflows.push({
+      ...structuredClone(sample.workflows[0]),
+      id: "wf-user-1",
+      name: "User Workflow",
+    });
+    mixed.chatThreads.push({
+      ...structuredClone(sample.chatThreads[0]),
+      id: "th-user-1",
+      title: "User Thread",
+    });
+    // Simulate post-v1 createDefaultCommunity() saved:false entries alongside a toggled factory item and user share.
+    mixed.community = mixed.community.map((tpl) => {
+      if (tpl.id === "com-1" || tpl.id === "com-4") return { ...tpl, saved: false };
+      if (tpl.id === "com-2") return { ...tpl, saved: true };
+      return tpl;
+    });
+    mixed.community.push({
+      ...structuredClone(sample.community[0]),
+      id: "com-share-1700000000000",
+      title: "My Shared Workflow",
+    });
+    mixed.homeLinkedTools.push({ kind: "mcp", id: "mcp-user-1", name: "User MCP" });
+    mixed.studioByProject["prj-user-1"] = structuredClone(sample.studio);
+    mixed.studio = { ...structuredClone(sample.studio), title: "My Real Draft" };
+    mixed.settings.general.language = "zh-Hant";
+    mixed.settings.instructions = "Keep concise";
+    mixed.homeComposerDraft = "keep my draft";
+    mixed.libraryViewMode = "list";
+    // Point active pointers and selections at removed factory items.
+    mixed.activeWorkspaceId = "ws-personal";
+    mixed.activeProjectId = "prj-2";
+    mixed.activePersonaId = "per-maya";
+    mixed.activePlanId = "plan-1";
+    mixed.activeWorkflowId = "wf-1";
+    mixed.activeThreadId = "th-1";
+    mixed.canvas.activeBoardId = "brd-1";
+    mixed.closedLoop.selectedSignalId = "sig-1";
+    mixed.libraryPlayingId = "lib-1";
+    mixed.librarySelectedIds = ["lib-1", "lib-user-1"];
+    mixed.chatAttachedIds = ["lib-2", "file-1", "lib-user-1"];
 
-    const settingsOnly = structuredClone(sample);
-    settingsOnly.settings.general.language = "zh-Hant";
-    const migrated = maybeMigrateLegacySampleArchive(settingsOnly, { storage: memoryStorage() });
-    expect(migrated.migrated).toBe(true);
-    expect(migrated.data.workspaces).toEqual([]);
-    expect(migrated.data.settings.general.language).toBe("zh-Hant");
+    // Pre-set the v1 marker to prove v2 still runs once.
+    const storage = memoryStorage();
+    storage.setItem(SAMPLE_MIGRATION_MARKER_KEY, "1");
+
+    const res = maybeMigrateLegacySampleArchive(mixed, { storage });
+    expect(res.migrated).toBe(true);
+    expect(storage.map.get(SAMPLE_PURGE_MIGRATION_MARKER_KEY)).toBe("1");
+
+    // Edited factory project kept, untouched factory projects removed, user project kept.
+    expect(res.data.projects.map((p) => p.id)).toEqual(["prj-1", "prj-user-1"]);
+    expect(res.data.projects[0].name).toBe("My Real Project");
+    // Unchanged factory collections cleared; user items preserved.
+    expect(res.data.workspaces).toEqual([]);
+    expect(res.data.personas.map((p) => p.id)).toEqual(["per-user-1"]);
+    expect(res.data.plans).toEqual([]);
+    expect(res.data.library.map((a) => a.id)).toEqual(["lib-user-1"]);
+    expect(res.data.workflows.map((w) => w.id)).toEqual(["wf-user-1"]);
+    expect(res.data.chatThreads.map((t) => t.id)).toEqual(["th-user-1"]);
+    expect(res.data.canvas.boards).toEqual([]);
+    expect(res.data.canvas.skills).toEqual([]);
+    expect(res.data.calendar.events).toEqual([]);
+    expect(res.data.notifications).toEqual([]);
+    expect(res.data.homeLocalFiles).toEqual([]);
+    expect(res.data.homeLinkedTools).toEqual([{ kind: "mcp", id: "mcp-user-1", name: "User MCP" }]);
+    expect(res.data.closedLoop.signals).toEqual([]);
+    expect(res.data.closedLoop.analytics).toEqual([]);
+    // Community: com-1/com-3/com-4/com-5 purged (including post-v1 saved:false), user-toggled com-2 and com-share-* kept.
+    expect(res.data.community.map((c) => c.id)).toEqual(["com-2", "com-share-1700000000000"]);
+    // Studio: user-edited singleton kept; factory prj-1 entry dropped; user project entry kept.
+    expect(res.data.studio.title).toBe("My Real Draft");
+    expect(Object.keys(res.data.studioByProject)).toEqual(["prj-user-1"]);
+    // Settings and UI preferences preserved.
+    expect(res.data.settings.general.language).toBe("zh-Hant");
+    expect(res.data.settings.instructions).toBe("Keep concise");
+    expect(res.data.homeComposerDraft).toBe("keep my draft");
+    expect(res.data.libraryViewMode).toBe("list");
+    // No dangling active pointers.
+    expect(res.data.activeWorkspaceId).toBe("");
+    expect(res.data.activeProjectId).toBe("prj-1");
+    expect(res.data.activePersonaId).toBe("per-user-1");
+    expect(res.data.activePlanId).toBe("");
+    expect(res.data.activeWorkflowId).toBe("wf-user-1");
+    expect(res.data.activeThreadId).toBe("th-user-1");
+    expect(res.data.canvas.activeBoardId).toBe("");
+    expect(res.data.closedLoop.selectedSignalId).toBe("");
+    expect(res.data.libraryPlayingId).toBeNull();
+    expect(res.data.librarySelectedIds).toEqual(["lib-user-1"]);
+    expect(res.data.chatAttachedIds).toEqual(["lib-user-1"]);
+  });
+
+  it("purges legacy factory samples during backup-slot recovery and persists with repair=true", async () => {
+    const sample = buildLegacyFactorySample("2026-12-21");
+    sample.projects.push({
+      ...structuredClone(sample.projects[0]),
+      id: "prj-backup-user",
+      name: "Backup User Project",
+    });
+    sample.settings.instructions = "preserved from backup";
+    const backupEnvelope = JSON.stringify({
+      schemaVersion: 1,
+      savedAt: "2026-12-21T00:00:00.000Z",
+      data: sample,
+    });
+    const writes: Array<{ payload: string; repair: boolean }> = [];
+    setInvoke(async (cmd, args) => {
+      if (cmd === "bridge_workbench_read") {
+        return { ok: true, result: { main: "{corrupt-json", backup: backupEnvelope } };
+      }
+      if (cmd === "bridge_workbench_write") {
+        const params = (args as { params: { payload: string; repair: boolean } }).params;
+        writes.push(params);
+        return { ok: true, result: {} };
+      }
+      return { ok: true, result: {} };
+    });
+
+    const storage = memoryStorage();
+    storage.setItem(SAMPLE_MIGRATION_MARKER_KEY, "1");
+    const res = await loadWorkbench({ migrationStorage: storage });
+
+    expect(res.source).toBe("backup");
+    expect(res.recovered).toBe(true);
+    expect(res.migrated).toBe(true);
+    expect(res.notice).toBe(CORRUPTION_NOTICE);
+    expect(res.data.projects.map((p) => p.id)).toEqual(["prj-backup-user"]);
+    expect(res.data.workspaces).toEqual([]);
+    expect(res.data.community).toEqual([]);
+    expect(res.data.settings.instructions).toBe("preserved from backup");
+    expect(storage.map.get(SAMPLE_PURGE_MIGRATION_MARKER_KEY)).toBe("1");
+    expect(writes).toHaveLength(1);
+    expect(writes[0].repair).toBe(true);
+    const persisted = JSON.parse(writes[0].payload).data;
+    expect(persisted.projects.map((p: { id: string }) => p.id)).toEqual(["prj-backup-user"]);
+    expect(persisted.community).toEqual([]);
+  });
+
+  it("still purges in memory when marker storage is unavailable", () => {
+    const sample = buildLegacyFactorySample("2026-12-28");
+    const res = maybeMigrateLegacySampleArchive(sample, { storage: null });
+    expect(res.migrated).toBe(true);
+    expect(res.data.workspaces).toEqual([]);
+    expect(res.data.community).toEqual([]);
+    expect(res.data.homeLinkedTools).toEqual([]);
   });
 });
 

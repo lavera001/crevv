@@ -97,6 +97,7 @@ beforeEach(() => {
   resetLocalSaveForTests();
   installDisk();
   setNoticeSink(() => {});
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
 });
 
 afterEach(() => {

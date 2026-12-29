@@ -180,9 +180,9 @@ async function flushMicrotasks(turns = 5): Promise<void> {
 
 describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
   beforeEach(() => {
-  try { localStorage.setItem("crevv_empty_workspace_migrated_v1", "1"); } catch {}
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
     localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -293,7 +293,7 @@ describe("CV-71 H08 Confirm & Publish two-step confirm", () => {
 describe("CV-71 H26 Quick Post edit controls", () => {
   beforeEach(() => {
     localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -496,7 +496,7 @@ describe("CV-71 H26 Quick Post edit controls", () => {
 describe("CV-71 H27 Quick Post Publish & Schedule", () => {
   beforeEach(() => {
     localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {
@@ -657,7 +657,7 @@ describe("CV-71 H27 Quick Post Publish & Schedule", () => {
 describe("CV-71 S14 & Z03 Save Draft and autoSave state machine", () => {
   beforeEach(() => {
     localStorage.clear();
-  localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+  localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     setInvoke(async (command) => {
       if (command === "bridge_social_status") {
         return {

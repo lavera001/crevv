@@ -135,6 +135,7 @@ beforeEach(() => {
   dataRef = null;
   resetLocalSaveForTests();
   installDisk();
+  try { localStorage.setItem("crevv_empty_workspace_migrated_v2", "1"); } catch {}
 });
 
 afterEach(() => {
@@ -219,7 +220,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     installDisk({ main: validArchiveText() });
     mountProductionTree();
     await settle();
-    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+    localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
     const beforeZoom = JSON.parse(disk.main!).data.canvas.boards[0].zoom;
 
@@ -236,7 +237,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     installDisk({ main: validArchiveText() });
     mountProductionTree();
     await settle();
-    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+    localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
 
     actDispatch({ type: "canvas/setViewport", boardId, zoom: 1.4, panX: 100, panY: 36 });
@@ -282,7 +283,7 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     mountProductionTree();
     await settle();
 
-    localStorage.setItem("crevv_empty_workspace_migrated_v1", "1");
+    localStorage.setItem("crevv_empty_workspace_migrated_v2", "1");
     const boardId = createInitialWorkbenchData().canvas.boards[0].id;
     actDispatch({ type: "canvas/setViewport", boardId, zoom: 1.3, panX: 55, panY: 66 });
     expect(disk.writes).toHaveLength(0); // 防抖窗口内未写
