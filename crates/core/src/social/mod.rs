@@ -10,6 +10,7 @@
 //!   via `crevv_adapters::{validate_public_url_443, build_public_https_agent, is_ip_allowed}`.
 //! - Errors never echo tokens, passwords, private keys, bunker URIs, or webhook URLs.
 
+pub mod batch2_pr2a;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
@@ -43,8 +44,22 @@ pub const BATCH1_PLATFORM_IDS: &[&str] = &[
     "slack",
 ];
 
+/// Ordered list of batch-2 PR-2a platform IDs handled by `social::batch2_pr2a`.
+pub const BATCH2_PR2A_PLATFORM_IDS: &[&str] = &[
+    "linkedin",
+    "pinterest",
+    "dribbble",
+    "twitch",
+    "reddit",
+];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
-    BATCH1_PLATFORM_IDS.contains(&platform.trim())
+    let p = platform.trim();
+    BATCH1_PLATFORM_IDS.contains(&p) || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
+}
+
+pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
+    BATCH2_PR2A_PLATFORM_IDS.contains(&platform.trim())
 }
 
 /// Keyring key namespace for batch-1 platforms (preserves existing Bluesky/X slots).
@@ -128,6 +143,10 @@ pub struct SocialAccountMeta {
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bunker_connected_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_tier: Option<String>,
     pub updated_at: String,
 }
 
@@ -270,6 +289,16 @@ pub struct SocialPublishRequest {
     pub ai_media_kind: crate::platform_registry::AiMediaKind,
     pub ai_disclosure_selected: bool,
     pub has_media_caption: bool,
+    pub media_url: Option<String>,
+    pub media_base64: Option<String>,
+    pub media_width: Option<u32>,
+    pub media_height: Option<u32>,
+    pub media_bytes: Option<usize>,
+    pub media_mime: Option<String>,
+    pub alt_text: Option<String>,
+    pub destination_url: Option<String>,
+    pub announcement_color: Option<String>,
+    pub use_sandbox: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

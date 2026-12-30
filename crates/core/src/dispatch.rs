@@ -4804,6 +4804,16 @@ impl Core {
                     ai_media_kind,
                     ai_disclosure_selected,
                     has_media_caption: false,
+                    media_url: request.params.get("media_url").and_then(|v| v.as_str()).map(str::to_string),
+                    media_base64: request.params.get("media_base64").and_then(|v| v.as_str()).map(str::to_string),
+                    media_width: request.params.get("media_width").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    media_height: request.params.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    media_bytes: request.params.get("media_bytes").and_then(|v| v.as_u64()).map(|n| n as usize),
+                    media_mime: request.params.get("media_mime").and_then(|v| v.as_str()).map(str::to_string),
+                    alt_text: request.params.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
+                    destination_url: request.params.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
+                    announcement_color: request.params.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
+                    use_sandbox: request.params.get("use_sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
                 },
                 meta.as_ref(),
             );
@@ -4813,7 +4823,7 @@ impl Core {
                 .into_iter()
                 .filter_map(|c| serde_json::to_value(c).ok())
                 .collect();
-            if connection != "connected" && platform != "medium" {
+            if connection != "connected" && platform != "medium" && platform != "reddit" {
                 checks.insert(
                     0,
                     serde_json::json!({
@@ -5416,6 +5426,16 @@ impl Core {
             ai_media_kind,
             ai_disclosure_selected,
             has_media_caption: false,
+            media_url: map.get("media_url").and_then(|v| v.as_str()).map(str::to_string),
+            media_base64: map.get("media_base64").and_then(|v| v.as_str()).map(str::to_string),
+            media_width: map.get("media_width").and_then(|v| v.as_u64()).map(|n| n as u32),
+            media_height: map.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
+            media_bytes: map.get("media_bytes").and_then(|v| v.as_u64()).map(|n| n as usize),
+            media_mime: map.get("media_mime").and_then(|v| v.as_str()).map(str::to_string),
+            alt_text: map.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
+            destination_url: map.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
+            announcement_color: map.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
+            use_sandbox: map.get("use_sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
         };
         let preflight = crate::social::platforms::preflight_platform(platform, &req, Some(&meta));
         if !preflight.ok {

@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::external_url::{
     BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
-    DISCORD_WEBHOOK_GUIDE_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, MEDIUM_IMPORT_URL,
-    NOSTR_GUIDE_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL, TUMBLR_APPS_URL,
-    X_DEVELOPER_CONSOLE_URL,
+    DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
+    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
+    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL,
+    TUMBLR_APPS_URL, TWITCH_APPS_URL, X_DEVELOPER_CONSOLE_URL,
 };
 
-/// Ordered list of all 15 platforms supported by the registry.
+/// Ordered list of all 20 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -30,20 +31,28 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "telegram",
     "discord",
     "slack",
+    "linkedin",
+    "pinterest",
+    "dribbble",
+    "twitch",
+    "reddit",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LengthUnit {
     Graphemes,
     Bytes,
+    #[default]
     Chars,
     Weighted,
+    Utf16Units,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentFormat {
+    #[default]
     Plain,
     Markdown,
     Html,
@@ -127,7 +136,7 @@ pub struct AuthModeDescriptor {
     pub fields: Vec<AuthFieldDescriptor>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
     pub max_length: usize,
     pub length_unit: LengthUnit,
@@ -154,6 +163,16 @@ pub struct PlatformCapabilities {
     pub supports_permission_probe: bool,
     #[serde(default)]
     pub supports_dynamic_limit: bool,
+    #[serde(default)]
+    pub requires_media: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_media_kinds: Vec<String>,
+    #[serde(default)]
+    pub requires_public_media_url: bool,
+    #[serde(default)]
+    pub requires_client_review_for_public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_label_api_field: Option<String>,
 }
 
 /// Platform-level AI disclosure rule.
@@ -289,7 +308,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 15 declarative platform descriptors in UI display order.
+/// Return all 20 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -307,6 +326,11 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         telegram_descriptor(),
         discord_descriptor(),
         slack_descriptor(),
+        linkedin_descriptor(),
+        pinterest_descriptor(),
+        dribbble_descriptor(),
+        twitch_descriptor(),
+        reddit_descriptor(),
     ]
 }
 
@@ -357,6 +381,7 @@ fn bluesky_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -434,6 +459,7 @@ fn x_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -508,6 +534,7 @@ fn mastodon_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: true,
+            ..Default::default()
         },
         // Instance-level rules must NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -584,6 +611,7 @@ fn nostr_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -645,6 +673,7 @@ fn lemmy_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Community rules vary and MUST NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -706,6 +735,7 @@ fn farcaster_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Community reports must NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -767,6 +797,7 @@ fn wordpress_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -826,6 +857,7 @@ fn ghost_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -884,6 +916,7 @@ fn devto_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Optional cover-image note only; must NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -943,6 +976,7 @@ fn hashnode_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -1014,6 +1048,7 @@ fn medium_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Platform itself limits distribution (Boost / Partner Program) for undisclosed AI content.
         ai_disclosure: AiDisclosurePolicy {
@@ -1081,6 +1116,7 @@ fn tumblr_descriptor() -> PlatformDescriptor {
             supports_test_draft: true,
             supports_permission_probe: false,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Optional community tag culture; must NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -1141,6 +1177,7 @@ fn telegram_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: true,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -1215,6 +1252,7 @@ fn discord_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: true,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         // Server rules must NOT auto-trigger AI tips.
         ai_disclosure: no_platform_ai_rule(),
@@ -1290,6 +1328,7 @@ fn slack_descriptor() -> PlatformDescriptor {
             supports_test_draft: false,
             supports_permission_probe: true,
             supports_dynamic_limit: false,
+            ..Default::default()
         },
         ai_disclosure: no_platform_ai_rule(),
         strategy: StrategyCard {
@@ -1310,15 +1349,368 @@ fn slack_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn linkedin_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "linkedin".into(),
+        display_name: "LinkedIn".into(),
+        category: "professional".into(),
+        batch: 2,
+        notice: Some("Personal posts use self-service Share on LinkedIn. Company Page posting (w_organization_social) requires LinkedIn App Review.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "Native OAuth 2.0 (PKCE)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: LINKEDIN_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Register http://127.0.0.1:53682/callback in your LinkedIn Developer App under Auth → Authorized redirect URLs.".into()),
+                warning: None,
+                fields: vec![
+                    field("client_id", "Client ID", false, true, "LinkedIn app Client ID", None, false),
+                    field("client_secret", "Client Secret (optional)", true, false, "Only if your app is confidential", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "access_token".into(),
+                label: "Access Token".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: LINKEDIN_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Paste a valid LinkedIn OAuth access token with openid, profile, and w_member_social scopes.".into()),
+                warning: None,
+                fields: vec![
+                    field("access_token", "Access Token", true, true, "AQV...", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 3000,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Author / Organization".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_client_review_for_public: true,
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Write first-person practitioner takeaways with specific metrics, lessons learned, or tradeoffs. Use short scannable paragraphs (1-2 sentences) within 3,000 chars. Put external links in a follow-up comment or keep copy value-complete without forcing clicks.".into(),
+            hook_guide: "Open with a concrete observation, contrarian insight, or quantified outcome inside the first 210 characters before the \"...see more\" fold.".into(),
+            link_and_compliance_guide: "Prefer native PDF carousels or single images over link previews. Avoid engagement bait. Disclose realistic synthetic or manipulated media depicting real people; standard text posts have no native API AI toggle.".into(),
+            preflight_summary: "3,000-char commentary limit, first 210 chars before fold, Linkedin-Version header pinned.".into(),
+            recommended_formats: vec!["Text insight post".into(), "PDF document carousel".into(), "Single chart/image + story".into()],
+            auto_adapt_prompt_hint: "Rewrite as a sharp first-person LinkedIn practitioner post under 3,000 chars with a strong hook in the first 210 chars.".into(),
+            preflight_rules: vec!["linkedin_commentary_3000".into(), "linkedin_fold_210".into(), "linkedin_version_header".into(), "linkedin_org_scope".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Personal post metrics are limited; Organization analytics require Community Management API approval.".into(),
+            fields: vec!["likes".into(), "comments".into()],
+            honest_note: "Standard Share on LinkedIn does not expose full impression analytics.".into(),
+        },
+    }
+}
+
+fn pinterest_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "pinterest".into(),
+        display_name: "Pinterest".into(),
+        category: "design_audio".into(),
+        batch: 2,
+        notice: Some("Requires a Pinterest Business account to create an app. Trial access writes to sandbox only; Standard access requires a video demo review.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 (Browser)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: PINTEREST_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Register http://127.0.0.1:53682/callback as the exact Redirect URI in your Pinterest app.".into()),
+                warning: None,
+                fields: vec![
+                    field("client_id", "App ID", false, true, "Pinterest App ID", None, false),
+                    field("client_secret", "App Secret Key", true, true, "Pinterest App Secret Key", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "access_token".into(),
+                label: "Access Token".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: PINTEREST_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Paste a Pinterest v5 access token with boards:read, pins:read, and pins:write scopes.".into()),
+                warning: None,
+                fields: vec![
+                    field("access_token", "Access Token", true, true, "pina_...", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 800,
+            length_unit: LengthUnit::Chars,
+            supports_title: true,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Board".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: true,
+            accepted_media_kinds: vec!["image".into()],
+            requires_client_review_for_public: true,
+            ai_label_api_field: Some("ai_disclosures.values".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("Tip: Pinterest provides an AI-modified label for realistic AI media. Enabling it is optional and never blocks publishing.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Write SEO-rich Pin titles (<= 100 chars) and keyword-dense descriptions (<= 800 chars) explaining what readers will learn or find. Always add descriptive alt text (<= 500 chars) for visual search indexing.".into(),
+            hook_guide: "Pair vertical 2:3 imagery and readable text overlay with an outcome-focused title.".into(),
+            link_and_compliance_guide: "Include a relevant canonical destination URL when applicable. Local images upload via image_base64; optional ai_disclosures: { values: [\"AI_MODIFIED\"] } sets the visible label. Trial tokens write to sandbox only.".into(),
+            preflight_summary: "Image required, board selected, title <= 100, description <= 800, alt text <= 500.".into(),
+            recommended_formats: vec!["2:3 vertical infographic".into(), "How-to step graphic".into(), "Inspiration photo + destination link".into()],
+            auto_adapt_prompt_hint: "Write an SEO-rich Pinterest title (<= 100 chars), description (<= 800 chars), and concise alt text (<= 500 chars).".into(),
+            preflight_rules: vec!["pinterest_image_required".into(), "pinterest_board_required".into(), "pinterest_title_100".into(), "pinterest_desc_800".into(), "pinterest_alt_500".into(), "pinterest_sandbox_warn".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Pin analytics depend on Standard access approval.".into(),
+            fields: vec!["IMPRESSION".into(), "SAVE".into(), "OUTBOUND_CLICK".into()],
+            honest_note: "Trial sandbox apps cannot read live production Pin analytics.".into(),
+        },
+    }
+}
+
+fn dribbble_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "dribbble".into(),
+        display_name: "Dribbble".into(),
+        category: "design_audio".into(),
+        batch: 2,
+        notice: Some("API strictly requires a 400x300 or 800x600 image (GIF/JPG/PNG, <= 8 MB). Wholly AI-generated shots are prohibited by Shot Guidelines.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 (Confidential)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: DRIBBBLE_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Register http://127.0.0.1:53682/callback as the Callback URL in your Dribbble application.".into()),
+                warning: Some("Dribbble does not document PKCE; Client Secret is stored in your OS Keychain.".into()),
+                fields: vec![
+                    field("client_id", "Client ID", false, true, "Dribbble Client ID", None, false),
+                    field("client_secret", "Client Secret", true, true, "Dribbble Client Secret", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "access_token".into(),
+                label: "Access Token".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: DRIBBBLE_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Paste a Dribbble v2 access token with public upload scopes.".into()),
+                warning: None,
+                fields: vec![
+                    field("access_token", "Access Token", true, true, "Dribbble access token", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 40000,
+            length_unit: LengthUnit::Chars,
+            max_tags: Some(12),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            requires_media: true,
+            accepted_media_kinds: vec!["image".into()],
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Use a short, descriptive project title (<= 64 chars) naming the product or style. In the description, explain the brief, problem, process, and human decisions. Add up to 12 precise design tags.".into(),
+            hook_guide: "Lead with a clean, high-contrast thumbnail crop matching 800x600 (4:3) or 400x300 without cluttered borders.".into(),
+            link_and_compliance_guide: "API strictly accepts GIF/JPG/PNG at 400x300 or 800x600 (<= 8 MB) with no text-only shots. Wholly AI-generated shots violate community guidelines; acknowledge AI assistance in the description when used.".into(),
+            preflight_summary: "Image required (400x300 or 800x600, <= 8 MB, GIF/JPG/PNG), title <= 64, tags <= 12.".into(),
+            recommended_formats: vec!["UI shot (800x600 PNG/JPG)".into(), "Micro-interaction GIF (800x600, <= 8 MB)".into()],
+            auto_adapt_prompt_hint: "Write a concise Dribbble shot title (<= 64 chars), brief process description, and up to 12 precise design tags.".into(),
+            preflight_rules: vec!["dribbble_image_required".into(), "dribbble_dimensions_4_3".into(), "dribbble_max_8mb".into(), "dribbble_title_64".into(), "dribbble_tags_12".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Dribbble v2 API returns shot creation acceptance (202 Accepted) and limited portfolio metadata.".into(),
+            fields: vec!["views_count".into(), "likes_count".into()],
+            honest_note: "No open streaming or detailed analytics API exists in Dribbble v2.".into(),
+        },
+    }
+}
+
+fn twitch_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "twitch".into(),
+        display_name: "Twitch".into(),
+        category: "live_community".into(),
+        batch: 2,
+        notice: Some("Twitch Helix has NO VOD/video upload API. Crevv supports Chat Announcements and Clips from an active stream or existing VOD only.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 (PKCE)".into(),
+                recommended: true,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: TWITCH_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Register http://127.0.0.1:53682/callback as the OAuth Redirect URL in the Twitch Developer Console.".into()),
+                warning: None,
+                fields: vec![
+                    field("client_id", "Client ID", false, true, "Twitch Client ID", None, false),
+                    field("client_secret", "Client Secret (optional)", true, false, "Optional for PKCE flow", None, false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "access_token".into(),
+                label: "Access Token".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: TWITCH_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Paste a user access token with moderator:manage:announcements (and optional clips:edit).".into()),
+                warning: None,
+                fields: vec![
+                    field("client_id", "Client ID", false, true, "Twitch Client ID", None, false),
+                    field("access_token", "Access Token", true, true, "Twitch user access token", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 500,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Channel / Broadcaster".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Keep chat announcements crisp, scannable, and high-signal under 500 chars (schedule updates, raid callouts, community events, or clip highlights). Pick an optional color (blue, green, orange, purple, primary).".into(),
+            hook_guide: "Start with the time or action (\"Live now:\" / \"Schedule:\") so viewers in fast-moving chat grasp the update in under 2 seconds.".into(),
+            link_and_compliance_guide: "Twitch Helix provides no video/VOD upload endpoint — upload videos via Twitch Creator Dashboard. No AI Content Classification Label exists in Helix.".into(),
+            preflight_summary: "Announcement <= 500 chars, broadcaster verified, video file uploads blocked with honest guidance.".into(),
+            recommended_formats: vec!["Live chat announcement (<= 500 chars)".into(), "Clip trigger from active stream/VOD".into()],
+            auto_adapt_prompt_hint: "Condense into a punchy Twitch chat announcement under 500 chars leading with the time or action.".into(),
+            preflight_rules: vec!["twitch_announcement_500".into(), "twitch_broadcaster_verified".into(), "twitch_no_vod_upload".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Helix returns HTTP 204 for announcements and clip IDs for created clips.".into(),
+            fields: vec!["clip_id".into(), "edit_url".into()],
+            honest_note: "Chat announcements have no readback impression or click counts.".into(),
+        },
+    }
+}
+
+fn reddit_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "reddit".into(),
+        display_name: "Reddit".into(),
+        category: "live_community".into(),
+        batch: 2,
+        notice: Some("New public Reddit Data API access closed on 2026-10-31 under the Responsible Builder Policy. Only legacy pre-approved Client IDs can submit via API; others can copy Markdown and post manually.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Copy & Post Manually".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: REDDIT_BUILDER_POLICY_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Self-service API app creation has ended. Copy your draft Markdown and submit it directly in your target subreddit.".into()),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "Legacy Approved Client ID".into(),
+                recommended: false,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: REDDIT_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("For pre-approved legacy installed apps only. Redirect URI: http://127.0.0.1:53682/callback.".into()),
+                warning: Some("Reddit closed new public Data API app registrations on 2026-10-31.".into()),
+                fields: vec![
+                    field("client_id", "Legacy Client ID", false, true, "Pre-approved Client ID", None, false),
+                    field("client_secret", "Client Secret (optional)", true, false, "Leave empty for installed apps", None, false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 40000,
+            length_unit: LengthUnit::Chars,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Subreddit".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: true,
+            manual_import_url: Some("https://www.reddit.com/submit".into()),
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Match the target subreddit's tone, insider vocabulary, and flair rules. Write transparently as a peer sharing work, data, or a question — zero marketing buzzwords or CTA funnels. Include caveats upfront.".into(),
+            hook_guide: "Craft a factual, non-clickbait title stating the exact problem, result, or question clearly.".into(),
+            link_and_compliance_guide: "New public Data API access is closed (2026-10-31); only legacy approved Client IDs can submit via API. Follow each subreddit's own self-promotion and AI-content rules.".into(),
+            preflight_summary: "Title required, subreddit target required, legacy Client ID required for API submit.".into(),
+            recommended_formats: vec!["Detailed text discussion (self post)".into(), "Data/case breakdown".into(), "Direct link with context comment".into()],
+            auto_adapt_prompt_hint: "Rewrite as a peer-to-peer Reddit post in Markdown with a factual non-clickbait title and no promotional fluff.".into(),
+            preflight_rules: vec!["reddit_title_required".into(), "reddit_subreddit_required".into(), "reddit_legacy_api_notice".into(), "reddit_subreddit_rules".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Legacy API submit returns only post URL/ID; new public API access is closed.".into(),
+            fields: vec![],
+            honest_note: "Subreddit rules and API closure prevent generalized metrics collection.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_15_platforms_with_distinct_strategies() {
+    fn registry_contains_all_20_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 20);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -1328,11 +1720,11 @@ mod tests {
         // Every platform must have a unique rewrite guide and preflight rule set.
         let rewrite_guides: HashSet<&str> =
             all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
-        assert_eq!(rewrite_guides.len(), 15, "rewrite guides must be distinct");
+        assert_eq!(rewrite_guides.len(), 20, "rewrite guides must be distinct");
 
         let preflight_sets: HashSet<Vec<String>> =
             all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
-        assert_eq!(preflight_sets.len(), 15, "preflight rules must be distinct");
+        assert_eq!(preflight_sets.len(), 20, "preflight rules must be distinct");
     }
 
     #[test]
@@ -1344,7 +1736,7 @@ mod tests {
             assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, true).should_nudge);
         }
 
-        // Community/server/instance rules MUST NOT auto-trigger tips.
+        // Community/server/instance rules and non-API platforms (per D8 Option A) MUST NOT auto-trigger tips.
         for community in [
             "mastodon",
             "nostr",
@@ -1360,6 +1752,10 @@ mod tests {
             "slack",
             "bluesky",
             "x",
+            "linkedin",
+            "dribbble",
+            "twitch",
+            "reddit",
         ] {
             let hint = evaluate_ai_disclosure_hint(community, AiMediaKind::RealisticImage, true);
             assert!(
@@ -1368,11 +1764,18 @@ mod tests {
             );
         }
 
-        // Medium has platform-level distribution policy for undisclosed AI media.
+        // Medium has platform-level distribution policy for undisclosed AI media (no API field).
         let medium_hint = evaluate_ai_disclosure_hint("medium", AiMediaKind::RealisticImage, true);
         assert!(medium_hint.should_nudge);
         assert!(!medium_hint.supports_api_label);
         assert!(medium_hint.message.contains("Medium"));
+
+        // Pinterest has platform-level AI label API field (`ai_disclosures.values`).
+        let pinterest_hint =
+            evaluate_ai_disclosure_hint("pinterest", AiMediaKind::RealisticImage, false);
+        assert!(pinterest_hint.should_nudge);
+        assert!(pinterest_hint.supports_api_label);
+        assert!(pinterest_hint.message.contains("Pinterest"));
     }
 
     #[test]

@@ -1,16 +1,23 @@
-//! Generic loopback OAuth 2.0 PKCE flow runner for Mastodon (dynamic app
-//! registration) and Tumblr, sharing the single global callback port 53682.
+//! Parameterized loopback OAuth 2.0/2.1 runner and token refresh helper.
+//!
+//! Shares the single global callback port 53682 across Mastodon, Tumblr,
+//! LinkedIn (Native PKCE), Pinterest v5, Dribbble v2, Twitch Helix, and Reddit
+//! (legacy approved installed apps only).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::external_url::{
-    validate_external_url, TUMBLR_OAUTH2_AUTHORIZE_URL, X_OAUTH2_REDIRECT_URI,
+    validate_external_url, ALLOWED_DRIBBBLE_SCOPES, ALLOWED_LINKEDIN_SCOPES,
+    ALLOWED_MASTODON_SCOPES, ALLOWED_PINTEREST_SCOPES, ALLOWED_REDDIT_SCOPES,
+    ALLOWED_TUMBLR_SCOPES, ALLOWED_TWITCH_SCOPES, DRIBBBLE_OAUTH2_AUTHORIZE_URL,
+    LINKEDIN_OAUTH2_AUTHORIZE_URL, PINTEREST_OAUTH2_AUTHORIZE_URL, REDDIT_OAUTH2_AUTHORIZE_URL,
+    TUMBLR_OAUTH2_AUTHORIZE_URL, TWITCH_OAUTH2_AUTHORIZE_URL, X_OAUTH2_REDIRECT_URI,
 };
 use crate::keyring::KeyringStore;
 use crate::publish::sha256_bytes;
@@ -19,9 +26,320 @@ use crate::social::http::{
     SocialHttpTransport,
 };
 use crate::social::platforms::connect_platform;
-use crate::social::SocialStatusInfo;
+use crate::social::{load_secret, save_secret_bounded, SocialAdapterError, SocialStatusInfo};
 use crate::x_auth::{bind_oauth2_callback_listener, parse_oauth2_callback_request};
-use crate::x_crypto::{base64url_encode, fill_random, hex_encode, percent_encode};
+use crate::x_crypto::{base64_encode, base64url_encode, fill_random, hex_encode, percent_encode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkceEncoding {
+    /// RFC 7636 default (`base64url(sha256(verifier))`).
+    Base64Url,
+    /// TikTok Desktop Login Kit (`hex_lower(sha256(verifier))`).
+    HexLower,
+}
+
+impl PkceEncoding {
+    pub fn compute_challenge(self, verifier: &str) -> String {
+        let digest = sha256_bytes(verifier.as_bytes());
+        match self {
+            Self::Base64Url => base64url_encode(&digest),
+            Self::HexLower => hex_encode(&digest),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenAuthScheme {
+    /// Standard `Authorization: Bearer <token>`.
+    Bearer,
+    /// SoundCloud `Authorization: OAuth <token>`.
+    OAuth,
+}
+
+impl TokenAuthScheme {
+    pub fn format_header(self, token: &str) -> String {
+        match self {
+            Self::Bearer => format!("Bearer {token}"),
+            Self::OAuth => format!("OAuth {token}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OAuth2ProviderConfig {
+    pub platform: &'static str,
+    pub authorize_url: &'static str,
+    pub token_url: &'static str,
+    pub client_id_param: &'static str,
+    pub pkce_encoding: Option<PkceEncoding>,
+    pub requires_client_secret: bool,
+    pub scope_separator: &'static str,
+    pub allowed_scopes: &'static [&'static str],
+    pub default_scopes: &'static [&'static str],
+    pub token_auth_scheme: TokenAuthScheme,
+    pub rotating_refresh_token: bool,
+    /// Use HTTP Basic auth (`client_id:client_secret`) on token requests (Reddit / Pinterest).
+    pub use_basic_auth_token_exchange: bool,
+    /// Optional extra authorize query param, e.g. Reddit `duration=permanent`.
+    pub extra_authorize_param: Option<(&'static str, &'static str)>,
+}
+
+/// Declarative OAuth2 configs for static-endpoint providers.
+pub fn static_oauth2_provider_config(platform: &str) -> Option<OAuth2ProviderConfig> {
+    match platform {
+        "tumblr" => Some(OAuth2ProviderConfig {
+            platform: "tumblr",
+            authorize_url: TUMBLR_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://api.tumblr.com/v2/oauth2/token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_TUMBLR_SCOPES,
+            default_scopes: &["basic", "write", "offline_access"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "linkedin" => Some(OAuth2ProviderConfig {
+            platform: "linkedin",
+            authorize_url: LINKEDIN_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://www.linkedin.com/oauth/v2/accessToken",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_LINKEDIN_SCOPES,
+            default_scopes: &["openid", "profile", "w_member_social"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "pinterest" => Some(OAuth2ProviderConfig {
+            platform: "pinterest",
+            authorize_url: PINTEREST_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://api.pinterest.com/v5/oauth/token",
+            client_id_param: "client_id",
+            pkce_encoding: None,
+            requires_client_secret: true,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_PINTEREST_SCOPES,
+            default_scopes: &["boards:read", "pins:read", "pins:write", "user_accounts:read"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: true,
+            extra_authorize_param: None,
+        }),
+        "dribbble" => Some(OAuth2ProviderConfig {
+            platform: "dribbble",
+            authorize_url: DRIBBBLE_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://dribbble.com/oauth/token",
+            client_id_param: "client_id",
+            pkce_encoding: None,
+            requires_client_secret: true,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_DRIBBBLE_SCOPES,
+            default_scopes: &["public", "upload"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "twitch" => Some(OAuth2ProviderConfig {
+            platform: "twitch",
+            authorize_url: TWITCH_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://id.twitch.tv/oauth2/token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_TWITCH_SCOPES,
+            default_scopes: &["moderator:manage:announcements", "clips:edit"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "reddit" => Some(OAuth2ProviderConfig {
+            platform: "reddit",
+            authorize_url: REDDIT_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://www.reddit.com/api/v1/access_token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_REDDIT_SCOPES,
+            default_scopes: &["submit", "identity", "read"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: true,
+            extra_authorize_param: Some(("duration", "permanent")),
+        }),
+        _ => None,
+    }
+}
+
+/// Build an OAuth 2.0 authorization URL from a declarative config.
+pub fn build_authorize_url(
+    config: &OAuth2ProviderConfig,
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_verifier: Option<&str>,
+    scopes: Option<&[&str]>,
+) -> Result<String, String> {
+    let chosen = scopes.unwrap_or(config.default_scopes);
+    if chosen.is_empty() {
+        return Err("At least one OAuth scope is required.".into());
+    }
+    for s in chosen {
+        if !config.allowed_scopes.contains(s) {
+            return Err("Requested OAuth scope is not allowed.".into());
+        }
+    }
+    let scope_str = chosen.join(config.scope_separator);
+    let mut url = format!(
+        "{}?response_type=code&{}={}&redirect_uri={}&scope={}&state={}",
+        config.authorize_url,
+        config.client_id_param,
+        percent_encode(client_id),
+        percent_encode(redirect_uri),
+        percent_encode(&scope_str),
+        percent_encode(state),
+    );
+    if let Some(enc) = config.pkce_encoding {
+        let verifier = code_verifier
+            .ok_or_else(|| "PKCE code verifier is required for this platform.".to_string())?;
+        let challenge = enc.compute_challenge(verifier);
+        url.push_str(&format!(
+            "&code_challenge={}&code_challenge_method=S256",
+            percent_encode(&challenge)
+        ));
+    }
+    if let Some((k, v)) = config.extra_authorize_param {
+        url.push_str(&format!("&{}={}", percent_encode(k), percent_encode(v)));
+    }
+    Ok(url)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshedOAuth2Token {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at: Option<u64>,
+}
+
+/// Refresh an OAuth 2.0/2.1 access token using the stored `refresh` slot.
+///
+/// For providers with `rotating_refresh_token == true` (e.g. SoundCloud), both
+/// the new `access` and new `refresh` tokens are persisted atomically (and we
+/// refuse empty/missing replacements) before returning so crashes/retries do not
+/// drop the user's single-use refresh token.
+pub fn refresh_oauth2_token(
+    config: &OAuth2ProviderConfig,
+    client_id: &str,
+    now_secs: u64,
+    keyring: &dyn KeyringStore,
+    http: &mut dyn SocialHttpTransport,
+) -> Result<RefreshedOAuth2Token, SocialAdapterError> {
+    let refresh_token = load_secret(keyring, config.platform, "refresh")?
+        .map(|s| s.expose().to_string())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            SocialAdapterError::new(
+                "auth_expired",
+                "Saved session expired and no refresh token is available. Reconnect your account.",
+            )
+        })?;
+    let client_secret = load_secret(keyring, config.platform, "client_secret")?
+        .map(|s| s.expose().to_string())
+        .filter(|s| !s.trim().is_empty());
+
+    let mut form = format!(
+        "grant_type=refresh_token&refresh_token={}",
+        percent_encode(&refresh_token)
+    );
+    let mut headers = Vec::new();
+    if config.use_basic_auth_token_exchange {
+        let secret = client_secret.as_deref().unwrap_or("");
+        let basic = base64_encode(format!("{client_id}:{secret}").as_bytes());
+        headers.push(("Authorization".to_string(), format!("Basic {basic}")));
+    } else {
+        form.push_str(&format!(
+            "&{}={}",
+            config.client_id_param,
+            percent_encode(client_id)
+        ));
+        if let Some(ref secret) = client_secret {
+            form.push_str(&format!("&client_secret={}", percent_encode(secret)));
+        }
+    }
+
+    let resp = http
+        .execute(&SocialHttpRequest {
+            method: "POST".into(),
+            url: config.token_url.to_string(),
+            headers,
+            body: Some(form),
+            form_encoded: true,
+        })
+        .map_err(|e| SocialAdapterError::new("network", e.message))?;
+
+    if !(200..300).contains(&resp.status) {
+        return Err(SocialAdapterError::new(
+            "auth_expired",
+            "Token refresh failed. Reconnect your account.",
+        ));
+    }
+
+    let data = resp.json().ok_or_else(|| {
+        SocialAdapterError::new("invalid_response", "Invalid token refresh response.")
+    })?;
+    let new_access = data
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            SocialAdapterError::new(
+                "invalid_response",
+                "Token refresh did not return an access token.",
+            )
+        })?;
+    let new_refresh = data
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if config.rotating_refresh_token && new_refresh.is_none() {
+        return Err(SocialAdapterError::new(
+            "invalid_response",
+            "Token refresh did not return a rotated refresh token.",
+        ));
+    }
+
+    let expires_at = data
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .map(|secs| now_secs.saturating_add(secs));
+
+    // Persist rotated refresh token first if rotating, then access token.
+    if let Some(ref r) = new_refresh {
+        save_secret_bounded(keyring, config.platform, "refresh", r)?;
+    }
+    save_secret_bounded(keyring, config.platform, "access", &new_access)?;
+
+    Ok(RefreshedOAuth2Token {
+        access_token: new_access,
+        refresh_token: new_refresh,
+        expires_at,
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -76,7 +394,7 @@ fn gen_flow_id() -> Result<String, &'static str> {
     Ok(hex_encode(&buf))
 }
 
-/// Start a loopback OAuth 2.0 PKCE flow for `mastodon` or `tumblr`.
+/// Start a loopback OAuth 2.0/2.1 flow for any configured platform.
 #[allow(clippy::too_many_arguments)]
 pub fn start_generic_oauth2_flow(
     platform: &str,
@@ -88,15 +406,14 @@ pub fn start_generic_oauth2_flow(
     keyring: Arc<dyn KeyringStore + Send + Sync>,
     http: &mut dyn SocialHttpTransport,
 ) -> Result<(ActiveGenericOAuth2Flow, String), String> {
-    let (client_id, client_secret, authorize_url, token_url, instance_url) = match platform {
-        "mastodon" => {
+    let (client_id, client_secret, authorize_url, token_url, instance_url, pkce_encoding, scope_sep, allowed_scopes, default_scopes, use_basic_auth, extra_param, client_id_param, use_sandbox) =
+        if platform == "mastodon" {
             let raw_instance = params
                 .get("instance_url")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Mastodon instance domain is required.".to_string())?;
             let (base, _host) = normalize_public_instance_url(raw_instance)
                 .map_err(|m| m.to_string())?;
-            // Dynamic app registration per Mastodon spec.
             let reg = http
                 .execute(&SocialHttpRequest {
                     method: "POST".into(),
@@ -116,7 +433,9 @@ pub fn start_generic_oauth2_flow(
             if !(200..300).contains(&reg.status) {
                 return Err("Mastodon app registration failed.".into());
             }
-            let data = reg.json().ok_or_else(|| "Invalid Mastodon registration response.".to_string())?;
+            let data = reg
+                .json()
+                .ok_or_else(|| "Invalid Mastodon registration response.".to_string())?;
             let cid = data
                 .get("client_id")
                 .and_then(Value::as_str)
@@ -134,15 +453,25 @@ pub fn start_generic_oauth2_flow(
                 format!("{base}/oauth/authorize"),
                 format!("{base}/oauth/token"),
                 Some(base),
+                Some(PkceEncoding::Base64Url),
+                " ",
+                ALLOWED_MASTODON_SCOPES,
+                &["read", "read:accounts", "write:statuses"][..],
+                false,
+                None,
+                "client_id",
+                false,
             )
-        }
-        "tumblr" => {
+        } else {
+            let cfg = static_oauth2_provider_config(platform).ok_or_else(|| {
+                "OAuth 2.0 browser flow is not supported for this platform.".to_string()
+            })?;
             let cid = params
                 .get("client_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Tumblr client_id is required.".to_string())?
+                .ok_or_else(|| format!("{} client_id is required.", platform))?
                 .to_string();
             let csec = params
                 .get("client_secret")
@@ -150,35 +479,63 @@ pub fn start_generic_oauth2_flow(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            if cfg.requires_client_secret && csec.is_none() {
+                return Err(format!("{} client_secret is required.", platform));
+            }
+            let use_sandbox = params
+                .get("use_sandbox")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tok_url = if platform == "pinterest" && use_sandbox {
+                "https://api-sandbox.pinterest.com/v5/oauth/token".to_string()
+            } else {
+                cfg.token_url.to_string()
+            };
             (
                 cid,
                 csec,
-                TUMBLR_OAUTH2_AUTHORIZE_URL.to_string(),
-                "https://api.tumblr.com/v2/oauth2/token".to_string(),
+                cfg.authorize_url.to_string(),
+                tok_url,
                 None,
+                cfg.pkce_encoding,
+                cfg.scope_separator,
+                cfg.allowed_scopes,
+                cfg.default_scopes,
+                cfg.use_basic_auth_token_exchange,
+                cfg.extra_authorize_param,
+                cfg.client_id_param,
+                use_sandbox,
             )
-        }
-        _ => return Err("OAuth 2.0 browser flow is not supported for this platform.".into()),
-    };
+        };
 
-    let verifier = gen_token(32).map_err(|m| m.to_string())?;
-    let challenge = base64url_encode(&sha256_bytes(verifier.as_bytes()));
+    let verifier = if pkce_encoding.is_some() {
+        Some(gen_token(32).map_err(|m| m.to_string())?)
+    } else {
+        None
+    };
     let state_tok = gen_token(24).map_err(|m| m.to_string())?;
     let flow_id = gen_flow_id().map_err(|m| m.to_string())?;
-    let scope = match platform {
-        "mastodon" => "read read:accounts write:statuses",
-        "tumblr" => "basic write offline_access",
-        _ => "",
-    };
 
-    let auth_url = format!(
-        "{authorize_url}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
+    let scope_str = default_scopes.join(scope_sep);
+    let _ = allowed_scopes;
+    let mut auth_url = format!(
+        "{authorize_url}?response_type=code&{client_id_param}={}&redirect_uri={}&scope={}&state={}",
         percent_encode(&client_id),
         percent_encode(X_OAUTH2_REDIRECT_URI),
-        percent_encode(scope),
+        percent_encode(&scope_str),
         percent_encode(&state_tok),
-        percent_encode(&challenge),
     );
+    if let (Some(enc), Some(ver)) = (pkce_encoding, verifier.as_deref()) {
+        let challenge = enc.compute_challenge(ver);
+        auth_url.push_str(&format!(
+            "&code_challenge={}&code_challenge_method=S256",
+            percent_encode(&challenge)
+        ));
+    }
+    if let Some((k, v)) = extra_param {
+        auth_url.push_str(&format!("&{}={}", percent_encode(k), percent_encode(v)));
+    }
+
     validate_external_url(&auth_url)
         .map_err(|_| "Generated authorization URL failed safety validation.".to_string())?;
 
@@ -243,22 +600,35 @@ pub fn start_generic_oauth2_flow(
         };
 
         let mut form = format!(
-            "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+            "grant_type=authorization_code&code={}&redirect_uri={}",
             percent_encode(&code),
             percent_encode(X_OAUTH2_REDIRECT_URI),
-            percent_encode(&client_id),
-            percent_encode(&verifier),
         );
-        if let Some(ref secret) = client_secret {
-            form.push_str("&client_secret=");
-            form.push_str(&percent_encode(secret));
+        let mut headers = Vec::new();
+        if use_basic_auth {
+            let secret = client_secret.as_deref().unwrap_or("");
+            let basic = base64_encode(format!("{client_id}:{secret}").as_bytes());
+            headers.push(("Authorization".to_string(), format!("Basic {basic}")));
+        } else {
+            form.push_str(&format!(
+                "&{client_id_param}={}",
+                percent_encode(&client_id)
+            ));
+            if let Some(ref secret) = client_secret {
+                form.push_str("&client_secret=");
+                form.push_str(&percent_encode(secret));
+            }
+        }
+        if let Some(ref ver) = verifier {
+            form.push_str("&code_verifier=");
+            form.push_str(&percent_encode(ver));
         }
 
         let mut tr = PinnedSocialHttpTransport;
         let token_resp = match tr.execute(&SocialHttpRequest {
             method: "POST".into(),
             url: token_url,
-            headers: vec![],
+            headers,
             body: Some(form),
             form_encoded: true,
         }) {
@@ -271,21 +641,36 @@ pub fn start_generic_oauth2_flow(
             }
         };
         let tok_json = token_resp.json().unwrap_or(Value::Null);
-        let Some(access_token) = tok_json.get("access_token").and_then(Value::as_str).map(str::to_string) else {
+        let Some(access_token) = tok_json
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
             *state_bg.lock().expect("oauth2 lock") = GenericOAuth2State::Failed {
                 message: "Provider did not return an access token.".into(),
             };
             return;
         };
-        let mut connect_params = json!({ "access_token": access_token });
+        let mut connect_params = json!({
+            "access_token": access_token,
+            "client_id": client_id,
+        });
+        if let Some(secret) = client_secret {
+            connect_params["client_secret"] = Value::String(secret);
+        }
         if let Some(inst) = instance_url {
             connect_params["instance_url"] = Value::String(inst);
         }
         if let Some(refresh) = tok_json.get("refresh_token").and_then(Value::as_str) {
             connect_params["refresh_token"] = Value::String(refresh.to_string());
         }
-        let mut relay = crate::social::nostr::TlsNostrRelayTransport;
-        let _ = &mut relay;
+        if let Some(expires_in) = tok_json.get("expires_in").and_then(Value::as_u64) {
+            connect_params["token_expires_at"] = Value::Number(now_secs.saturating_add(expires_in).into());
+        }
+        if use_sandbox {
+            connect_params["use_sandbox"] = Value::Bool(true);
+        }
+
         match connect_platform(
             &platform_bg,
             &connect_params,
@@ -316,4 +701,176 @@ pub fn start_generic_oauth2_flow(
         },
         auth_url,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring::{KeyringError, SecretString};
+    use crate::social::http::{SocialHttpError, SocialHttpResponse};
+    use std::collections::HashMap;
+
+    struct InMemoryKeyring(Mutex<HashMap<String, String>>);
+    impl InMemoryKeyring {
+        fn new() -> Self {
+            Self(Mutex::new(HashMap::new()))
+        }
+    }
+    impl KeyringStore for InMemoryKeyring {
+        fn set(&self, key_ref: &str, secret: &SecretString) -> Result<(), KeyringError> {
+            self.0.lock().unwrap().insert(key_ref.to_string(), secret.expose().to_string());
+            Ok(())
+        }
+        fn get(&self, key_ref: &str) -> Result<SecretString, KeyringError> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(key_ref)
+                .cloned()
+                .map(SecretString::new)
+                .ok_or(KeyringError::NotFound)
+        }
+        fn delete(&self, key_ref: &str) -> Result<(), KeyringError> {
+            self.0.lock().unwrap().remove(key_ref);
+            Ok(())
+        }
+    }
+
+    struct MockHttp {
+        status: u16,
+        body: String,
+        last_req: Option<SocialHttpRequest>,
+    }
+
+    impl SocialHttpTransport for MockHttp {
+        fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
+            self.last_req = Some(req.clone());
+            Ok(SocialHttpResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn pkce_encodings_match_rfc7636_and_hex_lower() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            PkceEncoding::Base64Url.compute_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let hex = PkceEncoding::HexLower.compute_challenge(verifier);
+        assert_eq!(hex.len(), 64);
+        assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    }
+
+    #[test]
+    fn token_auth_scheme_formats_bearer_and_oauth() {
+        assert_eq!(TokenAuthScheme::Bearer.format_header("abc"), "Bearer abc");
+        assert_eq!(TokenAuthScheme::OAuth.format_header("abc"), "OAuth abc");
+    }
+
+    #[test]
+    fn build_authorize_url_supports_pkce_hex_client_key_and_comma_scopes() {
+        let tiktok_cfg = OAuth2ProviderConfig {
+            platform: "tiktok",
+            authorize_url: "https://www.tiktok.com/v2/auth/authorize/",
+            token_url: "https://open.tiktokapis.com/v2/oauth/token/",
+            client_id_param: "client_key",
+            pkce_encoding: Some(PkceEncoding::HexLower),
+            requires_client_secret: true,
+            scope_separator: ",",
+            allowed_scopes: &["user.info.basic", "video.publish"],
+            default_scopes: &["user.info.basic", "video.publish"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        };
+        let url = build_authorize_url(
+            &tiktok_cfg,
+            "my_key",
+            X_OAUTH2_REDIRECT_URI,
+            "st123",
+            Some("verifier_123456"),
+            None,
+        )
+        .unwrap();
+        assert!(url.contains("client_key=my_key"));
+        assert!(url.contains("scope=user.info.basic%2Cvideo.publish"));
+        assert!(url.contains("code_challenge_method=S256"));
+    }
+
+    #[test]
+    fn refresh_oauth2_token_rotates_single_use_refresh_atomically() {
+        let kr = InMemoryKeyring::new();
+        kr.set("social:soundcloud:refresh", &SecretString::new("old_ref")).unwrap();
+        kr.set("social:soundcloud:access", &SecretString::new("old_acc")).unwrap();
+
+        let cfg = OAuth2ProviderConfig {
+            platform: "soundcloud",
+            authorize_url: "https://secure.soundcloud.com/authorize",
+            token_url: "https://secure.soundcloud.com/oauth/token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: &["non-expiring"],
+            default_scopes: &["non-expiring"],
+            token_auth_scheme: TokenAuthScheme::OAuth,
+            rotating_refresh_token: true,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        };
+
+        // Missing refresh_token in response MUST fail without clobbering old token.
+        let mut bad_http = MockHttp {
+            status: 200,
+            body: r#"{"access_token":"new_acc","expires_in":3600}"#.into(),
+            last_req: None,
+        };
+        let err = refresh_oauth2_token(&cfg, "sc_cid", 1000, &kr, &mut bad_http).unwrap_err();
+        assert_eq!(err.kind, "invalid_response");
+        assert_eq!(kr.get("social:soundcloud:refresh").unwrap().expose(), "old_ref");
+        assert_eq!(kr.get("social:soundcloud:access").unwrap().expose(), "old_acc");
+
+        // Valid rotating response updates both slots.
+        let mut ok_http = MockHttp {
+            status: 200,
+            body: r#"{"access_token":"new_acc","refresh_token":"new_ref","expires_in":3600}"#.into(),
+            last_req: None,
+        };
+        let res = refresh_oauth2_token(&cfg, "sc_cid", 1000, &kr, &mut ok_http).unwrap();
+        assert_eq!(res.access_token, "new_acc");
+        assert_eq!(res.refresh_token.as_deref(), Some("new_ref"));
+        assert_eq!(res.expires_at, Some(4600));
+        assert_eq!(kr.get("social:soundcloud:refresh").unwrap().expose(), "new_ref");
+        assert_eq!(kr.get("social:soundcloud:access").unwrap().expose(), "new_acc");
+    }
+
+    #[test]
+    fn refresh_oauth2_token_uses_basic_auth_for_pinterest() {
+        let kr = InMemoryKeyring::new();
+        kr.set("social:pinterest:refresh", &SecretString::new("pin_ref")).unwrap();
+        kr.set("social:pinterest:client_secret", &SecretString::new("pin_sec")).unwrap();
+        let cfg = static_oauth2_provider_config("pinterest").unwrap();
+        let mut http = MockHttp {
+            status: 200,
+            body: r#"{"access_token":"pin_new_acc","expires_in":2592000}"#.into(),
+            last_req: None,
+        };
+        let res = refresh_oauth2_token(&cfg, "pin_cid", 2000, &kr, &mut http).unwrap();
+        assert_eq!(res.access_token, "pin_new_acc");
+        let auth = http
+            .last_req
+            .as_ref()
+            .unwrap()
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert!(auth.starts_with("Basic "));
+        assert!(!auth.contains("pin_sec"));
+    }
 }
