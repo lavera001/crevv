@@ -24,8 +24,9 @@ import {
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
 import { formatBytes, resolveArtifactUrl, type DraftArtifactWire } from "../../lib/draftMedia";
-import { isPlatformLiveConnectable } from "../state/socialStatus";
+import { isPlatformLiveConnectable, useSocialStatusOptional } from "../state/socialStatus";
 import { useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
+import { DarkSelect } from "./DarkSelect";
 import { Modal } from "./Modal";
 
 export interface PublishSlotItem {
@@ -115,6 +116,10 @@ type PlatformRuntime = {
   preflight: PublishPreflightResult | null;
   preflightError: string | null;
   allowDuplicate: boolean;
+  publishMode: "publish" | "draft";
+  targetId: string;
+  titleText: string;
+  tagsText: string;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
@@ -270,7 +275,18 @@ export function PublishConfirmModal({
   onPlatformError,
 }: PublishConfirmModalProps) {
   const dispatch = useWorkbenchDispatchOptional();
+  const socialCtx = useSocialStatusOptional();
   const isBatch = Array.isArray(slots);
+  // Optional default-OFF realistic AI media toggle (hidden on plain-text posts).
+  const hasMediaContext = mediaArtifacts.length > 0;
+  const [containsRealisticAiMedia, setContainsRealisticAiMedia] = useState(false);
+  const aiMediaKind = useMemo(() => {
+    if (!hasMediaContext || !containsRealisticAiMedia) return "text_only" as const;
+    const first = mediaArtifacts[0]?.form;
+    if (first === "video") return "realistic_video" as const;
+    if (first === "audio") return "realistic_audio" as const;
+    return "realistic_image" as const;
+  }, [containsRealisticAiMedia, hasMediaContext, mediaArtifacts]);
 
   const normalizedSlots: PublishSlotItem[] = useMemo(() => {
     if (slots) return slots;
@@ -318,6 +334,10 @@ export function PublishConfirmModal({
           preflight: null,
           preflightError: null,
           allowDuplicate: false,
+          publishMode: "publish",
+          targetId: socialCtx?.accounts[pid]?.targets?.[0]?.id ?? "",
+          titleText: slot.title ?? "",
+          tagsText: "",
           result: null,
           error: null,
         };
@@ -332,6 +352,8 @@ export function PublishConfirmModal({
 
   const [batchPublishing, setBatchPublishing] = useState(false);
   const mountedRef = useRef(true);
+  const runtimeRef = useRef(runtimeMap);
+  runtimeRef.current = runtimeMap;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -401,36 +423,60 @@ export function PublishConfirmModal({
         }
       }
 
-      for (const pid of livePlats) {
-        const hasOverride = !isBatch && overrideSet.has(pid);
-        const overrideText = resolveInitialTextForPlatform(slot, pid);
-        patchPlatform(slot.slotId, pid, { loading: true, preflightError: null, error: null });
-        try {
-          const pf = await publishPreflight({
-            platform: pid,
-            draft_id: slot.draftId,
-            text: hasOverride ? overrideText : undefined,
-          });
-          patchPlatform(slot.slotId, pid, {
-            loading: false,
-            preflight: pf,
-            draftText: hasOverride ? overrideText : sharedLoadedText,
-            draftUpdatedAt: pf.draft_updated_at ?? sharedUpdatedAt,
-          });
-        } catch (err) {
-          const parsed = extractErrorState(err, pid);
-          patchPlatform(slot.slotId, pid, {
-            loading: false,
-            preflight: null,
-            preflightError: parsed.message,
-          });
-        }
+      // Run preflight checks with bounded concurrency (max 4 in flight).
+      const CONCURRENCY = 4;
+      for (let i = 0; i < livePlats.length; i += CONCURRENCY) {
+        const chunk = livePlats.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          chunk.map(async (pid) => {
+            const hasOverride = !isBatch && overrideSet.has(pid);
+            const overrideText = resolveInitialTextForPlatform(slot, pid);
+            const cur = runtimeRef.current[slot.slotId]?.platforms[pid];
+            patchPlatform(slot.slotId, pid, { loading: true, preflightError: null, error: null });
+            try {
+              const pf = await publishPreflight({
+                platform: pid,
+                draft_id: slot.draftId,
+                text: hasOverride ? overrideText : undefined,
+                title: cur?.titleText?.trim() || slot.title || undefined,
+                tags: cur?.tagsText
+                  ? cur.tagsText.split(",").map((t) => t.trim()).filter(Boolean)
+                  : undefined,
+                target_id: cur?.targetId || undefined,
+                publish_mode: cur?.publishMode ?? "publish",
+                ai_media_kind: aiMediaKind,
+                ai_disclosure_selected: false,
+              });
+              patchPlatform(slot.slotId, pid, {
+                loading: false,
+                preflight: pf,
+                draftText: hasOverride ? overrideText : sharedLoadedText,
+                draftUpdatedAt: pf.draft_updated_at ?? sharedUpdatedAt,
+              });
+            } catch (err) {
+              const parsed = extractErrorState(err, pid);
+              patchPlatform(slot.slotId, pid, {
+                loading: false,
+                preflight: null,
+                preflightError: parsed.message,
+              });
+            }
+          }),
+        );
       }
     },
-    [isBatch, overrideSet, patchPlatform, resolveInitialTextForPlatform],
+    [aiMediaKind, isBatch, overrideSet, patchPlatform, resolveInitialTextForPlatform],
   );
 
-  // Run preflight once on modal mount.
+  // Re-evaluate preflight AI disclosure hints when the user toggles the realistic AI media switch.
+  const prevAiToggleRef = useRef(containsRealisticAiMedia);
+  useEffect(() => {
+    if (prevAiToggleRef.current === containsRealisticAiMedia) return;
+    prevAiToggleRef.current = containsRealisticAiMedia;
+    for (const slot of normalizedSlots) {
+      void runPreflightForSlot(slot);
+    }
+  }, [containsRealisticAiMedia, normalizedSlots, runPreflightForSlot]);
   const preflightStartedRef = useRef(false);
   useEffect(() => {
     if (preflightStartedRef.current) return;
@@ -454,8 +500,8 @@ export function PublishConfirmModal({
     if (isBlockingWithoutDuplicate(rt.preflight)) return false;
     if (hasDuplicateCheck(rt.preflight) && !rt.allowDuplicate) return false;
     if (!rt.draftUpdatedAt) return false;
-    // Never auto-include X unknown_outcome in the generic submit/retry button.
-    if (pid === "x" && rt.error?.kind === "unknown_outcome" && !opts?.allowUnknownRetry) {
+    // Never auto-include uncertain outcomes for non-ATProto platforms in the generic submit/retry button.
+    if (pid !== "bluesky" && rt.error?.kind === "unknown_outcome" && !opts?.allowUnknownRetry) {
       return false;
     }
     return true;
@@ -515,6 +561,14 @@ export function PublishConfirmModal({
         draft_updated_at: rt.draftUpdatedAt,
         idempotency_key: rt.idempotencyKey,
         allow_duplicate: rt.allowDuplicate || undefined,
+        title: rt.titleText.trim() || slot.title || undefined,
+        tags: rt.tagsText
+          ? rt.tagsText.split(",").map((t) => t.trim()).filter(Boolean)
+          : undefined,
+        target_id: rt.targetId || undefined,
+        publish_mode: rt.publishMode,
+        ai_media_kind: aiMediaKind,
+        ai_disclosure_selected: false,
         ...(opts?.resolveUnknown ? { resolve_unknown: opts.resolveUnknown } : {}),
       });
       patchPlatform(slot.slotId, pid, { publishing: false, result: res, error: null });
@@ -656,7 +710,9 @@ export function PublishConfirmModal({
     const pubHref = rt.result ? postHref(rt.result) : null;
     const hasOverride = !isBatch && overrideSet.has(pid);
     const isWeighted = pf?.length_unit === "weighted";
-    const isXUnknown = isX && rt.error?.kind === "unknown_outcome";
+    const isUnknownOutcome = pid !== "bluesky" && rt.error?.kind === "unknown_outcome";
+    const desc = socialCtx?.getDescriptor(pid);
+    const connTargets = socialCtx?.accounts[pid]?.targets ?? [];
 
     return (
       <div
@@ -766,6 +822,47 @@ export function PublishConfirmModal({
                 Estimated X API cost: <strong>${pf.estimated_cost.total_usd}</strong> (billed to your X developer account; advisory only)
               </div>
             ) : null}
+            {hasMediaContext && containsRealisticAiMedia && pf.ai_disclosure_hint?.should_nudge ? (
+              <div
+                data-testid={`publish-ai-tip-${pid}`}
+                style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
+              >
+                {pf.ai_disclosure_hint.message}
+              </div>
+            ) : null}
+            {desc?.capabilities.supports_draft_mode ? (
+              <div className="od-row" style={{ gap: 8, alignItems: "center", fontSize: 12 }}>
+                <span>Mode:</span>
+                <label className="od-row" style={{ gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name={`publish-mode-${slot.slotId}-${pid}`}
+                    checked={rt.publishMode === "publish"}
+                    onChange={() => patchPlatform(slot.slotId, pid, { publishMode: "publish" })}
+                  />
+                  <span>Publish immediately</span>
+                </label>
+                <label className="od-row" style={{ gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name={`publish-mode-${slot.slotId}-${pid}`}
+                    checked={rt.publishMode === "draft"}
+                    onChange={() => patchPlatform(slot.slotId, pid, { publishMode: "draft" })}
+                  />
+                  <span>Save as draft</span>
+                </label>
+              </div>
+            ) : null}
+            {desc?.capabilities.supports_target_selector && connTargets.length > 0 ? (
+              <div className="od-row" style={{ gap: 6, fontSize: 12, alignItems: "center" }}>
+                <span>{desc.capabilities.target_label ?? "Target"}:</span>
+                <DarkSelect
+                  value={rt.targetId}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { targetId: e.target.value })}
+                  options={connTargets.map((t) => ({ value: t.id, label: t.label }))}
+                />
+              </div>
+            ) : null}
             {pf.links.length > 0 ? (
               <div style={{ fontSize: 11, color: "var(--ink-subtle)" }}>
                 Links: {pf.links.map((l) => l.uri).join(", ")}
@@ -845,26 +942,26 @@ export function PublishConfirmModal({
             style={{ "--od-gap": "6px", fontSize: 12, color: "var(--danger, #c62828)" } as CSSProperties}
           >
             <div>{rt.error.message}</div>
-            {isXUnknown ? (
+            {isUnknownOutcome ? (
               <div
                 className="od-cluster"
                 style={{ "--od-gap": "6px", flexWrap: "wrap" } as CSSProperties}
-                data-testid="publish-x-unknown-actions"
+                data-testid={isX ? "publish-x-unknown-actions" : `publish-${pid}-unknown-actions`}
               >
                 <button
                   type="button"
                   className="pill-btn pill-light pill-sm"
                   disabled={rt.resolving || rt.publishing || !rt.error.recordId}
-                  data-testid="publish-x-mark-published-btn"
+                  data-testid={isX ? "publish-x-mark-published-btn" : `publish-${pid}-mark-published-btn`}
                   onClick={() => void resolveXUnknownAsPublished(slot, pid)}
                 >
-                  {rt.resolving ? "Updating..." : "Check X & Mark as Published"}
+                  {rt.resolving ? "Updating..." : `Check ${platName} & Mark as Published`}
                 </button>
                 <button
                   type="button"
                   className="pill-btn pill-outline pill-sm"
                   disabled={rt.resolving || rt.publishing}
-                  data-testid="publish-x-retry-btn"
+                  data-testid={isX ? "publish-x-retry-btn" : `publish-${pid}-retry-btn`}
                   onClick={() => void publishOnePlatform(slot, pid, { resolveUnknown: "retry" })}
                 >
                   {rt.publishing ? "Retrying..." : "Retry Publishing"}
@@ -890,14 +987,16 @@ export function PublishConfirmModal({
             type="button"
             className="pill-btn pill-outline pill-sm"
             style={{ alignSelf: "flex-start" }}
-            data-testid={isX ? "publish-connect-x-btn" : "publish-connect-bluesky-btn"}
+            data-testid={
+              isX
+                ? "publish-connect-x-btn"
+                : pid === "bluesky"
+                  ? "publish-connect-bluesky-btn"
+                  : `publish-connect-${pid}-btn`
+            }
             onClick={openPersonaSettings}
           >
-            {isX
-              ? isExpired
-                ? "Reconnect X in Persona"
-                : "Connect X in Persona"
-              : "Connect Bluesky in Persona"}
+            {isExpired ? `Reconnect ${platName} in Persona` : `Connect ${platName} in Persona`}
           </button>
         ) : null}
       </div>
@@ -972,6 +1071,19 @@ export function PublishConfirmModal({
         {mediaArtifacts.length > 0 ? (
           <div className="od-stack" data-testid="publish-media-artifacts" style={{ "--od-gap": "8px" } as CSSProperties}>
             <div style={{ fontSize: 12, fontWeight: 600 }}>Generated media files ({mediaArtifacts.length})</div>
+            <label
+              className="od-row"
+              style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
+              data-testid="publish-ai-media-toggle-label"
+            >
+              <input
+                type="checkbox"
+                checked={containsRealisticAiMedia}
+                data-testid="publish-ai-media-toggle"
+                onChange={(e) => setContainsRealisticAiMedia(e.target.checked)}
+              />
+              <span>Contains realistic AI image/video/audio?</span>
+            </label>
             {mediaArtifacts.map((art) => {
               const url = resolveArtifactUrl(art);
               return (
@@ -996,6 +1108,21 @@ export function PublishConfirmModal({
                 </div>
               );
             })}
+          </div>
+        ) : null}
+        {!pureMedia && allTargets.length > 1 ? (
+          <div
+            data-testid="publish-summary-bar"
+            style={{ fontSize: 11.5, color: "var(--ink-muted)" }}
+          >
+            {readyCount} ready ·{" "}
+            {allTargets.filter(({ slot, pid }) => {
+              const rt = runtimeMap[slot.slotId]?.platforms[pid];
+              return Boolean(rt?.preflightError || (rt?.preflight && isBlockingWithoutDuplicate(rt.preflight)));
+            }).length}{" "}
+            blocked ·{" "}
+            {allTargets.filter(({ slot, pid }) => Boolean(runtimeMap[slot.slotId]?.platforms[pid]?.result)).length}{" "}
+            published
           </div>
         ) : null}
         {!pureMedia ? normalizedSlots.map(renderSlotBody) : null}

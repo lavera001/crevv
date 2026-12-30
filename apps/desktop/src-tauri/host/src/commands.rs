@@ -384,49 +384,29 @@ pub fn bridge_plugin_host_script_run(params: serde_json::Value) -> BridgeRespons
     plugin_host_script_run(params)
 }
 
-const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
-
-fn run_opener(program: &str, args: &[&str]) -> Result<(), String> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("Failed to launch system browser opener: {err}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if stderr.is_empty() {
-        Err(format!(
-            "System browser opener exited with status {}",
-            output.status
-        ))
-    } else {
-        Err(format!("System browser opener failed: {stderr}"))
-    }
+#[tauri::command]
+pub fn bridge_social_platforms() -> BridgeResponse {
+    crevv_desktop_bridge::social_platforms()
 }
 
 #[tauri::command]
-pub fn open_bluesky_app_passwords() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        return run_opener("/usr/bin/open", &[BLUESKY_APP_PASSWORDS_URL]);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return run_opener("xdg-open", &[BLUESKY_APP_PASSWORDS_URL]);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return run_opener(
-            "rundll32",
-            &["url.dll,FileProtocolHandler", BLUESKY_APP_PASSWORDS_URL],
-        );
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        Err("Opening external links is not supported on this platform.".to_string())
-    }
+pub fn bridge_social_probe_permissions(params: serde_json::Value) -> BridgeResponse {
+    crevv_desktop_bridge::social_probe_permissions(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_oauth2_start(params: serde_json::Value) -> BridgeResponse {
+    crevv_desktop_bridge::social_oauth2_start(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_oauth2_poll(params: serde_json::Value) -> BridgeResponse {
+    crevv_desktop_bridge::social_oauth2_poll(params)
+}
+
+#[tauri::command]
+pub fn bridge_social_oauth2_cancel(params: serde_json::Value) -> BridgeResponse {
+    crevv_desktop_bridge::social_oauth2_cancel(params)
 }
 
 #[cfg(test)]

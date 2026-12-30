@@ -48,6 +48,7 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useSocialStatusOptional,
   useXState,
 } from "../state/socialStatus";
 import type { StudioMode, WorkbenchAction } from "../state/actions";
@@ -177,6 +178,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider（纯视觉单测）降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const socialCtx = useSocialStatusOptional();
   const bluesky = useBlueskyState();
   const xState = useXState();
   const emptyFallback = createInitialWorkbenchData();
@@ -348,13 +350,32 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const inFlight = draftPhase === "queued" || draftPhase === "waiting" || draftPhase === "streaming";
   const editorReadOnly = inFlight || syncedDraft.generating;
 
-  /// CV-74 任务15 / O-6=A：Auto-Adapt 为三目的地写确定性适配文案（非 bundleLayers、非仅 toast，M23）。
+  /// Auto-adapt selected destinations using core registry strategy guidance.
   function autoAdaptCopy(): void {
-    const overrides: Record<string, string> = {
-      x: `${s.title || "Untitled"} — a thread you can scroll. ${s.hashtags.slice(0, 3).join(" ")}`.trim(),
-      rednote: `${s.title || "Untitled"} · Visual essay, ${s.hashtags.slice(0, 3).join(" ")}`.trim(),
-      linkedin: `${s.title || "Untitled"} — professional angle. ${s.hashtags.slice(0, 3).join(" ")}`.trim(),
-    };
+    const title = s.title || "Untitled";
+    const overrides: Record<string, string> = {};
+    const targets = s.selectedPlatforms.length > 0 ? s.selectedPlatforms : ["bluesky", "x"];
+    for (const pid of targets) {
+      const desc = socialCtx?.getDescriptor(pid);
+      const maxTags = desc?.capabilities.max_tags ?? 3;
+      const tags = s.hashtags.slice(0, maxTags).join(" ");
+      const baseBody = s.body.trim();
+      if (pid === "x") {
+        overrides[pid] = `${title} — ${baseBody.slice(0, 180)} ${tags}`.trim();
+      } else if (pid === "farcaster") {
+        overrides[pid] = `${title}: ${baseBody.slice(0, 220)}`.trim();
+      } else if (pid === "slack") {
+        overrides[pid] = `*${title}*\n${baseBody.replace(/\*\*([^*]+)\*\*/g, "*$1*")}`.trim();
+      } else if (pid === "discord") {
+        overrides[pid] = `**${title}**\n${baseBody.slice(0, 1800)}`.trim();
+      } else if (pid === "telegram") {
+        overrides[pid] = `<b>${title}</b>\n${baseBody.slice(0, 3800)}`.trim();
+      } else if (desc?.capabilities.supports_title) {
+        overrides[pid] = `## ${title}\n\n${baseBody}${tags ? `\n\n${tags}` : ""}`.trim();
+      } else {
+        overrides[pid] = `${title} — ${baseBody}${tags ? ` ${tags}` : ""}`.trim();
+      }
+    }
     act({ type: "studio/setPlatformOverrides", overrides });
   }
 
@@ -1550,11 +1571,22 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 selected.map((id) => {
                   const st = distributeStatusFor(id);
                   const isLiveChannel = isPlatformLiveConnectable(id);
-                  const isConnected = isPlatformLiveConnected(id, bluesky, xState);
-                  const isX = id === "x";
-                  const chanStatus = isX ? xState.status : bluesky.status;
-                  const chanHandle = isX ? xState.handle : bluesky.handle;
-                  const chanLabel = isX ? "X" : "Bluesky";
+                  const isConnected = isPlatformLiveConnected(id, bluesky, xState, socialCtx?.accounts);
+                  const chanAcct = socialCtx?.accounts[id];
+                  const chanStatus =
+                    id === "x"
+                      ? xState.status
+                      : id === "bluesky"
+                        ? bluesky.status
+                        : (chanAcct?.status ?? "disconnected");
+                  const chanHandle =
+                    id === "x"
+                      ? xState.handle
+                      : id === "bluesky"
+                        ? bluesky.handle
+                        : (chanAcct?.handle ?? null);
+                  const chanLabel =
+                    socialCtx?.getDescriptor(id)?.display_name ?? PLATFORM_TITLE[id] ?? id;
                   const handleText = isLiveChannel
                     ? chanHandle
                       ? `@${chanHandle}`
@@ -1632,7 +1664,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   ) : null}
                 </div>
                 <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-                  These channels are coming soon. Only Bluesky and X support live connection right now.
+                  These channels are coming soon. Connected platforms above support live publishing.
                 </span>
               </div>
             ) : null}

@@ -62,6 +62,16 @@ pub struct PublishHistoryRecord {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_disclosure_selected: Option<bool>,
 }
 
 /// File-backed publish history table under `<root>/publish/history.json`.
@@ -130,16 +140,37 @@ impl PublishHistoryStore {
         did: &str,
         text_sha256: &str,
     ) -> Result<Option<PublishHistoryRecord>, StoreError> {
+        self.find_published_duplicate_ext(platform, draft_id, did, text_sha256, None, "publish")
+    }
+
+    /// Extended duplicate check scoped by destination `target_id` and
+    /// `publish_mode`. Draft saves (`publish_mode == "draft"`) never block a
+    /// live `publish`.
+    pub fn find_published_duplicate_ext(
+        &self,
+        platform: &str,
+        draft_id: &str,
+        did: &str,
+        text_sha256: &str,
+        target_id: Option<&str>,
+        publish_mode: &str,
+    ) -> Result<Option<PublishHistoryRecord>, StoreError> {
+        if publish_mode == "draft" {
+            return Ok(None);
+        }
         Ok(self
             .load_all()?
             .into_iter()
             .rev()
             .find(|r| {
+                let rec_mode = r.publish_mode.as_deref().unwrap_or("publish");
                 r.status == PublishRecordStatus::Published
+                    && rec_mode != "draft"
                     && r.platform == platform
                     && r.draft_id == draft_id
                     && r.did == did
                     && r.text_sha256 == text_sha256
+                    && r.target_id.as_deref() == target_id
             }))
     }
 
@@ -193,6 +224,11 @@ mod tests {
             created_at: created_at.to_string(),
             updated_at: created_at.to_string(),
             duplicate_of: None,
+            target_id: None,
+            instance_host: None,
+            title_sha256: None,
+            publish_mode: None,
+            ai_disclosure_selected: None,
         }
     }
 

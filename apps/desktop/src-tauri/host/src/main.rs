@@ -109,7 +109,11 @@ fn main() {
             commands::bridge_media_secret_unlock,
             commands::bridge_artifact_read,
             commands::bridge_plugin_host_script_run,
-            commands::open_bluesky_app_passwords,
+            commands::bridge_social_platforms,
+            commands::bridge_social_probe_permissions,
+            commands::bridge_social_oauth2_start,
+            commands::bridge_social_oauth2_poll,
+            commands::bridge_social_oauth2_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

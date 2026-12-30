@@ -36,6 +36,12 @@ aes-gcm = { workspace = true }
 scrypt = { workspace = true }
 getrandom = "0.4"
 rustls = { workspace = true }
+pulldown-cmark = { workspace = true }
+k256 = { workspace = true }
+bech32 = { workspace = true }
+chacha20 = { workspace = true }
+tungstenite = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

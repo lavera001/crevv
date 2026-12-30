@@ -110,7 +110,11 @@ export function sanitizeWorkflowText(value: unknown, maxLen = MAX_WORKFLOW_TEXT_
   if (!raw.trim()) return "";
   const cleaned = raw
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "[redacted]")
-    .replace(/\b(?:sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\b(?:sk-|AIza|xoxb-|ghp_)[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\bnsec1[0-9a-z]{16,}\b/gi, "[redacted]")
+    .replace(/bunker:\/\/[^\s"'<>]+/gi, "[redacted]")
+    .replace(/bot\d{8,10}:[A-Za-z0-9_-]{35}/g, "[redacted]")
+    .replace(/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g, "[redacted]")
     .replace(/https?:\/\/[^\s"'<>]+/gi, "[url]")
     .replace(/\s+/g, " ")
     .trim();
@@ -1113,10 +1117,9 @@ async function runStepsLoop(params: {
         ...(textDraftId ? { draftId: textDraftId } : {}),
         ...(mediaArtifacts.length > 0 ? { artifacts: mediaArtifacts } : {}),
       };
-      const primaryPlatform: "bluesky" | "x" =
-        (deps.workflow.platforms ?? []).includes("x") && !(deps.workflow.platforms ?? []).includes("bluesky")
-          ? "x"
-          : "bluesky";
+      const wfPlatforms = deps.workflow.platforms ?? [];
+      const primaryPlatform: string =
+        wfPlatforms.find((p) => p === "bluesky" || p === "x") ?? wfPlatforms[0] ?? "bluesky";
       record.pendingPublish = {
         draftId: textDraftId ?? "",
         platform: primaryPlatform,

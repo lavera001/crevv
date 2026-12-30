@@ -447,6 +447,7 @@ struct SocialRuntime {
     x_keyring_lock: Arc<Mutex<()>>,
     x_clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     x_oauth2_flow: Option<ActiveXOAuth2Flow>,
+    generic_oauth2_flow: Option<crate::social::oauth2::ActiveGenericOAuth2Flow>,
     x_callback_port: u16,
     x_oauth2_timeout: std::time::Duration,
     x_connection_gen: u64,
@@ -474,6 +475,7 @@ impl SocialRuntime {
             x_keyring_lock: Arc::new(Mutex::new(())),
             x_clock: Arc::new(default_unix_clock),
             x_oauth2_flow: None,
+            generic_oauth2_flow: None,
             x_callback_port: X_OAUTH2_CALLBACK_PORT,
             x_oauth2_timeout: std::time::Duration::from_secs(300),
             x_connection_gen: 0,
@@ -496,6 +498,7 @@ impl Default for SocialRuntime {
             x_keyring_lock: Arc::new(Mutex::new(())),
             x_clock: Arc::new(default_unix_clock),
             x_oauth2_flow: None,
+            generic_oauth2_flow: None,
             x_callback_port: X_OAUTH2_CALLBACK_PORT,
             x_oauth2_timeout: std::time::Duration::from_secs(300),
             x_connection_gen: 0,
@@ -998,9 +1001,14 @@ impl Core {
             "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
             "engine.secret.unlock" => self.engine_secret_unlock(request),
+            "social.platforms" => self.social_platforms(request),
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
             "social.disconnect" => self.social_disconnect(request),
+            "social.probe_permissions" => self.social_probe_permissions(request),
+            "social.oauth2.start" => self.social_oauth2_start(request),
+            "social.oauth2.poll" => self.social_oauth2_poll(request),
+            "social.oauth2.cancel" => self.social_oauth2_cancel(request),
             "social.x.oauth2.start" => self.social_x_oauth2_start(request),
             "social.x.oauth2.poll" => self.social_x_oauth2_poll(request),
             "social.x.oauth2.cancel" => self.social_x_oauth2_cancel(request),
@@ -3581,13 +3589,13 @@ impl Core {
             }
         };
 
-        if let Some(existing) = self.social.x_oauth2_flow.as_ref() {
-            if !existing.is_terminal() {
-                return (
-                    Self::x_auth_error_response(request.id, &XAuthError::FlowBusy),
-                    AfterResponse::Continue,
-                );
-            }
+        if self.social.x_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
+            || self.social.generic_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
+        {
+            return (
+                Self::x_auth_error_response(request.id, &XAuthError::FlowBusy),
+                AfterResponse::Continue,
+            );
         }
 
         let now_secs = (self.social.x_clock)();
@@ -3732,9 +3740,189 @@ impl Core {
         )
     }
 
-    /// `social.connect`: explicit Bluesky login via `createSession`, or X
-    /// OAuth 1.0a 4-key connect (`auth_mode: "oauth1"`). Rejects Bluesky-shaped
-    /// params on X and never echoes credentials.
+    /// `social.platforms`: return the single declarative platform registry.
+    fn social_platforms(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        (
+            ok(
+                request.id,
+                serde_json::json!({
+                    "platforms": crate::platform_registry::all_platform_descriptors(),
+                }),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    /// `social.probe_permissions`: optional read-only permission check for
+    /// Telegram, Discord, and Slack.
+    fn social_probe_permissions(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let Some(platform) = request.params.get("platform").and_then(|v| v.as_str()).map(str::trim) else {
+            return (
+                error(request.id, -32602, "social.probe_permissions: platform is required"),
+                AfterResponse::Continue,
+            );
+        };
+        let root = self.config_root();
+        let mut http = crate::social::http::PinnedSocialHttpTransport;
+        match crate::social::platforms::probe_permissions(
+            platform,
+            &root,
+            self.social.keyring.as_ref(),
+            &mut http,
+        ) {
+            Ok(result) => (
+                ok(request.id, serde_json::to_value(result).unwrap_or(serde_json::Value::Null)),
+                AfterResponse::Continue,
+            ),
+            Err(err) => (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    err.message,
+                    serde_json::json!({ "kind": err.kind }),
+                ),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// `social.oauth2.start`: generic loopback OAuth 2.0 PKCE start for X,
+    /// Mastodon, and Tumblr sharing port 53682.
+    fn social_oauth2_start(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let Some(platform) = request.params.get("platform").and_then(|v| v.as_str()).map(str::trim) else {
+            return (
+                error(request.id, -32602, "social.oauth2.start: platform is required"),
+                AfterResponse::Continue,
+            );
+        };
+        if platform == "x" {
+            let mut forwarded = request.clone();
+            if let Some(obj) = forwarded.params.as_object_mut() {
+                obj.remove("platform");
+            }
+            return self.social_x_oauth2_start(&forwarded);
+        }
+        if self.social.x_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
+            || self.social.generic_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
+        {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Another authorization flow is already in progress. Cancel it first.",
+                    serde_json::json!({ "kind": "flow_busy" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let now_secs = (self.social.x_clock)();
+        let root = self.config_root();
+        let mut http = crate::social::http::PinnedSocialHttpTransport;
+        match crate::social::oauth2::start_generic_oauth2_flow(
+            platform,
+            &request.params,
+            self.social.x_callback_port,
+            self.social.x_oauth2_timeout,
+            now_secs,
+            root,
+            Arc::clone(&self.social.keyring),
+            &mut http,
+        ) {
+            Ok((flow, authorize_url)) => {
+                let flow_id = flow.flow_id.clone();
+                let expires_at = flow.expires_at;
+                self.social.generic_oauth2_flow = Some(flow);
+                (
+                    ok(
+                        request.id,
+                        serde_json::json!({
+                            "platform": platform,
+                            "authorize_url": authorize_url,
+                            "flow_id": flow_id,
+                            "expires_at": expires_at,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+            Err(msg) => (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    msg,
+                    serde_json::json!({ "kind": "oauth2_start_failed" }),
+                ),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    fn social_oauth2_poll(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let Some(flow_id) = request.params.get("flow_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) else {
+            return (
+                error(request.id, -32602, "social.oauth2.poll: flow_id is required"),
+                AfterResponse::Continue,
+            );
+        };
+        if self.social.x_oauth2_flow.as_ref().is_some_and(|f| f.flow_id == flow_id) {
+            return self.social_x_oauth2_poll(request);
+        }
+        let Some(flow) = self.social.generic_oauth2_flow.as_ref() else {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Authorization flow not found.",
+                    serde_json::json!({ "kind": "flow_not_found" }),
+                ),
+                AfterResponse::Continue,
+            );
+        };
+        if flow.flow_id != flow_id {
+            return (
+                error_with_data(
+                    request.id,
+                    -32000,
+                    "Authorization flow not found.",
+                    serde_json::json!({ "kind": "flow_not_found" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let state = flow.poll();
+        let val = serde_json::to_value(&state)
+            .unwrap_or_else(|_| serde_json::json!({ "status": "failed", "message": "Authorization failed." }));
+        if !matches!(state, crate::social::oauth2::GenericOAuth2State::Pending) {
+            self.social.generic_oauth2_flow = None;
+        }
+        (ok(request.id, val), AfterResponse::Continue)
+    }
+
+    fn social_oauth2_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let Some(flow_id) = request.params.get("flow_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) else {
+            return (
+                error(request.id, -32602, "social.oauth2.cancel: flow_id is required"),
+                AfterResponse::Continue,
+            );
+        };
+        if self.social.x_oauth2_flow.as_ref().is_some_and(|f| f.flow_id == flow_id) {
+            return self.social_x_oauth2_cancel(request);
+        }
+        if let Some(flow) = self.social.generic_oauth2_flow.take() {
+            if flow.flow_id == flow_id {
+                flow.cancel();
+            } else {
+                self.social.generic_oauth2_flow = Some(flow);
+            }
+        }
+        (ok(request.id, serde_json::json!({ "cancelled": true })), AfterResponse::Continue)
+    }
+
+    /// `social.connect`: explicit Bluesky login via `createSession`, X
+    /// OAuth 1.0a 4-key connect, or any batch-1 platform adapter.
     fn social_connect(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         let Some(map) = request.params.as_object() else {
             return (
@@ -3844,6 +4032,33 @@ impl Core {
                 }
                 Err(err) => (
                     Self::x_auth_error_response(request.id, &err),
+                    AfterResponse::Continue,
+                ),
+            };
+        }
+        if crate::social::is_batch1_platform(platform) {
+            let root = self.config_root();
+            let now_secs = (self.social.x_clock)();
+            let mut http = crate::social::http::PinnedSocialHttpTransport;
+            return match crate::social::platforms::connect_platform(
+                platform,
+                &request.params,
+                &root,
+                self.social.keyring.as_ref(),
+                &mut http,
+                now_secs,
+            ) {
+                Ok(info) => (
+                    ok(request.id, serde_json::json!({ "platforms": [info.to_json()] })),
+                    AfterResponse::Continue,
+                ),
+                Err(err) => (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        err.message,
+                        serde_json::json!({ "kind": err.kind }),
+                    ),
                     AfterResponse::Continue,
                 ),
             };
@@ -4039,6 +4254,38 @@ impl Core {
                     ),
                 };
             }
+            if crate::social::is_batch1_platform(p) {
+                let probe = request
+                    .params
+                    .get("probe")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let root = self.config_root();
+                let now_secs = (self.social.x_clock)();
+                let mut http = crate::social::http::PinnedSocialHttpTransport;
+                return match crate::social::platforms::status_platform(
+                    p,
+                    &root,
+                    self.social.keyring.as_ref(),
+                    probe,
+                    &mut http,
+                    now_secs,
+                ) {
+                    Ok(info) => (
+                        ok(request.id, serde_json::json!({ "platforms": [info.to_json()] })),
+                        AfterResponse::Continue,
+                    ),
+                    Err(err) => (
+                        error_with_data(
+                            request.id,
+                            -32000,
+                            err.message,
+                            serde_json::json!({ "kind": err.kind }),
+                        ),
+                        AfterResponse::Continue,
+                    ),
+                };
+            }
             if p != "bluesky" {
                 platforms.push(serde_json::json!({
                     "platform": p,
@@ -4064,8 +4311,14 @@ impl Core {
             }
         };
 
+        let bsky_probe = request
+            .params
+            .get("probe")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let (status, handle, did) = match stored {
             None => ("disconnected", None, None),
+            Some(tokens) if !bsky_probe => ("connected", Some(tokens.handle), Some(tokens.did)),
             Some(tokens) => {
                 let mut transport = DynTransport(self.social.transport.as_mut());
                 match probe_session(&mut transport, &keyring, &self.social.endpoint, Some(&tokens))
@@ -4157,6 +4410,32 @@ impl Core {
                             serde_json::json!({
                                 "disconnected": true,
                                 "remote_deleted": remote_deleted,
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+                serde_json::Value::String(s) if crate::social::is_batch1_platform(s.trim()) => {
+                    let target = s.trim();
+                    if let Some(flow) = self.social.generic_oauth2_flow.as_ref() {
+                        if flow.platform == target {
+                            if let Some(f) = self.social.generic_oauth2_flow.take() {
+                                f.cancel();
+                            }
+                        }
+                    }
+                    let root = self.config_root();
+                    crate::social::platforms::disconnect_platform(
+                        target,
+                        &root,
+                        self.social.keyring.as_ref(),
+                    );
+                    return (
+                        ok(
+                            request.id,
+                            serde_json::json!({
+                                "disconnected": true,
+                                "remote_deleted": false,
                             }),
                         ),
                         AfterResponse::Continue,
@@ -4445,19 +4724,157 @@ impl Core {
             return self.publish_preflight_x(request.id, draft_id, text_override);
         }
 
+        if crate::social::is_batch1_platform(&platform) {
+            let root = self.config_root();
+            let mut draft_updated_at: Option<String> = None;
+            let mut effective_text = text_override.clone().unwrap_or_default();
+            if let Some(ref did_draft) = draft_id {
+                let draft_result = {
+                    let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+                    DraftStore::open(&root).and_then(|s| s.read(did_draft))
+                };
+                if let Ok(draft) = draft_result {
+                    draft_updated_at = Some(draft.updated_at.clone());
+                    if text_override.is_none() {
+                        effective_text = draft.text.clone();
+                    }
+                }
+            }
+            let title = request.params.get("title").and_then(|v| v.as_str()).map(str::to_string);
+            let tags = request
+                .params
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let target_id = request.params.get("target_id").and_then(|v| v.as_str()).map(str::to_string);
+            let publish_mode = request
+                .params
+                .get("publish_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("publish")
+                .to_string();
+            let content_format = request
+                .params
+                .get("content_format")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let ai_media_kind = crate::platform_registry::AiMediaKind::parse(
+                request.params.get("ai_media_kind").and_then(|v| v.as_str()),
+            )
+            .unwrap_or(crate::platform_registry::AiMediaKind::None);
+            let ai_disclosure_selected = request
+                .params
+                .get("ai_disclosure_selected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let meta = crate::social::load_meta(&root, &platform).ok().flatten();
+            let now_secs = (self.social.x_clock)();
+            let mut http = crate::social::http::PinnedSocialHttpTransport;
+            let status_info = crate::social::platforms::status_platform(
+                &platform,
+                &root,
+                self.social.keyring.as_ref(),
+                false,
+                &mut http,
+                now_secs,
+            )
+            .ok();
+            let connection = status_info
+                .as_ref()
+                .map(|s| s.status.clone())
+                .unwrap_or_else(|| "disconnected".to_string());
+            let account = status_info
+                .as_ref()
+                .filter(|s| s.status == "connected")
+                .map(|s| serde_json::json!({ "handle": s.handle, "account_id": s.account_id }));
+            let preflight = crate::social::platforms::preflight_platform(
+                &platform,
+                &crate::social::SocialPublishRequest {
+                    text: effective_text.clone(),
+                    title,
+                    tags,
+                    target_id: target_id.clone(),
+                    publish_mode: publish_mode.clone(),
+                    content_format,
+                    ai_media_kind,
+                    ai_disclosure_selected,
+                    has_media_caption: false,
+                },
+                meta.as_ref(),
+            );
+            let text_sha256 = crate::publish::sha256_hex(&effective_text);
+            let mut checks: Vec<serde_json::Value> = preflight
+                .checks
+                .into_iter()
+                .filter_map(|c| serde_json::to_value(c).ok())
+                .collect();
+            if connection != "connected" && platform != "medium" {
+                checks.insert(
+                    0,
+                    serde_json::json!({
+                        "id": "connection",
+                        "ok": false,
+                        "level": "block",
+                        "message": "Connect this platform before publishing.",
+                        "detail": "not_connected",
+                    }),
+                );
+            }
+            let ok_all = checks.iter().all(|c| c.get("level").and_then(|v| v.as_str()) != Some("block"));
+            let mut resp = serde_json::json!({
+                "ok": ok_all,
+                "platform": platform,
+                "account": account,
+                "connection": connection,
+                "checks": checks,
+                "graphemes": preflight.measured,
+                "grapheme_limit": preflight.limit,
+                "length_unit": preflight.length_unit,
+                "bytes": preflight.bytes,
+                "byte_limit": preflight.byte_limit,
+                "links": [],
+                "text_sha256": text_sha256,
+                "ai_disclosure_hint": preflight.ai_disclosure_hint,
+            });
+            if let Some(ts) = draft_updated_at {
+                resp["draft_updated_at"] = serde_json::Value::String(ts);
+            }
+            if let (Some(ref did_draft), Some(ref m)) = (&draft_id, &meta) {
+                let history = PublishHistoryStore::open(&root);
+                if let Ok(Some(dup)) = history.find_published_duplicate_ext(
+                    &platform,
+                    did_draft,
+                    &m.account_id,
+                    &text_sha256,
+                    target_id.as_deref(),
+                    &publish_mode,
+                ) {
+                    resp["already_published"] = serde_json::json!({
+                        "url": dup.url,
+                        "uri": dup.uri,
+                        "published_at": dup.updated_at,
+                        "record_id": dup.record_id,
+                    });
+                }
+            }
+            return (ok(request.id, resp), AfterResponse::Continue);
+        }
+
         let Some(adapter) = adapter_for_platform(&platform) else {
             let preview_text = text_override.unwrap_or_default();
-            let local = crate::publish::preflight_bluesky_full(&preview_text);
-            let mut checks = vec![serde_json::json!({
+            let text_sha256 = crate::publish::sha256_hex(&preview_text);
+            let checks = vec![serde_json::json!({
                 "id": "platform_support",
                 "ok": false,
                 "level": "block",
                 "message": "Live publishing is not yet supported for this platform.",
                 "detail": "platform_unsupported",
             })];
-            for c in &local.checks {
-                checks.push(serde_json::to_value(c).expect("check serializes"));
-            }
             return (
                 ok(
                     request.id,
@@ -4467,12 +4884,12 @@ impl Core {
                         "account": serde_json::Value::Null,
                         "connection": "unsupported",
                         "checks": checks,
-                        "graphemes": local.graphemes,
-                        "grapheme_limit": local.grapheme_limit,
-                        "bytes": local.bytes,
-                        "byte_limit": local.byte_limit,
-                        "links": local.links,
-                        "text_sha256": local.text_sha256,
+                        "graphemes": preview_text.chars().count(),
+                        "grapheme_limit": 0,
+                        "bytes": preview_text.len(),
+                        "byte_limit": 0,
+                        "links": [],
+                        "text_sha256": text_sha256,
                     }),
                 ),
                 AfterResponse::Continue,
@@ -4904,6 +5321,257 @@ impl Core {
         (ok(id, resp), AfterResponse::Continue)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn publish_post_batch1(
+        &mut self,
+        id: u64,
+        platform: &str,
+        draft_id: String,
+        draft_updated_at: String,
+        idempotency_key: String,
+        text_override: Option<String>,
+        allow_duplicate: bool,
+        retry_unknown: bool,
+        map: &serde_json::Map<String, serde_json::Value>,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        if let Err(err) = self.reconcile_leftover_sending() {
+            return (Self::publish_history_error(id, err), AfterResponse::Continue);
+        }
+        let root = self.config_root();
+        let draft = {
+            let _guard = self.drafts.store_lock.lock().expect("draft store lock poisoned");
+            DraftStore::open(&root).and_then(|s| s.read(&draft_id))
+        };
+        let draft = match draft {
+            Ok(d) => d,
+            Err(_) => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "Draft not found. Save your content as a draft before publishing.",
+                        serde_json::json!({ "kind": "content_rejected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        if draft.updated_at != draft_updated_at {
+            return (
+                error_with_data(
+                    id,
+                    -32000,
+                    "Draft changed since preflight. Review again before publishing.",
+                    serde_json::json!({ "kind": "draft_changed" }),
+                ),
+                AfterResponse::Continue,
+            );
+        }
+        let effective_text = text_override.unwrap_or_else(|| draft.text.clone());
+        let title = map.get("title").and_then(|v| v.as_str()).map(str::to_string);
+        let tags = map
+            .get("tags")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let target_id = map.get("target_id").and_then(|v| v.as_str()).map(str::to_string);
+        let publish_mode = map
+            .get("publish_mode")
+            .and_then(|v| v.as_str())
+            .filter(|s| *s == "draft" || *s == "publish")
+            .unwrap_or("publish")
+            .to_string();
+        let content_format = map.get("content_format").and_then(|v| v.as_str()).map(str::to_string);
+        let ai_media_kind = crate::platform_registry::AiMediaKind::parse(
+            map.get("ai_media_kind").and_then(|v| v.as_str()),
+        )
+        .unwrap_or(crate::platform_registry::AiMediaKind::None);
+        let ai_disclosure_selected = map
+            .get("ai_disclosure_selected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let meta = match crate::social::load_meta(&root, platform) {
+            Ok(Some(m)) => m,
+            _ => {
+                return (
+                    error_with_data(
+                        id,
+                        -32000,
+                        "Connect this platform before publishing.",
+                        serde_json::json!({ "kind": "not_connected" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+
+        let req = crate::social::SocialPublishRequest {
+            text: effective_text.clone(),
+            title: title.clone(),
+            tags,
+            target_id: target_id.clone(),
+            publish_mode: publish_mode.clone(),
+            content_format,
+            ai_media_kind,
+            ai_disclosure_selected,
+            has_media_caption: false,
+        };
+        let preflight = crate::social::platforms::preflight_platform(platform, &req, Some(&meta));
+        if !preflight.ok {
+            let msg = preflight
+                .checks
+                .iter()
+                .find(|c| c.level == "block")
+                .map(|c| c.message.clone())
+                .unwrap_or_else(|| "Preflight checks failed.".to_string());
+            return (
+                error_with_data(id, -32000, msg, serde_json::json!({ "kind": "content_rejected" })),
+                AfterResponse::Continue,
+            );
+        }
+
+        let text_sha256 = crate::publish::sha256_hex(&effective_text);
+        let title_sha256 = title.as_deref().map(crate::publish::sha256_hex);
+        let history = PublishHistoryStore::open(&root);
+        let now = adapter_config::rfc3339_now();
+        {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            if let Ok(Some(existing)) = history.find_by_idempotency_key(&idempotency_key) {
+                if existing.status == PublishRecordStatus::Published {
+                    return (ok(id, Self::publish_success_json(&existing)), AfterResponse::Continue);
+                }
+                if existing.status == PublishRecordStatus::Sending {
+                    return (
+                        error_with_data(
+                            id,
+                            -32000,
+                            "This publish attempt is already in progress.",
+                            serde_json::json!({ "kind": "already_sending" }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+                if existing.status == PublishRecordStatus::Unknown && !retry_unknown {
+                    return (
+                        error_with_data(
+                            id,
+                            -32000,
+                            "Previous attempt outcome is uncertain. Check the platform before retrying.",
+                            serde_json::json!({ "kind": "unknown_outcome", "record_id": existing.record_id }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+            if !allow_duplicate && !retry_unknown {
+                if let Ok(Some(dup)) = history.find_published_duplicate_ext(
+                    platform,
+                    &draft_id,
+                    &meta.account_id,
+                    &text_sha256,
+                    target_id.as_deref(),
+                    &publish_mode,
+                ) {
+                    return (
+                        error_with_data(
+                            id,
+                            -32000,
+                            "This draft was already published to this target.",
+                            serde_json::json!({
+                                "kind": "duplicate_blocked",
+                                "record_id": dup.record_id,
+                                "url": dup.url,
+                            }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+        }
+
+        self.social.record_seq += 1;
+        let record_id = format!("pub-{}-{}", platform, self.social.record_seq);
+        let mut rec = PublishHistoryRecord {
+            record_id: record_id.clone(),
+            platform: platform.to_string(),
+            draft_id: draft_id.clone(),
+            did: meta.account_id.clone(),
+            rkey: String::new(),
+            idempotency_key,
+            text_sha256,
+            status: PublishRecordStatus::Sending,
+            uri: None,
+            cid: None,
+            url: None,
+            handle: Some(meta.handle.clone()),
+            failure_kind: None,
+            message: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            duplicate_of: None,
+            target_id,
+            instance_host: meta.instance_host.clone(),
+            title_sha256,
+            publish_mode: Some(publish_mode.clone()),
+            ai_disclosure_selected: Some(ai_disclosure_selected),
+        };
+        {
+            let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+            if let Err(err) = history.upsert(rec.clone()) {
+                return (Self::publish_history_error(id, err), AfterResponse::Continue);
+            }
+        }
+
+        let now_secs = (self.social.x_clock)();
+        let mut http = crate::social::http::PinnedSocialHttpTransport;
+        let mut relay = crate::social::nostr::TlsNostrRelayTransport;
+        let outcome = crate::social::platforms::publish_platform(
+            platform,
+            &req,
+            &root,
+            self.social.keyring.as_ref(),
+            &mut http,
+            &mut relay,
+            now_secs,
+        );
+        rec.updated_at = adapter_config::rfc3339_now();
+        match outcome {
+            Ok(out) => {
+                rec.status = PublishRecordStatus::Published;
+                rec.rkey = out.external_id.clone();
+                rec.uri = Some(out.external_id);
+                rec.url = out.url;
+                rec.publish_mode = Some(out.publish_mode);
+                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                if let Err(err) = history.upsert(rec.clone()) {
+                    return (Self::publish_history_error(id, err), AfterResponse::Continue);
+                }
+                (ok(id, Self::publish_success_json(&rec)), AfterResponse::Continue)
+            }
+            Err(err) => {
+                rec.status = if err.uncertain_outcome {
+                    PublishRecordStatus::Unknown
+                } else {
+                    PublishRecordStatus::Failed
+                };
+                rec.failure_kind = Some(err.kind.to_string());
+                rec.message = Some(err.message.clone());
+                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                let _ = history.upsert(rec);
+                (
+                    error_with_data(
+                        id,
+                        -32000,
+                        err.message,
+                        serde_json::json!({ "kind": err.kind, "record_id": record_id }),
+                    ),
+                    AfterResponse::Continue,
+                )
+            }
+        }
+    }
+
     /// `publish.post`: server-verified live publish with idempotency, duplicate
     /// protection, atomic history tracking, and `getRecord` reconciliation on
     /// uncertain outcomes.
@@ -4959,6 +5627,24 @@ impl Core {
             "oauth_token_secret",
             "oauth_signature",
             "state",
+            "nsec",
+            "bunker_url",
+            "bunker",
+            "webhook_url",
+            "webhookUrl",
+            "bot_token",
+            "botToken",
+            "admin_api_key",
+            "adminApiKey",
+            "signer_uuid",
+            "signerUuid",
+            "neynar_api_key",
+            "neynarApiKey",
+            "pat",
+            "integration_token",
+            "integrationToken",
+            "totp",
+            "totp_2fa_token",
         ];
         for key in FORBIDDEN {
             if map.contains_key(*key) {
@@ -5058,6 +5744,20 @@ impl Core {
                 text_override,
                 allow_duplicate,
                 resolve_unknown == Some("retry"),
+            );
+        }
+
+        if crate::social::is_batch1_platform(&platform) {
+            return self.publish_post_batch1(
+                request.id,
+                &platform,
+                draft_id,
+                draft_updated_at,
+                idempotency_key,
+                text_override,
+                allow_duplicate,
+                resolve_unknown == Some("retry"),
+                map,
             );
         }
 
@@ -5320,6 +6020,11 @@ impl Core {
                             created_at: now.clone(),
                             updated_at: now.clone(),
                             duplicate_of: dup.map(|d| d.record_id),
+                            target_id: None,
+                            instance_host: None,
+                            title_sha256: None,
+                            publish_mode: None,
+                            ai_disclosure_selected: None,
                         };
                         all.push(rec.clone());
                         match history.save_all(&all) {
@@ -5854,6 +6559,11 @@ impl Core {
                             created_at: now.clone(),
                             updated_at: now.clone(),
                             duplicate_of: dup.map(|d| d.record_id),
+                            target_id: None,
+                            instance_host: None,
+                            title_sha256: None,
+                            publish_mode: None,
+                            ai_disclosure_selected: None,
                         };
                         all.push(rec.clone());
                         match history.save_all(&all) {
@@ -6073,17 +6783,6 @@ impl Core {
                 AfterResponse::Continue,
             );
         };
-        if rec.platform != "x" {
-            return (
-                error_with_data(
-                    request.id,
-                    -32602,
-                    "Only X uncertain publish records can be marked published manually.",
-                    serde_json::json!({ "kind": "platform_unsupported" }),
-                ),
-                AfterResponse::Continue,
-            );
-        }
         if rec.status != PublishRecordStatus::Unknown {
             return (
                 error_with_data(
@@ -13257,6 +13956,11 @@ printf 'cli:%s\n' "$prompt"
                 created_at: "2026-12-26T00:00:00Z".to_string(),
                 updated_at: "2026-12-26T00:00:00Z".to_string(),
                 duplicate_of: None,
+                target_id: None,
+                instance_host: None,
+                title_sha256: None,
+                publish_mode: None,
+                ai_disclosure_selected: None,
             })
             .unwrap();
 
@@ -13465,6 +14169,11 @@ printf 'cli:%s\n' "$prompt"
                 created_at: "2026-12-27T00:00:00Z".into(),
                 updated_at: "2026-12-27T00:00:00Z".into(),
                 duplicate_of: None,
+                target_id: None,
+                instance_host: None,
+                title_sha256: None,
+                publish_mode: None,
+                ai_disclosure_selected: None,
             })
             .unwrap();
         let hist_before = std::fs::read(hist_store.path()).unwrap();
@@ -13635,6 +14344,7 @@ printf 'cli:%s\n' "$prompt"
             x_keyring_lock: Arc::new(Mutex::new(())),
             x_clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
             x_oauth2_flow: None,
+            generic_oauth2_flow: None,
             x_callback_port: callback_port,
             x_oauth2_timeout: std::time::Duration::from_secs(5),
             x_connection_gen: 0,
@@ -14202,6 +14912,11 @@ printf 'cli:%s\n' "$prompt"
                 created_at: "2026-12-29T00:00:00Z".to_string(),
                 updated_at: "2026-12-29T00:00:00Z".to_string(),
                 duplicate_of: None,
+                target_id: None,
+                instance_host: None,
+                title_sha256: None,
+                publish_mode: None,
+                ai_disclosure_selected: None,
             })
             .unwrap();
         history
@@ -14223,6 +14938,11 @@ printf 'cli:%s\n' "$prompt"
                 created_at: "2026-12-29T00:00:00Z".to_string(),
                 updated_at: "2026-12-29T00:00:00Z".to_string(),
                 duplicate_of: None,
+                target_id: None,
+                instance_host: None,
+                title_sha256: None,
+                publish_mode: None,
+                ai_disclosure_selected: None,
             })
             .unwrap();
 
@@ -14234,13 +14954,15 @@ printf 'cli:%s\n' "$prompt"
         assert!(!x_rec["message"].as_str().unwrap().contains("Bluesky"));
         assert_eq!(x_tr.lock().unwrap().dials, 0);
 
-        // publish.resolve_unknown rejects non-X unknown record.
-        let (rej, _) = core.dispatch(&cv70_request(
+        // publish.resolve_unknown now resolves uncertain records across all platforms.
+        let (ok_resp, _) = core.dispatch(&cv70_request(
             2,
             "publish.resolve_unknown",
             serde_json::json!({ "record_id": "bsky-unk", "resolution": "mark_published" }),
         ));
-        assert_eq!(rej.error.unwrap().data.unwrap()["kind"], "platform_unsupported");
+        let resolved = ok_resp.result.expect("resolve_unknown should succeed for non-X");
+        assert_eq!(resolved["status"], "published");
+        assert_eq!(resolved["record_id"], "bsky-unk");
     }
 
     #[test]

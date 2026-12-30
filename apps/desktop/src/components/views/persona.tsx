@@ -26,6 +26,7 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useSocialStatusOptional,
   useXState,
   type BlueskyConnectionState,
   type XConnectionState,
@@ -296,6 +297,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const socialCtx = useSocialStatusOptional();
   const bluesky = useBlueskyState();
   const x = useXState();
   const emptyFallback = createInitialWorkbenchData();
@@ -387,16 +389,22 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       </PageFrame>
     );
   }
-  const linked = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky, x));
+  const linked = MOCK_DESTINATIONS.filter((p) =>
+    isPlatformLiveConnected(p.id, bluesky, x, socialCtx?.accounts),
+  );
   const connectable = MOCK_DESTINATIONS.filter(
-    (p) => !isPlatformLiveConnected(p.id, bluesky, x) && isPlatformLiveConnectable(p.id),
+    (p) =>
+      !isPlatformLiveConnected(p.id, bluesky, x, socialCtx?.accounts) &&
+      isPlatformLiveConnectable(p.id),
   );
   const unbuilt = MOCK_DESTINATIONS.filter(
-    (p) => !isPlatformLiveConnected(p.id, bluesky, x) && !isPlatformLiveConnectable(p.id),
+    (p) =>
+      !isPlatformLiveConnected(p.id, bluesky, x, socialCtx?.accounts) &&
+      !isPlatformLiveConnectable(p.id),
   );
   const unbuiltGlobal = unbuilt.filter((p) => isGlobal(p.id));
   const unbuiltCn = unbuilt.filter((p) => !isGlobal(p.id));
-  const liveConnectedCount = countLiveConnectedChannels(bluesky, x);
+  const liveConnectedCount = countLiveConnectedChannels(bluesky, x, socialCtx?.accounts);
   const sections = [
     { testid: "persona-group-0", list: linked.map((p) => p.id) },
     { testid: "persona-group-1", list: connectable.map((p) => p.id) },

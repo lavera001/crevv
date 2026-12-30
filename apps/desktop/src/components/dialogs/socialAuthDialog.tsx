@@ -26,6 +26,7 @@ import { colors, radius, spacing, type as typeTokens } from "../../tokens";
 import { PLATFORM_NAME, PlatformMark } from "../icons";
 import type { SocialAccountPatch } from "../state/actions";
 import {
+  defaultPlatformState,
   isPlatformLiveConnected,
   parseXConnectionResponse,
   useBlueskyState,
@@ -33,6 +34,7 @@ import {
   useXState,
   type XAuthMode,
 } from "../state/socialStatus";
+import { Batch1ConnectSection } from "./Batch1ConnectSection";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
@@ -618,9 +620,33 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
       </div>
     ) : null;
 
-  // --- Branch 1: Coming soon (all platforms other than Bluesky and X) --------
+  // --- Branch 1: Batch-1 registry-driven platforms or Coming soon ------------
 
   if (!isBluesky && !isX) {
+    const batch1Desc = socialCtx?.getDescriptor(platformId);
+    if (batch1Desc) {
+      const conn = socialCtx?.accounts[platformId] ?? defaultPlatformState(platformId);
+      return (
+        <Modal id="socialAuthDialog" title={DIALOG_TITLES.socialAuthDialog} onClose={handleClose}>
+          <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
+            <div className="od-row" data-testid="social-platform" style={{ gap: 10 }}>
+              <PlatformMark id={platformId} size={18} />
+              <div>
+                <strong>{batch1Desc.display_name}</strong>
+              </div>
+            </div>
+            <Batch1ConnectSection
+              descriptor={batch1Desc}
+              connection={conn}
+              onConnectionChange={(next) => socialCtx?.setPlatformConnection(platformId, next)}
+              onToast={(text) => dispatch({ type: "ui/toast", text })}
+              onClose={handleClose}
+              draftMarkdown={typeof payload?.draftMarkdown === "string" ? payload.draftMarkdown : undefined}
+            />
+          </div>
+        </Modal>
+      );
+    }
     return (
       <Modal id="socialAuthDialog" title={DIALOG_TITLES.socialAuthDialog} onClose={handleClose}>
         <div className="od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
@@ -636,7 +662,7 @@ export function SocialAuthDialog({ onClose, payload }: DialogProps) {
             </div>
           </div>
           <DialogNote id="social-auth-note">
-            {platformName} integration is coming soon. Only Bluesky and X support live connection right now.
+            {platformName} integration is coming soon.
           </DialogNote>
           <div className="od-row" style={{ justifyContent: "flex-end", paddingTop: 2 }}>
             <button

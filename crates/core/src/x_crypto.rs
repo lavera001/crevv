@@ -97,6 +97,124 @@ pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
     sha1(&opad)
 }
 
+/// RFC 2104 HMAC-SHA256 using `crate::publish::sha256_bytes`.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut k_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = crate::publish::sha256_bytes(key);
+        k_block[..32].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = Vec::with_capacity(BLOCK_SIZE + message.len());
+    let mut opad = Vec::with_capacity(BLOCK_SIZE + 32);
+    for b in k_block {
+        ipad.push(b ^ 0x36);
+        opad.push(b ^ 0x5c);
+    }
+    ipad.extend_from_slice(message);
+    let inner = crate::publish::sha256_bytes(&ipad);
+    opad.extend_from_slice(&inner);
+    crate::publish::sha256_bytes(&opad)
+}
+
+/// RFC 5869 HKDF-Extract with SHA-256.
+pub fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
+    let actual_salt: &[u8] = if salt.is_empty() { &[0u8; 32] } else { salt };
+    hmac_sha256(actual_salt, ikm)
+}
+
+/// RFC 5869 HKDF-Expand with SHA-256. Supports `out_len <= 255 * 32`.
+pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out_len: usize) -> Vec<u8> {
+    let mut okm = Vec::with_capacity(out_len);
+    let mut prev: Vec<u8> = Vec::new();
+    let mut counter: u8 = 1;
+    while okm.len() < out_len {
+        let mut msg = Vec::with_capacity(prev.len() + info.len() + 1);
+        msg.extend_from_slice(&prev);
+        msg.extend_from_slice(info);
+        msg.push(counter);
+        let block = hmac_sha256(prk, &msg);
+        prev = block.to_vec();
+        let take = (out_len - okm.len()).min(block.len());
+        okm.extend_from_slice(&block[..take]);
+        counter = counter.wrapping_add(1);
+    }
+    okm
+}
+
+/// Lowercase hex encoding helper.
+pub fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Strict hex decoding helper (even length, ASCII hex digits only).
+pub fn hex_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    for pair in bytes.chunks_exact(2) {
+        out.push((val(pair[0])? << 4) | val(pair[1])?);
+    }
+    Some(out)
+}
+
+/// RFC 4648 base64 decoding (standard alphabet, ignores trailing `=` padding).
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let cleaned = input.trim();
+    if cleaned.is_empty() {
+        return Some(Vec::new());
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes = cleaned.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 /// Standard RFC 4648 base64 encoding with `=` padding.
 pub fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
@@ -198,6 +316,41 @@ mod tests {
             )),
             "aa4ae5e15272d00e95705637ce8a3b55ed402112"
         );
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_vectors() {
+        // Test case 1
+        let key1 = [0x0bu8; 20];
+        assert_eq!(
+            hex_encode(&hmac_sha256(&key1, b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        // Test case 2
+        assert_eq!(
+            hex_encode(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // Test case 6 (key > 64 bytes)
+        let key6 = [0xaau8; 131];
+        assert_eq!(
+            hex_encode(&hmac_sha256(
+                &key6,
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    #[test]
+    fn hkdf_and_hex_and_base64_round_trip() {
+        let prk = hkdf_sha256_extract(b"salt", b"ikm");
+        let okm = hkdf_sha256_expand(&prk, b"info", 76);
+        assert_eq!(okm.len(), 76);
+        assert_eq!(hex_decode(&hex_encode(&okm)).unwrap(), okm);
+        assert_eq!(base64_decode(&base64_encode(b"foobar")).unwrap(), b"foobar");
+        assert_eq!(base64_decode(&base64_encode(b"fo")).unwrap(), b"fo");
+        assert_eq!(base64_decode(&base64_encode(b"f")).unwrap(), b"f");
     }
 
     #[test]

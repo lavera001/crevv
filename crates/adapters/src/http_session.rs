@@ -181,7 +181,7 @@ pub(crate) struct HttpEndpointConfig {
 }
 
 /// Pluggable DNS lookup seam so tests can inject deterministic IP lists.
-pub(crate) trait DnsLookup: Debug + Send + Sync + 'static {
+pub trait DnsLookup: Debug + Send + Sync + 'static {
     fn resolve_addrs(
         &self,
         uri: &Uri,
@@ -208,11 +208,11 @@ impl DnsLookup for SystemDnsLookup {
 /// Resolver that validates every candidate IP before any socket is dialed and
 /// pins the validated addresses to prevent DNS-rebinding TOCTOU.
 #[derive(Debug)]
-struct PinnedDnsResolver {
-    allow_private: bool,
-    is_loopback_literal: bool,
-    literal_ip: Option<IpAddr>,
-    lookup: Arc<dyn DnsLookup>,
+pub struct PinnedDnsResolver {
+    pub allow_private: bool,
+    pub is_loopback_literal: bool,
+    pub literal_ip: Option<IpAddr>,
+    pub lookup: Arc<dyn DnsLookup>,
 }
 
 impl Resolver for PinnedDnsResolver {
@@ -367,7 +367,7 @@ fn validate_http_auth(raw: &str) -> Result<String, String> {
 /// `127.0.0.1` or `[::1]`. Link-local metadata (`169.254/16`, `fe80::/10`),
 /// CGNAT (`100.64/10`), unspecified, multicast, and broadcast addresses are
 /// always denied regardless of `allow_private`.
-pub(crate) fn is_ip_allowed(ip: IpAddr, allow_private: bool, literal_loopback: bool) -> bool {
+pub fn is_ip_allowed(ip: IpAddr, allow_private: bool, literal_loopback: bool) -> bool {
     let normalized = match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
@@ -428,6 +428,104 @@ pub(crate) fn is_ip_allowed(ip: IpAddr, allow_private: bool, literal_loopback: b
             true
         }
     }
+}
+
+/// Validate a public HTTPS or WSS URL strictly for port 443 with no userinfo,
+/// no private/loopback/link-local literal IPs, and no control characters.
+pub fn validate_public_url_443(
+    raw: &str,
+    allowed_scheme: &str,
+) -> Result<(url::Url, Option<IpAddr>), String> {
+    if raw.is_empty() || raw.trim() != raw || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid endpoint URL".to_string());
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "invalid endpoint URL".to_string())?;
+    if parsed.scheme() != allowed_scheme {
+        return Err(format!("endpoint scheme must be {allowed_scheme}"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("endpoint URL must not include credentials".to_string());
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 {
+            return Err("endpoint port must be 443".to_string());
+        }
+    }
+    if parsed.host_str().is_none_or(|h| h.is_empty()) {
+        return Err("endpoint URL must include a host".to_string());
+    }
+    let literal_ip = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+        _ => None,
+    };
+    if let Some(ip) = literal_ip {
+        if !is_ip_allowed(ip, false, false) {
+            return Err("endpoint host is not a public address".to_string());
+        }
+    }
+    Ok((parsed, literal_ip))
+}
+
+/// Build a strict public-only HTTPS `ureq::Agent` pinned to port 443 with
+/// `allow_private = false`, `literal_loopback = false`, no proxy, and no redirects.
+pub fn build_public_https_agent(literal_ip: Option<IpAddr>, timeout: Duration) -> Agent {
+    build_public_https_agent_with_lookup(literal_ip, timeout, Arc::new(SystemDnsLookup))
+}
+
+/// Testable variant of [`build_public_https_agent`] accepting a custom DNS lookup.
+pub fn build_public_https_agent_with_lookup(
+    literal_ip: Option<IpAddr>,
+    timeout: Duration,
+    lookup: Arc<dyn DnsLookup>,
+) -> Agent {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = TlsConfig::builder()
+        .root_certs(RootCerts::WebPki)
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    let agent_config = Config::builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .https_only(true)
+        .timeout_connect(Some(timeout))
+        .timeout_global(Some(timeout))
+        .tls_config(tls_config)
+        .build();
+    let resolver = PinnedDnsResolver {
+        allow_private: false,
+        is_loopback_literal: false,
+        literal_ip,
+        lookup,
+    };
+    Agent::with_parts(agent_config, DefaultConnector::default(), resolver)
+}
+
+/// Resolve a public hostname strictly on port 443, rejecting the entire
+/// resolution if any returned address is private, loopback, link-local, or reserved.
+pub fn resolve_public_host_443(host: &str, literal_ip: Option<IpAddr>) -> Result<Vec<SocketAddr>, String> {
+    if let Some(ip) = literal_ip {
+        if !is_ip_allowed(ip, false, false) {
+            return Err("host resolves to a disallowed IP address".to_string());
+        }
+        return Ok(vec![SocketAddr::new(ip, 443)]);
+    }
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<SocketAddr> = (host, 443u16)
+        .to_socket_addrs()
+        .map_err(|_| "failed to resolve host".to_string())?
+        .collect();
+    if addrs.is_empty() {
+        return Err("host resolved to no addresses".to_string());
+    }
+    for addr in &addrs {
+        if !is_ip_allowed(addr.ip(), false, false) {
+            return Err("host resolves to a disallowed IP address".to_string());
+        }
+    }
+    Ok(addrs.into_iter().take(16).collect())
 }
 
 /// Synchronous Streamable HTTP client bound to one validated endpoint.
