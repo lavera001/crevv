@@ -811,7 +811,7 @@ export type AuthModeDescriptorWire = {
 
 export type PlatformCapabilitiesWire = {
   max_length: number;
-  length_unit: "graphemes" | "bytes" | "chars" | "weighted";
+  length_unit: "graphemes" | "bytes" | "chars" | "weighted" | "utf16_units";
   media_caption_limit?: number;
   max_tags?: number;
   supports_title: boolean;
@@ -827,6 +827,11 @@ export type PlatformCapabilitiesWire = {
   supports_test_draft?: boolean;
   supports_permission_probe?: boolean;
   supports_dynamic_limit?: boolean;
+  requires_media?: boolean;
+  accepted_media_kinds?: string[];
+  requires_public_media_url?: boolean;
+  requires_client_review_for_public?: boolean;
+  ai_label_api_field?: string;
 };
 
 export type PlatformStrategyCardWire = {

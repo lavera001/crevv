@@ -175,6 +175,11 @@ pub fn connect_platform(
     http: &mut dyn SocialHttpTransport,
     now_secs: u64,
 ) -> Result<SocialStatusInfo, SocialAdapterError> {
+    if crate::social::is_batch2_pr2a_platform(platform) {
+        return crate::social::batch2_pr2a::connect_pr2a(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     match platform {
         "mastodon" => {
@@ -1048,6 +1053,11 @@ pub fn status_platform(
     http: &mut dyn SocialHttpTransport,
     now_secs: u64,
 ) -> Result<SocialStatusInfo, SocialAdapterError> {
+    if crate::social::is_batch2_pr2a_platform(platform) {
+        return crate::social::batch2_pr2a::status_pr2a(
+            platform, root, keyring, probe, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
         return Ok(SocialStatusInfo::disconnected(platform, checked_at));
@@ -1137,6 +1147,10 @@ pub fn status_platform(
 
 /// Idempotently disconnect a batch-1 platform, clearing all keyring slots and metadata.
 pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringStore) {
+    if crate::social::is_batch2_pr2a_platform(platform) {
+        crate::social::batch2_pr2a::disconnect_pr2a(platform, root, keyring);
+        return;
+    }
     for slot in [
         "token",
         "bunker",
@@ -1301,6 +1315,9 @@ pub fn preflight_platform(
     req: &SocialPublishRequest,
     meta: Option<&SocialAccountMeta>,
 ) -> SocialPreflightOutcome {
+    if crate::social::is_batch2_pr2a_platform(platform) {
+        return crate::social::batch2_pr2a::preflight_pr2a(platform, req, meta);
+    }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
     let text = req.text.trim();
@@ -1643,6 +1660,9 @@ pub fn publish_platform(
     relay: &mut dyn NostrRelayTransport,
     now_secs: u64,
 ) -> Result<SocialPublishOutcome, SocialAdapterError> {
+    if crate::social::is_batch2_pr2a_platform(platform) {
+        return crate::social::batch2_pr2a::publish_pr2a(platform, req, root, keyring, http);
+    }
     let meta = load_meta(root, platform)?
         .ok_or_else(|| SocialAdapterError::new("not_connected", "Connect this platform first."))?;
     let publish_mode = if req.publish_mode == "draft" {
@@ -2311,6 +2331,7 @@ mod tests {
             ai_media_kind: AiMediaKind::TextOnly,
             ai_disclosure_selected: false,
             has_media_caption: false,
+                    ..Default::default()
         };
 
         let farcaster = preflight_platform("farcaster", &req, None);

@@ -25,6 +25,13 @@ pub const X_OAUTH2_REDIRECT_URI: &str = "http://127.0.0.1:53682/callback";
 pub const X_OAUTH2_AUTHORIZE_URL: &str = "https://x.com/i/oauth2/authorize";
 /// Official Tumblr OAuth 2.0 authorization endpoint.
 pub const TUMBLR_OAUTH2_AUTHORIZE_URL: &str = "https://www.tumblr.com/oauth2/authorize";
+/// Official batch-2 PR-2a OAuth 2.0 authorization endpoints.
+pub const LINKEDIN_OAUTH2_AUTHORIZE_URL: &str =
+    "https://www.linkedin.com/oauth/native-pkce/authorization";
+pub const PINTEREST_OAUTH2_AUTHORIZE_URL: &str = "https://www.pinterest.com/oauth/";
+pub const DRIBBBLE_OAUTH2_AUTHORIZE_URL: &str = "https://dribbble.com/oauth/authorize";
+pub const TWITCH_OAUTH2_AUTHORIZE_URL: &str = "https://id.twitch.tv/oauth2/authorize";
+pub const REDDIT_OAUTH2_AUTHORIZE_URL: &str = "https://www.reddit.com/api/v1/authorize";
 
 /// Official static credential/setup URLs.
 pub const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
@@ -40,6 +47,13 @@ pub const DISCORD_DEV_PORTAL_URL: &str = "https://discord.com/developers/applica
 pub const SLACK_APPS_URL: &str = "https://api.slack.com/apps";
 pub const FARCASTER_NEYNAR_URL: &str = "https://dev.neynar.com/";
 pub const NOSTR_GUIDE_URL: &str = "https://nostr.how/en/get-started";
+pub const LINKEDIN_APPS_URL: &str = "https://www.linkedin.com/developers/apps";
+pub const PINTEREST_APPS_URL: &str = "https://developers.pinterest.com/apps/";
+pub const DRIBBBLE_APPS_URL: &str = "https://dribbble.com/account/applications";
+pub const TWITCH_APPS_URL: &str = "https://dev.twitch.tv/console/apps";
+pub const REDDIT_APPS_URL: &str = "https://www.reddit.com/prefs/apps";
+pub const REDDIT_BUILDER_POLICY_URL: &str =
+    "https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -54,6 +68,12 @@ const STATIC_ALLOWLIST: &[&str] = &[
     SLACK_APPS_URL,
     FARCASTER_NEYNAR_URL,
     NOSTR_GUIDE_URL,
+    LINKEDIN_APPS_URL,
+    PINTEREST_APPS_URL,
+    DRIBBBLE_APPS_URL,
+    TWITCH_APPS_URL,
+    REDDIT_APPS_URL,
+    REDDIT_BUILDER_POLICY_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -62,22 +82,74 @@ pub const ALLOWED_X_SCOPES: &[&str] = &["tweet.read", "tweet.write", "users.read
 pub const ALLOWED_TUMBLR_SCOPES: &[&str] = &["basic", "write", "offline_access"];
 /// Allowed OAuth 2.0 scopes for Mastodon.
 pub const ALLOWED_MASTODON_SCOPES: &[&str] = &["read", "read:accounts", "write:statuses"];
+/// Allowed OAuth 2.0 scopes for LinkedIn Native PKCE.
+pub const ALLOWED_LINKEDIN_SCOPES: &[&str] = &[
+    "openid",
+    "profile",
+    "w_member_social",
+    "w_organization_social",
+];
+/// Allowed OAuth 2.0 scopes for Pinterest API v5.
+pub const ALLOWED_PINTEREST_SCOPES: &[&str] = &[
+    "boards:read",
+    "boards:write",
+    "pins:read",
+    "pins:write",
+    "boards:read_secret",
+    "boards:write_secret",
+    "pins:read_secret",
+    "pins:write_secret",
+    "user_accounts:read",
+];
+/// Allowed OAuth 2.0 scopes for Dribbble v2.
+pub const ALLOWED_DRIBBBLE_SCOPES: &[&str] = &["public", "upload"];
+/// Allowed OAuth 2.0 scopes for Twitch Helix.
+pub const ALLOWED_TWITCH_SCOPES: &[&str] = &[
+    "moderator:manage:announcements",
+    "user:read:chat",
+    "clips:edit",
+];
+/// Allowed OAuth 2.0 scopes for Reddit (legacy approved installed apps only).
+pub const ALLOWED_REDDIT_SCOPES: &[&str] = &["submit", "identity", "read"];
 
-/// Required query keys for OAuth 2.0 PKCE authorize URLs. Each must appear
-/// exactly once with a non-empty value.
-const REQUIRED_OAUTH2_KEYS: &[&str] = &[
+/// Required base query keys for OAuth 2.0 authorize URLs.
+const REQUIRED_OAUTH2_BASE_KEYS: &[&str] = &[
     "response_type",
-    "client_id",
     "redirect_uri",
     "scope",
     "state",
-    "code_challenge",
-    "code_challenge_method",
 ];
+/// Optional PKCE keys for OAuth 2.0 authorize URLs.
+const PKCE_OAUTH2_KEYS: &[&str] = &["code_challenge", "code_challenge_method"];
 
 struct OAuth2AuthorizeRule {
     allowed_scopes: &'static [&'static str],
     require_pkce: bool,
+    client_id_param: &'static str,
+    scope_separator: char,
+    allow_optional_duration: bool,
+}
+
+impl OAuth2AuthorizeRule {
+    const fn pkce(allowed_scopes: &'static [&'static str]) -> Self {
+        Self {
+            allowed_scopes,
+            require_pkce: true,
+            client_id_param: "client_id",
+            scope_separator: ' ',
+            allow_optional_duration: false,
+        }
+    }
+
+    const fn confidential(allowed_scopes: &'static [&'static str]) -> Self {
+        Self {
+            allowed_scopes,
+            require_pkce: false,
+            client_id_param: "client_id",
+            scope_separator: ' ',
+            allow_optional_duration: false,
+        }
+    }
 }
 
 /// Fixed non-echoing rejection error: never includes the rejected URL or query.
@@ -162,24 +234,64 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
         if raw_fragment.is_some() {
             return Err(ExternalUrlRejected);
         }
-        validate_oauth2_query(
-            query_part,
-            OAuth2AuthorizeRule {
-                allowed_scopes: ALLOWED_X_SCOPES,
-                require_pkce: true,
-            },
-        )?;
+        validate_oauth2_query(query_part, OAuth2AuthorizeRule::pkce(ALLOWED_X_SCOPES))?;
         return Ok(raw.to_string());
     }
     if raw_host.eq_ignore_ascii_case("www.tumblr.com") && raw_path == "oauth2/authorize" {
         if raw_fragment.is_some() {
             return Err(ExternalUrlRejected);
         }
+        validate_oauth2_query(query_part, OAuth2AuthorizeRule::pkce(ALLOWED_TUMBLR_SCOPES))?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("www.linkedin.com")
+        && raw_path == "oauth/native-pkce/authorization"
+    {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(query_part, OAuth2AuthorizeRule::pkce(ALLOWED_LINKEDIN_SCOPES))?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("www.pinterest.com") && raw_path == "oauth/" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule::confidential(ALLOWED_PINTEREST_SCOPES),
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("dribbble.com") && raw_path == "oauth/authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule::confidential(ALLOWED_DRIBBBLE_SCOPES),
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("id.twitch.tv") && raw_path == "oauth2/authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(query_part, OAuth2AuthorizeRule::pkce(ALLOWED_TWITCH_SCOPES))?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("www.reddit.com") && raw_path == "api/v1/authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
         validate_oauth2_query(
             query_part,
             OAuth2AuthorizeRule {
-                allowed_scopes: ALLOWED_TUMBLR_SCOPES,
+                allowed_scopes: ALLOWED_REDDIT_SCOPES,
                 require_pkce: true,
+                client_id_param: "client_id",
+                scope_separator: ' ',
+                allow_optional_duration: true,
             },
         )?;
         return Ok(raw.to_string());
@@ -188,13 +300,7 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
         if raw_fragment.is_some() {
             return Err(ExternalUrlRejected);
         }
-        validate_oauth2_query(
-            query_part,
-            OAuth2AuthorizeRule {
-                allowed_scopes: ALLOWED_MASTODON_SCOPES,
-                require_pkce: true,
-            },
-        )?;
+        validate_oauth2_query(query_part, OAuth2AuthorizeRule::pkce(ALLOWED_MASTODON_SCOPES))?;
         return Ok(raw.to_string());
     }
 
@@ -309,21 +415,51 @@ fn validate_oauth2_query(
         if key.is_empty() || val.is_empty() {
             return Err(ExternalUrlRejected);
         }
-        if !REQUIRED_OAUTH2_KEYS.contains(&key.as_str()) {
+        let is_base = REQUIRED_OAUTH2_BASE_KEYS.contains(&key.as_str());
+        let is_client_id = key == rule.client_id_param;
+        let is_pkce = PKCE_OAUTH2_KEYS.contains(&key.as_str());
+        let is_duration = rule.allow_optional_duration && key == "duration";
+        if !is_base && !is_client_id && !is_pkce && !is_duration {
             return Err(ExternalUrlRejected);
+        }
+        if !rule.require_pkce && is_pkce {
+            // Allow PKCE keys only if both are provided consistently; reject partial.
         }
         if seen.insert(key, val).is_some() {
             return Err(ExternalUrlRejected);
         }
     }
 
-    if seen.len() != REQUIRED_OAUTH2_KEYS.len() {
+    for required in REQUIRED_OAUTH2_BASE_KEYS {
+        if !seen.contains_key(*required) {
+            return Err(ExternalUrlRejected);
+        }
+    }
+    if !seen.contains_key(rule.client_id_param) {
         return Err(ExternalUrlRejected);
+    }
+    if rule.allow_optional_duration {
+        if let Some(dur) = seen.get("duration") {
+            if dur != "permanent" && dur != "temporary" {
+                return Err(ExternalUrlRejected);
+            }
+        }
     }
     if seen.get("response_type").map(String::as_str) != Some("code") {
         return Err(ExternalUrlRejected);
     }
-    if rule.require_pkce && seen.get("code_challenge_method").map(String::as_str) != Some("S256") {
+    let has_challenge = seen.contains_key("code_challenge");
+    let has_method = seen.contains_key("code_challenge_method");
+    if rule.require_pkce {
+        if !has_challenge || !has_method {
+            return Err(ExternalUrlRejected);
+        }
+        if seen.get("code_challenge_method").map(String::as_str) != Some("S256") {
+            return Err(ExternalUrlRejected);
+        }
+    } else if has_challenge != has_method {
+        return Err(ExternalUrlRejected);
+    } else if has_method && seen.get("code_challenge_method").map(String::as_str) != Some("S256") {
         return Err(ExternalUrlRejected);
     }
 
@@ -346,7 +482,10 @@ fn validate_oauth2_query(
     }
 
     let scope = seen.get("scope").ok_or(ExternalUrlRejected)?;
-    let scope_tokens: Vec<&str> = scope.split(' ').filter(|s| !s.is_empty()).collect();
+    let scope_tokens: Vec<&str> = scope
+        .split(rule.scope_separator)
+        .filter(|s| !s.is_empty())
+        .collect();
     if scope_tokens.is_empty() {
         return Err(ExternalUrlRejected);
     }
@@ -356,7 +495,7 @@ fn validate_oauth2_query(
         }
     }
 
-    let client_id = seen.get("client_id").ok_or(ExternalUrlRejected)?;
+    let client_id = seen.get(rule.client_id_param).ok_or(ExternalUrlRejected)?;
     if client_id.trim().is_empty() {
         return Err(ExternalUrlRejected);
     }
@@ -366,13 +505,14 @@ fn validate_oauth2_query(
         return Err(ExternalUrlRejected);
     }
 
-    let code_challenge = seen.get("code_challenge").ok_or(ExternalUrlRejected)?;
-    if code_challenge.is_empty()
-        || !code_challenge
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(ExternalUrlRejected);
+    if let Some(code_challenge) = seen.get("code_challenge") {
+        if code_challenge.is_empty()
+            || !code_challenge
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ExternalUrlRejected);
+        }
     }
 
     Ok(())
@@ -527,6 +667,59 @@ mod tests {
         ];
         for url in &bad {
             assert_eq!(validate_external_url(url), Err(ExternalUrlRejected), "should reject {url}");
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch2_pr2a_oauth2_authorize_urls() {
+        let linkedin_ok = valid_authorize_url(
+            LINKEDIN_OAUTH2_AUTHORIZE_URL,
+            "openid%20profile%20w_member_social",
+        );
+        assert!(validate_external_url(&linkedin_ok).is_ok());
+
+        let pinterest_ok = format!(
+            "{PINTEREST_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=pin_app&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback&scope=boards%3Aread%20pins%3Awrite&state=st1"
+        );
+        assert!(validate_external_url(&pinterest_ok).is_ok());
+
+        let dribbble_ok = format!(
+            "{DRIBBBLE_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=drb_app&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback&scope=public%20upload&state=st2"
+        );
+        assert!(validate_external_url(&dribbble_ok).is_ok());
+
+        let twitch_ok = valid_authorize_url(
+            TWITCH_OAUTH2_AUTHORIZE_URL,
+            "moderator%3Amanage%3Aannouncements%20clips%3Aedit",
+        );
+        assert!(validate_external_url(&twitch_ok).is_ok());
+
+        let reddit_ok = format!(
+            "{}&duration=permanent",
+            valid_authorize_url(REDDIT_OAUTH2_AUTHORIZE_URL, "submit%20identity%20read")
+        );
+        assert!(validate_external_url(&reddit_ok).is_ok());
+
+        let bad = [
+            valid_authorize_url(LINKEDIN_OAUTH2_AUTHORIZE_URL, "r_liteprofile%20w_member_social"),
+            linkedin_ok.replace("https://www.linkedin.com/", "https://linkedin.evil.com/"),
+            linkedin_ok.replace("/native-pkce/authorization", "/native-pkce/../authorization"),
+            format!("{linkedin_ok}#frag"),
+            pinterest_ok.replace("pins%3Awrite", "admin%3Aall"),
+            pinterest_ok.replace("https://", "http://"),
+            format!("{dribbble_ok}&code_challenge=abc"),
+            dribbble_ok.replace("upload", "delete"),
+            valid_authorize_url(TWITCH_OAUTH2_AUTHORIZE_URL, "user%3Aedit%3Abroadcast"),
+            format!("{reddit_ok}").replace("duration=permanent", "duration=forever"),
+            valid_authorize_url(REDDIT_OAUTH2_AUTHORIZE_URL, "submit%20modconfig"),
+            dribbble_ok.replace("127.0.0.1%3A53682", "127.0.0.1%3A8080"),
+        ];
+        for url in &bad {
+            assert_eq!(
+                validate_external_url(url),
+                Err(ExternalUrlRejected),
+                "should reject PR-2a url {url}"
+            );
         }
     }
 }

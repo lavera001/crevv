@@ -425,6 +425,23 @@ export function Batch1ConnectSection({
             </DialogNote>
           ) : null}
 
+          {descriptor.capabilities.requires_client_review_for_public ||
+          descriptor.capabilities.requires_media ? (
+            <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {descriptor.capabilities.requires_client_review_for_public ? (
+                <span className="badge-pill badge-soon">Review required for public posting</span>
+              ) : null}
+              {descriptor.capabilities.requires_media ? (
+                <span className="badge-pill badge-soon">
+                  Media required
+                  {descriptor.capabilities.accepted_media_kinds?.length
+                    ? ` (${descriptor.capabilities.accepted_media_kinds.join("/")})`
+                    : ""}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
           {resolvedOfficialUrl ? (
             <div className="od-row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button
@@ -433,7 +450,7 @@ export function Batch1ConnectSection({
                 data-testid={`social-reopen-official-${descriptor.id}`}
                 onClick={() => void safeOpenUrl(resolvedOfficialUrl)}
               >
-                Re-open official page
+                Open official setup page
               </button>
               <button
                 type="button"
@@ -466,7 +483,8 @@ export function Batch1ConnectSection({
             </div>
           ) : null}
 
-          {descriptor.id === "medium" && activeMode?.id === "import_only" ? (
+          {(descriptor.id === "medium" || descriptor.id === "reddit") &&
+          activeMode?.id === "import_only" ? (
             <div className="od-row" style={{ gap: 8 }}>
               <button
                 type="button"
@@ -475,7 +493,7 @@ export function Batch1ConnectSection({
                   const ok = await copyText(draftMarkdown ?? "");
                   onToast(
                     ok
-                      ? "Markdown copied for Medium Import"
+                      ? `Markdown copied for ${descriptor.display_name}`
                       : "Select and copy your draft Markdown manually",
                   );
                 }}
@@ -485,9 +503,13 @@ export function Batch1ConnectSection({
               <button
                 type="button"
                 className="pill-btn pill-dark pill-sm"
-                onClick={() => void safeOpenUrl(activeMode.official_url)}
+                onClick={() =>
+                  void safeOpenUrl(
+                    descriptor.capabilities.manual_import_url ?? activeMode.official_url,
+                  )
+                }
               >
-                Open Medium Import
+                Open {descriptor.display_name} manually
               </button>
             </div>
           ) : (
@@ -521,7 +543,7 @@ export function Batch1ConnectSection({
             </div>
           )}
 
-          {descriptor.id === "tumblr" ? (
+          {activeMode?.id === "oauth2" && descriptor.id !== "mastodon" ? (
             <div style={{ fontSize: 11, color: colors.textFaint }}>
               Redirect URL: <code>{X_OAUTH2_CALLBACK_URL}</code>
             </div>
