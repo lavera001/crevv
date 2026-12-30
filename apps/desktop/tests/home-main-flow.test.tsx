@@ -5,7 +5,10 @@ import { createDraftSession } from "../src/lib/draftSession";
 import { resetEnginesCacheForTests, selectActiveEngine } from "../src/lib/engines";
 import { resetDraftSyncForTests } from "../src/lib/draftSync";
 import { createInitialWorkbenchData } from "../src/components/state/initial";
+import { hydrateWorkbench, serializeWorkbench } from "../src/components/state/persist";
+import { workbenchReducer } from "../src/components/state/reducer";
 import { WorkbenchProvider, useWorkbenchData } from "../src/components/state/WorkbenchProvider";
+import { createInitialWorkbenchUi } from "../src/components/state/initial";
 import { HomeView } from "../src/components/views/home";
 import { ProjectView } from "../src/components/views/project";
 import { cleanup, render } from "./render-utils";
@@ -257,5 +260,180 @@ describe("Home main flow regression", () => {
     expect(snap.progressHint).toBe("Generating");
     expect(snap.stalled).toBe(true);
     expect(stalls).toBe(1);
+  });
+
+  it("closes engine/model popover on model select, outside click, and Escape", async () => {
+    let resolveSave: () => void = () => {};
+    const cliWithModels: EngineListRow[] = [
+      {
+        kind: "cli",
+        engine_id: "cli-pi",
+        cli_id: "pi",
+        name: "Pi",
+        installed: true,
+        active: true,
+        model: "model-a",
+        builtin_models: ["model-a", "model-b"],
+      },
+    ];
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: cliWithModels } } satisfies BridgeResult;
+      }
+      if (command === "bridge_engine_config_save") {
+        await new Promise<void>((r) => { resolveSave = r; });
+        return { ok: true, result: {} } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
+
+    const data = createInitialWorkbenchData();
+    data.homeEngineId = "cli-pi";
+    const view = render(
+      <WorkbenchProvider initialData={data}>
+        <HomeView />
+      </WorkbenchProvider>,
+    );
+    await flush();
+
+    // Close on Escape
+    await act(async () => { view.getByTestId("homeEnginePickerBtn").click(); });
+    expect(view.getByTestId("homeEnginePopover")).toBeTruthy();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="homeEnginePopover"]')).toBeNull();
+
+    // Close on outside click
+    await act(async () => { view.getByTestId("homeEnginePickerBtn").click(); });
+    expect(view.getByTestId("homeEnginePopover")).toBeTruthy();
+    await act(async () => {
+      view.getByTestId("home-hero").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="homeEnginePopover"]')).toBeNull();
+
+    // Close immediately on model select (even while save IPC is still pending)
+    await act(async () => { view.getByTestId("homeEnginePickerBtn").click(); });
+    expect(view.getByTestId("homeModelOption-model-b")).toBeTruthy();
+    await act(async () => { view.getByTestId("homeModelOption-model-b").click(); });
+    expect(document.querySelector('[data-testid="homeEnginePopover"]')).toBeNull();
+    resolveSave();
+    await flush();
+  });
+
+  it("removes the Text/Image/Video/Audio/Music/Auto selector while input still generates", async () => {
+    let generateCalls = 0;
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [{ ...CLI_ROWS[0], active: true }] } } satisfies BridgeResult;
+      }
+      if (command === "bridge_draft_generate") {
+        generateCalls += 1;
+        return { ok: true, result: { request_id: 9, draft_id: "d-9", attempt_id: 1 } } satisfies BridgeResult;
+      }
+      if (command === "bridge_draft_progress") {
+        return { ok: true, result: { frames: [], terminal: "succeeded" } } satisfies BridgeResult;
+      }
+      if (command === "bridge_draft_status") {
+        return {
+          ok: true,
+          result: { request_id: 9, attempt_id: 1, draft_id: "d-9", status: "succeeded", text: "Generated copy", kept_chars: 14, queued_frames: 0, done: true },
+        } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
+
+    const data = createInitialWorkbenchData();
+    data.homeEngineId = "cli-pi";
+    const view = render(
+      <WorkbenchProvider initialData={data}>
+        <HomeView />
+      </WorkbenchProvider>,
+    );
+    await flush();
+
+    expect(document.querySelector('[data-testid="homeFormSelector"]')).toBeNull();
+    expect(document.querySelector('[data-testid="homeAutoResolvedForm"]')).toBeNull();
+
+    await act(async () => {
+      setTextarea(view.getByTestId("composer-input") as HTMLTextAreaElement, "Write a short launch announcement");
+    });
+    await act(async () => {
+      view.getByTestId("homeSendBtn").click();
+    });
+    await act(async () => { await new Promise<void>((r) => setTimeout(r, 180)); });
+
+    expect(generateCalls).toBe(1);
+  });
+
+  it("hides first-run four cards after manual dismiss, first project, or linking a tool and persists", async () => {
+    setInvoke(async (command) => {
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [] } } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
+
+    const initial = createInitialWorkbenchData();
+    let latest = initial;
+    const view = render(
+      <WorkbenchProvider initialData={initial}>
+        <HomeView />
+        <StoreInspector onData={(d) => { latest = d; }} />
+      </WorkbenchProvider>,
+    );
+    await flush();
+
+    expect(view.getByTestId("home-path")).toBeTruthy();
+    await act(async () => {
+      view.getByTestId("homeDismissOnboardingBtn").click();
+    });
+    expect(document.querySelector('[data-testid="home-path"]')).toBeNull();
+    expect(latest.homeOnboardingDismissed).toBe(true);
+
+    // Survives serialize -> hydrate round-trip
+    const serialized = serializeWorkbench({
+      data: latest,
+      ui: createInitialWorkbenchUi(),
+      past: [],
+      future: [],
+      dirty: true,
+      hydrated: true,
+    });
+    const hydrated = hydrateWorkbench(JSON.parse(JSON.stringify(serialized)));
+    expect(hydrated?.data.homeOnboardingDismissed).toBe(true);
+
+    // Creating first project or linking a tool also marks onboarding dismissed
+    const baseStore = {
+      data: createInitialWorkbenchData(),
+      ui: createInitialWorkbenchUi(),
+      past: [],
+      future: [],
+      dirty: false,
+      hydrated: true,
+    };
+    const afterLink = workbenchReducer(baseStore, {
+      type: "chat/linkTool",
+      tool: { kind: "mcp", id: "mcp-1", name: "Local MCP" },
+    });
+    expect(afterLink.data.homeOnboardingDismissed).toBe(true);
+
+    const afterProject = workbenchReducer(baseStore, {
+      type: "chat/send",
+      intent: "project",
+      message: { id: "m-1", role: "user", text: "First project" },
+      project: {
+        id: "prj-1",
+        workspaceId: "",
+        name: "First project",
+        icon: "folder",
+        updated: "Just now",
+        threadId: "th-1",
+        boardId: "brd-1",
+        habit: "write",
+        brief: "First project brief",
+      },
+    });
+    expect(afterProject.data.homeOnboardingDismissed).toBe(true);
   });
 });

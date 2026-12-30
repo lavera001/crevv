@@ -61,7 +61,6 @@ import {
   useSyncedDraft,
 } from "../../lib/draftSync";
 import {
-  formLabelEn,
   isMediaForm,
   makeUniqueNodeId,
   normalizeDraftForm,
@@ -71,9 +70,7 @@ import {
   unconfiguredMediaMessage,
   type DraftArtifactWire,
   type DraftForm,
-  type HomeFormChoice,
 } from "../../lib/draftMedia";
-import { DarkSelect } from "../ui/DarkSelect";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Failed to load conversations: make sure crevv-core is running";
@@ -272,18 +269,26 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   // CV-73：reply 序号 ref（INV-73-11 唯一 id 来源）。
   const replySeqRef = useRef(0);
-  // Lightweight content form selector (default "text"; "auto" resolves locally).
-  const [homeFormChoice, setHomeFormChoice] = useState<HomeFormChoice>("text");
-  const [lastResolvedForm, setLastResolvedForm] = useState<DraftForm>("text");
 
-  // H16-1 / H21-2（INV-73-08）：三弹窗互斥由单一 popover 状态保证；Escape 关闭。
+  // H16-1 / H21-2（INV-73-08）：三弹窗互斥由单一 popover 状态保证；Escape 与点击外部均关闭。
   useEffect(() => {
     if (!popover) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") setPopover(null);
     };
+    const onOutside = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(".pop-anchor")) return;
+      setPopover(null);
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("mousedown", onOutside, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("mousedown", onOutside, true);
+    };
   }, [popover]);
 
   useEffect(() => {
@@ -393,11 +398,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       return;
     }
     createProjectAndOpen();
-    // Resolve explicit target form locally (auto never invokes a model).
-    const resolvedForm: DraftForm = homeFormChoice === "auto"
-      ? resolveAutoForm(text, [])
-      : homeFormChoice;
-    setLastResolvedForm(resolvedForm);
+    // Infer target form from input text locally (never requires a manual selector).
+    const resolvedForm: DraftForm = resolveAutoForm(text, []);
     // Media generation uses the media provider config; text uses writing engines.
     if (isMediaForm(resolvedForm)) {
       const mediaConfigs = wb.settings.mediaConfigs ?? {};
@@ -538,14 +540,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   }
 
   async function selectCliEngine(target: EngineListRow) {
+    setPopover(null);
     try {
       await engineSetActive({ engine_id: target.engine_id });
       act({ type: "home/setEngine", engineId: target.engine_id });
       notifyEnginesChanged();
     } catch (err) {
       act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to switch Local CLI" });
-    } finally {
-      setPopover(null);
     }
   }
 
@@ -554,6 +555,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   }
 
   async function updateCliModel(target: EngineListRow, nextModel: string) {
+    setPopover(null);
     const cliId = target.cli_id || (target.engine_id.startsWith("cli-") ? target.engine_id.slice(4) : undefined);
     try {
       await engineConfigSave({
@@ -565,8 +567,6 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       notifyEnginesChanged();
     } catch (err) {
       act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to update model" });
-    } finally {
-      setPopover(null);
     }
   }
 
@@ -733,6 +733,18 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         </div>
         <h2 className="home-hero-title">Your Publishing Workbench</h2>
         <p className="home-hero-sub">Connect your own CLIs and your own API keys. Keys stay on this device. Create, send to your channels, then turn the steps into a workflow you own.</p>
+        {!wb.homeOnboardingDismissed ? (
+        <div className="home-onboarding-guide" data-testid="home-onboarding-guide">
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "10px", maxWidth: "950px", marginInline: "auto" }}>
+          <button
+            type="button"
+            className="home-path-linkbtn"
+            data-testid="homeDismissOnboardingBtn"
+            onClick={() => act({ type: "home/dismissOnboarding" })}
+          >
+            Dismiss guide
+          </button>
+        </div>
         <div className="home-path" data-testid="home-path">
           <button
             type="button"
@@ -861,6 +873,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
         </div>
+        </div>
+        ) : null}
         {homePlanArmed ? (
           <div className="home-plan-summary" data-testid="homePlanSummary">
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
@@ -1721,30 +1735,6 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
           <div className="od-cluster composer-send">
-            <DarkSelect
-              className="select"
-              data-testid="homeFormSelector"
-              aria-label="Output form"
-              style={{ width: "auto", padding: "3px 8px", fontSize: "11px" }}
-              value={homeFormChoice}
-              onChange={(e) => {
-                const next = e.target.value as HomeFormChoice;
-                setHomeFormChoice(next);
-                if (next !== "auto") setLastResolvedForm(next);
-              }}
-            >
-              <option value="text">Text</option>
-              <option value="image">Image</option>
-              <option value="video">Video</option>
-              <option value="audio">Audio</option>
-              <option value="music">Music</option>
-              <option value="auto">Auto</option>
-            </DarkSelect>
-            {homeFormChoice === "auto" ? (
-              <span className="badge-pill badge-neutral" data-testid="homeAutoResolvedForm">
-                → {formLabelEn(lastResolvedForm)}
-              </span>
-            ) : null}
             <span className="pop-anchor">
               <button
                 type="button"

@@ -1705,12 +1705,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       if (action.engineId === store.data.homeEngineId) return store;
       return { ...store, data: { ...store.data, homeEngineId: action.engineId }, dirty: true };
     }
+    case "home/dismissOnboarding": {
+      if (store.data.homeOnboardingDismissed) return store;
+      return { ...store, data: { ...store.data, homeOnboardingDismissed: true }, dirty: true };
+    }
     case "chat/linkTool": {
       const exists = store.data.homeLinkedTools.some((t) => t.kind === action.tool.kind && t.id === action.tool.id);
       if (exists) return store;
       return {
         ...store,
-        data: { ...store.data, homeLinkedTools: [...store.data.homeLinkedTools, action.tool] },
+        data: {
+          ...store.data,
+          homeLinkedTools: [...store.data.homeLinkedTools, action.tool],
+          homeOnboardingDismissed: true,
+        },
         dirty: true,
       };
     }
@@ -1778,6 +1786,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             // Home composer clears after creating a new project so old project chats never stay on Home.
             activeThreadId: "",
             homeComposerDraft: "",
+            homeOnboardingDismissed: true,
             chatAttachedIds: [],
             homeLocalFiles: [],
           },
@@ -1875,6 +1884,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           canvas: { ...store.data.canvas, boards, activeBoardId: board.id },
           activeProjectId: project.id,
           activeThreadId: thread.id,
+          homeOnboardingDismissed: true,
         },
         dirty: true,
       };

@@ -517,8 +517,7 @@ describe("Send to Canvas, draft deletion cleanup, persistence, and PublishConfir
       </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    const selector = view.getByTestId("homeFormSelector") as HTMLSelectElement;
-    expect(selector.value).toBe("text");
+    expect(document.querySelector('[data-testid="homeFormSelector"]')).toBeNull();
     expect(view.getByTestId("reply-to-canvas-m-user-ok")).toBeTruthy();
 
     setPendingFocusNode("brd-1", "node-x");
@@ -1253,7 +1252,6 @@ describe("missing acceptance coverage: zero boards, promotion clicks, cross-work
     const ui = await mountWithData(seed, <HomeView />);
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     await act(async () => {
-      setControlValue(ui.getByTestId("homeFormSelector"), "image");
       setControlValue(ui.getByTestId("composer-input"), "blue sky poster");
     });
     await act(async () => {
