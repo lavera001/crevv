@@ -1190,7 +1190,15 @@ describe("CV-75 D12 Delete scheduled event", () => {
   });
 
   it("AC-75-D12-3 持久化：删除后 serialize→hydrate 事件不复活", async () => {
-    const m = mount({ view: <CalendarView /> });
+    const m = mount({
+      view: <CalendarView />,
+      patch: (d) => {
+        // Keep ev-2 in the displayed month across month/year boundaries.
+        d.calendar.events = d.calendar.events.map((e) =>
+          e.id === "ev-2" ? { ...e, date: d.calendar.todayIso } : e,
+        );
+      },
+    });
     await clickTid(m, "cal-event-1-title");
     await clickTid(m, "calendar-delete");
     const hydrated = roundTrip(m.data());
