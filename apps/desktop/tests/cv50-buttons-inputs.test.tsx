@@ -269,7 +269,7 @@ describe("CV-50 B1 Home：可证伪接线", () => {
     expect(ui.state().intent).toBe("quick");
   });
 
-  it("H07 composer 输入写回 draft；Send 后 message 追加且 draft 清空", async () => {
+  it("H07 composer 输入写回 draft；Send 后建项目、新线程含该消息且 draft 清空", async () => {
     const ui = mount();
     const before = ui.state();
     const input = ui.getByTestId("composer-input");
@@ -278,9 +278,11 @@ describe("CV-50 B1 Home：可证伪接线", () => {
     await click(ui.getByTestId("homeSendBtn"));
     const after = ui.state();
     expect(after.draft).toBe("");
+    expect(after.activeNav).toBe("project");
+    expect(after.projectNames.length).toBe(before.projectNames.length + 1);
+    expect(after.threadCount).toBe(before.threadCount + 1);
     const msgs = after.firstThreadMessages as Array<{ text: string }>;
-    expect(msgs.some((m) => m.text === "CV-50 falsifiable draft")).toBe(true);
-    expect(msgs.length).toBe((before.firstThreadMessages as unknown[]).length + 1);
+    expect(msgs.map((m) => m.text)).toEqual(["CV-50 falsifiable draft"]);
   });
 
   it("H08 Enter 发送与 Send 共用同一路径", async () => {
