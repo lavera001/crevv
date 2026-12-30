@@ -54,6 +54,7 @@ pub const TWITCH_APPS_URL: &str = "https://dev.twitch.tv/console/apps";
 pub const REDDIT_APPS_URL: &str = "https://www.reddit.com/prefs/apps";
 pub const REDDIT_BUILDER_POLICY_URL: &str =
     "https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy";
+pub const META_APPS_URL: &str = "https://developers.facebook.com/apps";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -74,6 +75,7 @@ const STATIC_ALLOWLIST: &[&str] = &[
     TWITCH_APPS_URL,
     REDDIT_APPS_URL,
     REDDIT_BUILDER_POLICY_URL,
+    META_APPS_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -719,6 +721,28 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-2a url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_meta_apps_url() {
+        assert_eq!(validate_external_url(META_APPS_URL).unwrap(), META_APPS_URL);
+        let bad = [
+            "http://developers.facebook.com/apps",
+            "https://developers.facebook.com.evil.com/apps",
+            "https://developers.facebook.com:8443/apps",
+            "https://developers.facebook.com/apps/",
+            "https://developers.facebook.com/apps?app_id=123",
+            "https://developers.facebook.com/apps#settings",
+            "https://user:pass@developers.facebook.com/apps",
+            "https://developers.facebook.com/docs/../apps",
+        ];
+        for url in bad {
+            assert_eq!(
+                validate_external_url(url),
+                Err(ExternalUrlRejected),
+                "should reject Meta url {url}"
             );
         }
     }

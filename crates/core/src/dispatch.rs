@@ -13091,10 +13091,10 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "social.status",
-            serde_json::json!({ "platform": "instagram" }),
+            serde_json::json!({ "platform": "tiktok" }),
         ));
         let res = resp.result.unwrap();
-        assert_eq!(res["platforms"][0]["platform"], "instagram");
+        assert_eq!(res["platforms"][0]["platform"], "tiktok");
         assert_eq!(res["platforms"][0]["status"], "unsupported");
 
         let (resp, _) = core.dispatch(&cv70_request(
@@ -13567,7 +13567,7 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "publish.preflight",
-            serde_json::json!({ "platform": "instagram", "text": "hello" }),
+            serde_json::json!({ "platform": "tiktok", "text": "hello" }),
         ));
         let res = resp.result.unwrap();
         assert_eq!(res["ok"], false);

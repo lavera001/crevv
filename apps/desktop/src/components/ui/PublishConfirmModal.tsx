@@ -120,6 +120,8 @@ type PlatformRuntime = {
   targetId: string;
   titleText: string;
   tagsText: string;
+  mediaUrl: string;
+  aiDisclosureSelected: boolean;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
@@ -338,6 +340,8 @@ export function PublishConfirmModal({
           targetId: socialCtx?.accounts[pid]?.targets?.[0]?.id ?? "",
           titleText: slot.title ?? "",
           tagsText: "",
+          mediaUrl: "",
+          aiDisclosureSelected: false,
           result: null,
           error: null,
         };
@@ -445,7 +449,8 @@ export function PublishConfirmModal({
                 target_id: cur?.targetId || undefined,
                 publish_mode: cur?.publishMode ?? "publish",
                 ai_media_kind: aiMediaKind,
-                ai_disclosure_selected: false,
+                ai_disclosure_selected: cur?.aiDisclosureSelected ?? false,
+                media_url: cur?.mediaUrl?.trim() || undefined,
               });
               patchPlatform(slot.slotId, pid, {
                 loading: false,
@@ -568,7 +573,8 @@ export function PublishConfirmModal({
         target_id: rt.targetId || undefined,
         publish_mode: rt.publishMode,
         ai_media_kind: aiMediaKind,
-        ai_disclosure_selected: false,
+        ai_disclosure_selected: rt.aiDisclosureSelected,
+        media_url: rt.mediaUrl.trim() || undefined,
         ...(opts?.resolveUnknown ? { resolve_unknown: opts.resolveUnknown } : {}),
       });
       patchPlatform(slot.slotId, pid, { publishing: false, result: res, error: null });
@@ -828,6 +834,50 @@ export function PublishConfirmModal({
                 style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
               >
                 {pf.ai_disclosure_hint.message}
+              </div>
+            ) : null}
+            {hasMediaContext && containsRealisticAiMedia && pf.ai_disclosure_hint?.supports_api_label ? (
+              <label
+                className="od-row"
+                data-testid={`publish-ai-toggle-${pid}`}
+                style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rt.aiDisclosureSelected}
+                  disabled={rt.publishing}
+                  onChange={(e) =>
+                    patchPlatform(slot.slotId, pid, { aiDisclosureSelected: e.target.checked })
+                  }
+                />
+                <span>Label as AI-generated on {platName} (optional)</span>
+              </label>
+            ) : null}
+            {desc?.capabilities.requires_public_media_url ? (
+              <div className="od-stack" style={{ "--od-gap": "3px", fontSize: 12 } as CSSProperties}>
+                <label htmlFor={`publish-media-url-${slot.slotId}-${pid}`}>
+                  Public Media URL (optional, HTTPS only)
+                </label>
+                <input
+                  id={`publish-media-url-${slot.slotId}-${pid}`}
+                  data-testid={`publish-media-url-${pid}`}
+                  type="url"
+                  value={rt.mediaUrl}
+                  disabled={rt.publishing}
+                  placeholder="Paste a public HTTPS image or video URL"
+                  onChange={(e) =>
+                    patchPlatform(slot.slotId, pid, { mediaUrl: e.target.value })
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "6px 8px",
+                    fontSize: 12,
+                    borderRadius: 6,
+                    border: "1px solid var(--rule-soft)",
+                    background: "var(--ground-subtle)",
+                    color: "var(--ink-ui)",
+                  }}
+                />
               </div>
             ) : null}
             {desc?.capabilities.supports_draft_mode ? (

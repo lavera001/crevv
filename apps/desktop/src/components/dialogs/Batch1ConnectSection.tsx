@@ -426,10 +426,18 @@ export function Batch1ConnectSection({
           ) : null}
 
           {descriptor.capabilities.requires_client_review_for_public ||
-          descriptor.capabilities.requires_media ? (
+          descriptor.capabilities.requires_media ||
+          descriptor.capabilities.requires_https_redirect ||
+          descriptor.capabilities.requires_public_media_url ? (
             <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
               {descriptor.capabilities.requires_client_review_for_public ? (
-                <span className="badge-pill badge-soon">Review required for public posting</span>
+                <span className="badge-pill badge-soon">Review required</span>
+              ) : null}
+              {descriptor.capabilities.requires_https_redirect ? (
+                <span className="badge-pill badge-soon">HTTPS redirect needed</span>
+              ) : null}
+              {descriptor.capabilities.requires_public_media_url ? (
+                <span className="badge-pill badge-soon">Public media URL required</span>
               ) : null}
               {descriptor.capabilities.requires_media ? (
                 <span className="badge-pill badge-soon">

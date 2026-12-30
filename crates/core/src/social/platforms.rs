@@ -180,6 +180,11 @@ pub fn connect_platform(
             platform, params, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch2_pr2b_platform(platform) {
+        return crate::social::batch2_pr2b::connect_pr2b(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     match platform {
         "mastodon" => {
@@ -1058,6 +1063,11 @@ pub fn status_platform(
             platform, root, keyring, probe, http, now_secs,
         );
     }
+    if crate::social::is_batch2_pr2b_platform(platform) {
+        return crate::social::batch2_pr2b::status_pr2b(
+            platform, root, keyring, probe, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
         return Ok(SocialStatusInfo::disconnected(platform, checked_at));
@@ -1149,6 +1159,10 @@ pub fn status_platform(
 pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringStore) {
     if crate::social::is_batch2_pr2a_platform(platform) {
         crate::social::batch2_pr2a::disconnect_pr2a(platform, root, keyring);
+        return;
+    }
+    if crate::social::is_batch2_pr2b_platform(platform) {
+        crate::social::batch2_pr2b::disconnect_pr2b(platform, root, keyring);
         return;
     }
     for slot in [
@@ -1317,6 +1331,9 @@ pub fn preflight_platform(
 ) -> SocialPreflightOutcome {
     if crate::social::is_batch2_pr2a_platform(platform) {
         return crate::social::batch2_pr2a::preflight_pr2a(platform, req, meta);
+    }
+    if crate::social::is_batch2_pr2b_platform(platform) {
+        return crate::social::batch2_pr2b::preflight_pr2b(platform, req, meta);
     }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
@@ -1662,6 +1679,9 @@ pub fn publish_platform(
 ) -> Result<SocialPublishOutcome, SocialAdapterError> {
     if crate::social::is_batch2_pr2a_platform(platform) {
         return crate::social::batch2_pr2a::publish_pr2a(platform, req, root, keyring, http);
+    }
+    if crate::social::is_batch2_pr2b_platform(platform) {
+        return crate::social::batch2_pr2b::publish_pr2b(platform, req, root, keyring, http);
     }
     let meta = load_meta(root, platform)?
         .ok_or_else(|| SocialAdapterError::new("not_connected", "Connect this platform first."))?;

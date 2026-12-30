@@ -831,6 +831,7 @@ export type PlatformCapabilitiesWire = {
   accepted_media_kinds?: string[];
   requires_public_media_url?: boolean;
   requires_client_review_for_public?: boolean;
+  requires_https_redirect?: boolean;
   ai_label_api_field?: string;
 };
 
@@ -984,6 +985,7 @@ export function publishPreflight(params: {
   content_format?: string;
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
+  media_url?: string;
 }): Promise<PublishPreflightResult> {
   return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
@@ -1004,6 +1006,7 @@ export function publishPost(params: {
   content_format?: string;
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
+  media_url?: string;
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
 }

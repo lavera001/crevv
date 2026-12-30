@@ -11,6 +11,7 @@
 //! - Errors never echo tokens, passwords, private keys, bunker URIs, or webhook URLs.
 
 pub mod batch2_pr2a;
+pub mod batch2_pr2b;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
@@ -53,13 +54,22 @@ pub const BATCH2_PR2A_PLATFORM_IDS: &[&str] = &[
     "reddit",
 ];
 
+/// Ordered list of batch-2 PR-2b Meta platform IDs handled by `social::batch2_pr2b`.
+pub const BATCH2_PR2B_PLATFORM_IDS: &[&str] = &["threads", "instagram", "facebook"];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
     let p = platform.trim();
-    BATCH1_PLATFORM_IDS.contains(&p) || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
+    BATCH1_PLATFORM_IDS.contains(&p)
+        || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
+        || BATCH2_PR2B_PLATFORM_IDS.contains(&p)
 }
 
 pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
     BATCH2_PR2A_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch2_pr2b_platform(platform: &str) -> bool {
+    BATCH2_PR2B_PLATFORM_IDS.contains(&platform.trim())
 }
 
 /// Keyring key namespace for batch-1 platforms (preserves existing Bluesky/X slots).
