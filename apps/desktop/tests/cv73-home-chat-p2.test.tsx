@@ -554,14 +554,17 @@ describe("CV-73 H13 输入框", () => {
 // H14 Enter 发送（4 AC）
 // ─────────────────────────────────────────────────────────────────────────────
 describe("CV-73 H14 Enter 发送", () => {
-  it("H14-1 普通 Enter：preventDefault+send+draft 清空+dirty", async () => {
+  it("H14-1 普通 Enter：preventDefault+建项目跳转+draft 清空+dirty", async () => {
     const ui = mount();
     const input = ui.getByTestId("composer-input") as HTMLTextAreaElement;
     await type(input, "enter message");
-    const before = ui.state();
     await pressKey(input, { shiftKey: false, isComposing: false });
+    const afterData = ui.data();
     const after = ui.state();
-    expect(after.messages.length).toBe(before.messages.length + 1);
+    expect(afterData.activeNav).toBe("project");
+    expect(afterData.projects[0]?.name).toBe("enter message");
+    const newThread = afterData.chatThreads.find((t) => t.id === afterData.projects[0]?.threadId);
+    expect(newThread?.messages.map((m) => m.text)).toEqual(["enter message"]);
     expect(after.draft).toBe("");
     expect(after.dirty).toBe(true);
   });
@@ -600,7 +603,11 @@ describe("CV-73 H14 Enter 发送", () => {
     await type(input, "persisted msg");
     await pressKey(input, { shiftKey: false, isComposing: false });
     const rerendered = mount(roundTrip(ui.data()));
-    expect((rerendered.state().messages as Array<{ text: string }>).some((m) => m.text === "persisted msg")).toBe(true);
+    const rd = rerendered.data();
+    const createdPrj = rd.projects.find((p) => p.name === "persisted msg");
+    expect(createdPrj).toBeTruthy();
+    const createdThread = rd.chatThreads.find((t) => t.id === createdPrj?.threadId);
+    expect(createdThread?.messages.some((m) => m.text === "persisted msg")).toBe(true);
   });
 });
 

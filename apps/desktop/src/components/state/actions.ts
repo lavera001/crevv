@@ -125,6 +125,7 @@ export type WorkbenchAction =
   | { type: "chat/threadRename"; threadId: string; title: string }
   | { type: "chat/threadDelete"; threadId: string; fallbackId: string }
   | { type: "home/setEngine"; engineId: string }
+  | { type: "home/dismissOnboarding" }
   | { type: "chat/linkTool"; tool: { kind: string; id: string; name: string } }
   | { type: "chat/unlinkTool"; kind: string; id: string }
   | { type: "chat/attachAsset"; assetId: string }
