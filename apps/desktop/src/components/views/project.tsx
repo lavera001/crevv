@@ -15,7 +15,7 @@
 import { type Project, type StudioState } from "../../bridge-contract.draft";
 import { readAuthState } from "../AuthGate";
 import { createInitialWorkbenchData } from "../state/initial";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
 import {
   useWorkbenchDataOptional,
   useWorkbenchDispatchOptional,
@@ -36,12 +36,14 @@ import {
 import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
+  getSyncedDraft,
   overwriteSyncedDraft,
   readSyncedDraft,
   setDraftGenerating,
   useDraftDeletion,
   useSyncedDraft,
 } from "../../lib/draftSync";
+import { resolveArtifactUrl, type DraftArtifactWire } from "../../lib/draftMedia";
 import { suggestHashtagsForContext } from "./studio";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
@@ -440,12 +442,47 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           <span className="badge-pill badge-sky">{eng ? engineKindLabel(eng) : "None"}</span>
         </div>
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
-          {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => (
+          {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => {
+            const syncedArtifacts = m.draftId ? getSyncedDraft(m.draftId)?.record?.artifacts : undefined;
+            const msgArtifacts: DraftArtifactWire[] =
+              (syncedArtifacts && syncedArtifacts.length > 0 ? syncedArtifacts : m.artifacts) ?? [];
+            return (
             <div key={m.id} className={`copilot-msg ${m.role}`}>
               <div className="copilot-msg-author">{m.role === "user" ? (readAuthState().user?.name || "You") : engineDisplayName(eng, "Assistant")}</div>
               <div className="copilot-msg-text">{m.text}</div>
+              {msgArtifacts.length > 0 ? (
+                <div className="od-stack" data-testid={`chat-artifacts-${m.id}`} style={{ "--od-gap": "6px", marginTop: "6px" } as CSSProperties}>
+                  {msgArtifacts.map((art) => {
+                    const url = resolveArtifactUrl(art);
+                    if (!url) return <span key={art.artifact_id} className="badge-pill badge-neutral">Artifact file unavailable</span>;
+                    if (art.form === "image") {
+                      return <img key={art.artifact_id} src={url} alt={m.text || "Generated image"} data-testid={`chat-artifact-img-${art.artifact_id}`} style={{ maxWidth: "280px", borderRadius: "8px" }} />;
+                    }
+                    if (art.form === "video") {
+                      return <video key={art.artifact_id} src={url} controls data-testid={`chat-artifact-video-${art.artifact_id}`} style={{ maxWidth: "320px", borderRadius: "8px" }} />;
+                    }
+                    return (
+                      <div key={art.artifact_id} className="od-stack" style={{ "--od-gap": "4px" } as CSSProperties}>
+                        <span className="badge-pill badge-sky">{art.form === "music" ? "Music" : "Voice"}</span>
+                        <audio src={url} controls data-testid={`chat-artifact-audio-${art.artifact_id}`} />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {m.genStatus === "running" && !m.genError ? (
+                <div className="copilot-msg-status" data-testid={`copilot-msg-status-${m.id}`} style={{ fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "4px" }}>
+                  Generating...
+                </div>
+              ) : null}
+              {m.genError ? (
+                <div className="chat-msg-error" data-testid={`copilot-msg-error-${m.id}`}>
+                  <span>{m.genError}</span>
+                </div>
+              ) : null}
             </div>
-          ))}
+            );
+          })}
         </div>
         {noEngineNotice ? (
           <div className="od-cluster" data-testid="prjNoEngineNotice" style={{ fontSize: "12px", color: "var(--ink-muted)", gap: "8px" }}>

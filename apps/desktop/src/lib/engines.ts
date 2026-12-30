@@ -57,7 +57,7 @@ export function selectActiveEngine(
   }
   const activeCli = engines.find((e) => e.kind === "cli" && e.active);
   if (activeCli) return activeCli;
-  return engines[0] ?? null;
+  return null;
 }
 
 export function selectActiveCliEngine(engines: EngineListRow[]): EngineListRow | null {

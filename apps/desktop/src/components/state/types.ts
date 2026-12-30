@@ -338,6 +338,7 @@ export interface WorkbenchData {
   homeComposerDraft: string;
   homeComposerIntent: "quick" | "project";
   homeEngineId: string;
+  homeOnboardingDismissed?: boolean;
   homeLinkedTools: Array<{ kind: string; id: string; name: string }>;
   chatAttachedIds: string[];
   homeLocalFiles: HomeLocalFile[];

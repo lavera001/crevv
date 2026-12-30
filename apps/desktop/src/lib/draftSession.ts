@@ -385,21 +385,25 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         if (typeof frame?.text === "string" && frame.text.length) {
           // Only token frames accumulate into generated text; progress frames
           // update stage display only so prompts/output stay clean.
+          const placeholder = isPlaceholderFrame(frame);
           if (frame.kind === "token") {
             text += frame.text;
           } else if (frame.kind === "progress") {
             progressHint = frame.text;
           }
           frameCount += 1;
-          lastFrameAt = now();
+          const tick = now();
+          if (!placeholder) {
+            lastFrameAt = tick;
+          }
           if (firstProgressMsSeen === null) {
-            firstProgressMsSeen = Math.max(0, lastFrameAt - startedAt);
+            firstProgressMsSeen = Math.max(0, tick - startedAt);
             if (!firstProgressNotified) {
               firstProgressNotified = true;
               options.onFirstProgress?.(snap());
             }
           }
-          if (phase !== "streaming") emitPhase("streaming");
+          if (!placeholder && phase !== "streaming") emitPhase("streaming");
           options.onFrame?.(frame, snap());
         }
       }

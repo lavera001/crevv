@@ -629,16 +629,16 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
 
   function generateDraft(): void {
     if (s.mode !== "write" || inFlight) return;
-    if (!eng || !eng.engine_id) {
-      setNoEngineNotice(true);
-      return;
-    }
-    setNoEngineNotice(false);
     const prompt = (genPrompts.write ?? "").trim();
     if (!prompt) {
       setDraftError("Enter a topic first");
       return;
     }
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      return;
+    }
+    setNoEngineNotice(false);
     setDraftError(null);
     startStudioGeneration(prompt, eng.kind, eng.engine_id, boundDraftId);
   }

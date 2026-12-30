@@ -42,6 +42,7 @@ import { compileCanvasPreview, PromoteWorkflowDialog } from "../src/components/d
 import { PublishConfirmModal } from "../src/components/ui/PublishConfirmModal";
 import { SecretUnlockModal } from "../src/components/ui/SecretUnlockModal";
 import { HomeView } from "../src/components/views/home";
+import { ProjectView } from "../src/components/views/project";
 import { CanvasView } from "../src/components/views/canvas";
 import { SettingsView } from "../src/components/views/settings";
 import { WorkflowsView } from "../src/components/views/workflows";
@@ -517,8 +518,7 @@ describe("Send to Canvas, draft deletion cleanup, persistence, and PublishConfir
       </SampleWorkbenchProvider>,
     );
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    const selector = view.getByTestId("homeFormSelector") as HTMLSelectElement;
-    expect(selector.value).toBe("text");
+    expect(document.querySelector('[data-testid="homeFormSelector"]')).toBeNull();
     expect(view.getByTestId("reply-to-canvas-m-user-ok")).toBeTruthy();
 
     setPendingFocusNode("brd-1", "node-x");
@@ -1250,10 +1250,18 @@ describe("missing acceptance coverage: zero boards, promotion clicks, cross-work
         model: "gpt-image-1",
       },
     };
-    const ui = await mountWithData(seed, <HomeView />);
+    function HomeThenProject() {
+      const data = useWorkbenchData();
+      return (
+        <>
+          <HomeView />
+          {data.activeProjectId ? <ProjectView /> : null}
+        </>
+      );
+    }
+    const ui = await mountWithData(seed, <HomeThenProject />);
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     await act(async () => {
-      setControlValue(ui.getByTestId("homeFormSelector"), "image");
       setControlValue(ui.getByTestId("composer-input"), "blue sky poster");
     });
     await act(async () => {

@@ -141,7 +141,7 @@ export function createInitialWorkbenchData(): WorkbenchData {
     activeThreadId: "",
     homeComposerDraft: "",
     homeComposerIntent: "quick",
-    homeEngineId: "cli-crevv",
+    homeEngineId: "",
     homeLinkedTools: [],
     chatAttachedIds: [],
     homeLocalFiles: [],

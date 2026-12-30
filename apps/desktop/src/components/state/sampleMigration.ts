@@ -89,7 +89,7 @@ export function buildLegacyFactorySample(todayIso = getLocalTodayParts().todayIs
     activeThreadId: wb.chatThreads?.[0]?.id ?? "",
     homeComposerDraft: "",
     homeComposerIntent: "quick",
-    homeEngineId: wb.homeEngineId ?? "cli-crevv",
+    homeEngineId: wb.homeEngineId ?? "",
     homeLinkedTools: wb.homeLinkedTools ?? [],
     chatAttachedIds: [],
     homeLocalFiles: wb.homeLocalFiles,

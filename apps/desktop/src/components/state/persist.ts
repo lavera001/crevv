@@ -82,7 +82,7 @@ function migrateV0ToV1(data: Partial<WorkbenchData>): WorkbenchData {
     activeThreadId: data.activeThreadId ?? "",
     homeComposerDraft: data.homeComposerDraft ?? "",
     homeComposerIntent: data.homeComposerIntent ?? "quick",
-    homeEngineId: data.homeEngineId ?? "cli-crevv",
+    homeEngineId: data.homeEngineId ?? "",
     homeLinkedTools: data.homeLinkedTools ?? [],
     chatAttachedIds: data.chatAttachedIds ?? [],
     homeLocalFiles: data.homeLocalFiles ?? [],
