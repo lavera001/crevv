@@ -219,7 +219,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const act = (a: WorkbenchAction) => dispatch?.(a);
   /// CV-50：导航同时写回共享 activeNav（navigateTo 在无外壳单测中静默忽略）。
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
-  const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0];
+  const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0] ?? undefined;
   const eng = selectActiveEngine(engines, wb.homeEngineId);
   const activeCliEng = selectActiveCliEngine(engines);
   const apiEngines = engines.filter((e) => e.kind === "api");
@@ -985,7 +985,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   const platChoices = Array.from(new Set([...connectedPlats, ...qp.platforms])).slice(0, 5);
                   const picAssets = wb.library.filter((a) => a.type === "picture");
                   const xLen = `${qp.body}\n${formatTagsText(qp.hashtags)}`.trim().length;
-                  const complianceId = (per as { complianceDefault?: string }).complianceDefault || "global";
+                  const complianceId = (per as { complianceDefault?: string } | undefined)?.complianceDefault || "global";
                   const profile = COMPLIANCE_PROFILES.find((c) => c.id === complianceId) ?? COMPLIANCE_PROFILES[COMPLIANCE_PROFILES.length - 1];
                   const hay = `${qp.title} ${qp.body}`.toLowerCase();
                   const claimFlags = profile.banned.filter((w) => hay.includes(w.toLowerCase()));
