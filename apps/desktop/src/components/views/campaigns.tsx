@@ -272,6 +272,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
         draftId: sl.draftId,
         draftText: bound?.text,
         draftUpdatedAt: bound?.updated_at,
+        mediaArtifacts: bound?.artifacts?.length ? bound.artifacts : undefined,
       };
     });
     setPublishSlots(items);

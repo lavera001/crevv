@@ -26,6 +26,14 @@ pub struct SocialHttpRequest {
 }
 
 #[derive(Debug, Clone)]
+pub struct SocialHttpBytesRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SocialHttpResponse {
     pub status: u16,
     pub body: String,
@@ -54,10 +62,61 @@ pub struct SocialHttpError {
 
 pub trait SocialHttpTransport: Send {
     fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError>;
+
+    /// Execute an HTTP request carrying raw binary bytes without string conversion.
+    fn execute_bytes(
+        &mut self,
+        req: &SocialHttpBytesRequest,
+    ) -> Result<SocialHttpResponse, SocialHttpError> {
+        let _ = req;
+        Err(SocialHttpError {
+            kind: SocialHttpErrorKind::InvalidUrl,
+            message: "Binary request body is not supported by this transport.",
+        })
+    }
 }
 
 /// Production HTTP transport backed by `crevv_adapters::build_public_https_agent`.
 pub struct PinnedSocialHttpTransport;
+
+impl PinnedSocialHttpTransport {
+    fn read_response(
+        response: ureq::http::Response<ureq::Body>,
+    ) -> Result<SocialHttpResponse, SocialHttpError> {
+        let status = response.status().as_u16();
+        let mut reader = response
+            .into_body()
+            .into_reader()
+            .take((MAX_RESPONSE_BYTES + 1) as u64);
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).map_err(|_| SocialHttpError {
+            kind: SocialHttpErrorKind::Network,
+            message: "Failed reading server response.",
+        })?;
+        if buf.len() > MAX_RESPONSE_BYTES {
+            return Err(SocialHttpError {
+                kind: SocialHttpErrorKind::ResponseTooLarge,
+                message: "Server response exceeded size limit.",
+            });
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
+        Ok(SocialHttpResponse { status, body })
+    }
+
+    fn map_ureq_error(err: ureq::Error) -> SocialHttpError {
+        if matches!(err, ureq::Error::Timeout(_)) {
+            SocialHttpError {
+                kind: SocialHttpErrorKind::Timeout,
+                message: "Request timed out.",
+            }
+        } else {
+            SocialHttpError {
+                kind: SocialHttpErrorKind::Network,
+                message: "Network request failed.",
+            }
+        }
+    }
+}
 
 impl SocialHttpTransport for PinnedSocialHttpTransport {
     fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
@@ -109,36 +168,59 @@ impl SocialHttpTransport for PinnedSocialHttpTransport {
             }
         };
 
-        let response = result.map_err(|err| {
-            let is_timeout = matches!(err, ureq::Error::Timeout(_));
-            if is_timeout {
-                SocialHttpError {
-                    kind: SocialHttpErrorKind::Timeout,
-                    message: "Request timed out.",
-                }
-            } else {
-                SocialHttpError {
-                    kind: SocialHttpErrorKind::Network,
-                    message: "Network request failed.",
-                }
-            }
-        })?;
+        let response = result.map_err(Self::map_ureq_error)?;
+        Self::read_response(response)
+    }
 
-        let status = response.status().as_u16();
-        let mut reader = response.into_body().into_reader().take((MAX_RESPONSE_BYTES + 1) as u64);
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf).map_err(|_| SocialHttpError {
-            kind: SocialHttpErrorKind::Network,
-            message: "Failed reading server response.",
-        })?;
-        if buf.len() > MAX_RESPONSE_BYTES {
-            return Err(SocialHttpError {
-                kind: SocialHttpErrorKind::ResponseTooLarge,
-                message: "Server response exceeded size limit.",
-            });
-        }
-        let body = String::from_utf8_lossy(&buf).into_owned();
-        Ok(SocialHttpResponse { status, body })
+    fn execute_bytes(
+        &mut self,
+        req: &SocialHttpBytesRequest,
+    ) -> Result<SocialHttpResponse, SocialHttpError> {
+        let (_parsed, literal_ip) = crevv_adapters::validate_public_url_443(&req.url, "https")
+            .map_err(|_| SocialHttpError {
+                kind: SocialHttpErrorKind::InvalidUrl,
+                message: "Endpoint must be a public HTTPS URL on port 443.",
+            })?;
+
+        let agent = crevv_adapters::build_public_https_agent(literal_ip, DEFAULT_TIMEOUT);
+
+        let result = match req.method.as_str() {
+            "POST" => {
+                let mut builder = agent.post(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
+                for (k, v) in &req.headers {
+                    if k.eq_ignore_ascii_case("authorization") {
+                        builder = builder.header(AUTHORIZATION, v.as_str());
+                    } else if k.eq_ignore_ascii_case("content-type") {
+                        builder = builder.header(CONTENT_TYPE, v.as_str());
+                    } else {
+                        builder = builder.header(k.as_str(), v.as_str());
+                    }
+                }
+                builder.send(req.body.as_slice())
+            }
+            "PUT" => {
+                let mut builder = agent.put(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
+                for (k, v) in &req.headers {
+                    if k.eq_ignore_ascii_case("authorization") {
+                        builder = builder.header(AUTHORIZATION, v.as_str());
+                    } else if k.eq_ignore_ascii_case("content-type") {
+                        builder = builder.header(CONTENT_TYPE, v.as_str());
+                    } else {
+                        builder = builder.header(k.as_str(), v.as_str());
+                    }
+                }
+                builder.send(req.body.as_slice())
+            }
+            _ => {
+                return Err(SocialHttpError {
+                    kind: SocialHttpErrorKind::InvalidUrl,
+                    message: "Unsupported HTTP method.",
+                });
+            }
+        };
+
+        let response = result.map_err(Self::map_ureq_error)?;
+        Self::read_response(response)
     }
 }
 

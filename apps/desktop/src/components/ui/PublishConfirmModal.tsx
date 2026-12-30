@@ -38,6 +38,7 @@ export interface PublishSlotItem {
   draftId?: string;
   draftText?: string;
   draftUpdatedAt?: string;
+  mediaArtifacts?: DraftArtifactWire[];
 }
 
 export interface PublishErrorInfo {
@@ -120,14 +121,89 @@ type PlatformRuntime = {
   targetId: string;
   titleText: string;
   tagsText: string;
+  mediaUrl: string;
+  carouselMode: boolean;
+  aiDisclosureSelected: boolean;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
 
 type SlotRuntime = {
   selected: boolean;
+  mediaArtifacts?: DraftArtifactWire[];
   platforms: Record<string, PlatformRuntime>;
 };
+
+const THREADS_CAROUSEL_MIN = 2;
+const THREADS_CAROUSEL_MAX = 20;
+
+function parsePublicMediaUrls(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function isValidPublicHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.port && parsed.port !== "443") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".internal") ||
+      !host.includes(".")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getThreadsMediaPayload(rt: Pick<PlatformRuntime, "mediaUrl" | "carouselMode">): {
+  isCarousel: boolean;
+  urls: string[];
+  validationError: string | null;
+  payload: {
+    content_format?: string;
+    media_url?: string;
+    media_urls?: string[];
+  };
+} {
+  const urls = parsePublicMediaUrls(rt.mediaUrl);
+  const isCarousel = rt.carouselMode || urls.length >= 2;
+  if (isCarousel) {
+    let validationError: string | null = null;
+    if (urls.length < THREADS_CAROUSEL_MIN || urls.length > THREADS_CAROUSEL_MAX) {
+      validationError = `Threads carousel requires ${THREADS_CAROUSEL_MIN} to ${THREADS_CAROUSEL_MAX} public HTTPS URLs (got ${urls.length}).`;
+    } else if (urls.some((u) => !isValidPublicHttpsUrl(u))) {
+      validationError = "Each Threads carousel URL must be a public HTTPS URL on port 443.";
+    }
+    return {
+      isCarousel: true,
+      urls,
+      validationError,
+      payload: {
+        content_format: "carousel",
+        media_urls: urls,
+      },
+    };
+  }
+  return {
+    isCarousel: false,
+    urls,
+    validationError: null,
+    payload: {
+      media_url: urls[0] || undefined,
+    },
+  };
+}
 
 function makeIdempotencyKey(prefix = "pub"): string {
   const c = typeof globalThis !== "undefined" ? (globalThis as { crypto?: Crypto }).crypto : undefined;
@@ -278,15 +354,7 @@ export function PublishConfirmModal({
   const socialCtx = useSocialStatusOptional();
   const isBatch = Array.isArray(slots);
   // Optional default-OFF realistic AI media toggle (hidden on plain-text posts).
-  const hasMediaContext = mediaArtifacts.length > 0;
   const [containsRealisticAiMedia, setContainsRealisticAiMedia] = useState(false);
-  const aiMediaKind = useMemo(() => {
-    if (!hasMediaContext || !containsRealisticAiMedia) return "text_only" as const;
-    const first = mediaArtifacts[0]?.form;
-    if (first === "video") return "realistic_video" as const;
-    if (first === "audio") return "realistic_audio" as const;
-    return "realistic_image" as const;
-  }, [containsRealisticAiMedia, hasMediaContext, mediaArtifacts]);
 
   const normalizedSlots: PublishSlotItem[] = useMemo(() => {
     if (slots) return slots;
@@ -297,9 +365,10 @@ export function PublishConfirmModal({
         platforms,
         draftId,
         draftText: previewText,
+        mediaArtifacts: mediaArtifacts.length > 0 ? mediaArtifacts : undefined,
       },
     ];
-  }, [slots, postTitle, platforms, draftId, previewText]);
+  }, [slots, postTitle, platforms, draftId, previewText, mediaArtifacts]);
 
   const overrideSet = useMemo(() => {
     if (overridePlatforms) return new Set(overridePlatforms);
@@ -338,12 +407,16 @@ export function PublishConfirmModal({
           targetId: socialCtx?.accounts[pid]?.targets?.[0]?.id ?? "",
           titleText: slot.title ?? "",
           tagsText: "",
+          mediaUrl: "",
+          carouselMode: false,
+          aiDisclosureSelected: false,
           result: null,
           error: null,
         };
       }
       initial[slot.slotId] = {
         selected: true,
+        mediaArtifacts: slot.mediaArtifacts,
         platforms: platformStates,
       };
     }
@@ -392,6 +465,43 @@ export function PublishConfirmModal({
     });
   }, []);
 
+  const effectiveMediaArtifacts = useMemo(() => {
+    if (mediaArtifacts.length > 0) return mediaArtifacts;
+    const loaded: DraftArtifactWire[] = [];
+    for (const slot of normalizedSlots) {
+      const slotArts = runtimeMap[slot.slotId]?.mediaArtifacts ?? slot.mediaArtifacts ?? [];
+      for (const art of slotArts) {
+        if (!loaded.some((existing) => existing.artifact_id === art.artifact_id)) {
+          loaded.push(art);
+        }
+      }
+    }
+    return loaded;
+  }, [mediaArtifacts, normalizedSlots, runtimeMap]);
+
+  const hasMediaContext = effectiveMediaArtifacts.length > 0;
+  const aiMediaKind = useMemo(() => {
+    if (!hasMediaContext || !containsRealisticAiMedia) return "text_only" as const;
+    const first = effectiveMediaArtifacts[0]?.form;
+    if (first === "video") return "realistic_video" as const;
+    if (first === "audio") return "realistic_audio" as const;
+    return "realistic_image" as const;
+  }, [containsRealisticAiMedia, effectiveMediaArtifacts, hasMediaContext]);
+
+  const localArtifactForPlatform = useCallback(
+    (pid: string, mediaUrl: string, slotArtifacts: DraftArtifactWire[]): DraftArtifactWire | undefined => {
+      if (mediaUrl.trim() || slotArtifacts.length === 0) return undefined;
+      if (pid === "facebook") {
+        return slotArtifacts.find((a) => a.form === "image" || a.form === "video");
+      }
+      if (pid === "instagram") {
+        return slotArtifacts.find((a) => a.form === "video");
+      }
+      return undefined;
+    },
+    [],
+  );
+
   const runPreflightForSlot = useCallback(
     async (slot: PublishSlotItem) => {
       const livePlats = getLivePlatforms(slot.platforms);
@@ -409,15 +519,49 @@ export function PublishConfirmModal({
 
       let sharedLoadedText = slot.draftText ?? "";
       let sharedUpdatedAt = slot.draftUpdatedAt;
-      if (!sharedLoadedText || !sharedUpdatedAt) {
+      let sharedArtifacts: DraftArtifactWire[] =
+        runtimeRef.current[slot.slotId]?.mediaArtifacts ??
+        slot.mediaArtifacts ??
+        (isBatch ? [] : mediaArtifacts);
+      const needsTextOrTimestamp = !sharedLoadedText || !sharedUpdatedAt;
+      const needsArtifacts = sharedArtifacts.length === 0;
+      if (needsTextOrTimestamp || needsArtifacts) {
         try {
           const loaded = await draftRead({ draft_id: slot.draftId });
-          if (isBatch) {
-            sharedLoadedText = loaded.text;
-          } else if (!sharedLoadedText) {
-            sharedLoadedText = loaded.text;
+          if (needsTextOrTimestamp) {
+            if (isBatch) {
+              sharedLoadedText = loaded.text;
+            } else if (!sharedLoadedText) {
+              sharedLoadedText = loaded.text;
+            }
+            sharedUpdatedAt = loaded.updated_at;
           }
-          sharedUpdatedAt = loaded.updated_at;
+          if (sharedArtifacts.length === 0 && loaded.artifacts && loaded.artifacts.length > 0) {
+            sharedArtifacts = loaded.artifacts;
+            const currentSlot = runtimeRef.current[slot.slotId];
+            if (currentSlot) {
+              runtimeRef.current = {
+                ...runtimeRef.current,
+                [slot.slotId]: {
+                  ...currentSlot,
+                  mediaArtifacts: sharedArtifacts,
+                },
+              };
+            }
+            if (mountedRef.current) {
+              setRuntimeMap((prev) => {
+                const prevSlot = prev[slot.slotId];
+                if (!prevSlot) return prev;
+                return {
+                  ...prev,
+                  [slot.slotId]: {
+                    ...prevSlot,
+                    mediaArtifacts: sharedArtifacts,
+                  },
+                };
+              });
+            }
+          }
         } catch {
           // Let publishPreflight report the canonical missing/unreadable draft check.
         }
@@ -434,6 +578,14 @@ export function PublishConfirmModal({
             const cur = runtimeRef.current[slot.slotId]?.platforms[pid];
             patchPlatform(slot.slotId, pid, { loading: true, preflightError: null, error: null });
             try {
+              const localArt = localArtifactForPlatform(pid, cur?.mediaUrl ?? "", sharedArtifacts);
+              const mediaPayload =
+                pid === "threads"
+                  ? getThreadsMediaPayload({
+                      mediaUrl: cur?.mediaUrl ?? "",
+                      carouselMode: cur?.carouselMode ?? false,
+                    }).payload
+                  : { media_url: cur?.mediaUrl?.trim() || undefined };
               const pf = await publishPreflight({
                 platform: pid,
                 draft_id: slot.draftId,
@@ -445,7 +597,15 @@ export function PublishConfirmModal({
                 target_id: cur?.targetId || undefined,
                 publish_mode: cur?.publishMode ?? "publish",
                 ai_media_kind: aiMediaKind,
-                ai_disclosure_selected: false,
+                ai_disclosure_selected: cur?.aiDisclosureSelected ?? false,
+                ...mediaPayload,
+                ...(localArt
+                  ? {
+                      media_artifact_id: localArt.artifact_id,
+                      media_mime: localArt.mime,
+                      media_bytes: localArt.bytes,
+                    }
+                  : {}),
               });
               patchPlatform(slot.slotId, pid, {
                 loading: false,
@@ -465,7 +625,7 @@ export function PublishConfirmModal({
         );
       }
     },
-    [aiMediaKind, isBatch, overrideSet, patchPlatform, resolveInitialTextForPlatform],
+    [aiMediaKind, isBatch, localArtifactForPlatform, mediaArtifacts, overrideSet, patchPlatform, resolveInitialTextForPlatform],
   );
 
   // Re-evaluate preflight AI disclosure hints when the user toggles the realistic AI media switch.
@@ -500,6 +660,7 @@ export function PublishConfirmModal({
     if (isBlockingWithoutDuplicate(rt.preflight)) return false;
     if (hasDuplicateCheck(rt.preflight) && !rt.allowDuplicate) return false;
     if (!rt.draftUpdatedAt) return false;
+    if (pid === "threads" && getThreadsMediaPayload(rt).validationError) return false;
     // Never auto-include uncertain outcomes for non-ATProto platforms in the generic submit/retry button.
     if (pid !== "bluesky" && rt.error?.kind === "unknown_outcome" && !opts?.allowUnknownRetry) {
       return false;
@@ -554,6 +715,15 @@ export function PublishConfirmModal({
     }
 
     try {
+      const slotArtifacts =
+        runtimeRef.current[slot.slotId]?.mediaArtifacts ??
+        slot.mediaArtifacts ??
+        (isBatch ? [] : mediaArtifacts);
+      const localArt = localArtifactForPlatform(pid, rt.mediaUrl, slotArtifacts);
+      const mediaPayload =
+        pid === "threads"
+          ? getThreadsMediaPayload(rt).payload
+          : { media_url: rt.mediaUrl.trim() || undefined };
       const res = await publishPost({
         platform: pid,
         draft_id: slot.draftId,
@@ -568,7 +738,15 @@ export function PublishConfirmModal({
         target_id: rt.targetId || undefined,
         publish_mode: rt.publishMode,
         ai_media_kind: aiMediaKind,
-        ai_disclosure_selected: false,
+        ai_disclosure_selected: rt.aiDisclosureSelected,
+        ...mediaPayload,
+        ...(localArt
+          ? {
+              media_artifact_id: localArt.artifact_id,
+              media_mime: localArt.mime,
+              media_bytes: localArt.bytes,
+            }
+          : {}),
         ...(opts?.resolveUnknown ? { resolve_unknown: opts.resolveUnknown } : {}),
       });
       patchPlatform(slot.slotId, pid, { publishing: false, result: res, error: null });
@@ -778,7 +956,7 @@ export function PublishConfirmModal({
           </div>
         )}
 
-        {isX && mediaArtifacts.length > 0 && !pf?.checks.some((c) => c.id === "media_not_attached") ? (
+        {isX && effectiveMediaArtifacts.length > 0 && !pf?.checks.some((c) => c.id === "media_not_attached") ? (
           <div
             data-testid="publish-x-media-notice"
             style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
@@ -828,6 +1006,130 @@ export function PublishConfirmModal({
                 style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
               >
                 {pf.ai_disclosure_hint.message}
+              </div>
+            ) : null}
+            {hasMediaContext && containsRealisticAiMedia && pf.ai_disclosure_hint?.supports_api_label ? (
+              <label
+                className="od-row"
+                data-testid={`publish-ai-toggle-${pid}`}
+                style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rt.aiDisclosureSelected}
+                  disabled={rt.publishing}
+                  onChange={(e) =>
+                    patchPlatform(slot.slotId, pid, { aiDisclosureSelected: e.target.checked })
+                  }
+                />
+                <span>Label as AI-generated on {platName} (optional)</span>
+              </label>
+            ) : null}
+            {desc?.capabilities.requires_public_media_url || pid === "threads" || pid === "instagram" ? (
+              <div className="od-stack" style={{ "--od-gap": "4px", fontSize: 12 } as CSSProperties}>
+                {pid === "threads" ? (
+                  <>
+                    <label
+                      className="od-row"
+                      data-testid="publish-threads-carousel-toggle-label"
+                      style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={rt.carouselMode}
+                        disabled={rt.publishing}
+                        data-testid="publish-threads-carousel-toggle"
+                        onChange={(e) =>
+                          patchPlatform(slot.slotId, pid, { carouselMode: e.target.checked })
+                        }
+                      />
+                      <span>Post as carousel (2–20 public HTTPS URLs)</span>
+                    </label>
+                    <label htmlFor={`publish-media-url-${slot.slotId}-${pid}`}>
+                      Public Media URL(s) (optional, HTTPS only — one per line for carousel)
+                    </label>
+                    <textarea
+                      id={`publish-media-url-${slot.slotId}-${pid}`}
+                      data-testid={`publish-media-url-${pid}`}
+                      rows={rt.carouselMode ? 4 : 2}
+                      value={rt.mediaUrl}
+                      disabled={rt.publishing}
+                      placeholder="Paste a public HTTPS image or video URL (one per line for a carousel, 2–20 items)"
+                      onChange={(e) =>
+                        patchPlatform(slot.slotId, pid, { mediaUrl: e.target.value })
+                      }
+                      style={{
+                        width: "100%",
+                        padding: "6px 8px",
+                        fontSize: 12,
+                        borderRadius: 6,
+                        border: "1px solid var(--rule-soft)",
+                        background: "var(--ground-subtle)",
+                        color: "var(--ink-ui)",
+                        resize: "vertical",
+                      }}
+                    />
+                    {(() => {
+                      const th = getThreadsMediaPayload(rt);
+                      return th.validationError ? (
+                        <div
+                          data-testid="publish-threads-carousel-error"
+                          style={{ fontSize: 11.5, color: "var(--danger, #c62828)" }}
+                        >
+                          {th.validationError}
+                        </div>
+                      ) : null;
+                    })()}
+                    {!rt.mediaUrl.trim() &&
+                    (slotRt.mediaArtifacts ?? effectiveMediaArtifacts).some(
+                      (a) => a.form === "image" || a.form === "video",
+                    ) ? (
+                      <div
+                        data-testid="publish-threads-local-media-notice"
+                        style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
+                      >
+                        Threads requires public HTTPS URLs for images and videos. Local files cannot be uploaded directly — paste one URL per line for a carousel (2–20 items).
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor={`publish-media-url-${slot.slotId}-${pid}`}>
+                      Public Media URL (optional, HTTPS only)
+                    </label>
+                    <input
+                      id={`publish-media-url-${slot.slotId}-${pid}`}
+                      data-testid={`publish-media-url-${pid}`}
+                      type="url"
+                      value={rt.mediaUrl}
+                      disabled={rt.publishing}
+                      placeholder="Paste a public HTTPS image or video URL"
+                      onChange={(e) =>
+                        patchPlatform(slot.slotId, pid, { mediaUrl: e.target.value })
+                      }
+                      style={{
+                        width: "100%",
+                        padding: "6px 8px",
+                        fontSize: 12,
+                        borderRadius: 6,
+                        border: "1px solid var(--rule-soft)",
+                        background: "var(--ground-subtle)",
+                        color: "var(--ink-ui)",
+                      }}
+                    />
+                    {pid === "instagram" &&
+                    !rt.mediaUrl.trim() &&
+                    (slotRt.mediaArtifacts ?? effectiveMediaArtifacts).some((a) => a.form === "image") &&
+                    !(slotRt.mediaArtifacts ?? effectiveMediaArtifacts).some((a) => a.form === "video") ? (
+                      <div
+                        data-testid="publish-instagram-local-image-notice"
+                        style={{ fontSize: 11.5, color: "var(--amber, #9a6700)" }}
+                      >
+                        Instagram images must be hosted at a public HTTPS URL. Paste one in Public Media URL.
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </div>
             ) : null}
             {desc?.capabilities.supports_draft_mode ? (
@@ -1068,9 +1370,9 @@ export function PublishConfirmModal({
             Pure media runs have no post text; prompts will not be sent to the platform. You can inspect and keep the artifacts below.
           </div>
         ) : null}
-        {mediaArtifacts.length > 0 ? (
+        {effectiveMediaArtifacts.length > 0 ? (
           <div className="od-stack" data-testid="publish-media-artifacts" style={{ "--od-gap": "8px" } as CSSProperties}>
-            <div style={{ fontSize: 12, fontWeight: 600 }}>Generated media files ({mediaArtifacts.length})</div>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>Generated media files ({effectiveMediaArtifacts.length})</div>
             <label
               className="od-row"
               style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
@@ -1084,7 +1386,7 @@ export function PublishConfirmModal({
               />
               <span>Contains realistic AI image/video/audio?</span>
             </label>
-            {mediaArtifacts.map((art) => {
+            {effectiveMediaArtifacts.map((art) => {
               const url = resolveArtifactUrl(art);
               return (
                 <div key={art.artifact_id} className="od-stack" style={{ "--od-gap": "4px" } as CSSProperties} data-testid={`publish-media-item-${art.artifact_id}`}>

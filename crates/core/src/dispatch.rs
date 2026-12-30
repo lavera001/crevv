@@ -4792,6 +4792,50 @@ impl Core {
                 .as_ref()
                 .filter(|s| s.status == "connected")
                 .map(|s| serde_json::json!({ "handle": s.handle, "account_id": s.account_id }));
+            let media_urls: Vec<String> = request
+                .params
+                .get("media_urls")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(str::trim))
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let media_artifact_id = request
+                .params
+                .get("media_artifact_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut media_mime = request
+                .params
+                .get("media_mime")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let mut media_bytes = request
+                .params
+                .get("media_bytes")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let media_base64 = request
+                .params
+                .get("media_base64")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if let Some(ref art_id) = media_artifact_id {
+                if let Ok((entry, _path)) = crate::draft::media::resolve_artifact_path(&root, art_id) {
+                    if media_mime.is_none() {
+                        media_mime = Some(entry.mime);
+                    }
+                    if media_bytes.is_none() {
+                        media_bytes = Some(entry.bytes as usize);
+                    }
+                }
+            }
             let preflight = crate::social::platforms::preflight_platform(
                 &platform,
                 &crate::social::SocialPublishRequest {
@@ -4805,11 +4849,13 @@ impl Core {
                     ai_disclosure_selected,
                     has_media_caption: false,
                     media_url: request.params.get("media_url").and_then(|v| v.as_str()).map(str::to_string),
-                    media_base64: request.params.get("media_base64").and_then(|v| v.as_str()).map(str::to_string),
+                    media_urls,
+                    media_artifact_id,
+                    media_base64,
                     media_width: request.params.get("media_width").and_then(|v| v.as_u64()).map(|n| n as u32),
                     media_height: request.params.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
-                    media_bytes: request.params.get("media_bytes").and_then(|v| v.as_u64()).map(|n| n as usize),
-                    media_mime: request.params.get("media_mime").and_then(|v| v.as_str()).map(str::to_string),
+                    media_bytes,
+                    media_mime,
                     alt_text: request.params.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
                     destination_url: request.params.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
                     announcement_color: request.params.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
@@ -5416,6 +5462,84 @@ impl Core {
             }
         };
 
+        let media_urls: Vec<String> = map
+            .get("media_urls")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let media_artifact_id = map
+            .get("media_artifact_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut media_base64 = map
+            .get("media_base64")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let mut media_bytes = map
+            .get("media_bytes")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+        let mut media_mime = map
+            .get("media_mime")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if media_base64.as_deref().unwrap_or("").trim().is_empty() {
+            if let Some(ref art_id) = media_artifact_id {
+                let (entry, path) = match crate::draft::media::resolve_artifact_path(&root, art_id) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return (
+                            error_with_data(
+                                id,
+                                -32000,
+                                err.to_string(),
+                                serde_json::json!({ "kind": "content_rejected" }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                };
+                let raw = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        return (
+                            error_with_data(
+                                id,
+                                -32000,
+                                "Could not read local media artifact file.",
+                                serde_json::json!({ "kind": "content_rejected" }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                };
+                if raw.is_empty() {
+                    return (
+                        error_with_data(
+                            id,
+                            -32000,
+                            "Local media artifact file is empty.",
+                            serde_json::json!({ "kind": "content_rejected" }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+                media_bytes = Some(raw.len());
+                if media_mime.is_none() {
+                    media_mime = Some(entry.mime);
+                }
+                media_base64 = Some(crate::x_crypto::base64_encode(&raw));
+            }
+        }
+
         let req = crate::social::SocialPublishRequest {
             text: effective_text.clone(),
             title: title.clone(),
@@ -5427,11 +5551,13 @@ impl Core {
             ai_disclosure_selected,
             has_media_caption: false,
             media_url: map.get("media_url").and_then(|v| v.as_str()).map(str::to_string),
-            media_base64: map.get("media_base64").and_then(|v| v.as_str()).map(str::to_string),
+            media_urls,
+            media_artifact_id,
+            media_base64,
             media_width: map.get("media_width").and_then(|v| v.as_u64()).map(|n| n as u32),
             media_height: map.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
-            media_bytes: map.get("media_bytes").and_then(|v| v.as_u64()).map(|n| n as usize),
-            media_mime: map.get("media_mime").and_then(|v| v.as_str()).map(str::to_string),
+            media_bytes,
+            media_mime,
             alt_text: map.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
             destination_url: map.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
             announcement_color: map.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
@@ -13091,10 +13217,10 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "social.status",
-            serde_json::json!({ "platform": "instagram" }),
+            serde_json::json!({ "platform": "tiktok" }),
         ));
         let res = resp.result.unwrap();
-        assert_eq!(res["platforms"][0]["platform"], "instagram");
+        assert_eq!(res["platforms"][0]["platform"], "tiktok");
         assert_eq!(res["platforms"][0]["status"], "unsupported");
 
         let (resp, _) = core.dispatch(&cv70_request(
@@ -13567,7 +13693,7 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "publish.preflight",
-            serde_json::json!({ "platform": "instagram", "text": "hello" }),
+            serde_json::json!({ "platform": "tiktok", "text": "hello" }),
         ));
         let res = resp.result.unwrap();
         assert_eq!(res["ok"], false);

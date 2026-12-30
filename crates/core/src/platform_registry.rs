@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::external_url::{
     BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
     DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
-    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
+    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
     REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL,
     TUMBLR_APPS_URL, TWITCH_APPS_URL, X_DEVELOPER_CONSOLE_URL,
 };
 
-/// Ordered list of all 20 platforms supported by the registry.
+/// Ordered list of all 23 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -36,6 +36,9 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "dribbble",
     "twitch",
     "reddit",
+    "threads",
+    "instagram",
+    "facebook",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +174,8 @@ pub struct PlatformCapabilities {
     pub requires_public_media_url: bool,
     #[serde(default)]
     pub requires_client_review_for_public: bool,
+    #[serde(default)]
+    pub requires_https_redirect: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_label_api_field: Option<String>,
 }
@@ -308,7 +313,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 20 declarative platform descriptors in UI display order.
+/// Return all 23 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -331,6 +336,9 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         dribbble_descriptor(),
         twitch_descriptor(),
         reddit_descriptor(),
+        threads_descriptor(),
+        instagram_descriptor(),
+        facebook_descriptor(),
     ]
 }
 
@@ -1702,15 +1710,203 @@ fn reddit_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn threads_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "threads".into(),
+        display_name: "Threads".into(),
+        category: "social".into(),
+        batch: 2,
+        notice: Some("Meta requires HTTPS redirect URIs in production (plain http://127.0.0.1 is rejected), so paste a long-lived Threads access token (60 days). Images and videos require a public HTTPS URL. External users require Meta App Review.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "access_token".into(),
+            label: "Long-Lived Access Token".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: META_APPS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Generate a long-lived Threads user token with threads_basic and threads_content_publish permissions in Meta for Developers.".into()),
+            warning: Some("HTTPS redirect needed for browser OAuth; long-lived token paste is the supported local-first mode.".into()),
+            fields: vec![
+                field("access_token", "Long-lived Access Token", true, true, "THAA...", Some("Stored strictly in your OS Keychain."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 500,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into(), "video".into()],
+            requires_public_media_url: true,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: Some("is_made_with_ai".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("Tip: Meta recommends labeling realistic AI-generated media on Threads to avoid reduced reach. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Distill one crisp opinion, question, or observation under 500 chars. Strip hashtag stuffing — 1 topic tag beats 5 hashtags. Use conversational phrasing that invites direct disagreement or lived-experience replies.".into(),
+            hook_guide: "Lead with the take itself on line 1 (no throat-clearing intro); end with an open, specific question people can answer in one sentence.".into(),
+            link_and_compliance_guide: "Image and video containers require a public HTTPS URL (local files cannot be posted directly via standard media container). Optional is_made_with_ai API flag available on container create (never on carousel items).".into(),
+            preflight_summary: "Text <= 500 chars, public HTTPS media URL when media is attached, check threads_publishing_limit (250/24h).".into(),
+            recommended_formats: vec!["Single punchy take (<= 500 chars)".into(), "Reply chain".into(), "Image + short question".into()],
+            auto_adapt_prompt_hint: "Condense into a conversational Threads take under 500 chars leading with the opinion and ending with a one-sentence question.".into(),
+            preflight_rules: vec!["threads_text_500".into(), "threads_public_media_url".into(), "threads_carousel_ai_parent_only".into(), "threads_publishing_limit_250".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Threads exposes publishing quota (250/24h) and optional insights with threads_manage_insights.".into(),
+            fields: vec!["views".into(), "likes".into(), "replies".into(), "reposts".into()],
+            honest_note: "Metrics require the optional threads_manage_insights scope and Meta App Review for external users.".into(),
+        },
+    }
+}
+
+fn instagram_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "instagram".into(),
+        display_name: "Instagram".into(),
+        category: "photo_video".into(),
+        batch: 2,
+        notice: Some("Professional (Business/Creator) accounts only. Text-only posts are not supported. Meta requires HTTPS redirect URIs, so paste a long-lived access token. Standard images require a public HTTPS URL; Reels/video support resumable upload via rupload.facebook.com.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "access_token".into(),
+            label: "Long-Lived Access Token".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: META_APPS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Generate a long-lived token with instagram_business_basic and instagram_business_content_publish (or instagram_basic + instagram_content_publish + pages_show_list for Facebook Login).".into()),
+            warning: Some("HTTPS redirect needed for browser OAuth; long-lived token paste is the supported local-first mode.".into()),
+            fields: vec![
+                field("access_token", "Long-lived Access Token", true, true, "IGAA... or EAA...", Some("Stored strictly in your OS Keychain."), false),
+                field("ig_user_id", "Instagram User ID (optional)", false, false, "Auto-detected if omitted", Some("Required if using a token that cannot resolve /me automatically."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 2200,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Instagram Account".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: true,
+            accepted_media_kinds: vec!["image".into(), "video".into()],
+            requires_public_media_url: true,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: Some("is_ai_generated".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("Tip: Instagram expects disclosure for realistic AI image, video, or audio; unlabeled media may be ineligible for Explore/Reels recommendations. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Front-load the core value and searchable keywords in the first 125 chars of the caption (before truncation). Use clean line breaks, 3-5 niche-relevant hashtags, and a natural save/share cue. Never post text-only — pair every caption with a strong visual.".into(),
+            hook_guide: "Visual frame 1 carries the hook; caption line 1 reinforces curiosity, payoff, or a clear outcome within 125 chars.".into(),
+            link_and_compliance_guide: "Links inside captions are not clickable — direct readers to bio link or DM keyword instead. Standard photo containers require a public HTTPS image_url (Reels/video support resumable upload). Set is_ai_generated explicitly if disclosing realistic AI visuals.".into(),
+            preflight_summary: "Media required (no text-only), caption <= 2,200 chars, public HTTPS URL for images, dynamic content_publishing_limit check.".into(),
+            recommended_formats: vec!["9:16 Reel".into(), "4:5 educational carousel".into(), "Single high-contrast photo".into()],
+            auto_adapt_prompt_hint: "Write an Instagram caption under 2,200 chars with searchable keywords in the first 125 chars and 3-5 niche hashtags.".into(),
+            preflight_rules: vec!["instagram_media_required".into(), "instagram_caption_2200".into(), "instagram_public_image_url".into(), "instagram_publishing_limit_dynamic".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Instagram Graph API exposes dynamic publishing quota and account/media insights for Professional accounts.".into(),
+            fields: vec!["impressions".into(), "reach".into(), "saved".into(), "shares".into()],
+            honest_note: "Personal accounts are unsupported; full insights require Meta App Review and Business Verification.".into(),
+        },
+    }
+}
+
+fn facebook_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "facebook".into(),
+        display_name: "Facebook Pages".into(),
+        category: "social".into(),
+        batch: 2,
+        notice: Some("Targets Facebook Pages only — personal profiles are not supported via API. Meta requires HTTPS redirect URIs, so paste a long-lived User Token (to load Pages and Page Access Tokens) or a Page Access Token directly. External users require Meta App Review.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "access_token".into(),
+            label: "Long-Lived Access Token".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: META_APPS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Paste a long-lived User Token with pages_show_list, pages_read_engagement, and pages_manage_posts — or a Page Access Token with Page ID.".into()),
+            warning: Some("HTTPS redirect needed for browser OAuth; long-lived token paste is the supported local-first mode.".into()),
+            fields: vec![
+                field("access_token", "Long-lived User or Page Token", true, true, "EAA...", Some("Stored strictly in your OS Keychain."), false),
+                field("page_id", "Page ID (optional)", false, false, "Required only for direct Page tokens", Some("Leave empty if pasting a User Token to list managed Pages."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 63206,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Facebook Page".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into(), "video".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: Some("is_ai_generated".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("Tip: Facebook Graph API v27.0 supports is_ai_generated after publishing; unlabeled realistic AI media risks reduced recommendation reach. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Write warm, clear, community-oriented prose aimed at sparking discussion or practical sharing. Keep paragraphs brief (2-3 lines) even though the API permits 63,206 chars — concise scannable posts (100-400 chars for photos, longer for stories) outperform walls of text.".into(),
+            hook_guide: "Open with a relatable scenario, clear community question, or direct benefit summary in line 1.".into(),
+            link_and_compliance_guide: "Supports direct local binary multipart/form-data upload for photos and videos, or HTTPS URLs. Avoid engagement-bait phrasing. Graph API v27.0 supports is_ai_generated on POST /{post-id} for self-disclosure of realistic AI media.".into(),
+            preflight_summary: "Body <= 63,206 chars, target Facebook Page selected, monitor X-App-Usage and X-Business-Use-Case-Usage headers.".into(),
+            recommended_formats: vec!["Native photo + story".into(), "Short native video".into(), "Community discussion prompt".into()],
+            auto_adapt_prompt_hint: "Write a warm, scannable Facebook Page post in 2-3 line paragraphs opening with a relatable scenario or question.".into(),
+            preflight_rules: vec!["facebook_body_63206".into(), "facebook_page_target_required".into(), "facebook_buc_usage_monitor".into(), "facebook_v27_ai_label_post_update".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Pages API exposes basic usage headers (X-App-Usage / X-Business-Use-Case-Usage) and engagement metrics.".into(),
+            fields: vec!["reactions".into(), "comments".into(), "shares".into()],
+            honest_note: "Targets Pages only; personal profiles are not accessible via API.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_20_platforms_with_distinct_strategies() {
+    fn registry_contains_all_23_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 23);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -1720,11 +1916,11 @@ mod tests {
         // Every platform must have a unique rewrite guide and preflight rule set.
         let rewrite_guides: HashSet<&str> =
             all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
-        assert_eq!(rewrite_guides.len(), 20, "rewrite guides must be distinct");
+        assert_eq!(rewrite_guides.len(), 23, "rewrite guides must be distinct");
 
         let preflight_sets: HashSet<Vec<String>> =
             all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
-        assert_eq!(preflight_sets.len(), 20, "preflight rules must be distinct");
+        assert_eq!(preflight_sets.len(), 23, "preflight rules must be distinct");
     }
 
     #[test]
@@ -1776,6 +1972,26 @@ mod tests {
         assert!(pinterest_hint.should_nudge);
         assert!(pinterest_hint.supports_api_label);
         assert!(pinterest_hint.message.contains("Pinterest"));
+
+        // Meta platforms (Threads, Instagram, Facebook) all nudge on realistic AI media and have API label fields.
+        for (pid, name, expected_field) in [
+            ("threads", "Threads", "is_made_with_ai"),
+            ("instagram", "Instagram", "is_ai_generated"),
+            ("facebook", "Facebook Pages", "is_ai_generated"),
+        ] {
+            let hint = evaluate_ai_disclosure_hint(pid, AiMediaKind::RealisticImage, false);
+            assert!(hint.should_nudge, "{pid} should nudge on realistic AI media");
+            assert!(hint.supports_api_label, "{pid} has native API AI label field");
+            assert!(
+                !hint.message.is_empty(),
+                "{pid} hint message should not be empty for {name}"
+            );
+            let desc = platform_descriptor(pid).unwrap();
+            assert_eq!(
+                desc.capabilities.ai_label_api_field.as_deref(),
+                Some(expected_field)
+            );
+        }
     }
 
     #[test]
