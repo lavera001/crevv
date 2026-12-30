@@ -356,18 +356,16 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                   onChange={(e) => act({ type: "campaign/setAutoApprove", planId: plan.id, value: e.target.checked })}
                 />
               </label>
-              {plans.length > 1 ? (
-                <button
-                  type="button"
-                  className="pill-btn pill-danger pill-sm"
-                  id="planDeleteBtn"
-                  data-testid="campDeletePlanBtn"
-                  aria-label="Delete plan"
-                  onClick={() => act({ type: "campaign/delete", planId: plan.id })}
-                >
-                  <UiIcon name="trash" size={12} />
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="pill-btn pill-danger pill-sm"
+                id="planDeleteBtn"
+                data-testid="campDeletePlanBtn"
+                aria-label="Delete plan"
+                onClick={() => act({ type: "campaign/delete", planId: plan.id })}
+              >
+                <UiIcon name="trash" size={12} />
+              </button>
             </div>
           </div>
           <div className="plan-facts">

@@ -2294,12 +2294,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, activePlanId: action.planId } };
     }
     case "campaign/delete": {
-      if (store.data.plans.length <= 1) return store;
       const next = store.data.plans.filter((p) => p.id !== action.planId);
       if (next.length === store.data.plans.length) return store;
       return {
         ...store,
-        data: { ...store.data, plans: next, activePlanId: next[0]?.id ?? store.data.activePlanId },
+        data: { ...store.data, plans: next, activePlanId: next[0]?.id ?? "" },
         dirty: true,
       };
     }

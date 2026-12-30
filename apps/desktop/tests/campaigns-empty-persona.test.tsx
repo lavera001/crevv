@@ -136,4 +136,39 @@ describe("CampaignsView with empty personas", () => {
     expect(head.textContent).not.toContain("No persona");
     expect(head.textContent).not.toMatch(CJK_RE);
   });
+
+  it("allows deleting the last remaining campaign plan and shows the empty state with New campaign plan", async () => {
+    const data = createInitialWorkbenchData();
+    data.personas = [];
+    data.activePersonaId = "";
+    data.plans = [makePlan({ id: "plan-only", name: "Only remaining plan" })];
+    data.activePlanId = "plan-only";
+
+    const view = render(
+      <WorkbenchProvider initialData={data} initialHydrated>
+        <CampaignsView />
+      </WorkbenchProvider>,
+    );
+    await flushEffects();
+
+    const deleteBtn = view.getByTestId("campDeletePlanBtn");
+    await click(deleteBtn);
+    await flushEffects();
+
+    const empty = view.getByTestId("campaigns-empty-state");
+    expect(empty.textContent).toContain("No campaign plans yet");
+    expect(empty.textContent).not.toMatch(CJK_RE);
+
+    const newBtn = view.getByTestId("campNewPlanBtn");
+    expect(newBtn.textContent).toContain("New campaign plan");
+
+    await click(newBtn);
+    await flushEffects();
+
+    const shell = view.getByTestId("campaign-shell");
+    const nameInput = view.getByTestId("campPlanNameInput") as HTMLInputElement;
+    expect(nameInput.value).toBe("New campaign plan");
+    expect(shell.textContent).toContain("New campaign plan");
+    expect(shell.textContent).not.toMatch(CJK_RE);
+  });
 });
