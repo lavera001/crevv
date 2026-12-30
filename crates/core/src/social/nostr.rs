@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use bech32::{Bech32, Hrp};
 use chacha20::cipher::{KeyIvInit, StreamCipher};
-use chacha20::XChaCha20;
+use chacha20::ChaCha20;
 use k256::ecdh::diffie_hellman;
 use k256::schnorr::signature::{Signer, Verifier};
 use k256::schnorr::{Signature, SigningKey, VerifyingKey};
@@ -280,18 +280,13 @@ pub fn nip44_conversation_key(
     Ok(hkdf_sha256_extract(b"nip44-v2", shared.raw_secret_bytes().as_slice()))
 }
 
-fn nip44_message_keys(conversation_key: &[u8; 32], nonce: &[u8; 32]) -> ([u8; 32], [u8; 24], [u8; 32]) {
+fn nip44_message_keys(conversation_key: &[u8; 32], nonce: &[u8; 32]) -> ([u8; 32], [u8; 12], [u8; 32]) {
     let okm = hkdf_sha256_expand(conversation_key, nonce, 76);
     let mut chacha_key = [0u8; 32];
-    let mut chacha_nonce = [0u8; 24];
+    let mut chacha_nonce = [0u8; 12];
     let mut hmac_key = [0u8; 32];
     chacha_key.copy_from_slice(&okm[0..32]);
-    // NIP-44 v2 derives 12-byte ChaCha20 nonce in okm[32..44]; XChaCha20 takes 24 bytes.
-    // For strict interop with ChaCha20 IETF / NIP-44 v2 we place the 12-byte nonce
-    // at offset 0 (zero-extended) when running XChaCha20 or use the full 24 bytes
-    // consistently in our pure-Rust round-trip. Here we use standard NIP-44 layout
-    // inside `encrypt_nip44_with_nonce` with explicit 24-byte slot for XChaCha20.
-    chacha_nonce[..12].copy_from_slice(&okm[32..44]);
+    chacha_nonce.copy_from_slice(&okm[32..44]);
     hmac_key.copy_from_slice(&okm[44..76]);
     (chacha_key, chacha_nonce, hmac_key)
 }
@@ -331,7 +326,7 @@ pub fn nip44_encrypt_with_nonce(
     buf.resize(2 + padded_len, 0u8);
 
     let (chacha_key, chacha_nonce, hmac_key) = nip44_message_keys(conversation_key, nonce);
-    let mut cipher = XChaCha20::new((&chacha_key).into(), (&chacha_nonce).into());
+    let mut cipher = ChaCha20::new((&chacha_key).into(), (&chacha_nonce).into());
     cipher.apply_keystream(&mut buf);
 
     let mut mac_input = Vec::with_capacity(32 + buf.len());
@@ -376,7 +371,7 @@ pub fn nip44_decrypt(
     }
 
     let mut buf = ciphertext.to_vec();
-    let mut cipher = XChaCha20::new((&chacha_key).into(), (&chacha_nonce).into());
+    let mut cipher = ChaCha20::new((&chacha_key).into(), (&chacha_nonce).into());
     cipher.apply_keystream(&mut buf);
 
     let unpadded_len = u16::from_be_bytes([buf[0], buf[1]]) as usize;
@@ -817,6 +812,74 @@ mod tests {
         let encrypted = nip44_encrypt_with_nonce(&conv_a, "nip46 request", &[42u8; 32]).unwrap();
         let decrypted = nip44_decrypt(&conv_b, &encrypted).unwrap();
         assert_eq!(decrypted, "nip46 request");
+    }
+
+    #[test]
+    fn nip44_matches_official_v2_vectors() {
+        let to_arr32 = |hex: &str| -> [u8; 32] {
+            hex_decode(hex).unwrap().try_into().unwrap()
+        };
+
+        // get_conversation_key vector
+        let conv = nip44_conversation_key(
+            &to_arr32("315e59ff51cb9209768cf7da80791ddcaae56ac9775eb25b6dee1234bc5d2268"),
+            "c2f9d9948dc8c7c38321e4b85c8558872eafa0641cd269db76848a6073e69133",
+        )
+        .unwrap();
+        assert_eq!(
+            hex_encode(&conv),
+            "3dfef0ce2a4d80a25e7a328accf73448ef67096f65f79588e358d9a0eb9013f1"
+        );
+
+        // get_message_keys vector (verifies 12-byte IETF ChaCha20 nonce from okm[32..44])
+        let (chacha_key, chacha_nonce, hmac_key) = nip44_message_keys(
+            &to_arr32("a1a3d60f3470a8612633924e91febf96dc5366ce130f658b1f0fc652c20b3b54"),
+            &to_arr32("e1e6f880560d6d149ed83dcc7e5861ee62a5ee051f7fde9975fe5d25d2a02d72"),
+        );
+        assert_eq!(
+            hex_encode(&chacha_key),
+            "f145f3bed47cb70dbeaac07f3a3fe683e822b3715edb7c4fe310829014ce7d76"
+        );
+        assert_eq!(hex_encode(&chacha_nonce), "c4ad129bb01180c0933a160c");
+        assert_eq!(
+            hex_encode(&hmac_key),
+            "027c1db445f05e2eee864a0975b0ddef5b7110583c8c192de3732571ca5838c4"
+        );
+
+        // encrypt_decrypt vectors (single-block and multi-block UTF-8 > 64 padded bytes)
+        let vectors = [
+            (
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "0000000000000000000000000000000000000000000000000000000000000002",
+                "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "a",
+                "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb",
+            ),
+            (
+                "5c0c523f52a5b6fad39ed2403092df8cebc36318b39383bca6c00808626fab3a",
+                "4b22aa260e4acb7021e32f38a6cdf4b673c6a277755bfce287e370c924dc936d",
+                "3e2b52a63be47d34fe0a80e34e73d436d6963bc8f39827f327057a9986c20a45",
+                "b635236c42db20f021bb8d1cdff5ca75dd1a0cc72ea742ad750f33010b24f73b",
+                "\u{8868}\u{30dd}\u{3042}A\u{9dd7}\u{0152}\u{00e9}\u{ff22}\u{900d}\u{00dc}\u{00df}\u{00aa}\u{0105}\u{00f1}\u{4e02}\u{3400}\u{20000}",
+                "ArY1I2xC2yDwIbuNHN/1ynXdGgzHLqdCrXUPMwELJPc7s7JqlCMJBAIIjfkpHReBPXeoMCyuClwgbT419jUWU1PwaNl4FEQYKCDKVJz+97Mp3K+Q2YGa77B6gpxB/lr1QgoqpDf7wDVrDmOqGoiPjWDqy8KzLueKDcm9BVP8xeTJIxs=",
+            ),
+        ];
+
+        for (sec1, sec2, expected_conv, nonce, plaintext, expected_payload) in vectors {
+            let sk1 = to_arr32(sec1);
+            let sk2 = to_arr32(sec2);
+            let (pub1, _) = pubkey_hex_from_secret(&sk1).unwrap();
+            let (pub2, _) = pubkey_hex_from_secret(&sk2).unwrap();
+            let conv12 = nip44_conversation_key(&sk1, &pub2).unwrap();
+            let conv21 = nip44_conversation_key(&sk2, &pub1).unwrap();
+            assert_eq!(hex_encode(&conv12), expected_conv);
+            assert_eq!(conv12, conv21);
+
+            let encrypted = nip44_encrypt_with_nonce(&conv12, plaintext, &to_arr32(nonce)).unwrap();
+            assert_eq!(encrypted, expected_payload);
+            assert_eq!(nip44_decrypt(&conv21, expected_payload).unwrap(), plaintext);
+        }
     }
 
     struct MockRelay {
