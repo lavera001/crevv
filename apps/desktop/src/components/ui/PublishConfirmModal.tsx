@@ -523,17 +523,31 @@ export function PublishConfirmModal({
         runtimeRef.current[slot.slotId]?.mediaArtifacts ??
         slot.mediaArtifacts ??
         (isBatch ? [] : mediaArtifacts);
-      if (!sharedLoadedText || !sharedUpdatedAt) {
+      const needsTextOrTimestamp = !sharedLoadedText || !sharedUpdatedAt;
+      const needsArtifacts = sharedArtifacts.length === 0;
+      if (needsTextOrTimestamp || needsArtifacts) {
         try {
           const loaded = await draftRead({ draft_id: slot.draftId });
-          if (isBatch) {
-            sharedLoadedText = loaded.text;
-          } else if (!sharedLoadedText) {
-            sharedLoadedText = loaded.text;
+          if (needsTextOrTimestamp) {
+            if (isBatch) {
+              sharedLoadedText = loaded.text;
+            } else if (!sharedLoadedText) {
+              sharedLoadedText = loaded.text;
+            }
+            sharedUpdatedAt = loaded.updated_at;
           }
-          sharedUpdatedAt = loaded.updated_at;
           if (sharedArtifacts.length === 0 && loaded.artifacts && loaded.artifacts.length > 0) {
             sharedArtifacts = loaded.artifacts;
+            const currentSlot = runtimeRef.current[slot.slotId];
+            if (currentSlot) {
+              runtimeRef.current = {
+                ...runtimeRef.current,
+                [slot.slotId]: {
+                  ...currentSlot,
+                  mediaArtifacts: sharedArtifacts,
+                },
+              };
+            }
             if (mountedRef.current) {
               setRuntimeMap((prev) => {
                 const prevSlot = prev[slot.slotId];

@@ -342,4 +342,106 @@ describe("social batch-2 PR-2b Meta rework", () => {
     expect(postCalls.find((c) => c.platform === "instagram")?.media_artifact_id).toBeUndefined();
     expect(postCalls.find((c) => c.platform === "threads")?.media_artifact_id).toBeUndefined();
   });
+
+  it("loads draft artifacts for batch slots that already include draftText and draftUpdatedAt without overwriting text or timestamp", async () => {
+    LIVE_CONNECTABLE_PLATFORMS.add("facebook");
+    LIVE_CONNECTABLE_PLATFORMS.add("instagram");
+
+    const preflightCalls: Array<Record<string, unknown>> = [];
+    const postCalls: Array<Record<string, unknown>> = [];
+
+    const draftReadSpy = vi.spyOn(bridge, "draftRead").mockResolvedValue({
+      draft_id: "d-camp-1",
+      one_liner: "campaign draft",
+      engine: "api",
+      engine_id: "e1",
+      status: "succeeded",
+      text: "Updated backend text that should not overwrite slot preview",
+      created_at: "2026-12-30T00:00:00Z",
+      updated_at: "2026-12-30T05:00:00Z",
+      artifacts: [
+        {
+          artifact_id: "art-camp-vid-1",
+          form: "video",
+          mime: "video/mp4",
+          file_ref: "crevv-artifact://localhost/art-camp-vid-1",
+          bytes: 8192,
+          provider: "test",
+          model: "m1",
+          created_at: "2026-12-30T00:00:00Z",
+        },
+      ],
+    });
+
+    vi.spyOn(bridge, "publishPreflight").mockImplementation(async (params) => {
+      preflightCalls.push(params as unknown as Record<string, unknown>);
+      return {
+        ok: true,
+        platform: params.platform,
+        account: { handle: "@creator" },
+        connection: "connected",
+        checks: [],
+        graphemes: 20,
+        grapheme_limit: 2200,
+        bytes: 20,
+        byte_limit: 8800,
+        links: [],
+        text_sha256: "abc",
+      };
+    });
+
+    vi.spyOn(bridge, "publishPost").mockImplementation(async (params) => {
+      postCalls.push(params as unknown as Record<string, unknown>);
+      return {
+        status: "published",
+        record_id: `rec-${params.platform}`,
+        platform: params.platform,
+        draft_id: params.draft_id,
+        published_at: "2026-12-30T01:00:00Z",
+      };
+    });
+
+    const originalText = "Original campaign slot text seen by user";
+    const originalUpdatedAt = "2026-12-30T01:00:00Z";
+
+    render(
+      <PublishConfirmModal
+        slots={[
+          {
+            slotId: "slot-camp-1",
+            title: "Campaign video slot",
+            platforms: ["facebook", "instagram"],
+            draftId: "d-camp-1",
+            draftText: originalText,
+            draftUpdatedAt: originalUpdatedAt,
+          },
+        ]}
+        onClose={() => {}}
+      />,
+    );
+    await flush();
+
+    // draftRead must be called to load local artifacts even though draftText and draftUpdatedAt are present.
+    expect(draftReadSpy).toHaveBeenCalledWith({ draft_id: "d-camp-1" });
+
+    // Preflight receives media_artifact_id for both Facebook and Instagram video.
+    expect(preflightCalls.find((c) => c.platform === "facebook")?.media_artifact_id).toBe("art-camp-vid-1");
+    expect(preflightCalls.find((c) => c.platform === "instagram")?.media_artifact_id).toBe("art-camp-vid-1");
+
+    // Existing slot text must not be overwritten by draftRead's text.
+    expect(document.body.textContent).toContain(originalText);
+    expect(document.body.textContent).not.toContain("Updated backend text that should not overwrite slot preview");
+
+    const submit = document.querySelector('[data-testid="publishConfirmSubmit"]') as HTMLButtonElement;
+    click(submit);
+    await flush();
+
+    // Publish receives media_artifact_id and preserves the original draft_updated_at.
+    const fbPost = postCalls.find((c) => c.platform === "facebook");
+    const igPost = postCalls.find((c) => c.platform === "instagram");
+    expect(fbPost?.media_artifact_id).toBe("art-camp-vid-1");
+    expect(igPost?.media_artifact_id).toBe("art-camp-vid-1");
+    expect(fbPost?.draft_updated_at).toBe(originalUpdatedAt);
+    expect(igPost?.draft_updated_at).toBe(originalUpdatedAt);
+  });
 });
