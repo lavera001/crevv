@@ -158,7 +158,9 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   const plans = store?.plans ?? [];
   const activePlanId = store?.activePlanId ?? "";
   const plan = plans.find((p) => p.id === activePlanId) ?? plans[0] ?? null;
-  const per = plan ? (wb.personas.find((p) => p.id === plan.personaId) ?? wb.personas[0]) : wb.personas[0];
+  const per = plan
+    ? (wb.personas.find((p) => p.id === plan.personaId) ?? wb.personas[0] ?? null)
+    : (wb.personas[0] ?? null);
   const [savedDrafts, setSavedDrafts] = useState<DraftRecordWire[]>([]);
   const [publishSlots, setPublishSlots] = useState<PublishSlotItem[] | null>(null);
 
@@ -372,7 +374,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <span><UiIcon name="calendar" size={11} /> {planSpanLabel(plan)}</span>
             <span><UiIcon name="film" size={11} /> {total} items</span>
             <span><UiIcon name="plug" size={11} /> {ch.confirmed}/{ch.total} planned channels confirmed</span>
-            <span><UiIcon name="person" size={11} /> {per.name} · {personaConnectedCount} connected</span>
+            <span><UiIcon name="person" size={11} /> {per?.name ?? "No persona"} · {personaConnectedCount} connected</span>
           </div>
           <div className="plan-stepper" data-testid="plan-stepper">
             {([["01", "Sources"], ["02", "Planning"], ["03", "Slots"], ["04", "Channels"], ["05", "Finalise"]] as const).map(([n, l]) => (
