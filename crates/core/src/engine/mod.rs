@@ -126,7 +126,7 @@ impl Default for EngineConfig {
 /// Resolve the active CLI engine id without mutating disk:
 /// 1. Persisted `active_engine_id` if it points to an existing CLI entry.
 /// 2. Optional `preferred_engine_id` (e.g. workbench `homeEngineId`) if it points to an existing CLI entry.
-/// 3. First saved CLI entry, or `None` if no CLI entries exist.
+/// 3. Otherwise `None` (never silently fall back to the first saved CLI).
 pub fn resolve_active_engine_id(
     config: &EngineConfig,
     preferred_engine_id: Option<&str>,
@@ -147,11 +147,7 @@ pub fn resolve_active_engine_id(
             return Some(pref.to_string());
         }
     }
-    config
-        .engines
-        .iter()
-        .find(|e| e.kind == EngineKind::Cli)
-        .map(|e| e.engine_id.clone())
+    None
 }
 
 /// Set `active_engine_id` without modifying `command`, `args`, or `model`.
@@ -1385,14 +1381,14 @@ mod tests {
         );
         assert_eq!(
             resolve_active_engine_id(&cfg, Some("cli-crevv")).as_deref(),
-            Some("cli-pi")
+            None
         );
 
         let rows = engine_list(tmp.path(), &keys).unwrap();
         let pi = rows.iter().find(|r| r.engine_id == "cli-pi").unwrap();
         assert_eq!(pi.name, "Pi");
         assert!(!pi.name.contains('/'));
-        assert_eq!(pi.active, Some(true));
+        assert_eq!(pi.active, Some(false));
         assert_eq!(pi.model, None);
         assert_eq!(pi.supported, Some(true));
 
@@ -1437,13 +1433,13 @@ mod tests {
         assert_eq!(after_clear.model, None);
         assert_eq!(after_clear.args, vec!["--effort", "high"]);
 
-        // Deleting the active CLI clears active_engine_id and falls back cleanly.
+        // Deleting the active CLI clears active_engine_id without falling back to another CLI.
         delete_engine_entry(tmp.path(), &keys, "cli-antigravity").unwrap();
         let after_del = load_engine_config(tmp.path()).unwrap();
         assert_eq!(after_del.active_engine_id, None);
         assert_eq!(
             resolve_active_engine_id(&after_del, None).as_deref(),
-            Some("cli-pi")
+            None
         );
     }
 }

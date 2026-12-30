@@ -40,14 +40,13 @@ import { navigateTo } from "../navigate";
 import {
   createDraftSession, type DraftPhase, type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineConfigSave, type EngineListRow } from "../../bridge";
+import { engineConfigSave, engineSetActive, type EngineListRow } from "../../bridge";
 import {
   engineDisplayName,
   engineKindLabel,
   engineModelLabel,
   engineStatusDotKind,
   notifyEnginesChanged,
-  selectActiveCliEngine,
   selectActiveEngine,
   useAvailableEngines,
   useCliTestStates,
@@ -221,7 +220,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const go = (nav: Parameters<typeof navigateTo>[0]) => { act({ type: "nav/set", nav }); navigateTo(nav); };
   const per = wb.personas.find((p) => p.id === wb.activePersonaId) ?? wb.personas[0] ?? undefined;
   const eng = selectActiveEngine(engines, wb.homeEngineId);
-  const activeCliEng = selectActiveCliEngine(engines);
+  const savedCliEngines = engines.filter((e) => e.kind === "cli");
   const apiEngines = engines.filter((e) => e.kind === "api");
   const engDotKind = engineStatusDotKind(eng, cliTestStates);
   const [popover, setPopover] = useState<Popover>(null);
@@ -253,6 +252,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const [genFinal, setGenFinal] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
   const [genDraftId, setGenDraftId] = useState<string | null>(null);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  const [genStalled, setGenStalled] = useState(false);
+  const [genProgressHint, setGenProgressHint] = useState<string | null>(null);
+  const [genEngineLabel, setGenEngineLabel] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const genStreamRef = useRef("");
@@ -331,7 +334,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     if (!text) return;
     const ts = Date.now();
     const msg = { id: `m-${ts}`, role: "user" as const, text };
-    if (intent === "project") {
+    const createProjectAndOpen = () => {
       const prjId = `prj-${ts}`;
       const newThreadId = `th-${ts}`;
       const newBoardId = `brd-${ts}`;
@@ -377,36 +380,19 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         projectThread: newThread,
         board: newBoard,
       });
+      act({ type: "ui/toast", text: `Created project "${name}"` });
+      go("project");
+    };
+    if (intent === "project") {
+      createProjectAndOpen();
       // Reset any local draft streaming feedback so Home stays clean.
       setGenStream("");
       setGenFinal(null);
       setGenError(null);
       setGenPhase("idle");
-      act({ type: "ui/toast", text: `Created project "${name}"` });
       return;
     }
-    if (!thread) {
-      const freshThreadId = `th-${ts}`;
-      act({
-        type: "chat/send",
-        message: msg,
-        intent: "quick",
-        projectThread: {
-          id: freshThreadId,
-          workspaceId: wb.activeWorkspaceId,
-          title: text.slice(0, 40),
-          updated: "Just now",
-          messages: [msg],
-        },
-      });
-    } else {
-      act({
-        type: "chat/send",
-        message: msg,
-        intent: "quick",
-        threadId: thread.id,
-      });
-    }
+    createProjectAndOpen();
     // Resolve explicit target form locally (auto never invokes a model).
     const resolvedForm: DraftForm = homeFormChoice === "auto"
       ? resolveAutoForm(text, [])
@@ -423,6 +409,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         setGenError(hint);
         setGenFinal(null);
         setGenStream("");
+        act({ type: "chat/updateMessage", messageId: msg.id, patch: { form: resolvedForm, genStatus: "failed", genError: hint } });
         act({ type: "ui/toast", text: hint });
         return;
       }
@@ -434,14 +421,19 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     }
     // Only invoke draft.generate when a real engine from engine.list is configured.
     if (!eng || !eng.engine_id) {
+      const hint = engines.length
+        ? "Select a Local CLI or API engine before generating."
+        : "No writing engine configured yet. Add a local CLI or BYOK API engine in Settings.";
       setNoEngineNotice(true);
       setGenError(null);
       setGenFinal(null);
       setGenStream("");
+      act({ type: "chat/updateMessage", messageId: msg.id, patch: { genStatus: "failed", genError: hint } });
       return;
     }
     setNoEngineNotice(false);
     genMessageIdRef.current = msg.id;
+    act({ type: "chat/updateMessage", messageId: msg.id, patch: { genStatus: "running" } });
     startHomeGeneration(text, eng.kind, eng.engine_id, msg.id, "text");
   }
 
@@ -455,6 +447,14 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     genInputRef.current = text;
     genFormRef.current = form;
     genStreamRef.current = "";
+    const targetRow = engines.find((e) => e.engine_id === engineId);
+    const label = targetRow
+      ? `${engineDisplayName(targetRow)}${targetRow.kind === "cli" ? ` (${engineModelLabel(targetRow)})` : targetRow.model ? ` (${targetRow.model})` : ""}`
+      : engineId;
+    setGenEngineLabel(label);
+    setGenElapsedSec(0);
+    setGenStalled(false);
+    setGenProgressHint(null);
     setGenStream("");
     setGenFinal(null);
     setGenError(null);
@@ -467,15 +467,21 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setGenPhase(p);
+        if (snap.progressHint) setGenProgressHint(snap.progressHint);
         if (snap.draftId) {
           setDraftGenerating(snap.draftId, p === "queued" || p === "waiting" || p === "streaming");
         }
       },
-      onFrame: (frame) => {
+      onFrame: (frame, snap) => {
+        if (snap.progressHint) setGenProgressHint(snap.progressHint);
         if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
+          setGenStalled(false);
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current); // 只写本地，绝不 dispatch reducer
         }
+      },
+      onStall: () => {
+        setGenStalled(true);
       },
       onSecretLocked: (lockedId, info) => {
         setUnlockTarget({
@@ -531,6 +537,18 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     go("studio");
   }
 
+  async function selectCliEngine(target: EngineListRow) {
+    try {
+      await engineSetActive({ engine_id: target.engine_id });
+      act({ type: "home/setEngine", engineId: target.engine_id });
+      notifyEnginesChanged();
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to switch Local CLI" });
+    } finally {
+      setPopover(null);
+    }
+  }
+
   function cancelGeneration() {
     void genSessionRef.current?.cancel();
   }
@@ -578,6 +596,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     void genSessionRef.current?.retry();
   }
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
+  useEffect(() => {
+    if (!genInFlight) return;
+    const id = setInterval(() => {
+      setGenElapsedSec((sec) => sec + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [genInFlight]);
   const studio = wb.studio;
   const personaAccounts = per?.accounts ?? {};
   const connectedPlats = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky, xState)).map((d) => d.id);
@@ -1458,7 +1483,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         ) : null}
         {(genInFlight || genStream || genFinal || genError || (genDraftId && syncedGenDraft.record)) ? (
           <div className="home-gen-feedback od-cluster" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)", gap: "8px", flexWrap: "wrap" }}>
-            {genInFlight ? <span data-testid="homeGenPhase">{genPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
+            {genInFlight ? (
+              <span data-testid="homeGenPhase">
+                {genPhase === "queued"
+                  ? "Queued..."
+                  : genPhase === "waiting"
+                    ? `Waiting on ${genEngineLabel || "engine"} · ${genElapsedSec}s...${genStalled ? " Taking longer than usual — you can Stop or switch engine." : ""}`
+                    : `Streaming from ${genEngineLabel || "engine"} · ${genElapsedSec}s...`}
+                {genProgressHint && genProgressHint !== "Generating" ? ` (${genProgressHint})` : ""}
+              </span>
+            ) : null}
             {genStream && !genFinal ? <span data-testid="homeGenStream">{genStream.slice(-140)}</span> : null}
             {(() => {
               const displayFinal = (genDraftId && syncedGenDraft.record?.status === "succeeded" ? syncedGenDraft.record.text : null) ?? genFinal;
@@ -1717,7 +1751,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 className="pill-btn pill-outline pill-sm engine-capsule"
                 data-testid="homeEnginePickerBtn"
                 aria-expanded={popover === "engine"}
-                title={eng ? engineDisplayName(eng) : "No engine configured"}
+                title={eng ? engineDisplayName(eng) : engines.length ? "Select engine" : "No engine configured"}
                 onClick={() => setPopover(popover === "engine" ? null : "engine")}
               >
                 {eng ? (
@@ -1729,13 +1763,37 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     </span>
                   </>
                 ) : (
-                  <span>No engine configured</span>
+                  <span>{engines.length ? "Select engine" : "No engine configured"}</span>
                 )}
               </button>
               {popover === "engine" ? (
                 <div className="composer-popover align-right" data-testid="homeEnginePopover">
+                  {savedCliEngines.length ? (
+                    <>
+                      <div className="field-label popover-label">Local CLI engines</div>
+                      {savedCliEngines.map((e) => {
+                        const selected = e.engine_id === eng?.engine_id;
+                        return (
+                          <button
+                            type="button"
+                            key={e.engine_id}
+                            className={`popover-option${selected ? " active" : ""} engine-option`}
+                            data-testid={`homeEngineOption-${e.engine_id}`}
+                            onClick={() => { void selectCliEngine(e); }}
+                          >
+                            <div className="od-row engine-option-head">
+                              <strong>{engineDisplayName(e)}</strong>
+                              <span className="badge-pill badge-sky">{engineKindLabel(e)} · {engineModelLabel(e)}</span>
+                            </div>
+                            <span className="engine-option-desc">{selected ? "Active" : e.installed === false ? "CLI not detected" : "Local CLI"}</span>
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : null}
                   {eng?.kind === "cli" ? (
                     <>
+                      {savedCliEngines.length ? <div className="popover-divider" /> : null}
                       <div className="field-label popover-label">{engineDisplayName(eng)} models</div>
                       <button
                         type="button"
@@ -1761,25 +1819,6 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           </button>
                         );
                       })}
-                    </>
-                  ) : activeCliEng ? (
-                    <>
-                      <div className="field-label popover-label">Active Local CLI</div>
-                      <button
-                        type="button"
-                        className="popover-option engine-option"
-                        data-testid={`homeEngineOption-${activeCliEng.engine_id}`}
-                        onClick={() => {
-                          act({ type: "home/setEngine", engineId: activeCliEng.engine_id });
-                          setPopover(null);
-                        }}
-                      >
-                        <div className="od-row engine-option-head">
-                          <strong>{engineDisplayName(activeCliEng)}</strong>
-                          <span className="badge-pill badge-sky">{engineKindLabel(activeCliEng)} · {engineModelLabel(activeCliEng)}</span>
-                        </div>
-                        <span className="engine-option-desc">{activeCliEng.installed === false ? "CLI not detected" : "Local CLI"}</span>
-                      </button>
                     </>
                   ) : null}
                   {apiEngines.length ? (

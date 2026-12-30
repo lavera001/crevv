@@ -444,6 +444,16 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <div key={m.id} className={`copilot-msg ${m.role}`}>
               <div className="copilot-msg-author">{m.role === "user" ? (readAuthState().user?.name || "You") : engineDisplayName(eng, "Assistant")}</div>
               <div className="copilot-msg-text">{m.text}</div>
+              {m.genStatus === "running" && !m.genError ? (
+                <div className="copilot-msg-status" data-testid={`copilot-msg-status-${m.id}`} style={{ fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "4px" }}>
+                  Generating...
+                </div>
+              ) : null}
+              {m.genError ? (
+                <div className="chat-msg-error" data-testid={`copilot-msg-error-${m.id}`}>
+                  <span>{m.genError}</span>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>

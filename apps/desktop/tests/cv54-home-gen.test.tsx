@@ -124,16 +124,15 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     const { captured } = mockBridge();
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
-    const before = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
 
     await act(async () => {
       view.getByTestId("homeSendBtn").click();
       await settle(120);
     });
-    // 流式文本出现在本地回显，但 store 消息数只 +1（用户消息），无每帧 dispatch。
+    // 流式文本出现在本地回显，且 Quick Post 新建独立项目线程只包含当前用户消息（无每帧 dispatch）。
     expect(view.getByTestId("homeGenStream")?.textContent ?? "").toContain("晨");
     const after = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
-    expect(after.messages.length).toBe(before.messages.length + 1);
+    expect(after.messages).toEqual(["写一条关于晨间手冲的短帖"]);
     expect(after.draft).toBe("");
     expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(1);
   });
