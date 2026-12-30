@@ -18,13 +18,13 @@ use serde_json::Value;
 use crate::adapter_config::rfc3339_now;
 use crate::keyring::KeyringStore;
 use crate::platform_registry::{evaluate_ai_disclosure_hint, platform_descriptor};
-use crate::social::http::{SocialHttpRequest, SocialHttpTransport};
+use crate::social::http::{SocialHttpBytesRequest, SocialHttpRequest, SocialHttpTransport};
 use crate::social::{
     delete_meta, delete_secret, load_meta, load_secret, save_meta, save_secret_bounded,
     PreflightCheckItem, SocialAccountMeta, SocialAdapterError, SocialPreflightOutcome,
     SocialPublishOutcome, SocialPublishRequest, SocialStatusInfo, SocialTarget,
 };
-use crate::x_crypto::percent_encode;
+use crate::x_crypto::{base64_decode, percent_encode};
 
 /// Threads Graph API base URL.
 pub const THREADS_GRAPH_BASE: &str = "https://graph.threads.net/v1.0";
@@ -32,8 +32,13 @@ pub const THREADS_GRAPH_BASE: &str = "https://graph.threads.net/v1.0";
 pub const META_GRAPH_BASE: &str = "https://graph.facebook.com/v27.0";
 /// Threads rolling 24-hour publishing quota.
 pub const THREADS_DAILY_POST_LIMIT: u64 = 250;
+/// Threads carousel item count bounds (official API limit).
+pub const THREADS_CAROUSEL_MIN_ITEMS: usize = 2;
+pub const THREADS_CAROUSEL_MAX_ITEMS: usize = 20;
 /// Maximum container status poll attempts for Instagram publishing.
 const IG_MAX_POLL_ATTEMPTS: usize = 5;
+/// Maximum container status poll attempts for Threads video carousel items.
+const THREADS_MAX_POLL_ATTEMPTS: usize = 5;
 
 fn req_str(params: &Value, key: &str) -> Result<String, SocialAdapterError> {
     params
@@ -113,13 +118,16 @@ fn is_token_char(b: u8) -> bool {
 
 /// Map Meta Graph API / Threads HTTP status and JSON error codes to standard adapter errors.
 pub fn map_meta_error(status: u16, body: &str, platform_label: &str) -> SocialAdapterError {
+    let safe_label = redact_meta_tokens(platform_label);
     if let Ok(json) = serde_json::from_str::<Value>(body) {
         let code = json.pointer("/error/code").and_then(Value::as_i64);
         let subcode = json.pointer("/error/error_subcode").and_then(Value::as_i64);
         if code == Some(190) {
             return SocialAdapterError::new(
                 "auth_expired",
-                format!("{platform_label} access token expired or was revoked. Reconnect your account."),
+                redact_meta_tokens(&format!(
+                    "{safe_label} access token expired or was revoked. Reconnect your account."
+                )),
             );
         }
         if matches!(code, Some(4 | 17 | 32 | 613 | 80001))
@@ -127,34 +135,97 @@ pub fn map_meta_error(status: u16, body: &str, platform_label: &str) -> SocialAd
         {
             return SocialAdapterError::new(
                 "rate_limited",
-                format!("{platform_label} rate limit or publishing quota reached. Wait and try again."),
+                redact_meta_tokens(&format!(
+                    "{safe_label} rate limit or publishing quota reached. Wait and try again."
+                )),
             );
         }
         if code == Some(368) {
             return SocialAdapterError::new(
                 "content_rejected",
-                format!("{platform_label} temporarily blocked this action under platform policy."),
+                redact_meta_tokens(&format!(
+                    "{safe_label} temporarily blocked this action under platform policy."
+                )),
             );
         }
     }
     match status {
         401 | 403 => SocialAdapterError::new(
             "auth_expired",
-            format!("{platform_label} rejected the saved access token. Reconnect your account."),
+            redact_meta_tokens(&format!(
+                "{safe_label} rejected the saved access token. Reconnect your account."
+            )),
         ),
         429 => SocialAdapterError::new(
             "rate_limited",
-            format!("{platform_label} rate limit reached. Wait a moment and try again."),
+            redact_meta_tokens(&format!(
+                "{safe_label} rate limit reached. Wait a moment and try again."
+            )),
         ),
         _ => SocialAdapterError::new(
             "publish_failed",
-            format!("{platform_label} returned an error (HTTP {status})."),
+            redact_meta_tokens(&format!("{safe_label} returned an error (HTTP {status}).")),
         ),
     }
 }
 
 fn is_video_mime(mime: Option<&str>) -> bool {
     mime.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("video/"))
+}
+
+fn is_video_url(url: &str) -> bool {
+    let path = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .split('#')
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    path.ends_with(".mp4")
+        || path.ends_with(".mov")
+        || path.ends_with(".m4v")
+        || path.ends_with(".webm")
+}
+
+fn threads_carousel_urls(req: &SocialPublishRequest) -> Vec<String> {
+    if !req.media_urls.is_empty() {
+        return req
+            .media_urls
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    req.media_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
+}
+
+/// Decode a base64 media payload (optionally prefixed with `data:...;base64,`) into raw bytes.
+fn decode_media_base64(raw: &str) -> Result<Vec<u8>, SocialAdapterError> {
+    let trimmed = raw.trim();
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        rest.split_once(";base64,")
+            .map(|(_, b64)| b64)
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let compact: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(SocialAdapterError::new(
+            "invalid_params",
+            "Media payload is empty.",
+        ));
+    }
+    base64_decode(&compact).ok_or_else(|| {
+        SocialAdapterError::new("invalid_params", "Media payload is not valid base64.")
+    })
 }
 
 fn push_check(
@@ -173,25 +244,33 @@ fn push_check(
     });
 }
 
-/// Build a `multipart/form-data` payload for Facebook Pages photo/video uploads.
+/// Build a binary `multipart/form-data` payload for Facebook Pages photo/video uploads.
+/// Writes raw decoded file bytes directly without base64 transfer encoding.
 fn build_facebook_multipart(
     boundary: &str,
     fields: &[(&str, &str)],
     file_field: &str,
     filename: &str,
     content_type: &str,
-    data_b64: &str,
-) -> String {
-    let mut out = String::new();
+    raw_bytes: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw_bytes.len() + 512);
     for (k, v) in fields {
-        out.push_str(&format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
-        ));
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+            )
+            .as_bytes(),
+        );
     }
-    out.push_str(&format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\nContent-Transfer-Encoding: base64\r\n\r\n{data_b64}\r\n"
-    ));
-    out.push_str(&format!("--{boundary}--\r\n"));
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(raw_bytes);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     out
 }
 
@@ -568,45 +647,92 @@ pub fn preflight_pr2b(
                     format!("Threads posts cannot exceed 500 chars ({measured}/500).")
                 },
             );
-            if let Some(ref raw_url) = req.media_url {
-                if !raw_url.trim().is_empty() {
-                    match validate_public_media_url(raw_url) {
-                        Ok(_) => push_check(
-                            &mut checks,
-                            "threads_public_media_url",
-                            true,
-                            "pass",
-                            "Public HTTPS media URL verified.",
-                        ),
-                        Err(msg) => push_check(
-                            &mut checks,
-                            "threads_public_media_url",
-                            false,
-                            "block",
-                            msg,
-                        ),
-                    }
-                }
-            }
-            if req.text.trim().is_empty()
-                && req.media_url.as_deref().unwrap_or("").trim().is_empty()
-            {
+            if req.content_format.as_deref() == Some("carousel") {
+                let urls = threads_carousel_urls(req);
+                let count = urls.len();
+                let count_ok =
+                    (THREADS_CAROUSEL_MIN_ITEMS..=THREADS_CAROUSEL_MAX_ITEMS).contains(&count);
                 push_check(
                     &mut checks,
-                    "threads_content_required",
-                    false,
-                    "block",
-                    "Enter post text or provide a public HTTPS media URL.",
+                    "threads_carousel_count",
+                    count_ok,
+                    if count_ok { "pass" } else { "block" },
+                    if count_ok {
+                        format!("Carousel contains {count} media items (2-20 allowed).")
+                    } else {
+                        format!(
+                            "Threads carousel requires {THREADS_CAROUSEL_MIN_ITEMS} to {THREADS_CAROUSEL_MAX_ITEMS} media items (got {count})."
+                        )
+                    },
                 );
+                let mut all_urls_ok = true;
+                let mut first_err: Option<&'static str> = None;
+                for u in &urls {
+                    if let Err(msg) = validate_public_media_url(u) {
+                        all_urls_ok = false;
+                        if first_err.is_none() {
+                            first_err = Some(msg);
+                        }
+                    }
+                }
+                if count > 0 {
+                    push_check(
+                        &mut checks,
+                        "threads_public_media_url",
+                        all_urls_ok,
+                        if all_urls_ok { "pass" } else { "block" },
+                        if all_urls_ok {
+                            "All carousel media URLs are valid public HTTPS URLs."
+                        } else {
+                            first_err.unwrap_or("Media URL must be a public HTTPS URL on port 443.")
+                        },
+                    );
+                }
+            } else {
+                if let Some(ref raw_url) = req.media_url {
+                    if !raw_url.trim().is_empty() {
+                        match validate_public_media_url(raw_url) {
+                            Ok(_) => push_check(
+                                &mut checks,
+                                "threads_public_media_url",
+                                true,
+                                "pass",
+                                "Public HTTPS media URL verified.",
+                            ),
+                            Err(msg) => push_check(
+                                &mut checks,
+                                "threads_public_media_url",
+                                false,
+                                "block",
+                                msg,
+                            ),
+                        }
+                    }
+                }
+                if req.text.trim().is_empty()
+                    && req.media_url.as_deref().unwrap_or("").trim().is_empty()
+                {
+                    push_check(
+                        &mut checks,
+                        "threads_content_required",
+                        false,
+                        "block",
+                        "Enter post text or provide a public HTTPS media URL.",
+                    );
+                }
             }
         }
         "instagram" => {
             let raw_media_url = req.media_url.as_deref().unwrap_or("").trim();
-            let has_local_video = req
+            let has_local_source = req
                 .media_base64
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
-                && is_video_mime(req.media_mime.as_deref());
+                || req
+                    .media_artifact_id
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+            let has_local_video = has_local_source && is_video_mime(req.media_mime.as_deref());
             let has_url = !raw_media_url.is_empty();
             if !has_url && !has_local_video {
                 push_check(
@@ -707,6 +833,7 @@ pub fn preflight_pr2b(
             if req.text.trim().is_empty()
                 && req.media_url.as_deref().unwrap_or("").trim().is_empty()
                 && req.media_base64.as_deref().unwrap_or("").trim().is_empty()
+                && req.media_artifact_id.as_deref().unwrap_or("").trim().is_empty()
             {
                 push_check(
                     &mut checks,
@@ -822,7 +949,10 @@ pub fn publish_pr2b(
             .find(|c| !c.ok && c.level == "block")
             .map(|c| c.message.clone())
             .unwrap_or_else(|| "Preflight checks failed.".to_string());
-        return Err(SocialAdapterError::new("preflight_blocked", msg));
+        return Err(SocialAdapterError::new(
+            "preflight_blocked",
+            redact_meta_tokens(&msg),
+        ));
     }
 
     match platform {
@@ -836,6 +966,40 @@ pub fn publish_pr2b(
     }
 }
 
+fn check_threads_quota(uid: &str, token: &str, http: &mut dyn SocialHttpTransport) -> Result<(), SocialAdapterError> {
+    // Fail-open on network/API/parse error so quota lookup hiccups do not block normal publishing.
+    if let Ok((used, total)) = fetch_threads_publishing_limit(uid, token, http) {
+        if total > 0 && used >= total {
+            return Err(SocialAdapterError::new(
+                "rate_limited",
+                format!(
+                    "Threads daily publishing quota reached ({used}/{total}). Wait until your quota resets before publishing."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_instagram_quota(
+    ig_id: &str,
+    token: &str,
+    http: &mut dyn SocialHttpTransport,
+) -> Result<(), SocialAdapterError> {
+    // Fail-open on network/API/parse error so quota lookup hiccups do not block normal publishing.
+    if let Ok((used, total)) = fetch_instagram_publishing_limit(ig_id, token, http) {
+        if total > 0 && used >= total {
+            return Err(SocialAdapterError::new(
+                "rate_limited",
+                format!(
+                    "Instagram daily publishing quota reached ({used}/{total}). Wait until your quota resets before publishing."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn publish_threads(
     req: &SocialPublishRequest,
     meta: &SocialAccountMeta,
@@ -843,6 +1007,8 @@ fn publish_threads(
     http: &mut dyn SocialHttpTransport,
 ) -> Result<SocialPublishOutcome, SocialAdapterError> {
     let uid = &meta.account_id;
+    check_threads_quota(uid, token, http)?;
+
     let is_carousel = req.content_format.as_deref() == Some("carousel");
     let media_url = req
         .media_url
@@ -852,9 +1018,109 @@ fn publish_threads(
 
     let mut form_parts = Vec::new();
     if is_carousel {
+        let urls = threads_carousel_urls(req);
+        let mut child_ids = Vec::with_capacity(urls.len());
+        for url in &urls {
+            let is_video = is_video_url(url);
+            let mut child_parts = vec![("is_carousel_item", "true".to_string())];
+            if is_video {
+                child_parts.push(("media_type", "VIDEO".to_string()));
+                child_parts.push(("video_url", url.clone()));
+            } else {
+                child_parts.push(("media_type", "IMAGE".to_string()));
+                child_parts.push(("image_url", url.clone()));
+            }
+            let child_body = child_parts
+                .iter()
+                .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
+                .collect::<Vec<_>>()
+                .join("&");
+            let child_resp = http
+                .execute(&SocialHttpRequest {
+                    method: "POST".to_string(),
+                    url: format!("{THREADS_GRAPH_BASE}/{}/threads", percent_encode(uid)),
+                    headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+                    body: Some(child_body),
+                    form_encoded: true,
+                })
+                .map_err(|_| {
+                    SocialAdapterError::unknown(
+                        "Threads carousel item creation outcome is unknown. Check Threads before retrying.",
+                    )
+                })?;
+            if !(200..300).contains(&child_resp.status) {
+                return Err(map_meta_error(
+                    child_resp.status,
+                    &child_resp.body,
+                    "Threads",
+                ));
+            }
+            let child_id = child_resp
+                .json()
+                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    SocialAdapterError::new(
+                        "publish_failed",
+                        "Threads did not return a carousel item container ID.",
+                    )
+                })?;
+            if is_video {
+                let mut ready = false;
+                for _ in 0..THREADS_MAX_POLL_ATTEMPTS {
+                    let st_resp = http
+                        .execute(&SocialHttpRequest {
+                            method: "GET".to_string(),
+                            url: format!(
+                                "{THREADS_GRAPH_BASE}/{}?fields=status",
+                                percent_encode(&child_id)
+                            ),
+                            headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+                            body: None,
+                            form_encoded: false,
+                        })
+                        .map_err(|_| {
+                            SocialAdapterError::unknown(
+                                "Threads carousel video status check failed. Check Threads before retrying.",
+                            )
+                        })?;
+                    if !(200..300).contains(&st_resp.status) {
+                        return Err(map_meta_error(st_resp.status, &st_resp.body, "Threads"));
+                    }
+                    let status = st_resp
+                        .json()
+                        .and_then(|v| {
+                            v.get("status")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    match status.as_str() {
+                        "FINISHED" | "PUBLISHED" => {
+                            ready = true;
+                            break;
+                        }
+                        "ERROR" | "EXPIRED" => {
+                            return Err(SocialAdapterError::new(
+                                "publish_failed",
+                                "Threads carousel video processing failed or expired.",
+                            ));
+                        }
+                        _ => continue,
+                    }
+                }
+                if !ready {
+                    return Err(SocialAdapterError::unknown(
+                        "Threads carousel video item is still processing. Check Threads before retrying.",
+                    ));
+                }
+            }
+            child_ids.push(child_id);
+        }
         form_parts.push(("media_type", "CAROUSEL".to_string()));
+        form_parts.push(("children", child_ids.join(",")));
     } else if let Some(url) = media_url {
-        if is_video_mime(req.media_mime.as_deref()) {
+        if is_video_mime(req.media_mime.as_deref()) || is_video_url(url) {
             form_parts.push(("media_type", "VIDEO".to_string()));
             form_parts.push(("video_url", url.to_string()));
         } else {
@@ -951,15 +1217,19 @@ fn publish_instagram(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&meta.account_id);
+    check_instagram_quota(ig_id, token, http)?;
+
     let media_url = req
         .media_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let local_video_b64 = req
+    let local_video_bytes = req
         .media_base64
         .as_deref()
-        .filter(|s| !s.trim().is_empty() && is_video_mime(req.media_mime.as_deref()));
+        .filter(|s| !s.trim().is_empty() && is_video_mime(req.media_mime.as_deref()))
+        .map(decode_media_base64)
+        .transpose()?;
 
     let mut form_parts = Vec::new();
     if let Some(url) = media_url {
@@ -969,7 +1239,7 @@ fn publish_instagram(
         } else {
             form_parts.push(("image_url", url.to_string()));
         }
-    } else if local_video_b64.is_some() {
+    } else if local_video_bytes.is_some() {
         form_parts.push(("media_type", "REELS".to_string()));
         form_parts.push(("upload_type", "resumable".to_string()));
     }
@@ -1016,8 +1286,8 @@ fn publish_instagram(
         })?
         .to_string();
 
-    // Optional resumable upload for Reels/video to rupload.facebook.com when local bytes provided.
-    if let Some(video_b64) = local_video_b64 {
+    // Optional resumable upload for Reels/video to rupload.facebook.com using decoded raw bytes.
+    if let Some(video_bytes) = local_video_bytes {
         let upload_uri = create_json
             .get("uri")
             .and_then(Value::as_str)
@@ -1029,19 +1299,15 @@ fn publish_instagram(
                 )
             })?;
         let upload_resp = http
-            .execute(&SocialHttpRequest {
+            .execute_bytes(&SocialHttpBytesRequest {
                 method: "POST".to_string(),
                 url: upload_uri.to_string(),
                 headers: vec![
                     ("Authorization".to_string(), format!("OAuth {token}")),
                     ("offset".to_string(), "0".to_string()),
-                    (
-                        "file_size".to_string(),
-                        req.media_bytes.unwrap_or(video_b64.len()).to_string(),
-                    ),
+                    ("file_size".to_string(), video_bytes.len().to_string()),
                 ],
-                body: Some(video_b64.to_string()),
-                form_encoded: false,
+                body: video_bytes,
             })
             .map_err(|_| {
                 SocialAdapterError::unknown(
@@ -1173,6 +1439,7 @@ fn publish_facebook(
     let is_video = is_video_mime(req.media_mime.as_deref());
 
     let resp = if let Some(data_b64) = local_b64 {
+        let raw_bytes = decode_media_base64(data_b64)?;
         let endpoint = if is_video { "videos" } else { "photos" };
         let field_name = if is_video { "description" } else { "caption" };
         let mime = req
@@ -1186,8 +1453,8 @@ fn publish_facebook(
         } else {
             vec![(field_name, req.text.as_str())]
         };
-        let body = build_facebook_multipart(boundary, &fields, "source", filename, mime, data_b64);
-        http.execute(&SocialHttpRequest {
+        let body = build_facebook_multipart(boundary, &fields, "source", filename, mime, &raw_bytes);
+        http.execute_bytes(&SocialHttpBytesRequest {
             method: "POST".to_string(),
             url: format!("{META_GRAPH_BASE}/{}/{endpoint}", percent_encode(&page_id)),
             headers: vec![
@@ -1197,8 +1464,7 @@ fn publish_facebook(
                     format!("multipart/form-data; boundary={boundary}"),
                 ),
             ],
-            body: Some(body),
-            form_encoded: false,
+            body,
         })
     } else if let Some(url) = media_url {
         let endpoint = if is_video { "videos" } else { "photos" };
@@ -1302,10 +1568,11 @@ fn publish_facebook(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use crate::keyring::{KeyringError, SecretString};
     use crate::platform_registry::AiMediaKind;
     use crate::social::http::{SocialHttpError, SocialHttpErrorKind, SocialHttpResponse};
+    use crate::x_crypto::base64_encode;
+    use serde_json::json;
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
 
@@ -1341,6 +1608,7 @@ mod tests {
     struct QueueHttp {
         responses: VecDeque<Result<SocialHttpResponse, SocialHttpError>>,
         recorded: Vec<SocialHttpRequest>,
+        recorded_bytes: Vec<SocialHttpBytesRequest>,
     }
 
     impl QueueHttp {
@@ -1348,6 +1616,7 @@ mod tests {
             Self {
                 responses: responses.into(),
                 recorded: Vec::new(),
+                recorded_bytes: Vec::new(),
             }
         }
     }
@@ -1365,6 +1634,19 @@ mod tests {
                 })
             })
         }
+
+        fn execute_bytes(
+            &mut self,
+            req: &SocialHttpBytesRequest,
+        ) -> Result<SocialHttpResponse, SocialHttpError> {
+            self.recorded_bytes.push(req.clone());
+            self.responses.pop_front().unwrap_or_else(|| {
+                Err(SocialHttpError {
+                    kind: SocialHttpErrorKind::Network,
+                    message: "No mock response queued.",
+                })
+            })
+        }
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -1372,6 +1654,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn ok_quota(used: u64, total: u64) -> Result<SocialHttpResponse, SocialHttpError> {
+        Ok(SocialHttpResponse {
+            status: 200,
+            body: format!(r#"{{"data":[{{"quota_usage":{used},"config":{{"quota_total":{total}}}}}]}}"#),
+        })
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        if needle.is_empty() {
+            return Some(0);
+        }
+        haystack.windows(needle.len()).position(|w| w == needle)
     }
 
     #[test]
@@ -1394,17 +1690,27 @@ mod tests {
     }
 
     #[test]
-    fn redacts_meta_token_prefixes() {
+    fn redacts_meta_token_prefixes_and_error_paths() {
         let msg = "Failed with EAA1234567890ABCDEF and THAA9876543210XYZ and IGAAqwerty123456";
         let redacted = redact_meta_tokens(msg);
         assert!(!redacted.contains("EAA1234567890"));
         assert!(!redacted.contains("THAA9876543210"));
         assert!(!redacted.contains("IGAAqwerty123456"));
         assert_eq!(redacted.matches("[redacted]").count(), 3);
+
+        // Even if a caller passes a token-bearing label or response body, errors never leak it.
+        let err = map_meta_error(
+            500,
+            r#"{"error":{"message":"bad EAAleakTokenValue9999"}}"#,
+            "Threads THAAleakLabel9999",
+        );
+        assert!(!err.message.contains("EAAleakTokenValue9999"));
+        assert!(!err.message.contains("THAAleakLabel9999"));
+        assert!(err.message.contains("[redacted]"));
     }
 
     #[test]
-    fn threads_connect_status_publish_ai_label_and_disconnect() {
+    fn threads_connect_status_publish_carousel_quota_and_disconnect() {
         let root = temp_dir("threads");
         let kr = InMemoryKeyring::new();
         let mut http = QueueHttp::new(vec![
@@ -1412,7 +1718,8 @@ mod tests {
                 status: 200,
                 body: r#"{"id":"th_101","username":"creator"}"#.into(),
             }),
-            // publish #1 (AI label OFF)
+            // publish #1 (AI label OFF): quota -> container -> publish
+            ok_quota(12, 250),
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"c1"}"#.into(),
@@ -1421,21 +1728,41 @@ mod tests {
                 status: 200,
                 body: r#"{"id":"p1"}"#.into(),
             }),
-            // publish #2 (AI label ON + carousel)
+            // publish #2 (carousel, AI label ON): quota -> child1 -> child2 -> parent -> publish
+            ok_quota(13, 250),
             Ok(SocialHttpResponse {
                 status: 200,
-                body: r#"{"id":"c2"}"#.into(),
+                body: r#"{"id":"child_1"}"#.into(),
+            }),
+            Ok(SocialHttpResponse {
+                status: 200,
+                body: r#"{"id":"child_2"}"#.into(),
+            }),
+            Ok(SocialHttpResponse {
+                status: 200,
+                body: r#"{"id":"parent_1"}"#.into(),
             }),
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"p2"}"#.into(),
             }),
-            // quota check
+            // publish #3: quota exhausted (250/250) -> blocked without POST
+            ok_quota(250, 250),
+            // publish #4: quota check network error -> fail-open, still publishes
+            Err(SocialHttpError {
+                kind: SocialHttpErrorKind::Network,
+                message: "Network request failed.",
+            }),
             Ok(SocialHttpResponse {
                 status: 200,
-                body: r#"{"data":[{"quota_usage":12,"config":{"quota_total":250}}]}"#.into(),
+                body: r#"{"id":"c4"}"#.into(),
             }),
-            // rate limit error
+            Ok(SocialHttpResponse {
+                status: 200,
+                body: r#"{"id":"p4"}"#.into(),
+            }),
+            // rate limit error on publish POST (quota ok)
+            ok_quota(14, 250),
             Ok(SocialHttpResponse {
                 status: 429,
                 body: r#"{"error":{"code":4}}"#.into(),
@@ -1454,11 +1781,41 @@ mod tests {
         assert_eq!(st.status, "connected");
         assert_eq!(st.handle.as_deref(), Some("@creator"));
 
+        // Carousel validation: insufficient count & invalid child URL blocked
+        let too_few = preflight_pr2b(
+            "threads",
+            &SocialPublishRequest {
+                text: "Only one item".into(),
+                content_format: Some("carousel".into()),
+                media_urls: vec!["https://cdn.example.com/1.jpg".into()],
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(!too_few.ok);
+        assert!(too_few.checks.iter().any(|c| c.id == "threads_carousel_count" && !c.ok));
+
+        let bad_child = preflight_pr2b(
+            "threads",
+            &SocialPublishRequest {
+                text: "Bad child URL".into(),
+                content_format: Some("carousel".into()),
+                media_urls: vec![
+                    "https://cdn.example.com/1.jpg".into(),
+                    "http://127.0.0.1/bad.jpg".into(),
+                ],
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(!bad_child.ok);
+        assert!(bad_child.checks.iter().any(|c| c.id == "threads_public_media_url" && !c.ok));
+
         // Cached status (zero network)
         let cached = status_pr2b("threads", &root, &kr, false, &mut http, 1001).unwrap();
         assert_eq!(cached.status, "connected");
 
-        // Publish without AI label
+        // Publish #1 without AI label
         let req_off = SocialPublishRequest {
             text: "Short punchy take. What do you think?".into(),
             media_url: Some("https://cdn.example.com/a.jpg".into()),
@@ -1468,28 +1825,50 @@ mod tests {
         };
         let out1 = publish_pr2b("threads", &req_off, &root, &kr, &mut http).unwrap();
         assert_eq!(out1.external_id, "p1");
-        assert!(!http.recorded[1].body.as_deref().unwrap().contains("is_made_with_ai"));
-        assert!(http.recorded[1].body.as_deref().unwrap().contains("media_type=IMAGE"));
+        assert!(http.recorded[1].url.contains("threads_publishing_limit"));
+        assert!(!http.recorded[2].body.as_deref().unwrap().contains("is_made_with_ai"));
+        assert!(http.recorded[2].body.as_deref().unwrap().contains("media_type=IMAGE"));
 
-        // Publish with AI label ON (carousel parent)
+        // Publish #2 carousel with AI label ON: child items first (NO AI flag), parent has children= + AI flag, then publish
         let req_on = SocialPublishRequest {
             text: "Carousel take".into(),
             content_format: Some("carousel".into()),
+            media_urls: vec![
+                "https://cdn.example.com/1.jpg".into(),
+                "https://cdn.example.com/2.jpg".into(),
+            ],
             ai_media_kind: AiMediaKind::RealisticImage,
             ai_disclosure_selected: true,
             ..Default::default()
         };
         let out2 = publish_pr2b("threads", &req_on, &root, &kr, &mut http).unwrap();
         assert_eq!(out2.external_id, "p2");
-        let body2 = http.recorded[3].body.as_deref().unwrap();
-        assert!(body2.contains("media_type=CAROUSEL"));
-        assert!(body2.contains("is_made_with_ai=true"));
+        let child1_body = http.recorded[5].body.as_deref().unwrap();
+        let child2_body = http.recorded[6].body.as_deref().unwrap();
+        let parent_body = http.recorded[7].body.as_deref().unwrap();
+        let publish_req = &http.recorded[8];
+        assert!(child1_body.contains("is_carousel_item=true"));
+        assert!(!child1_body.contains("is_made_with_ai"));
+        assert!(child2_body.contains("is_carousel_item=true"));
+        assert!(!child2_body.contains("is_made_with_ai"));
+        assert!(parent_body.contains("media_type=CAROUSEL"));
+        assert!(parent_body.contains("children=child_1%2Cchild_2"));
+        assert!(parent_body.contains("is_made_with_ai=true"));
+        assert!(publish_req.url.ends_with("/threads_publish"));
+        assert_eq!(publish_req.body.as_deref(), Some("creation_id=parent_1"));
 
-        // Quota helper
-        let (used, total) = fetch_threads_publishing_limit("th_101", "tok", &mut http).unwrap();
-        assert_eq!((used, total), (12, 250));
+        // Publish #3: quota exhausted blocks before container POST
+        let before_count = http.recorded.len();
+        let quota_err = publish_pr2b("threads", &req_off, &root, &kr, &mut http).unwrap_err();
+        assert_eq!(quota_err.kind, "rate_limited");
+        assert!(quota_err.message.contains("250/250"));
+        assert_eq!(http.recorded.len(), before_count + 1); // only quota GET
 
-        // Rate limit mapping
+        // Publish #4: quota query failure fails open and publishes normally
+        let out4 = publish_pr2b("threads", &req_off, &root, &kr, &mut http).unwrap();
+        assert_eq!(out4.external_id, "p4");
+
+        // Rate limit mapping on publish POST
         let err = publish_pr2b("threads", &req_off, &root, &kr, &mut http).unwrap_err();
         assert_eq!(err.kind, "rate_limited");
         assert!(!err.message.contains("THAAsecretTokenValue999"));
@@ -1501,15 +1880,19 @@ mod tests {
     }
 
     #[test]
-    fn instagram_blocks_text_only_and_runs_3step_with_ai_label_and_resumable() {
+    fn instagram_blocks_text_only_and_runs_3step_with_raw_resumable_bytes_and_quota() {
         let root = temp_dir("instagram");
         let kr = InMemoryKeyring::new();
+        let raw_video: Vec<u8> = vec![0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', 0xff, 0x00, 0xfe, 0x80];
+        let video_b64 = base64_encode(&raw_video);
+
         let mut http = QueueHttp::new(vec![
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"ig_42","username":"visualstudio"}"#.into(),
             }),
-            // 3-step image publish with AI label ON
+            // 3-step image publish with AI label ON (quota ok)
+            ok_quota(5, 100),
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"ig_c1"}"#.into(),
@@ -1522,7 +1905,8 @@ mod tests {
                 status: 200,
                 body: r#"{"id":"ig_p1"}"#.into(),
             }),
-            // resumable Reels upload
+            // resumable Reels upload (quota ok) -> execute_bytes
+            ok_quota(6, 100),
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"ig_c2","uri":"https://rupload.facebook.com/ig-api-upload/v27.0/ig_c2"}"#.into(),
@@ -1539,7 +1923,13 @@ mod tests {
                 status: 200,
                 body: r#"{"id":"ig_p2"}"#.into(),
             }),
-            // quota subcode 2207042
+            // quota exhausted (100/100)
+            ok_quota(100, 100),
+            // quota lookup fails -> fail open, publish returns 2207042
+            Err(SocialHttpError {
+                kind: SocialHttpErrorKind::Timeout,
+                message: "Request timed out.",
+            }),
             Ok(SocialHttpResponse {
                 status: 400,
                 body: r#"{"error":{"code":9,"error_subcode":2207042}}"#.into(),
@@ -1567,6 +1957,19 @@ mod tests {
         );
         assert!(!text_only.ok);
 
+        // Local video artifact id satisfies preflight media check.
+        let art_preflight = preflight_pr2b(
+            "instagram",
+            &SocialPublishRequest {
+                text: "Reel from local artifact".into(),
+                media_artifact_id: Some("art-123".into()),
+                media_mime: Some("video/mp4".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(art_preflight.ok);
+
         // 3-step image publish with AI label ON
         let img_req = SocialPublishRequest {
             text: "High contrast photo caption".into(),
@@ -1577,25 +1980,40 @@ mod tests {
         };
         let out = publish_pr2b("instagram", &img_req, &root, &kr, &mut http).unwrap();
         assert_eq!(out.external_id, "ig_p1");
-        assert!(http.recorded[1].body.as_deref().unwrap().contains("is_ai_generated=true"));
-        assert!(http.recorded[2].url.contains("fields=status_code"));
-        assert!(http.recorded[3].url.ends_with("/media_publish"));
+        assert!(http.recorded[1].url.contains("content_publishing_limit"));
+        assert!(http.recorded[2].body.as_deref().unwrap().contains("is_ai_generated=true"));
+        assert!(http.recorded[3].url.contains("fields=status_code"));
+        assert!(http.recorded[4].url.ends_with("/media_publish"));
 
-        // Resumable Reels upload with AI label OFF
+        // Resumable Reels upload sends decoded raw bytes (NOT base64 text)
         let reel_req = SocialPublishRequest {
             text: "New reel".into(),
-            media_base64: Some("AAAAIGZ0eXBpc29t".into()),
+            media_base64: Some(video_b64.clone()),
             media_mime: Some("video/mp4".into()),
-            media_bytes: Some(128),
+            media_bytes: Some(raw_video.len()),
             ai_disclosure_selected: false,
             ..Default::default()
         };
         let out2 = publish_pr2b("instagram", &reel_req, &root, &kr, &mut http).unwrap();
         assert_eq!(out2.external_id, "ig_p2");
-        assert!(!http.recorded[4].body.as_deref().unwrap().contains("is_ai_generated"));
-        assert!(http.recorded[5].url.starts_with("https://rupload.facebook.com/"));
+        assert_eq!(http.recorded_bytes.len(), 1);
+        let upload_req = &http.recorded_bytes[0];
+        assert!(upload_req.url.starts_with("https://rupload.facebook.com/"));
+        assert_eq!(upload_req.body, raw_video);
+        assert_ne!(upload_req.body, video_b64.as_bytes());
+        assert!(upload_req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "file_size" && v == &raw_video.len().to_string()));
 
-        // Dynamic quota error mapping
+        // Quota exhausted blocks before container POST
+        let before = http.recorded.len();
+        let quota_err = publish_pr2b("instagram", &img_req, &root, &kr, &mut http).unwrap_err();
+        assert_eq!(quota_err.kind, "rate_limited");
+        assert!(quota_err.message.contains("100/100"));
+        assert_eq!(http.recorded.len(), before + 1);
+
+        // Quota query failure fails open; API subcode 2207042 still maps to rate_limited
         let err = publish_pr2b("instagram", &img_req, &root, &kr, &mut http).unwrap_err();
         assert_eq!(err.kind, "rate_limited");
         assert!(!err.message.contains("IGAAsecretTokenValue888"));
@@ -1604,15 +2022,18 @@ mod tests {
     }
 
     #[test]
-    fn facebook_pages_multipart_v27_ai_label_and_error_codes() {
+    fn facebook_pages_multipart_raw_bytes_v27_ai_label_and_error_codes() {
         let root = temp_dir("facebook");
         let kr = InMemoryKeyring::new();
+        let raw_png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe];
+        let png_b64 = base64_encode(&raw_png);
+
         let mut http = QueueHttp::new(vec![
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"data":[{"id":"pg_1","name":"Crevv Studio","access_token":"EAApageTokenSecret111"}]}"#.into(),
             }),
-            // Photo multipart upload + v27.0 AI label update
+            // Photo multipart raw-bytes upload + v27.0 AI label update
             Ok(SocialHttpResponse {
                 status: 200,
                 body: r#"{"id":"photo_9","post_id":"pg_1_99"}"#.into(),
@@ -1658,7 +2079,7 @@ mod tests {
         let req = SocialPublishRequest {
             text: "Community update with photo".into(),
             target_id: Some("pg_1".into()),
-            media_base64: Some("iVBORw0KGgo=".into()),
+            media_base64: Some(png_b64.clone()),
             media_mime: Some("image/png".into()),
             ai_media_kind: AiMediaKind::RealisticImage,
             ai_disclosure_selected: true,
@@ -1666,13 +2087,27 @@ mod tests {
         };
         let out = publish_pr2b("facebook", &req, &root, &kr, &mut http).unwrap();
         assert_eq!(out.external_id, "pg_1_99");
-        assert!(http.recorded[1].url.ends_with("/pg_1/photos"));
-        assert!(http.recorded[1]
+        assert_eq!(http.recorded_bytes.len(), 1);
+        let mp = &http.recorded_bytes[0];
+        assert!(mp.url.ends_with("/pg_1/photos"));
+        assert!(mp
             .headers
             .iter()
             .any(|(k, v)| k == "Content-Type" && v.starts_with("multipart/form-data;")));
-        assert!(http.recorded[2].url.ends_with("/pg_1_99"));
-        assert_eq!(http.recorded[2].body.as_deref(), Some("is_ai_generated=true"));
+        assert!(
+            find_subslice(&mp.body, &raw_png).is_some(),
+            "multipart body must contain raw decoded bytes"
+        );
+        assert!(
+            find_subslice(&mp.body, png_b64.as_bytes()).is_none(),
+            "multipart body must not contain base64 text"
+        );
+        assert!(
+            find_subslice(&mp.body, b"Content-Transfer-Encoding").is_none(),
+            "multipart body must not set Content-Transfer-Encoding: base64"
+        );
+        assert!(http.recorded[1].url.ends_with("/pg_1_99"));
+        assert_eq!(http.recorded[1].body.as_deref(), Some("is_ai_generated=true"));
 
         // Error mappings
         let e190 = publish_pr2b("facebook", &req, &root, &kr, &mut http).unwrap_err();

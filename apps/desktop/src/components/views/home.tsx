@@ -239,6 +239,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     body: string;
     platforms: string[];
     hashtags: string[];
+    artifacts?: DraftArtifactWire[];
   } | null>(null);
   const qpTagInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
   const planSeqRef = useRef(0);
@@ -1166,6 +1167,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                               body: qp.body,
                               platforms: [...qp.platforms],
                               hashtags: [...qp.hashtags],
+                              artifacts: msg.artifacts && msg.artifacts.length > 0 ? msg.artifacts : undefined,
                             });
                             return;
                           }
@@ -1874,6 +1876,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           draftId={qpPublishModal.draftId}
           postTitle={qpPublishModal.title}
           previewText={qpPublishModal.body}
+          mediaArtifacts={qpPublishModal.artifacts ?? []}
           onClose={() => setQpPublishModal(null)}
           onPublished={(res) => {
             qpPublishSeqRef.current += 1;

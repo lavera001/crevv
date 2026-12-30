@@ -1752,7 +1752,7 @@ fn threads_descriptor() -> PlatformDescriptor {
         ai_disclosure: AiDisclosurePolicy {
             requires_label_or_throttles: true,
             has_api_label_field: true,
-            tip_message: Some("Tip: Meta recommends labeling realistic AI-generated media on Threads to avoid reduced reach. Enabling it is optional and never blocks publishing.".into()),
+            tip_message: Some("Tip: Meta recommends labeling realistic AI-generated media on Threads to avoid reduced reach. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
         },
         strategy: StrategyCard {
             rewrite_guide: "Distill one crisp opinion, question, or observation under 500 chars. Strip hashtag stuffing — 1 topic tag beats 5 hashtags. Use conversational phrasing that invites direct disagreement or lived-experience replies.".into(),
@@ -1815,7 +1815,7 @@ fn instagram_descriptor() -> PlatformDescriptor {
         ai_disclosure: AiDisclosurePolicy {
             requires_label_or_throttles: true,
             has_api_label_field: true,
-            tip_message: Some("Tip: Instagram expects disclosure for realistic AI image, video, or audio; unlabeled media may be ineligible for Explore/Reels recommendations. Enabling it is optional and never blocks publishing.".into()),
+            tip_message: Some("Tip: Instagram expects disclosure for realistic AI image, video, or audio; unlabeled media may be ineligible for Explore/Reels recommendations. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
         },
         strategy: StrategyCard {
             rewrite_guide: "Front-load the core value and searchable keywords in the first 125 chars of the caption (before truncation). Use clean line breaks, 3-5 niche-relevant hashtags, and a natural save/share cue. Never post text-only — pair every caption with a strong visual.".into(),
@@ -1878,7 +1878,7 @@ fn facebook_descriptor() -> PlatformDescriptor {
         ai_disclosure: AiDisclosurePolicy {
             requires_label_or_throttles: true,
             has_api_label_field: true,
-            tip_message: Some("Tip: Facebook Graph API v27.0 supports is_ai_generated after publishing; unlabeled realistic AI media risks reduced recommendation reach. Enabling it is optional and never blocks publishing.".into()),
+            tip_message: Some("Tip: Facebook Graph API v27.0 supports is_ai_generated after publishing; unlabeled realistic AI media risks reduced recommendation reach. We recommend turning this on — it is optional, defaults to off, and never blocks publishing.".into()),
         },
         strategy: StrategyCard {
             rewrite_guide: "Write warm, clear, community-oriented prose aimed at sparking discussion or practical sharing. Keep paragraphs brief (2-3 lines) even though the API permits 63,206 chars — concise scannable posts (100-400 chars for photos, longer for stories) outperform walls of text.".into(),

@@ -986,6 +986,10 @@ export function publishPreflight(params: {
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
   media_url?: string;
+  media_urls?: string[];
+  media_artifact_id?: string;
+  media_mime?: string;
+  media_bytes?: number;
 }): Promise<PublishPreflightResult> {
   return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
@@ -1007,6 +1011,10 @@ export function publishPost(params: {
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
   media_url?: string;
+  media_urls?: string[];
+  media_artifact_id?: string;
+  media_mime?: string;
+  media_bytes?: number;
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
 }

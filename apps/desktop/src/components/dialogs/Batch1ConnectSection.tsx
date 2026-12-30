@@ -431,7 +431,7 @@ export function Batch1ConnectSection({
           descriptor.capabilities.requires_public_media_url ? (
             <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
               {descriptor.capabilities.requires_client_review_for_public ? (
-                <span className="badge-pill badge-soon">Review required</span>
+                <span className="badge-pill badge-soon">Review required for public posting</span>
               ) : null}
               {descriptor.capabilities.requires_https_redirect ? (
                 <span className="badge-pill badge-soon">HTTPS redirect needed</span>

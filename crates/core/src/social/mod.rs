@@ -300,6 +300,8 @@ pub struct SocialPublishRequest {
     pub ai_disclosure_selected: bool,
     pub has_media_caption: bool,
     pub media_url: Option<String>,
+    pub media_urls: Vec<String>,
+    pub media_artifact_id: Option<String>,
     pub media_base64: Option<String>,
     pub media_width: Option<u32>,
     pub media_height: Option<u32>,
