@@ -9,6 +9,7 @@ import { useState } from "react";
 import { spacing } from "../../tokens";
 import { NAV_GROUPS, type PageId } from "../../nav";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { navigateTo, navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogEmpty, type DialogProps } from "./bits";
@@ -59,9 +60,10 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
     const value = rest.join(":");
     onClose();
     if (kind === "nav") {
-      dispatch({ type: "nav/set", nav: value as PageId });
+      navigateWithStore(dispatch, value as PageId);
     } else if (kind === "project") {
       dispatch({ type: "project/switch", projectId: value, nav: "project" });
+      navigateTo("project");
     } else if (kind === "persona") {
       dispatch({ type: "persona/setActive", personaId: value });
     } else if (kind === "studio") {
@@ -75,11 +77,14 @@ export function CmdkDialog({ onClose, empty, payload: _payload }: DialogProps) {
       } else {
         dispatch({ type: "studio/setContent", title: asset.title, body: asset.body });
       }
-      dispatch({ type: "nav/set", nav: "studio" });
+      navigateWithStore(dispatch, "studio");
     } else if (kind === "canvas-node") {
       const target = data.canvas.boards.find((b) => (b.nodes ?? []).some((n) => n.id === value));
-      if (target) dispatch({ type: "canvas/selectNodes", boardId: target.id, nodeIds: [value] });
-      dispatch({ type: "nav/set", nav: "canvas" });
+      if (target) {
+        dispatch({ type: "canvas/setActiveBoard", boardId: target.id });
+        dispatch({ type: "canvas/selectNodes", boardId: target.id, nodeIds: [value] });
+      }
+      navigateWithStore(dispatch, "canvas");
     }
   };
 

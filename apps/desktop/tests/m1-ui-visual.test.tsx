@@ -183,7 +183,9 @@ describe("m1 visual — home and project structure", () => {
     }
     expect(document.querySelectorAll(".home-path-link").length).toBe(3);
     expect(getByTestId("home-hero").querySelector(".home-hero-title")?.textContent).toBe("Your Publishing Workbench");
-    expect(getByTestId("home-thread-active").textContent).toContain("Morning Pour & 35mm");
+    // CV-113 D1: project-linked threads are hidden from the Home thread bar.
+    expect(document.querySelectorAll(".thread-chip").length).toBe(0);
+    expect(getByTestId("homeNewThreadBtn")).toBeTruthy();
     expect(getByTestId("chat-stream").querySelectorAll(".chat-msg.ai").length).toBe(1);
     expect(getByTestId("composer-input")).toBeTruthy();
     expect(getByTestId("composer-card").querySelector(".seg-tab.active")?.textContent).toContain("Quick Post");

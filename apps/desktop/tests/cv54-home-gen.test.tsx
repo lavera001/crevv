@@ -147,7 +147,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     });
     expect(view.getByTestId("homeGenFinal")?.textContent).toContain("晨间手冲终稿");
     const store = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
-    // CV-111 D3：终态成功时把生成正文作为助手回复写入项目线程。
+    // CV-111 D3 / CV-113 #2: generated draft body is written to the project thread as an AI reply and bound to Draft Layer.
     expect(store.messages.some((m: string) => m.includes("晨间手冲终稿"))).toBe(true);
   });
 

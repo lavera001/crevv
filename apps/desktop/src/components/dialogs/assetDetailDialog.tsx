@@ -7,6 +7,7 @@
 import { useState, type CSSProperties } from "react";
 import { UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DarkSelect } from "../ui/DarkSelect";
 import { DIALOG_TITLES } from "./ids";
@@ -75,7 +76,10 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
 
   const board = data.canvas.boards.find((b) => b.id === data.canvas.activeBoardId) ?? data.canvas.boards[0];
   const dropOnCanvas = () => {
-    if (!board) return;
+    if (!board) {
+      dispatch({ type: "ui/toast", text: "Could not connect: no canvas board found" });
+      return;
+    }
     dispatch({
       type: "canvas/addNodeFromAsset",
       boardId: board.id,
@@ -84,7 +88,10 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
       x: 240,
       y: 180,
     });
+    dispatch({ type: "canvas/setActiveBoard", boardId: board.id });
+    dispatch({ type: "ui/toast", text: `Added to "${board.name}"` });
     onClose();
+    navigateWithStore(dispatch, "canvas");
   };
 
   const openInStudio = () => {
@@ -92,8 +99,8 @@ export function AssetDetailDialog({ onClose, payload }: DialogProps) {
       picture: "pic", video: "vid", audio: "aud", music: "mus",
     };
     dispatch({ type: "asset/toStudio", assetId: asset.id, slot: slotMap[asset.type] ?? "pic" });
-    dispatch({ type: "nav/set", nav: "studio" });
     onClose();
+    navigateWithStore(dispatch, "studio");
   };
 
   const schedule = () => {

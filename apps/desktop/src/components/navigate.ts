@@ -21,3 +21,12 @@ export function registerNavigator(fn: (id: PageId) => void): void {
 export function navigateTo(id: PageId): void {
   if (navigator) navigator(id);
 }
+
+/// Dispatch nav/set first, then flip App.tsx's visible page so store and view stay aligned.
+export function navigateWithStore(
+  dispatch: ((action: { type: "nav/set"; nav: PageId }) => void) | null | undefined,
+  id: PageId,
+): void {
+  dispatch?.({ type: "nav/set", nav: id });
+  navigateTo(id);
+}

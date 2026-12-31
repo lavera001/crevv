@@ -10,7 +10,7 @@ import { colors } from "../../tokens";
 import { MOCK_DESTINATIONS, addDaysLocalIso } from "../../bridge-contract.draft";
 import type { CalendarEventWithDraft, WorkbenchData } from "../state/types";
 import type { PageId } from "../../nav";
-import { navigateTo } from "../navigate";
+import { navigateTo, navigateWithStore } from "../navigate";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import { createInitialWorkbenchUi } from "../state/initial";
@@ -92,6 +92,9 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   const payloadPlatforms = Array.isArray(payload?.platforms)
     ? payload.platforms.filter((p): p is string => typeof p === "string")
     : undefined;
+  const payloadSourceBoardId = typeof payload?.sourceBoardId === "string" && payload.sourceBoardId ? payload.sourceBoardId : undefined;
+  const payloadWorkflowId = typeof payload?.workflowId === "string" && payload.workflowId ? payload.workflowId : undefined;
+  const payloadPlanId = typeof payload?.planId === "string" && payload.planId ? payload.planId : undefined;
 
   const [date, setDate] = useState(existing?.date ?? payloadDate ?? data.calendar.todayIso);
   const [time, setTime] = useState(existing?.time ?? "18:00");
@@ -220,6 +223,9 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       projectId: data.activeProjectId,
       assetIds: existing?.assetIds ?? (presetAsset ? [presetAsset.id] : []),
       ...(existing?.draftId ? { draftId: existing.draftId } : {}),
+      ...(existing?.planId ?? payloadPlanId ? { planId: existing?.planId ?? payloadPlanId } : {}),
+      ...(existing?.sourceBoardId ?? payloadSourceBoardId ? { sourceBoardId: existing?.sourceBoardId ?? payloadSourceBoardId } : {}),
+      ...(existing?.workflowId ?? payloadWorkflowId ? { workflowId: existing?.workflowId ?? payloadWorkflowId } : {}),
     };
     if (existing && scheduleLocked && hasScheduleAffectingChange(existing, event)) {
       dispatch({ type: "ui/toast", text: LOCKED_SCHEDULE_MESSAGE });
@@ -472,7 +478,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
         </div>
       </div>
       {/* 供 cmdk/picker 等调用方跳转用；本卡不改页面组件本体。 */}
-      <button type="button" data-testid="calendar-nav-studio" hidden onClick={() => dispatch({ type: "nav/set", nav: "studio" as PageId })} />
+      <button type="button" data-testid="calendar-nav-studio" hidden onClick={() => navigateWithStore(dispatch, "studio" as PageId)} />
       {publishModalOpen && existing ? (
         <PublishConfirmModal
           id="calendarDialogPublishConfirm"

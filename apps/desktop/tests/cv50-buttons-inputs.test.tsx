@@ -199,6 +199,8 @@ afterEach(() => cleanup());
 describe("CV-50 B1 Home：可证伪接线", () => {
   it("H01 点击线程 chip 写回 activeThreadId", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     const before = ui.state();
     const chips = Array.from(document.querySelectorAll<HTMLElement>(".thread-chip"));
     const target = chips.find((c) => c.dataset.testid !== "home-thread-active");
@@ -234,6 +236,8 @@ describe("CV-50 B1 Home：可证伪接线", () => {
 
   it("H04 Delete 移除线程并把 activeThreadId 切到 fallback", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     const before = ui.state();
     const active = ui.getByTestId("home-thread-active");
     const originalTitle = active.textContent ?? "";
@@ -928,18 +932,16 @@ describe("CV-50 B4 Campaigns：可证伪接线", () => {
     expect((ui.state().campaigns as Array<{ id: string; autoApprove: boolean }>).find((p) => p.id === "plan-1")?.autoApprove).toBe(!before);
   });
 
-  // CV-76 D-1 A（Victoria 2026-12-21 02:16 裁定）：演示按钮不写回真实状态，
-  // 真实执行归 CV-54。按计划 §9 R1「按 A 分支语义更新必要断言并留痕」修改本用例：
-  // 旧断言（写 draft 槽 + status=prepared）不再适用，改为断言 demo 标记 + toast + 零写回。
-  it("G08 Prepare schedule 演示态：data-demo + demo toast + 零写回（CV-76 D-1 A）", async () => {
+  // CV-113 #8: Campaigns Prepare schedule now writes real draft slots to Calendar.
+  it("G08 Prepare schedule writes draft slots to Calendar", async () => {
     const ui = mountView("campaigns");
     const btn = ui.getByTestId("campPrepareBtn");
-    expect(btn.getAttribute("data-demo")).toBe("true");
+    expect(btn.getAttribute("data-demo")).toBeNull();
     await click(btn);
     const slots = (ui.state().planSlots as Array<{ planId: string; status: string }>).filter((s) => s.planId === "plan-1");
-    expect(slots.length).toBe(0);
-    expect((ui.state().campaigns as Array<{ id: string; status: string }>).find((p) => p.id === "plan-1")?.status).not.toBe("prepared");
-    expect(ui.state().toast).toMatch(/demo/i);
+    expect(slots.length).toBeGreaterThan(0);
+    expect(slots.every((s) => s.status === "draft")).toBe(true);
+    expect(ui.state().toast).toMatch(/draft slot/i);
   });
 
   it("G08b Confirm & Publish never uses demo publish toast or writes fake slots", async () => {

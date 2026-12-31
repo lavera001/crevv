@@ -85,12 +85,11 @@ describe("CV-83 Home hint messages hide extra reply buttons", () => {
     expect(document.querySelector('[data-testid^="reply-to-studio-"]')).toBeNull();
     expect(document.querySelector('[data-testid^="reply-to-canvas-"]')).toBeNull();
 
-    // Switch to the Harbor Noir Ch.4 thread
+    // CV-113 D1: project-linked threads (like Harbor Noir Ch.4) are hidden from Home thread strip.
     const harborChip = Array.from(document.querySelectorAll<HTMLButtonElement>(".thread-chip"))
       .find((el) => el.textContent?.includes("Harbor Noir Ch.4"));
-    expect(harborChip).toBeTruthy();
-    await click(harborChip!);
-    expect(view.getByTestId("chat-stream").textContent).toContain("Harbor Noir Ch.4 Copilot ready.");
+    expect(harborChip).toBeUndefined();
+    expect(view.getByTestId("chat-stream").textContent).toContain("Workbench ready");
     expect(document.querySelector('[data-testid^="reply-to-project-"]')).toBeNull();
     expect(document.querySelector('[data-testid^="reply-to-studio-"]')).toBeNull();
     expect(document.querySelector('[data-testid^="reply-to-canvas-"]')).toBeNull();

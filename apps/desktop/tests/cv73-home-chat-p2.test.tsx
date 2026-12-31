@@ -223,6 +223,8 @@ describe("CV-73 H04 保存对话名", () => {
 
   it("H04-4 切线程不串写（改名行自动关闭）", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     await click(ui.getByTestId("homeRenameThreadBtn"));
     await type(ui.getByTestId("homeRenameThreadInput"), "UNSAVED-A");
     const chips = allByPrefix("home-thread-").filter((el) => el.dataset.testid !== "home-thread-active");
@@ -248,6 +250,8 @@ describe("CV-73 H04 保存对话名", () => {
 describe("CV-73 H05 Delete", () => {
   it("H05-1 一步删生效+无确认弹窗+activeThread 切换+past+1+dirty", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     const before = ui.state();
     await click(ui.getByTestId("homeDeleteThreadBtn"));
     const after = ui.state();
@@ -268,6 +272,8 @@ describe("CV-73 H05 Delete", () => {
 
   it("H05-3 删除时关闭改名行", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     await click(ui.getByTestId("homeRenameThreadBtn"));
     expect(ui.getByTestId("homeRenameRow")).toBeTruthy();
     await click(ui.getByTestId("homeDeleteThreadBtn"));
@@ -276,6 +282,8 @@ describe("CV-73 H05 Delete", () => {
 
   it("H05-4 持久化往返：被删线程不再出现", async () => {
     const ui = mount();
+    await click(ui.getByTestId("homeNewThreadBtn"));
+    await click(ui.getByTestId("homeNewThreadBtn"));
     const before = ui.state();
     await click(ui.getByTestId("homeDeleteThreadBtn"));
     const after = ui.state();

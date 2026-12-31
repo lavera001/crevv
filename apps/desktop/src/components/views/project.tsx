@@ -144,7 +144,10 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   }
   const thread = wb.chatThreads?.find((t) => t.id === prj.threadId) ?? null;
   const board = wb.canvas.boards.find((b) => b.id === prj.boardId) ?? wb.canvas.boards[0];
-  const s: StudioState = wb.studio;
+  const linkedWorkflow = board
+    ? (wb.workflows ?? []).find((w) => w.sourceBoardId === board.id)
+    : undefined;
+  const s: StudioState = projectStudio ?? wb.studio;
   const liveBody = boundDraftId && syncedDraft.record ? syncedDraft.record.text : s.body;
   const liveTitle = projectStudio?.customTitle
     || (boundDraftId && syncedDraft.record ? defaultTitleFromText(syncedDraft.record.text, s.title || prj.name) : s.title);
@@ -336,15 +339,42 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               <button type="button" className="pill-btn pill-outline pill-sm" data-testid="prjProjectAssetsBtn" onClick={() => { act({ type: "library/setProjectFilter", projectId: prj.id }); go("library"); }}>
                 <UiIcon name="folder" size={13} /> Project Assets
               </button>
-              <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjOpenCanvasBtn" onClick={() => go("canvas")}>
+              <button type="button" className="pill-btn pill-light pill-sm" data-testid="prjOpenCanvasBtn" onClick={() => {
+                if (!board) {
+                  act({ type: "ui/toast", text: "Could not connect: no canvas board found" });
+                  return;
+                }
+                act({ type: "canvas/setActiveBoard", boardId: board.id });
+                act({ type: "ui/toast", text: "Connected to Canvas" });
+                go("canvas");
+              }}>
                 <UiIcon name="canvas" size={13} /> Open Canvas
               </button>
               <button type="button" className="pill-btn pill-dark pill-sm" onClick={() => go("studio")}>
                 <UiIcon name="edit" size={13} /> Open Studio
               </button>
-              <DialogTrigger id="promoteWorkflowDialog" testid="prjPromoteWfBtn" className="pill-btn pill-sky pill-sm">
+              {linkedWorkflow ? (
+                <button
+                  type="button"
+                  className="pill-btn pill-sky pill-sm"
+                  data-testid="prjOpenWfBtn"
+                  onClick={() => {
+                    act({ type: "workflow/setActive", workflowId: linkedWorkflow.id });
+                    act({ type: "ui/toast", text: "Connected to Workflow" });
+                    go("workflows");
+                  }}
+                >
+                  <UiIcon name="workflow" size={13} /> Open Workflow
+                </button>
+              ) : null}
+              <button
+                type="button"
+                data-testid="prjPromoteWfBtn"
+                className="pill-btn pill-sky pill-sm"
+                onClick={() => act({ type: "ui/openDialog", id: "promoteWorkflowDialog", payload: board ? { boardId: board.id } : undefined })}
+              >
                 <UiIcon name="workflow" size={13} /> Promote
-              </DialogTrigger>
+              </button>
               <ArmedButton
                 testId="prjDeleteBtn"
                 label="Delete"

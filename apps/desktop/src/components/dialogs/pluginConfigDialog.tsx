@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { spacing } from "../../tokens";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogNote, DialogSelect, type DialogProps } from "./bits";
@@ -58,7 +59,7 @@ export function PluginConfigDialog({ onClose, payload }: DialogProps) {
     onClose();
     // CV-75 D25：原型 :9407 写 settings.section='models' + providerTab='api-providers'。
     dispatch({ type: "settings/setSection", section: "models", providerTab: "api-providers" });
-    dispatch({ type: "nav/set", nav: "settings" });
+    navigateWithStore(dispatch, "settings");
   };
 
   return (

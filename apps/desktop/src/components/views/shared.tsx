@@ -127,8 +127,8 @@ export function PageFrame({
             data-testid="topbarPersonaBtn"
             className="pill-btn pill-light pill-sm"
             onClick={() => {
-              navigateTo("persona");
               dispatch?.({ type: "nav/set", nav: "persona" });
+              navigateTo("persona");
             }}
           >
             <span className="persona-chip-dot">{persona ? (persona.initial ?? persona.name.slice(0, 1)) : "+"}</span>
