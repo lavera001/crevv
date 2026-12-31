@@ -366,19 +366,17 @@ describe("T5 Studio 写作（T04/T05/T06/T07/T08）", () => {
     expect(studioExtra(back.studio).writeCraftOpen).toBe(false);
   });
 
-  it("AC-74-T04-2 展开后 4 个 quick-craft 写 body（O-4=A，非仅 toast）", async () => {
-    mountView("studio"); await settle();
+  it("AC-74-T04-2 展开后 4 个 quick-craft 无引擎时不硬编码拼接模板文字", async () => {
+    mountView("studio", (d) => { d.studio.body = "Original quiet morning draft."; }); await settle();
     await click(byId("studioCraftBtn"));
     for (const id of ["hook", "tighten", "sensory", "cta"]) {
       const btn = byId(`studioQuickCraft-${id}`);
       expect(btn).toBeTruthy();
-      const before = data().studio.body;
       await click(btn);
-      expect(data().studio.body).not.toBe(before);
+      expect(data().studio.body).toBe("Original quiet morning draft.");
+      expect(data().studio.body).not.toContain("Hook:");
+      expect(data().studio.body).not.toContain("sensory: light, texture, sound");
     }
-    const written = data().studio.body;
-    const back = await roundTrip();
-    expect(back.studio.body).toBe(written);
   });
 
   it("AC-74-T05-1 场景写回 + 同场景 no-op + 图层翻转（N9）", async () => {

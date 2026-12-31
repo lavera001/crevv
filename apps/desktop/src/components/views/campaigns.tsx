@@ -22,6 +22,7 @@ import {
   MOCK_DESTINATIONS,
 } from "../../bridge-contract.draft";
 import { engineDisplayName, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { defaultTitleFromText } from "../../lib/draftSync";
 import { buildPlanSlotEvents, planDateList, planTimes } from "../../lib/planSlots";
 import { createInitialWorkbenchData } from "../state/initial";
 import { draftList, type DraftRecordWire } from "../../bridge";
@@ -445,9 +446,17 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
               <strong style={{ fontSize: "13px" }}>03 · Slot grid ({counts.total ? counts.total : total} items)</strong>
               <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
-                <span className="badge-pill badge-neutral">{counts.draft} draft</span>
-                <span className="badge-pill badge-sky">{counts.scheduled} scheduled</span>
-                <span className="badge-pill badge-active">{counts.published} sent</span>
+                {counts.total === 0 ? (
+                  <span className="badge-pill badge-amber" data-testid="campSlotPreviewBadge">
+                    {total} planned · not in Calendar yet
+                  </span>
+                ) : (
+                  <>
+                    <span className="badge-pill badge-neutral">{counts.draft} draft</span>
+                    <span className="badge-pill badge-sky">{counts.scheduled} scheduled</span>
+                    <span className="badge-pill badge-active">{counts.published} sent</span>
+                  </>
+                )}
                 {dates.length > 5 ? (
                   <button type="button" className="pill-btn pill-light pill-sm" id="planExpandBtn" data-testid="campExpandBtn" data-expanded={plan.expanded ? "true" : "false"} onClick={() => act({ type: "campaign/toggleExpand", planId: plan.id })}>
                     {plan.expanded ? "Show less" : `Show all ${dates.length} days`}
@@ -489,7 +498,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                                   <option value="">No draft bound</option>
                                   {savedDrafts.map((d) => (
                                     <option key={d.draft_id} value={d.draft_id}>
-                                      {(d.one_liner || d.text || d.draft_id).slice(0, 28)}
+                                      {defaultTitleFromText(d.text, d.one_liner || d.draft_id).slice(0, 32)}
                                     </option>
                                   ))}
                                 </DarkSelect>
@@ -602,6 +611,30 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             >
               <UiIcon name="calendar" size={12} /> Prepare schedule
             </button>
+            {counts.draft > 0 ? (
+              <button
+                type="button"
+                className="pill-btn pill-sky pill-sm"
+                id="planScheduleDraftsBtn"
+                data-testid="campScheduleDraftsBtn"
+                onClick={() => {
+                  const drafts = planSlots(plan, store?.calendar.events).filter((sl) => sl.status === "draft");
+                  for (const sl of drafts) {
+                    act({
+                      type: "calendar/upsertEvent",
+                      event: { ...sl, status: "scheduled" },
+                      createLibraryAsset: false,
+                    });
+                  }
+                  act({
+                    type: "ui/toast",
+                    text: `Scheduled ${drafts.length} slot(s) in Calendar`,
+                  });
+                }}
+              >
+                <UiIcon name="check" size={12} /> Schedule {counts.draft} draft{counts.draft === 1 ? "" : "s"}
+              </button>
+            ) : null}
             <button
               type="button"
               className="pill-btn pill-sky pill-sm"

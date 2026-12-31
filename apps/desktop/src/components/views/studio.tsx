@@ -202,6 +202,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
   const [saveConflict, setSaveConflict] = useState(false);
+  const [manageDraftsOpen, setManageDraftsOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | undefined>(undefined);
   const localDirtyRef = useRef(false);
@@ -404,17 +405,75 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     act({ type: "studio/setHashtags", hashtags: [...s.hashtags, tag] });
   }
 
-  /// CV-74 任务8 / O-4=A：四个 quick-craft 的确定性正文改写（写作类迭代，非 CV-54 生成）。
-  /// 每种 craft 对 body 产生确定性变化（非仅 toast）；写回经 studio/setBody。
-  function applyQuickCraft(kind: "hook" | "tighten" | "sensory" | "cta"): void {
-    const base = String(s.body || "");
-    let next: string;
-    if (kind === "hook") next = `Hook: ${base || "A quiet morning"}`.trim();
-    else if (kind === "tighten") next = base.replace(/\s+/g, " ").trim();
-    else if (kind === "sensory") next = `${base} · sensory: light, texture, sound`.trim();
-    else next = `${base} · What will you try next?`.trim();
+  function mergeHashtags(existing: string[], incoming: string[]): string[] {
+    const seen = new Set(existing.map((t) => t.toLowerCase()));
+    const out = [...existing];
+    for (const raw of incoming) {
+      const tag = String(raw ?? "").trim();
+      if (!tag) continue;
+      const normalized = tag.startsWith("#") ? tag : `#${tag.replace(/^#+/, "")}`;
+      if (!seen.has(normalized.toLowerCase())) {
+        seen.add(normalized.toLowerCase());
+        out.push(normalized);
+      }
+    }
+    return out;
+  }
+
+  function applySuggestHashtags(): void {
+    const suggested = suggestHashtagsForContext(s.body, s.mode, per);
+    const merged = mergeHashtags(s.hashtags, suggested);
+    const added = merged.length - s.hashtags.length;
     localDirtyRef.current = true;
-    act({ type: "studio/setBody", body: next });
+    act({ type: "studio/setHashtags", hashtags: merged });
+    act({
+      type: "ui/toast",
+      text: added > 0 ? `Added ${added} suggested tag(s)` : "Suggested tags are already included",
+    });
+  }
+
+  async function deleteDraftById(id: string): Promise<void> {
+    if (!id) return;
+    try {
+      await deleteSyncedDraft(id);
+      if (id === boundDraftId) {
+        localDirtyRef.current = false;
+        setExpectedUpdatedAt(undefined);
+        setSaveConflict(false);
+      }
+      act({ type: "draft/clearDeleted", draftId: id });
+      void refreshDrafts();
+      act({ type: "ui/toast", text: "Draft deleted (calendar and library snapshots unchanged)" });
+    } catch (err) {
+      act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to delete draft" });
+    }
+  }
+
+  function applyQuickCraft(kind: "hook" | "tighten" | "sensory" | "cta"): void {
+    if (inFlight) return;
+    const base = String(s.body || "").trim();
+    if (!base) {
+      act({ type: "ui/toast", text: "Write or generate a draft first before applying Quick craft." });
+      return;
+    }
+    if (!eng || !eng.engine_id) {
+      setNoEngineNotice(true);
+      act({
+        type: "ui/toast",
+        text: "No writing engine configured. Open Settings to connect a Local CLI or API provider.",
+      });
+      return;
+    }
+    setNoEngineNotice(false);
+    setDraftError(null);
+    const instructions: Record<typeof kind, string> = {
+      hook: "Rewrite the opening of this draft to have a sharper, more compelling hook. Return only the full revised draft.",
+      tighten: "Tighten this draft by removing filler words while keeping the core message and tone. Return only the full revised draft.",
+      sensory: "Enrich this draft with concrete, natural sensory details that fit the tone. Return only the full revised draft.",
+      cta: "End this draft with a clear, natural call to action that fits the audience. Return only the full revised draft.",
+    };
+    const prompt = `${instructions[kind]}\n\nCurrent draft:\n${base}`;
+    startStudioGeneration(prompt, eng.kind, eng.engine_id, boundDraftId);
   }
 
   async function saveDraftToCore(): Promise<string | undefined> {
@@ -1006,11 +1065,54 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     Delete Draft
                   </button>
                 ) : null}
+                {drafts.length > 0 ? (
+                  <button
+                    type="button"
+                    className="pill-btn pill-outline pill-sm"
+                    data-testid="studioManageDraftsBtn"
+                    aria-expanded={manageDraftsOpen}
+                    onClick={() => setManageDraftsOpen((v) => !v)}
+                  >
+                    Manage ({drafts.length})
+                  </button>
+                ) : null}
               </div>
               {boundDraftId && editorReadOnly ? (
                 <span className="badge-pill badge-sky" data-testid="studioDraftReadOnlyBadge">Generating · Read-only</span>
               ) : null}
             </div>
+            {manageDraftsOpen && drafts.length > 0 ? (
+              <div className="card-subtle od-stack" data-testid="studioManageDraftsPanel" style={{ "--od-gap": "6px", maxHeight: "180px", overflowY: "auto" } as React.CSSProperties}>
+                <div className="od-row" style={{ justifyContent: "space-between" }}>
+                  <strong style={{ fontSize: "12px" }}>Saved drafts ({drafts.length})</strong>
+                  <button type="button" className="pill-btn pill-light pill-sm" onClick={() => setManageDraftsOpen(false)}>Close</button>
+                </div>
+                {drafts.map((d) => (
+                  <div key={d.draft_id} className="od-row" data-testid={`studioDraftRow-${d.draft_id}`} style={{ justifyContent: "space-between", gap: "8px", fontSize: "12px" }}>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm od-truncate"
+                      style={{ flex: 1, justifyContent: "flex-start", textAlign: "left" }}
+                      onClick={() => {
+                        void switchToDraft(d.draft_id);
+                        setManageDraftsOpen(false);
+                      }}
+                    >
+                      {defaultTitleFromText(d.text, d.one_liner || d.draft_id).slice(0, 42)}
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-danger pill-sm"
+                      data-testid={`studioDeleteDraftRow-${d.draft_id}`}
+                      aria-label={`Delete draft ${defaultTitleFromText(d.text, d.one_liner || d.draft_id)}`}
+                      onClick={() => { void deleteDraftById(d.draft_id); }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {syncedDraft.record?.interrupted ? (
               <div className="card-subtle od-row" data-testid="studioDraftInterrupted" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                 <span style={{ fontSize: "12px" }}>Previous generation was interrupted on restart; existing content was kept.</span>
@@ -1483,7 +1585,23 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
               <strong>Craft Copilot · {typeLabel(s.mode)}</strong>
               <div className="od-cluster">
                 {["Tighten the hook", "Suggest #hashtags", "Add a CTA"].map((label) => (
-                  <button type="button" key={label} className="pill-btn pill-light pill-sm" data-testid={`studioCopilotChip-${label}`} onClick={() => act({ type: "studio/setTitle", title: `${s.title} · ${label}` })}>{label}</button>
+                  <button
+                    type="button"
+                    key={label}
+                    className="pill-btn pill-light pill-sm"
+                    data-testid={`studioCopilotChip-${label}`}
+                    onClick={() => {
+                      if (label === "Suggest #hashtags") {
+                        applySuggestHashtags();
+                      } else if (label === "Tighten the hook") {
+                        applyQuickCraft("tighten");
+                      } else if (label === "Add a CTA") {
+                        applyQuickCraft("cta");
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
             </div>
@@ -1529,16 +1647,15 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   type: "studio/setHashtagPlacement",
                   placement: hashtagPlacement === "footer" ? "inline" : "footer",
                 })}>{hashtagPlacement === "inline" ? "Inline" : "Footer"} tags</button>
-                <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSuggestTagsBtn" onClick={() => act({
-                  type: "studio/setHashtags",
-                  hashtags: suggestHashtagsForContext(s.body, s.mode, per),
-                })}>Suggest</button>
+                <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSuggestTagsBtn" onClick={applySuggestHashtags}>Suggest</button>
               </div>
               {/* CV-74 任务14 / O-11=A：位置口径预览（inline 同行追加 / footer 换行）。 */}
-              <div className="dist-plan-meta" data-testid="studioTagPlacementPreview">
+              <div className="dist-plan-meta" data-testid="studioTagPlacementPreview" style={{ whiteSpace: "pre-line" }}>
                 {hashtagPlacement === "inline"
                   ? `${s.body} ${s.hashtags.join(" ")}`.trim()
-                  : `${s.body}`.trim()}
+                  : s.hashtags.length
+                    ? `${s.body.trim()}\n\n${s.hashtags.join(" ")}`.trim()
+                    : `${s.body}`.trim()}
               </div>
               <div className="dist-plan-meta">
                 <span>
