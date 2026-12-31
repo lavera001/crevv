@@ -102,6 +102,35 @@ export const libraryCss = `
 
 .lib-hint-row span { font-size: 11.5px; color: var(--ink-subtle); }
 
+.lib-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(5, 5, 5, 0.72);
+  pointer-events: none;
+}
+
+.lib-drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 36px;
+  border-radius: 16px;
+  border: 2px dashed var(--sky-accent);
+  background: rgba(20, 20, 20, 0.94);
+  box-shadow: 0 0 0 2px rgba(195, 254, 19, 0.16), var(--shadow-card);
+  color: var(--ink-ui);
+  text-align: center;
+}
+
+.lib-drop-overlay-card strong { font-size: 16px; font-weight: 700; }
+.lib-drop-overlay-card span { font-size: 12.5px; color: var(--ink-muted); }
+
 /* ---- m1-ui-visual-b2 fix1 (B2-F2)：原型媒体加载失败回退，逐字移植 ----
    基础三条（L1326–1333）+ AUDIT PASS 覆盖块（L1380–1386，决定最终背景，保源顺序）。
    唯一偏离：data-URI 内 xmlns 的 "://" 写成 %3A%2F%2F —— data 部分按规范先

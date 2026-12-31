@@ -4,10 +4,12 @@ import { setInvoke, type BridgeResult } from "./bridge";
 import { installGlobalStyles } from "./styles";
 import { installCloseHandler } from "./windowClose";
 import { installDesktopTitlebar } from "./components/desktopTitlebar";
+import { installFileDropGuard } from "./fileDropGuard";
 
 installGlobalStyles();
 installDesktopTitlebar();
 installCloseHandler();
+installFileDropGuard();
 
 // Wire the Tauri invoke bridge when running inside the desktop host.
 // `window.__TAURI_INTERNALS__` only exists in the packaged/dev Tauri webview;
