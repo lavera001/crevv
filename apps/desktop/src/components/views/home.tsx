@@ -16,7 +16,6 @@
 import { normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
-import { ThinkingPanelMeta } from "../ThinkingPanel";
 import { MOCK_DESTINATIONS, type CanvasBoard } from "../../bridge-contract.draft";
 import { createInitialWorkbenchData } from "../state/initial";
 import {
@@ -45,7 +44,6 @@ import {
 import {
   buildGenerationContext,
   stripCharCountAnnotations,
-  thinkingStatusLabel,
 } from "../../lib/generationContext";
 import {
   clearActiveGeneration,
@@ -68,7 +66,6 @@ import {
 } from "../../lib/engines";
 import {
   defaultTitleFromText,
-  deleteSyncedDraft,
   getSyncedDraft,
   readSyncedDraft,
   setDraftGenerating,
@@ -284,15 +281,15 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const qpPublishSeqRef = useRef(0);
   // CV-54 T1（AC-1/13/15/16）：Home 生成会话态；流式帧只写本地 ref/state，不进 reducer。
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
-  const [genStream, setGenStream] = useState("");
-  const [genThinking, setGenThinking] = useState("");
-  const [genFinal, setGenFinal] = useState<string | null>(null);
-  const [genError, setGenError] = useState<string | null>(null);
+  const [, setGenStream] = useState("");
+  const [, setGenThinking] = useState("");
+  const [, setGenFinal] = useState<string | null>(null);
+  const [, setGenError] = useState<string | null>(null);
   const [genDraftId, setGenDraftId] = useState<string | null>(null);
-  const [genElapsedSec, setGenElapsedSec] = useState(0);
-  const [genStalled, setGenStalled] = useState(false);
-  const [genProgressHint, setGenProgressHint] = useState<string | null>(null);
-  const [genEngineLabel, setGenEngineLabel] = useState("");
+  const [, setGenElapsedSec] = useState(0);
+  const [, setGenStalled] = useState(false);
+  const [, setGenProgressHint] = useState<string | null>(null);
+  const [, setGenEngineLabel] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const genStreamRef = useRef("");
@@ -301,7 +298,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const genInputRef = useRef("");
   const genMessageIdRef = useRef<string | null>(null);
   const genFormRef = useRef<DraftForm>("text");
-  const syncedGenDraft = useSyncedDraft(genDraftId ?? undefined);
+  useSyncedDraft(genDraftId ?? undefined);
   const handleDraftDeleted = useCallback((deletedId: string) => {
     setGenDraftId((prev) => (prev === deletedId ? null : prev));
     if (dispatch) dispatch({ type: "draft/clearDeleted", draftId: deletedId });
@@ -351,6 +348,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   }, [homePlanArmed, qpArmedId]);
 
   // An empty activeThreadId means Home's dialog is freshly cleared (e.g. after launching a new project).
+  // Empty activeThreadId = blank Home (reducer clears it on nav to Home and
+  // on Project creation; conversations live in their Project).
   const thread: ChatThreadWithExtra | undefined = activeThreadId
     ? (wb.chatThreads ?? []).find((t) => t.id === activeThreadId) ?? visibleThreads.find((t) => t.id === activeThreadId)
     : undefined;
@@ -656,16 +655,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     void session.start();
   }
 
-  function openDraftInStudio(draftId: string) {
-    const text = syncedGenDraft.record?.text ?? genFinal ?? "";
-    act({
-      type: "studio/bindDraft",
-      draftId,
-      ...(text ? { title: defaultTitleFromText(text), body: text } : {}),
-    });
-    act({ type: "studio/setMode", mode: "write" });
-    go("studio");
-  }
+
 
   async function selectCliEngine(target: EngineListRow) {
     setPopover(null);
@@ -714,15 +704,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     go("settings");
   }
 
-  function retryGeneration() {
-    const text = genInputRef.current;
-    if (!text) return;
-    setGenError(null);
-    setGenFinal(null);
-    genStreamRef.current = "";
-    setGenStream("");
-    void genSessionRef.current?.retry();
-  }
+
   const genInFlight = genPhase === "queued" || genPhase === "waiting" || genPhase === "streaming";
   useEffect(() => {
     if (!genInFlight) return;
@@ -1656,87 +1638,6 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
             </button>
           </div>
         ) : null}
-        {(genInFlight || genStream || genFinal || genError || (genDraftId && syncedGenDraft.record)) ? (
-          <div className="home-gen-feedback od-cluster" data-testid="homeGenFeedback" style={{ fontSize: "11.5px", padding: "6px 2px", minHeight: "16px", color: "var(--ink-muted)", gap: "8px", flexWrap: "wrap" }}>
-            {genInFlight ? (
-              <span data-testid="homeGenPhase">
-                {genPhase === "queued"
-                  ? "Queued..."
-                  : genPhase === "waiting"
-                    ? `${thinkingStatusLabel(genPhase, Boolean(genThinking), Boolean(genStream))} ${genEngineLabel || "engine"} · ${genElapsedSec}s${genStalled ? " · Taking longer than usual — you can Stop or switch engine." : ""}`
-                    : `Streaming from ${genEngineLabel || "engine"} · ${genElapsedSec}s...`}
-                {genProgressHint && genProgressHint !== "Generating" ? ` (${genProgressHint})` : ""}
-              </span>
-            ) : null}
-            {genThinking && !genStream && !genFinal ? (
-              <span data-testid="homeGenThinking" style={{ fontStyle: "italic", color: "var(--ink-subtle)" }}>
-                {genThinking.slice(-160)}
-              </span>
-            ) : null}
-            {genStream && !genFinal ? <span data-testid="homeGenStream">{genStream.slice(-140)}</span> : null}
-            {(() => {
-              const displayFinal = (genDraftId && syncedGenDraft.record?.status === "succeeded" ? syncedGenDraft.record.text : null) ?? genFinal;
-              return displayFinal ? (
-                <span data-testid="homeGenFinal" className="badge-pill badge-active">Draft generated · {displayFinal.slice(0, 40)}</span>
-              ) : null;
-            })()}
-            {genDraftId && syncedGenDraft.record?.interrupted ? (
-              <>
-                <span data-testid="homeGenInterrupted">Previous generation was interrupted on restart; existing content was kept</span>
-                <button
-                  type="button"
-                  className="pill-btn pill-outline pill-sm"
-                  data-testid="homeGenInterruptedDelete"
-                  onClick={() => {
-                    const id = genDraftId;
-                    void deleteSyncedDraft(id).then(() => {
-                      act({ type: "draft/clearDeleted", draftId: id });
-                      setGenDraftId(null);
-                      setGenFinal(null);
-                    }).catch(() => {});
-                  }}
-                >
-                  Delete
-                </button>
-              </>
-            ) : null}
-            {genDraftId && !syncedGenDraft.deleted ? (
-              <button
-                type="button"
-                className="pill-btn pill-light pill-sm"
-                data-testid="homeOpenDraftInStudioBtn"
-                onClick={() => openDraftInStudio(genDraftId)}
-              >
-                Open in Studio
-              </button>
-            ) : null}
-            {genError ? <span data-testid="homeGenError">{genError}</span> : null}
-            {genError ? <button type="button" className="pill-btn pill-light pill-sm" data-testid="homeGenRetry" onClick={retryGeneration}>Retry</button> : null}
-            {genError ? (
-              <button
-                type="button"
-                className="pill-btn pill-light pill-sm"
-                data-testid="homeGenOpenSettingsBtn"
-                onClick={() => {
-                  act({
-                    type: "settings/setSection",
-                    section: "models",
-                    providerTab: eng?.kind === "api" ? "api-providers" : "local-cli",
-                  });
-                  go("settings");
-                }}
-              >
-                Open Settings
-              </button>
-            ) : null}
-            <ThinkingPanelMeta
-              testIdPrefix="homeGen"
-              personaName={per?.name}
-              memoryCount={(wb.settings.memoryEntries ?? []).length}
-            />
-          </div>
-        ) : null}
-
         <div className="composer-toolbar">
           {/* H17-1：#homeLocalFileInput 常驻弹窗外，避免关窗后 change 丢失（原型 :3706/:9802）。 */}
           <input

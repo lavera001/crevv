@@ -251,7 +251,7 @@ describe("m1 visual — home and project structure", () => {
     expect(chips).toEqual(["Draft", "Images", "Video", "Audio"]);
     expect(getByTestId("home-step-destinations").querySelectorAll(".home-path-chips .plat-mark").length).toBe(0);
     expect(getByTestId("home-step-destinations").textContent).toContain("0 chosen · 0 connected");
-    expect(getByTestId("home-step-destinations").textContent).toContain("12 more coming soon");
+    expect(getByTestId("home-step-destinations").textContent).toContain("10 more coming soon");
     expect(getByTestId("home-step-finalise").textContent).toContain("2 workflows");
   });
 
@@ -315,10 +315,10 @@ describe("m1-ui-visual b2 — studio / library / calendar 默认态移植", () =
     // 右卡：Distribute tab 激活、连接摘要、3 行 Preview only、Coming soon (29)
     const tabs = getByTestId("studio-seg-tabs");
     expect(tabs.querySelector(".seg-tab.active")?.textContent).toBe("Distribute");
-    expect(page).toContain("0 connected · 12 coming soon");
+    expect(page).toContain("0 connected · 10 coming soon");
     expect(page).not.toContain("Local note only · unverified");
     expect(page).not.toContain("ready to connect");
-    expect(page).toContain("Coming soon (12)");
+    expect(page).toContain("Coming soon (10)");
     expect(page).toContain("Manual approval");
   });
 

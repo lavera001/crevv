@@ -193,6 +193,9 @@ const BRAND_ICONS: Record<string, string> = {
 /// m1-ui-visual-b2：导出给 Studio/Library 页用（原型 PLATFORMS[].short 逐字），
 /// 并对齐 mastodon/pinterest/medium 三个值 + 补 facebook/ghost/wordpress/nostr/
 /// soundcloud/wechatmp/toutiao/ximalaya 八项（Studio distribute 面板 Coming soon 行）。
+BRAND_ICONS.whatsapp_business = BRAND_ICONS.whatsapp;
+BRAND_ICONS.apple_podcasts = BRAND_ICONS.podcast;
+
 export const PLATFORM_SHORT: Record<string, string> = {
   instagram: "IG",
   rednote: "XHS",
@@ -219,6 +222,7 @@ export const PLATFORM_SHORT: Record<string, string> = {
   discord: "DC",
   slack: "SL",
   whatsapp: "WA",
+  whatsapp_business: "WA",
   twitch: "TW",
   reddit: "RD",
   pinterest: "PI",
@@ -264,6 +268,7 @@ export const PLATFORM_NAME: Record<string, string> = {
   discord: "Discord Channel",
   slack: "Slack Channel",
   whatsapp: "WhatsApp Business",
+  whatsapp_business: "WhatsApp Business",
   twitch: "Twitch",
   nostr: "Nostr",
   farcaster: "Farcaster / Warpcast",

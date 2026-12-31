@@ -348,6 +348,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     // ------------------------------------------------------------------
     case "nav/set": {
       if (action.nav === store.data.activeNav) return store;
+      // Victoria 2027-01-01: Home dialog is always blank. Returning Home
+      // clears the active conversation and composer draft; the conversation
+      // itself stays in its Project.
+      if (action.nav === "home") {
+        return {
+          ...store,
+          data: { ...store.data, activeNav: action.nav, activeThreadId: "", homeComposerDraft: "" },
+          dirty: true,
+        };
+      }
       return { ...store, data: { ...store.data, activeNav: action.nav } };
     }
     case "sidebar/toggleCollapsed":

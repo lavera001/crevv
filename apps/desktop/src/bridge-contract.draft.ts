@@ -986,13 +986,13 @@ export const MOCK_DESTINATIONS: ReadonlyArray<{ id: string; adapter: boolean; by
   { id: "telegram", adapter: false, byo: true }, // Telegram Channel
   { id: "discord", adapter: false, byo: true }, // Discord Channel
   { id: "slack", adapter: false, byo: true }, // Slack Channel
-  { id: "whatsapp", adapter: false, byo: true }, // WhatsApp Business
+  { id: "whatsapp_business", adapter: false, byo: true }, // WhatsApp Business
   { id: "twitch", adapter: false, byo: false }, // Twitch
   { id: "nostr", adapter: false, byo: false }, // Nostr
   { id: "farcaster", adapter: false, byo: false }, // Farcaster / Warpcast
   { id: "vk", adapter: false, byo: false }, // VK
   { id: "spotify", adapter: false, byo: false }, // Spotify
-  { id: "podcast", adapter: false, byo: false }, // Apple Podcasts
+  { id: "apple_podcasts", adapter: false, byo: false }, // Apple Podcasts
   { id: "soundcloud", adapter: false, byo: false }, // SoundCloud
   { id: "dribbble", adapter: false, byo: false }, // Dribbble
   { id: "lemmy", adapter: false, byo: false }, // Lemmy
