@@ -3,7 +3,11 @@ import { act, useEffect, useState } from "react";
 import { cleanup, render } from "./render-utils";
 import { SampleWorkbenchProvider, createSampleWorkbenchData } from "./sample-fixture";
 import { useWorkbenchData, useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
-import { filterMemoryForContext } from "../src/lib/generationContext";
+import {
+  filterMemoryForContext,
+  secondBrainPersonaPath,
+  secondBrainProjectPath,
+} from "../src/lib/generationContext";
 import { ProjectView } from "../src/components/views/project";
 import { PersonaView } from "../src/components/views/persona";
 import { Sidebar } from "../src/components/Sidebar";
@@ -173,5 +177,22 @@ describe("Wave 3 & Wave 4", () => {
     await act(async () => { await Promise.resolve(); });
     await act(async () => { studio.getByTestId("studioDryRunBtn").click(); });
     expect(studio.getByTestId("studioDryRunPreview").textContent).toContain("preview only");
+  });
+
+  it("Second Brain: layered Persona/Project folder paths match store layout", async () => {
+    expect(secondBrainPersonaPath("maya")).toBe("personas/maya");
+    expect(secondBrainProjectPath("prj-1", "maya")).toBe("personas/maya/projects/prj-1");
+    expect(secondBrainProjectPath("prj-1")).toBe("projects/prj-1");
+
+    const view = render(
+      <SampleWorkbenchProvider>
+        <Seed>
+          <ProjectView />
+        </Seed>
+      </SampleWorkbenchProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const badge = view.getByTestId("prjSecondBrainPath");
+    expect(badge.textContent).toMatch(/^(personas\/.+\/projects\/.+|projects\/.+)$/);
   });
 });

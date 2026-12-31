@@ -37,6 +37,7 @@ import {
 import {
   buildGenerationContext,
   filterMemoryForContext,
+  secondBrainProjectPath,
   stripCharCountAnnotations,
   thinkingStatusLabel,
 } from "../../lib/generationContext";
@@ -443,6 +444,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             </div>
           </div>
           <div className="od-cluster" data-testid="prjMemoryLocks">
+            <span className="badge-pill badge-neutral" data-testid="prjSecondBrainPath" style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px" }}>
+              {secondBrainProjectPath(prj.id, per?.id)}
+            </span>
             <span className="prj-locks-label">Active Memory Locks:</span>
             {memRules.length === 0 ? (
               <span className="prj-card-sub" data-testid="prjMemoryLocksEmpty">None scoped to this project yet.</span>

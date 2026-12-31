@@ -209,6 +209,20 @@ export function buildGenerationContext(input: {
 }
 
 /**
+ * Layered Second Brain relative folder paths matching `crates/store/src/project_files.rs`.
+ * Reuses Wave 1 memory scopes without duplicating memory storage.
+ */
+export function secondBrainPersonaPath(personaId: string): string {
+  return `personas/${personaId.trim()}`;
+}
+
+export function secondBrainProjectPath(projectId: string, personaId?: string): string {
+  const prj = projectId.trim();
+  const per = personaId?.trim();
+  return per ? `${secondBrainPersonaPath(per)}/projects/${prj}` : `projects/${prj}`;
+}
+
+/**
  * Helper to derive a human-readable thinking status label when no raw thinking
  * tokens are streamed yet.
  */

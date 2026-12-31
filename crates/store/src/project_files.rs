@@ -1,8 +1,12 @@
-//! Project-scoped local asset file storage.
+//! Second-brain local asset file storage.
 //!
-//! Stores real files under `<root>/projects/<project_id>/{sources,drafts,media}/`
-//! with an atomic `manifest.json` index so large images, audio, video, and
-//! drafts live on disk instead of inside the workbench JSON archive.
+//! Supports persona-layered directories under
+//! `<root>/personas/<persona_id>/projects/<project_id>/{sources,drafts,media}/`
+//! (with persona memory at `<root>/personas/<persona_id>/memory/`) and keeps
+//! legacy flat `<root>/projects/<project_id>/{sources,drafts,media}/` via
+//! `ProjectFileStore::open`. Each project stores an atomic `manifest.json` index
+//! so large images, audio, video, and drafts live on disk instead of inside the
+//! workbench JSON archive.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::write_atomic;
 
+pub const PERSONAS_DIR: &str = "personas";
+pub const MEMORY_DIR: &str = "memory";
 pub const PROJECTS_DIR: &str = "projects";
 pub const PROJECT_MANIFEST_FILE: &str = "manifest.json";
 
@@ -47,6 +53,8 @@ pub struct ProjectAssetEntry {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<String>,
     pub project_id: String,
     #[serde(default)]
     pub assets: Vec<ProjectAssetEntry>,
@@ -54,6 +62,8 @@ pub struct ProjectManifest {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectFileError {
+    #[error("invalid persona id: {0}")]
+    InvalidPersonaId(String),
     #[error("invalid project id: {0}")]
     InvalidProjectId(String),
     #[error("invalid file name: {0}")]
@@ -82,20 +92,83 @@ pub fn validate_segment(seg: &str) -> bool {
 /// File-backed store scoped to a single project directory under `root`.
 #[derive(Debug, Clone)]
 pub struct ProjectFileStore {
+    persona_id: Option<String>,
     project_id: String,
     project_dir: PathBuf,
 }
 
 impl ProjectFileStore {
+    /// Return `<root>/personas/<persona_id>` after validating `persona_id`.
+    pub fn persona_dir(root: &Path, persona_id: &str) -> Result<PathBuf, ProjectFileError> {
+        if !validate_segment(persona_id) {
+            return Err(ProjectFileError::InvalidPersonaId(persona_id.to_string()));
+        }
+        Ok(root.join(PERSONAS_DIR).join(persona_id))
+    }
+
+    /// Ensure `<root>/personas/<persona_id>/{memory,projects}` exist on disk.
+    pub fn ensure_persona_dirs(root: &Path, persona_id: &str) -> Result<PathBuf, ProjectFileError> {
+        let dir = Self::persona_dir(root, persona_id)?;
+        std::fs::create_dir_all(dir.join(MEMORY_DIR))?;
+        std::fs::create_dir_all(dir.join(PROJECTS_DIR))?;
+        Ok(dir)
+    }
+
+    /// Open a project store layered under `<root>/personas/<persona_id>/projects/<project_id>`.
+    pub fn open_for_persona(
+        root: &Path,
+        persona_id: &str,
+        project_id: &str,
+    ) -> Result<Self, ProjectFileError> {
+        let persona_dir = Self::persona_dir(root, persona_id)?;
+        if !validate_segment(project_id) {
+            return Err(ProjectFileError::InvalidProjectId(project_id.to_string()));
+        }
+        Ok(Self {
+            persona_id: Some(persona_id.to_string()),
+            project_id: project_id.to_string(),
+            project_dir: persona_dir.join(PROJECTS_DIR).join(project_id),
+        })
+    }
+
+    /// List sorted project IDs present under `<root>/personas/<persona_id>/projects`.
+    pub fn list_projects_for_persona(
+        root: &Path,
+        persona_id: &str,
+    ) -> Result<Vec<String>, ProjectFileError> {
+        let projects_dir = Self::persona_dir(root, persona_id)?.join(PROJECTS_DIR);
+        if !projects_dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(projects_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if validate_segment(name) {
+                        ids.push(name.to_string());
+                    }
+                }
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
     pub fn open(root: &Path, project_id: &str) -> Result<Self, ProjectFileError> {
         if !validate_segment(project_id) {
             return Err(ProjectFileError::InvalidProjectId(project_id.to_string()));
         }
         let project_dir = root.join(PROJECTS_DIR).join(project_id);
         Ok(Self {
+            persona_id: None,
             project_id: project_id.to_string(),
             project_dir,
         })
+    }
+
+    pub fn persona_id(&self) -> Option<&str> {
+        self.persona_id.as_deref()
     }
 
     pub fn project_dir(&self) -> &Path {
@@ -117,12 +190,16 @@ impl ProjectFileStore {
         let path = self.manifest_path();
         if !path.exists() {
             return Ok(ProjectManifest {
+                persona_id: self.persona_id.clone(),
                 project_id: self.project_id.clone(),
                 assets: Vec::new(),
             });
         }
         let raw = std::fs::read(&path)?;
         let mut manifest: ProjectManifest = serde_json::from_slice(&raw)?;
+        if manifest.persona_id.is_none() {
+            manifest.persona_id = self.persona_id.clone();
+        }
         if manifest.project_id.is_empty() {
             manifest.project_id = self.project_id.clone();
         }
@@ -278,6 +355,94 @@ mod tests {
                 "2026-12-31T00:00:00Z".into(),
             ),
             Err(ProjectFileError::InvalidFileName(_))
+        ));
+    }
+
+    #[test]
+    fn second_brain_persona_project_layered_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-second-brain-layered-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let persona_dir = ProjectFileStore::ensure_persona_dirs(&tmp, "maya").unwrap();
+        assert!(persona_dir.join("memory").is_dir());
+        assert!(persona_dir.join("projects").is_dir());
+
+        let store = ProjectFileStore::open_for_persona(&tmp, "maya", "launch").unwrap();
+        assert_eq!(store.persona_id(), Some("maya"));
+        assert_eq!(
+            store.project_dir(),
+            tmp.join("personas").join("maya").join("projects").join("launch")
+        );
+        store
+            .write_asset(
+                "a1".into(),
+                ProjectAssetKind::Draft,
+                "note.md",
+                b"layered note",
+                "Note".into(),
+                "text/markdown".into(),
+                None,
+                "2027-01-01T00:00:00Z".into(),
+            )
+            .unwrap();
+        assert!(store.project_dir().join("drafts/note.md").exists());
+        assert_eq!(store.load_manifest().unwrap().persona_id.as_deref(), Some("maya"));
+        assert_eq!(
+            ProjectFileStore::list_projects_for_persona(&tmp, "maya").unwrap(),
+            vec!["launch".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn second_brain_isolates_same_project_id_across_personas() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-second-brain-iso-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let maya = ProjectFileStore::open_for_persona(&tmp, "maya", "shared-id").unwrap();
+        let alex = ProjectFileStore::open_for_persona(&tmp, "alex", "shared-id").unwrap();
+        maya.write_asset(
+            "m1".into(),
+            ProjectAssetKind::Source,
+            "brief.txt",
+            b"maya brief",
+            "Maya Brief".into(),
+            "text/plain".into(),
+            None,
+            "2027-01-01T00:00:00Z".into(),
+        )
+        .unwrap();
+        assert_eq!(maya.list_assets(None).unwrap().len(), 1);
+        assert_eq!(alex.list_assets(None).unwrap().len(), 0);
+        assert_eq!(
+            ProjectFileStore::list_projects_for_persona(&tmp, "alex").unwrap(),
+            Vec::<String>::new()
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn second_brain_rejects_persona_traversal() {
+        let tmp = std::env::temp_dir().join("crevv-second-brain-traversal");
+        assert!(matches!(
+            ProjectFileStore::open_for_persona(&tmp, "../escape", "prj-1"),
+            Err(ProjectFileError::InvalidPersonaId(_))
+        ));
+        assert!(matches!(
+            ProjectFileStore::ensure_persona_dirs(&tmp, "a/b"),
+            Err(ProjectFileError::InvalidPersonaId(_))
+        ));
+        assert!(matches!(
+            ProjectFileStore::list_projects_for_persona(&tmp, ""),
+            Err(ProjectFileError::InvalidPersonaId(_))
         ));
     }
 }

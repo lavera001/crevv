@@ -22,7 +22,7 @@ pub mod x_pricing;
 
 pub use project_files::{
     ProjectAssetEntry, ProjectAssetKind, ProjectFileError, ProjectFileStore, ProjectManifest,
-    PROJECTS_DIR, PROJECT_MANIFEST_FILE,
+    MEMORY_DIR, PERSONAS_DIR, PROJECTS_DIR, PROJECT_MANIFEST_FILE,
 };
 
 pub use publish_history::{
