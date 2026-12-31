@@ -1765,6 +1765,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                       <div className="field-label popover-label">Local CLI engines</div>
                       {savedCliEngines.map((e) => {
                         const selected = e.engine_id === eng?.engine_id;
+                        const rawModel = e.model?.trim() ?? "";
+                        const explicitModel =
+                          rawModel &&
+                          !rawModel.toLowerCase().includes("cli default") &&
+                          rawModel.toLowerCase() !== "default"
+                            ? rawModel
+                            : "";
                         return (
                           <button
                             type="button"
@@ -1775,7 +1782,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           >
                             <div className="od-row engine-option-head">
                               <strong>{engineDisplayName(e)}</strong>
-                              <span className="badge-pill badge-sky">{engineKindLabel(e)} · {engineModelLabel(e)}</span>
+                              <span className={`badge-pill ${selected ? "badge-active" : "badge-neutral"}`}>
+                                {engineKindLabel(e)}{explicitModel ? ` · ${explicitModel}` : ""}
+                              </span>
                             </div>
                             <span className="engine-option-desc">{selected ? "Active" : e.installed === false ? "CLI not detected" : "Local CLI"}</span>
                           </button>
@@ -1817,24 +1826,27 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                     <>
                       <div className="popover-divider" />
                       <div className="field-label popover-label">API engines</div>
-                      {apiEngines.map((e) => (
-                        <button
-                          type="button"
-                          key={e.engine_id}
-                          className={`popover-option${e.engine_id === eng?.engine_id ? " active" : ""} engine-option`}
-                          data-testid={`homeEngineOption-${e.engine_id}`}
-                          onClick={() => {
-                            act({ type: "home/setEngine", engineId: e.engine_id });
-                            setPopover(null);
-                          }}
-                        >
-                          <div className="od-row engine-option-head">
-                            <strong>{engineDisplayName(e)}</strong>
-                            <span className="badge-pill badge-active">{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
-                          </div>
-                          <span className="engine-option-desc">{e.key_configured ? "Key saved" : "No key configured"}</span>
-                        </button>
-                      ))}
+                      {apiEngines.map((e) => {
+                        const selected = e.engine_id === eng?.engine_id;
+                        return (
+                          <button
+                            type="button"
+                            key={e.engine_id}
+                            className={`popover-option${selected ? " active" : ""} engine-option`}
+                            data-testid={`homeEngineOption-${e.engine_id}`}
+                            onClick={() => {
+                              act({ type: "home/setEngine", engineId: e.engine_id });
+                              setPopover(null);
+                            }}
+                          >
+                            <div className="od-row engine-option-head">
+                              <strong>{engineDisplayName(e)}</strong>
+                              <span className={`badge-pill ${selected ? "badge-active" : "badge-neutral"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
+                            </div>
+                            <span className="engine-option-desc">{e.key_configured ? "Key saved" : "No key configured"}</span>
+                          </button>
+                        );
+                      })}
                     </>
                   ) : null}
                   <div className="popover-divider" />

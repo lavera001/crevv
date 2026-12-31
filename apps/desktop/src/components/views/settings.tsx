@@ -1016,7 +1016,14 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             const badge = cliStatusBadge(cli.status);
             const active = activeCliRow?.cli_id === cli.cli_id;
             const versionLabel = cli.version ? cli.version : "Version unknown";
-            const currentModelLabel = cli.model?.trim() ? cli.model.trim() : "CLI default";
+            const rawModel = cli.model?.trim() ?? "";
+            const explicitModel =
+              rawModel &&
+              rawModel.toLowerCase() !== "cli default" &&
+              rawModel.toLowerCase() !== "default"
+                ? rawModel
+                : "";
+            const currentModelLabel = rawModel ? rawModel : "CLI default";
             const mergedModels = Array.from(
               new Set([
                 "CLI default",
@@ -1042,10 +1049,12 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <span className="od-cluster" style={{ "--od-gap": "8px", minWidth: 0 } as CSSProperties}>
                       <strong>{cli.name}</strong>
                       <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`setCliVer-${cli.cli_id}`}>{versionLabel}</span>
-                      <span style={{ fontSize: "11.5px", color: "var(--ink-subtle)" }} data-testid={`setCliSummaryModel-${cli.cli_id}`}>Model {currentModelLabel}</span>
+                      {explicitModel ? (
+                        <span style={{ fontSize: "11.5px", color: "var(--ink-subtle)" }} data-testid={`setCliSummaryModel-${cli.cli_id}`}>Model {explicitModel}</span>
+                      ) : null}
                     </span>
                   </span>
-                  <span className={`badge-pill ${badge.cls}`} data-testid={`setCliStatus-${cli.cli_id}`}>{badge.label}</span>
+                  <span className="badge-pill badge-neutral" data-testid={`setCliStatus-${cli.cli_id}`}>{badge.label}</span>
                 </button>
               );
             }
