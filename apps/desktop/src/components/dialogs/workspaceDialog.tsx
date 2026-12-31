@@ -1,8 +1,8 @@
 /**
- * workspaceDialog.tsx — Spaces & Projects（原型 openWorkspaceModal 移植，CV-48）
+ * workspaceDialog.tsx — Persona & Projects（原型 openWorkspaceModal 移植，CV-48）
  *
- * 负责：F01 + F13–F18。Switch Space 列表（点行切换 Space 并带过去第一个项目，
- * 关弹窗）、Create New Space（建后即切，toast）、Projects in <space> 列表
+ * 负责：F01 + F13–F18。Switch Persona 列表（点行切换 Space 并带过去第一个项目，
+ * 关弹窗）、Create New Persona（建后即切，toast）、Projects in <space> 列表
  * （改名输入即写回、Open/Active、多于一个项目时可删除）、Create New Project
  * （建项目并打开，toast）。数据与写回全部走 workbench store（workspace/create、
  * project/create|rename|delete、workspace/switch、project/switch）。
@@ -77,7 +77,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
     <Modal id="workspaceDialog" title={DIALOG_TITLES.workspaceDialog} onClose={onClose}>
       <div className="od-stack" style={{ "--od-gap": "14px" } as CSSProperties}>
         <div>
-          <div className="field-label">Switch Space</div>
+          <div className="field-label">Switch Persona</div>
           <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
             {data.workspaces.map((ws) => {
               const isActive = ws.id === data.activeWorkspaceId;
@@ -116,7 +116,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
         </div>
 
         <div className="card-subtle od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
-          <div className="field-label">Create New Space</div>
+          <div className="field-label">Create New Persona</div>
           <div className="od-row">
             <input
               className="input"
@@ -128,7 +128,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
               onChange={(event) => setNewWsName(event.target.value)}
             />
             <button type="button" className="pill-btn pill-light pill-sm" id="createWorkspaceBtn" data-testid="createWorkspaceBtn" onClick={handleCreateWorkspace}>
-              Add Space
+              Add Persona
             </button>
           </div>
         </div>

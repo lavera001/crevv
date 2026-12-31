@@ -144,29 +144,6 @@ export function Sidebar({ active, onNavigate }: Props) {
           </button>
         </div>
 
-        {(() => {
-          const activePersona = data.personas.find((p) => p.id === data.activePersonaId) ?? data.personas[0] ?? null;
-          if (!activePersona) return null;
-          return (
-            <button
-              type="button"
-              className="sidebar-space-btn sidebar-persona-pill"
-              data-testid="sidebarPersonaBadge"
-              title={`Active persona: ${activePersona.name} — click to open Persona`}
-              style={{ padding: "5px 8px", minHeight: "30px" }}
-              onClick={() => navigate("persona")}
-            >
-              <span className="persona-chip-dot" style={{ width: "20px", height: "20px", fontSize: "10px", flexShrink: 0 }}>
-                {activePersona.initial ?? activePersona.name.slice(0, 1)}
-              </span>
-              <span className="sidebar-space-meta">
-                <span className="od-truncate" style={{ fontSize: "11.5px", fontWeight: 600 }}>{activePersona.name}</span>
-              </span>
-              <span className="badge-pill badge-neutral sidebar-persona-badge" style={{ fontSize: "9.5px", padding: "1px 5px" }}>Persona</span>
-            </button>
-          );
-        })()}
-
         <button
           type="button"
           className="cmdk-trigger"
@@ -293,10 +270,32 @@ export function Sidebar({ active, onNavigate }: Props) {
         </div>
       </div>
 
-      {/* Bottom-Left: Space + Invite, Account Footer */}
+      {/* Bottom-Left: Persona, Space + Invite, Account Footer */}
       <div className="sidebar-bottom-stack">
+        {(() => {
+          const activePersona = data.personas.find((p) => p.id === data.activePersonaId) ?? data.personas[0] ?? null;
+          if (!activePersona) return null;
+          return (
+            <button
+              type="button"
+              className="sidebar-space-btn sidebar-persona-pill"
+              data-testid="sidebarPersonaBadge"
+              title={`Active persona: ${activePersona.name} — click to open Persona`}
+              style={{ padding: "5px 8px", minHeight: "30px" }}
+              onClick={() => navigate("persona")}
+            >
+              <span className="persona-chip-dot" style={{ width: "20px", height: "20px", fontSize: "10px", flexShrink: 0 }}>
+                {activePersona.initial ?? activePersona.name.slice(0, 1)}
+              </span>
+              <span className="sidebar-space-meta">
+                <span className="od-truncate" style={{ fontSize: "11.5px", fontWeight: 600 }}>{activePersona.name}</span>
+              </span>
+              <span className="badge-pill badge-neutral sidebar-persona-badge" style={{ fontSize: "9.5px", padding: "1px 5px" }}>Persona</span>
+            </button>
+          );
+        })()}
         <div className="sidebar-space-invite-row">
-          <button type="button" id="sidebarSpaceBtn" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Space & Projects" onClick={() => open("workspaceDialog")}>
+          <button type="button" id="sidebarSpaceBtn" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Persona & Projects" onClick={() => open("workspaceDialog")}>
             <span className="ws-avatar">{workspace?.initial ?? "+"}</span>
             <span className="sidebar-space-meta">
               <span className="od-truncate sidebar-space-name">{workspace?.name ?? "No workspace"}</span>
