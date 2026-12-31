@@ -1,87 +1,79 @@
 # Crevv
 
-**Create, revenue, meet your best crew**
+Crevv is a local-first AI social content workbench: a desktop app powered by a Rust core that takes your content from first idea to published post.
 
-Crevv is a desktop app for creators and small teams that keeps your work on your own computer. Connect the AI tools or API keys you already use, draft and organize content, plan repeatable workflows, and publish to your own social accounts.
+**Write once, shape it for each platform, and keep your work on your own computer.**
 
-> **Status:** Early preview (`v0.1.0`). Official downloads and signed installers are not available yet. Builds made from source on macOS are currently **unsigned**.
+> Early preview for macOS. There are no official downloads yet, so build it from source.
 
-## What Crevv does
+## Why Crevv
 
-### 1. Create with your own AI tools or API keys
-Connect AI tools already installed on your computer or add your own API keys. Write posts and create images, video, audio, or music across **Home**, **Project**, **Canvas**, **Studio**, **Library**, and **Persona**. Your keys stay in your computer's password manager, and your drafts stay on your machine.
+### Platform-aware, not generic cross-posting
+Create a separate version of your post for each destination. Crevv checks each version against that platform's text, media, and formatting rules, and reminds you when AI-generated media may need a label. You decide whether to add one.
 
-### 2. Publish to your own social accounts
-Connect your accounts using your own logins or keys, and review every post before it goes live. Crevv never posts behind your back — publishing always waits for your approval.
+### Bring your own AI
+Use AI tools already installed on your computer — Antigravity, OpenCode, or pi — or bring your own API key for an OpenAI-compatible provider. Crevv connects from your computer directly, without a Crevv cloud relay or subscription.
 
-Supported platforms:
-- **Social & microblogging:** Bluesky, X, Mastodon, Nostr, Lemmy, Farcaster
-- **Blogs & articles:** WordPress, Ghost, Dev.to, Hashnode, Medium *(uses Copy Markdown + Medium Import by default)*, Tumblr
-- **Channels & chat:** Telegram Channel, Discord Channel, Slack Channel
+### Private by default, and you approve every post
+Your drafts, personas, brand styles, and content calendar are stored on your computer. Social account credentials and OAuth tokens are kept in your operating system's keychain, and AI and media API keys are stored in encrypted local files. Nothing is published until you explicitly approve it.
 
-### 3. Schedule posts & automate workflows
-Plan upcoming posts on **Calendar** and link steps together in **Workflows** — from rough idea to finished draft ready to share. Scheduled items run readiness checks, keep a history of activity, and let you know when they are ready for your approval.
+### From idea to publishing in one desktop app
+Built with **Rust and Tauri**, Crevv brings writing, AI rewriting, image, video, and audio generation, publishing checks, and **Campaigns** scheduling into one place. Schedule, reschedule, or delete posts, manage your assets in the Library, and save repeatable processes as Workflows.
 
-### 4. Plugins & workflow sharing
-Customize your workspace with built-in plugins and remix setups in **Community** *(currently saved only on your computer — see [Current status](#current-status))*.
+### Open source and auditable
+Crevv is fully open source under **Apache-2.0**. Read the code, build it yourself, and see exactly how your content and credentials are handled.
 
-## Screenshots
+## Supported platforms
 
-> _Screenshots are coming soon._ No preview images are included yet.
->
-> Planned captures:
-> - **Home** — getting started, connected tools, and recent activity
-> - **Studio & Canvas** — drafting and visual workflow building
-> - **Calendar & Campaigns** — scheduling and post readiness
-> - **Workflows, Plugins & Settings** — automation, API keys, and social accounts
+Crevv currently supports **23 platforms**, with more being added:
 
-## Why local-first?
+- **Social:** Bluesky, X, Threads, Facebook Pages, Instagram, LinkedIn, Farcaster
+- **Federated and communities:** Mastodon, Nostr, Lemmy, Reddit
+- **Blogs:** WordPress (self-hosted), Ghost, Dev.to, Hashnode, Medium, Tumblr
+- **Chat channels:** Telegram, Discord, Slack
+- **Visual and live:** Pinterest, Dribbble, Twitch
 
-- **Bring your own keys:** No Crevv subscription or middleman server required.
-- **Passwords stay on your device:** API keys and account logins are saved in your computer's built-in password manager (such as macOS Keychain).
-- **You stay in control:** Drafts live in `~/.crevv/` on your computer, and nothing is published until you confirm it.
+Some platforms have limitations. For example, Medium mainly uses copy-and-import, Twitch supports only chat announcements and clips, and Facebook publishing is limited to Pages.
 
 ## Quick start
 
-### Download
+**Requirements:** macOS 12 or later (Intel, or Apple Silicon with Rosetta 2), Rust stable with the `x86_64-apple-darwin` target, Node.js 22, npm, and Xcode Command Line Tools. Windows is not supported yet.
 
-Official signed installers and GitHub Releases are **not published yet**.
-
-If you have a local macOS preview disk image (`Crevv_0.1.0_macos_x86_64.dmg` and `SHA256SUMS`), follow [docs/install.md](docs/install.md) to verify the file, drag `Crevv.app` into **Applications**, and allow it in macOS **Privacy & Security** on first launch.
-
-### Build from source
-
-Requires macOS 12.0+ (Intel, or Apple Silicon via Rosetta 2), Rust, Node.js, and Xcode Command Line Tools:
+### Build and run
 
 ```bash
+git clone https://github.com/lavera001/crevv.git
+cd crevv
 ./scripts/package-macos.sh
 ./scripts/verify-macos-package.sh
+open dist-release/Crevv.app
 ```
 
-This creates `Crevv.app`, `Crevv_0.1.0_macos_x86_64.dmg`, and `SHA256SUMS` in `dist-release/`. See [docs/install.md](docs/install.md) for step-by-step details, or [docs/architecture.md](docs/architecture.md) for developer setup and test commands.
+This builds an unsigned app and a disk image in `dist-release/`. See the [installation guide](docs/install.md) for first-launch steps.
 
-## Current status
+### Run tests
 
-Crevv is still in active development and is not ready for general release yet.
+Run the Rust tests from the repository root:
 
-| Area | Status |
-| --- | --- |
-| **Downloads & installers** | Not published yet (no GitHub Releases or signed installers) |
-| **macOS app** | Can be built locally for Intel Macs (macOS 12.0+, Apple Silicon via Rosetta 2); currently unsigned |
-| **Windows support** | Not supported yet |
-| **Desktop app** | Available in English |
-| **AI tools & API keys** | Supported with built-in password storage and connection testing |
-| **Social publishing** | Bluesky, X, and 13 more platforms built in; live-account testing is ongoing |
-| **Calendar & Workflows** | Readiness checks, activity tracking, and manual approval before posting (no automatic unattended posting) |
-| **Plugins & Community** | Built-in plugins and local remixing work today; third-party plugins and online Community sync are planned |
-| **Testing** | Automated tests exist; full manual testing and speed checks are still in progress |
+```bash
+cargo test --workspace
+```
 
-## Documentation
+Then run the desktop tests:
 
-- [docs/install.md](docs/install.md) — How to install, verify, and build Crevv on macOS
-- [docs/architecture.md](docs/architecture.md) — Technical architecture and developer guide
-- [apps/desktop/README.md](apps/desktop/README.md) — Desktop app developer notes
+```bash
+cd apps/desktop
+npm ci --legacy-peer-deps
+npm test
+```
+
+## Repository structure
+
+- `crates/core/` — Local Rust core for content generation, planning, and publishing.
+- `crates/` — Other Rust crates for storage, IPC, AI adapters, and plugins.
+- `apps/desktop/` — Tauri desktop app with a React and TypeScript UI.
+- `docs/` and `scripts/` — Installation and [architecture](docs/architecture.md) guides, plus macOS packaging scripts.
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+[Apache-2.0](LICENSE)
