@@ -3805,6 +3805,59 @@ impl Core {
             }
             return self.social_x_oauth2_start(&forwarded);
         }
+        if crate::social::is_batch3_pr3a_platform(platform) {
+            let Some(cfg) = crate::social::oauth2::static_oauth2_provider_config(platform) else {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "OAuth 2.0 manual code exchange is not available for this platform.",
+                        serde_json::json!({ "kind": "invalid_params" }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            };
+            let client_id = request
+                .params
+                .get(cfg.client_id_param)
+                .or_else(|| request.params.get("client_id"))
+                .or_else(|| request.params.get("app_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let redirect_uri = request
+                .params
+                .get("redirect_uri")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            return match crate::social::oauth2::build_manual_https_authorize_url(
+                &cfg,
+                client_id,
+                redirect_uri,
+                None,
+                None,
+            ) {
+                Ok(authorize_url) => (
+                    ok(
+                        request.id,
+                        serde_json::json!({
+                            "platform": platform,
+                            "authorize_url": authorize_url,
+                            "manual_code_exchange": true,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                ),
+                Err(err) => (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        err.message,
+                        serde_json::json!({ "kind": err.kind }),
+                    ),
+                    AfterResponse::Continue,
+                ),
+            };
+        }
         if self.social.x_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
             || self.social.generic_oauth2_flow.as_ref().is_some_and(|f| !f.is_terminal())
         {
@@ -4899,6 +4952,16 @@ impl Core {
                         .get("genre")
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
+                    digest: request
+                        .params
+                        .get("digest")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    content_source_url: request
+                        .params
+                        .get("content_source_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                 },
                 meta.as_ref(),
             );
@@ -5473,7 +5536,7 @@ impl Core {
         let publish_mode = map
             .get("publish_mode")
             .and_then(|v| v.as_str())
-            .filter(|s| *s == "draft" || *s == "publish")
+            .filter(|s| *s == "draft" || *s == "publish" || *s == "export")
             .unwrap_or("publish")
             .to_string();
         let content_format = map.get("content_format").and_then(|v| v.as_str()).map(str::to_string);
@@ -5586,7 +5649,9 @@ impl Core {
                         .and_then(|n| n.to_str())
                         .map(str::to_string);
                 }
-                if crate::social::is_batch2_pr2c_platform(platform) {
+                if crate::social::is_batch2_pr2c_platform(platform)
+                    || crate::social::is_batch3_pr3a_platform(platform)
+                {
                     // Pass raw decoded binary bytes directly without base64 round-trip.
                     media_raw_bytes = Some(raw);
                 } else {
@@ -5640,6 +5705,14 @@ impl Core {
                 .get("genre")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
+            digest: map
+                .get("digest")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            content_source_url: map
+                .get("content_source_url")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         };
         let preflight = crate::social::platforms::preflight_platform(platform, &req, Some(&meta));
         if !preflight.ok {
@@ -5651,6 +5724,73 @@ impl Core {
                 .unwrap_or_else(|| "Preflight checks failed.".to_string());
             return (
                 error_with_data(id, -32000, msg, serde_json::json!({ "kind": "content_rejected" })),
+                AfterResponse::Continue,
+            );
+        }
+
+        if publish_mode == "export" && meta.auth_mode == "import_only" {
+            let formatted_text =
+                crate::social::batch3_pr3a::format_studio_export_payload(platform, &req);
+            let manual_import_url = crate::platform_registry::platform_descriptor(platform)
+                .and_then(|d| d.capabilities.manual_import_url);
+            let mut media_paths: Vec<String> = Vec::new();
+            for art in &draft.artifacts {
+                if let Ok((_entry, path)) =
+                    crate::draft::media::resolve_artifact_path(&root, &art.artifact_id)
+                {
+                    media_paths.push(path.to_string_lossy().into_owned());
+                }
+            }
+            let text_sha256 = crate::publish::sha256_hex(&effective_text);
+            let title_sha256 = title.as_deref().map(crate::publish::sha256_hex);
+            let history = PublishHistoryStore::open(&root);
+            let now = adapter_config::rfc3339_now();
+            self.social.record_seq += 1;
+            let record_id = format!("exp-{}-{}", platform, self.social.record_seq);
+            let rec = PublishHistoryRecord {
+                record_id: record_id.clone(),
+                platform: platform.to_string(),
+                draft_id: draft_id.clone(),
+                did: meta.account_id.clone(),
+                rkey: String::new(),
+                idempotency_key,
+                text_sha256,
+                status: PublishRecordStatus::ExportedToStudio,
+                uri: None,
+                cid: None,
+                url: manual_import_url.clone(),
+                handle: Some(meta.handle.clone()),
+                failure_kind: None,
+                message: Some("Exported to Creator Studio for manual publishing.".to_string()),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                duplicate_of: None,
+                target_id,
+                instance_host: None,
+                title_sha256,
+                publish_mode: Some("export".to_string()),
+                ai_disclosure_selected: Some(ai_disclosure_selected),
+            };
+            {
+                let _guard = self.social.publish_lock.lock().expect("publish lock poisoned");
+                if let Err(err) = history.upsert(rec) {
+                    return (Self::publish_history_error(id, err), AfterResponse::Continue);
+                }
+            }
+            return (
+                ok(
+                    id,
+                    serde_json::json!({
+                        "status": "exported_to_studio",
+                        "record_id": record_id,
+                        "platform": platform,
+                        "draft_id": draft_id,
+                        "formatted_text": formatted_text,
+                        "manual_import_url": manual_import_url,
+                        "media_paths": media_paths,
+                        "published_at": now,
+                    }),
+                ),
                 AfterResponse::Continue,
             );
         }
@@ -6176,7 +6316,7 @@ impl Core {
                                 PublishRecordStatus::Unknown => {
                                     PrepOutcome::NeedsReconcile(existing.clone())
                                 }
-                                PublishRecordStatus::Failed => {
+                                PublishRecordStatus::Failed | PublishRecordStatus::ExportedToStudio => {
                                     existing.status = PublishRecordStatus::Sending;
                                     existing.failure_kind = None;
                                     existing.message = None;
@@ -6712,7 +6852,9 @@ impl Core {
                                 PublishRecordStatus::Unknown if !retry_unknown => {
                                     PrepOutcome::NeedsUserCheck(existing.clone())
                                 }
-                                PublishRecordStatus::Unknown | PublishRecordStatus::Failed => {
+                                PublishRecordStatus::Unknown
+                                | PublishRecordStatus::Failed
+                                | PublishRecordStatus::ExportedToStudio => {
                                     existing.status = PublishRecordStatus::Sending;
                                     existing.failure_kind = None;
                                     existing.message = None;

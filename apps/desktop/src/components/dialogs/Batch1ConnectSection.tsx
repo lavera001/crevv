@@ -184,8 +184,17 @@ export function Batch1ConnectSection({
       const payload: Record<string, unknown> = { platform: descriptor.id };
       if (fields.instance_url) payload.instance_url = fields.instance_url.trim();
       if (fields.client_id) payload.client_id = fields.client_id.trim();
+      if (fields.app_id) payload.app_id = fields.app_id.trim();
       if (fields.client_secret) payload.client_secret = fields.client_secret.trim();
+      if (fields.redirect_uri) payload.redirect_uri = fields.redirect_uri.trim();
       const res = await socialOAuth2Start(payload);
+      if (res.manual_code_exchange || !res.flow_id) {
+        setOauthStatus("idle");
+        setBusy(false);
+        await safeOpenUrl(res.authorize_url);
+        onToast("Paste the authorization code returned to your HTTPS redirect URI.");
+        return;
+      }
       flowRef.current = res.flow_id;
       setOauthFlowId(res.flow_id);
       await safeOpenUrl(res.authorize_url);
@@ -239,14 +248,37 @@ export function Batch1ConnectSection({
     }
   };
 
+  const handleEnableStudioExport = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await socialConnect({
+        platform: descriptor.id,
+        auth_mode: "import_only",
+      });
+      const next = parsePlatformConnectionResponse(descriptor.id, res);
+      onConnectionChange(next);
+      onToast(`${descriptor.display_name} Studio Export enabled`);
+    } catch (err) {
+      setError(err instanceof BridgeCallError ? err.message : "Could not enable Studio Export.");
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
   const handleConnect = async () => {
     if (!activeMode) return;
     if (activeMode.id === "import_only") {
-      const target = descriptor.capabilities.manual_import_url ?? activeMode.official_url;
-      await safeOpenUrl(target);
+      await handleEnableStudioExport();
       return;
     }
-    if (activeMode.id === "oauth2") {
+    const isManualHttpsOAuth =
+      activeMode.id === "oauth2" && descriptor.capabilities.requires_https_redirect;
+    if (activeMode.id === "oauth2" && !isManualHttpsOAuth) {
+      await handleOAuth2Start();
+      return;
+    }
+    if (isManualHttpsOAuth && !(fields.code ?? "").trim()) {
       await handleOAuth2Start();
       return;
     }
@@ -338,7 +370,18 @@ export function Batch1ConnectSection({
               fontSize: typeTokens.label,
             }}
           >
-            <div style={{ fontWeight: 600 }}>Connected to {descriptor.display_name}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span style={{ fontWeight: 600 }}>
+                {connection.authMode === "import_only"
+                  ? `${descriptor.display_name} — Studio Export`
+                  : `Connected to ${descriptor.display_name}`}
+              </span>
+              {connection.authMode === "import_only" ? (
+                <span className="badge-pill badge-sky" data-testid={`badge-studio-export-${descriptor.id}`}>
+                  Studio Export
+                </span>
+              ) : null}
+            </div>
             <div style={{ color: colors.textSecondary, marginTop: 2 }}>
               {connection.handle ?? connection.accountId ?? "Active account"}
               {connection.authMode ? ` · ${connection.authMode}` : ""}
@@ -509,9 +552,29 @@ export function Batch1ConnectSection({
             </div>
           ) : null}
 
-          {(descriptor.id === "medium" || descriptor.id === "reddit") &&
-          activeMode?.id === "import_only" ? (
-            <div className="od-row" style={{ gap: 8 }}>
+          {activeMode?.id === "import_only" ? (
+            <div className="od-row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                data-testid={`social-enable-export-${descriptor.id}`}
+                disabled={busy}
+                onClick={() => void handleEnableStudioExport()}
+              >
+                {busy ? "Enabling…" : "Enable Creator Studio Export"}
+              </button>
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid={`social-open-studio-${descriptor.id}`}
+                onClick={() =>
+                  void safeOpenUrl(
+                    descriptor.capabilities.manual_import_url ?? activeMode.official_url,
+                  )
+                }
+              >
+                Open Creator Studio
+              </button>
               <button
                 type="button"
                 className="pill-btn pill-light pill-sm"
@@ -519,23 +582,12 @@ export function Batch1ConnectSection({
                   const ok = await copyText(draftMarkdown ?? "");
                   onToast(
                     ok
-                      ? `Markdown copied for ${descriptor.display_name}`
-                      : "Select and copy your draft Markdown manually",
+                      ? `Draft copied for ${descriptor.display_name}`
+                      : "Select and copy your draft manually",
                   );
                 }}
               >
-                Copy Markdown
-              </button>
-              <button
-                type="button"
-                className="pill-btn pill-dark pill-sm"
-                onClick={() =>
-                  void safeOpenUrl(
-                    descriptor.capabilities.manual_import_url ?? activeMode.official_url,
-                  )
-                }
-              >
-                Open {descriptor.display_name} manually
+                Copy Draft
               </button>
             </div>
           ) : (
@@ -569,7 +621,9 @@ export function Batch1ConnectSection({
             </div>
           )}
 
-          {activeMode?.id === "oauth2" && descriptor.id !== "mastodon" ? (
+          {activeMode?.id === "oauth2" &&
+          descriptor.id !== "mastodon" &&
+          !descriptor.capabilities.requires_https_redirect ? (
             <div style={{ fontSize: 11, color: colors.textFaint }}>
               Redirect URL: <code>{X_OAUTH2_CALLBACK_URL}</code>
             </div>

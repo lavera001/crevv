@@ -223,6 +223,24 @@ export function isPlatformLiveConnected(
   return accounts?.[platformId]?.status === "connected";
 }
 
+export function isStudioExportMode(
+  state: Pick<PlatformConnectionState, "status" | "authMode"> | undefined,
+): boolean {
+  return state?.status === "connected" && state.authMode === "import_only";
+}
+
+export function platformStatusBadgeLabel(
+  state: Pick<PlatformConnectionState, "status" | "authMode"> | undefined,
+): string {
+  if (!state) return "Disconnected";
+  if (state.status === "connected") {
+    return state.authMode === "import_only" ? "Studio Export" : "Connected";
+  }
+  if (state.status === "expired") return "Expired";
+  if (state.status === "unreachable") return "Unreachable";
+  return "Disconnected";
+}
+
 export interface LocalAccountLike {
   connected?: boolean;
   handle?: string;

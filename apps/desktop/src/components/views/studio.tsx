@@ -324,6 +324,10 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const distributeStatusFor = (pid: string): { state: string; label: string; url?: string } => {
     const hit = publishHistoryRows.find((r) => r.platform === pid && r.status === "published");
     if (hit) return { state: "published", label: "Published", url: hit.url };
+    const exported = publishHistoryRows.find(
+      (r) => r.platform === pid && r.status === "exported_to_studio",
+    );
+    if (exported) return { state: "exported_to_studio", label: "Exported to Studio", url: exported.url };
     if (!isPlatformLiveConnectable(pid)) return { state: "unsupported", label: "Not supported yet" };
     return { state: "preview", label: "Preview only" };
   };
