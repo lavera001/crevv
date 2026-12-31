@@ -15,6 +15,7 @@ pub mod batch2_pr2b;
 pub mod batch2_pr2c;
 pub mod batch3_pr3a;
 pub mod batch3_pr3b;
+pub mod batch3_pr3c;
 pub mod batch4_pr4a;
 pub mod batch4_pr4b;
 pub mod http;
@@ -73,6 +74,9 @@ pub const BATCH3_PR3A_PLATFORM_IDS: &[&str] = &["wechatmp", "weibo", "kuaishou"]
 /// Ordered list of batch-3 PR-3b platform IDs handled by `social::batch3_pr3b`.
 pub const BATCH3_PR3B_PLATFORM_IDS: &[&str] = &["bilibili", "douyin", "toutiao"];
 
+/// Ordered list of batch-3 PR-3c platform IDs handled by `social::batch3_pr3c`.
+pub const BATCH3_PR3C_PLATFORM_IDS: &[&str] = &["rednote", "wechat", "zhihu", "ximalaya"];
+
 /// Ordered list of batch-4 PR-4a platform IDs handled by `social::batch4_pr4a`.
 pub const BATCH4_PR4A_PLATFORM_IDS: &[&str] = &["vk", "whatsapp_business", "substack"];
 
@@ -87,6 +91,7 @@ pub fn is_batch1_platform(platform: &str) -> bool {
         || BATCH2_PR2C_PLATFORM_IDS.contains(&p)
         || BATCH3_PR3A_PLATFORM_IDS.contains(&p)
         || BATCH3_PR3B_PLATFORM_IDS.contains(&p)
+        || BATCH3_PR3C_PLATFORM_IDS.contains(&p)
         || BATCH4_PR4A_PLATFORM_IDS.contains(&p)
         || BATCH4_PR4B_PLATFORM_IDS.contains(&p)
 }
@@ -109,6 +114,10 @@ pub fn is_batch3_pr3a_platform(platform: &str) -> bool {
 
 pub fn is_batch3_pr3b_platform(platform: &str) -> bool {
     BATCH3_PR3B_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch3_pr3c_platform(platform: &str) -> bool {
+    BATCH3_PR3C_PLATFORM_IDS.contains(&platform.trim())
 }
 
 pub fn is_batch4_pr4a_platform(platform: &str) -> bool {

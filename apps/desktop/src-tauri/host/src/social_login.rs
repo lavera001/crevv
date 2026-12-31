@@ -111,6 +111,53 @@ pub fn lookup_social_login_target(platform: &str) -> Option<SocialLoginTarget> {
                 "www.kuaishou.com",
             ],
         }),
+        "rednote" => Some(SocialLoginTarget {
+            platform: "rednote",
+            display_name: "RedNote (XHS)",
+            start_url: "https://creator.xiaohongshu.com/publish/publish",
+            allowed_hosts: &[
+                "creator.xiaohongshu.com",
+                "www.xiaohongshu.com",
+                "xiaohongshu.com",
+                "passport.xiaohongshu.com",
+                "edith.xiaohongshu.com",
+                "sso.xiaohongshu.com",
+            ],
+        }),
+        "wechat" => Some(SocialLoginTarget {
+            platform: "wechat",
+            display_name: "WeChat Channels",
+            start_url: "https://channels.weixin.qq.com/platform/post/create",
+            allowed_hosts: &[
+                "channels.weixin.qq.com",
+                "mp.weixin.qq.com",
+                "open.weixin.qq.com",
+                "weixin.qq.com",
+            ],
+        }),
+        "zhihu" => Some(SocialLoginTarget {
+            platform: "zhihu",
+            display_name: "Zhihu",
+            start_url: "https://zhuanlan.zhihu.com/write",
+            allowed_hosts: &[
+                "zhuanlan.zhihu.com",
+                "www.zhihu.com",
+                "zhihu.com",
+                "passport.zhihu.com",
+            ],
+        }),
+        "ximalaya" => Some(SocialLoginTarget {
+            platform: "ximalaya",
+            display_name: "Ximalaya",
+            start_url: "https://studio.ximalaya.com/",
+            allowed_hosts: &[
+                "studio.ximalaya.com",
+                "passport.ximalaya.com",
+                "www.ximalaya.com",
+                "ximalaya.com",
+                "open.ximalaya.com",
+            ],
+        }),
         _ => None,
     }
 }
@@ -274,6 +321,10 @@ mod tests {
             "wechatmp",
             "weibo",
             "kuaishou",
+            "rednote",
+            "wechat",
+            "zhihu",
+            "ximalaya",
         ] {
             let t = lookup_social_login_target(p).expect("target");
             assert!(t.start_url.starts_with("https://"));
@@ -325,6 +376,10 @@ mod tests {
             "wechatmp",
             "weibo",
             "kuaishou",
+            "rednote",
+            "wechat",
+            "zhihu",
+            "ximalaya",
         ] {
             let id = isolated_profile_identifier(p, "default").unwrap();
             assert!(seen.insert(id), "collision for platform {p}");
@@ -447,10 +502,87 @@ mod tests {
                 "social-login-unknown-default",
                 "https://member.bilibili.com/",
             ),
+            (
+                "social-login-rednote-default",
+                "http://creator.xiaohongshu.com/publish/publish",
+            ),
+            (
+                "social-login-rednote-default",
+                "https://xiaohongshu.com.evil.com/login",
+            ),
+            (
+                "social-login-rednote-default",
+                "https://user@creator.xiaohongshu.com/",
+            ),
+            (
+                "social-login-wechat-default",
+                "https://channels.weixin.qq.com:8443/platform/post/create",
+            ),
+            (
+                "social-login-wechat-default",
+                "https://creator.xiaohongshu.com/",
+            ),
+            (
+                "social-login-zhihu-default",
+                "http://zhuanlan.zhihu.com/write",
+            ),
+            (
+                "social-login-zhihu-default",
+                "https://zhihu.com.evil.com/",
+            ),
+            (
+                "social-login-ximalaya-default",
+                "https://user:pass@studio.ximalaya.com/",
+            ),
+            (
+                "social-login-ximalaya-default",
+                "https://ximalaya.com.evil.com/",
+            ),
         ] {
             assert!(
                 !is_allowed_social_login_navigation(label, &parse(bad_url)),
                 "must block {bad_url} for {label}"
+            );
+        }
+
+        // Allowed PR-3c navigation checks
+        for (label, ok_url) in [
+            (
+                "social-login-rednote-default",
+                "https://creator.xiaohongshu.com/publish/publish",
+            ),
+            (
+                "social-login-rednote-default",
+                "https://passport.xiaohongshu.com/login",
+            ),
+            (
+                "social-login-wechat-default",
+                "https://channels.weixin.qq.com/platform/post/create",
+            ),
+            (
+                "social-login-wechat-default",
+                "https://mp.weixin.qq.com/",
+            ),
+            (
+                "social-login-zhihu-default",
+                "https://zhuanlan.zhihu.com/write",
+            ),
+            (
+                "social-login-zhihu-default",
+                "https://passport.zhihu.com/",
+            ),
+            (
+                "social-login-ximalaya-default",
+                "https://studio.ximalaya.com/",
+            ),
+            (
+                "social-login-ximalaya-default",
+                "https://passport.ximalaya.com/login",
+            ),
+        ] {
+            assert!(
+                is_allowed_social_login_navigation(label, &parse(ok_url)),
+                "must allow {ok_url} for {label}"
             );
         }
     }
