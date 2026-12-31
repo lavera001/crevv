@@ -86,7 +86,7 @@ describe("CampaignsView with empty personas", () => {
     expect(shell.textContent).not.toMatch(CJK_RE);
   });
 
-  it("handles clicking New campaign plan when no personas or plans exist", async () => {
+  it("keeps the campaign shell and handles clicking New campaign plan when no personas or plans exist", async () => {
     const data = createInitialWorkbenchData();
     data.personas = [];
     data.activePersonaId = "";
@@ -100,21 +100,25 @@ describe("CampaignsView with empty personas", () => {
     );
     await flushEffects();
 
+    const shell = view.getByTestId("campaign-shell");
+    const list = view.getByTestId("campaign-list");
     const empty = view.getByTestId("campaigns-empty-state");
+    expect(list.textContent).toContain("Batch plans");
+    expect(list.querySelector('[data-testid="campNewPlanBtn"]')).not.toBeNull();
     expect(empty.textContent).toContain("No campaign plans yet");
-    expect(empty.textContent).not.toMatch(CJK_RE);
+    expect(shell.textContent).not.toMatch(CJK_RE);
 
-    await click(view.getByTestId("campNewPlanBtn"));
+    await click(view.getByTestId("campEmptyNewPlanBtn"));
     await flushEffects();
 
-    const shell = view.getByTestId("campaign-shell");
+    const nextShell = view.getByTestId("campaign-shell");
     const head = view.getByTestId("campaign-head");
     const nameInput = view.getByTestId("campPlanNameInput") as HTMLInputElement;
 
     expect(nameInput.value).toBe("New campaign plan");
-    expect(shell.textContent).toContain("New campaign plan");
+    expect(nextShell.textContent).toContain("New campaign plan");
     expect(head.textContent).toContain("No persona");
-    expect(shell.textContent).not.toMatch(CJK_RE);
+    expect(nextShell.textContent).not.toMatch(CJK_RE);
   });
 
   it("keeps showing the persona name when a persona exists", async () => {
@@ -137,7 +141,7 @@ describe("CampaignsView with empty personas", () => {
     expect(head.textContent).not.toMatch(CJK_RE);
   });
 
-  it("allows deleting the last remaining campaign plan and shows the empty state with New campaign plan", async () => {
+  it("allows deleting the last remaining campaign plan, keeps the shell, and creates a new plan from the empty state CTA", async () => {
     const data = createInitialWorkbenchData();
     data.personas = [];
     data.activePersonaId = "";
@@ -155,11 +159,15 @@ describe("CampaignsView with empty personas", () => {
     await click(deleteBtn);
     await flushEffects();
 
+    const shellAfterDelete = view.getByTestId("campaign-shell");
+    const listAfterDelete = view.getByTestId("campaign-list");
     const empty = view.getByTestId("campaigns-empty-state");
+    expect(listAfterDelete.textContent).toContain("Batch plans");
+    expect(listAfterDelete.querySelector('[data-testid="campNewPlanBtn"]')).not.toBeNull();
     expect(empty.textContent).toContain("No campaign plans yet");
-    expect(empty.textContent).not.toMatch(CJK_RE);
+    expect(shellAfterDelete.textContent).not.toMatch(CJK_RE);
 
-    const newBtn = view.getByTestId("campNewPlanBtn");
+    const newBtn = view.getByTestId("campEmptyNewPlanBtn");
     expect(newBtn.textContent).toContain("New campaign plan");
 
     await click(newBtn);
@@ -169,6 +177,41 @@ describe("CampaignsView with empty personas", () => {
     const nameInput = view.getByTestId("campPlanNameInput") as HTMLInputElement;
     expect(nameInput.value).toBe("New campaign plan");
     expect(shell.textContent).toContain("New campaign plan");
+    expect(shell.textContent).not.toMatch(CJK_RE);
+  });
+
+  it("creates a new plan and enters the editor view when clicking the left + button after deleting the last plan", async () => {
+    const data = createInitialWorkbenchData();
+    data.personas = [];
+    data.activePersonaId = "";
+    data.plans = [makePlan({ id: "plan-only", name: "Only remaining plan" })];
+    data.activePlanId = "plan-only";
+
+    const view = render(
+      <WorkbenchProvider initialData={data} initialHydrated>
+        <CampaignsView />
+      </WorkbenchProvider>,
+    );
+    await flushEffects();
+
+    await click(view.getByTestId("campDeletePlanBtn"));
+    await flushEffects();
+
+    const list = view.getByTestId("campaign-list");
+    expect(list.textContent).toContain("Batch plans");
+    const leftAddBtn = list.querySelector('[data-testid="campNewPlanBtn"]') as HTMLElement;
+    expect(leftAddBtn).not.toBeNull();
+    expect(view.getByTestId("campaigns-empty-state").textContent).toContain("No campaign plans yet");
+
+    await click(leftAddBtn);
+    await flushEffects();
+
+    const shell = view.getByTestId("campaign-shell");
+    const head = view.getByTestId("campaign-head");
+    const nameInput = view.getByTestId("campPlanNameInput") as HTMLInputElement;
+    expect(nameInput.value).toBe("New batch plan");
+    expect(shell.textContent).toContain("New batch plan");
+    expect(head.textContent).toContain("No persona");
     expect(shell.textContent).not.toMatch(CJK_RE);
   });
 });
