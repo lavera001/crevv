@@ -518,7 +518,7 @@ export function PublishConfirmModal({
       if (pid === "facebook") {
         return slotArtifacts.find((a) => a.form === "image" || a.form === "video");
       }
-      if (pid === "instagram" || pid === "youtube") {
+      if (pid === "instagram" || pid === "youtube" || pid === "kuaishou") {
         return slotArtifacts.find((a) => a.form === "video");
       }
       if (pid === "tiktok") {
@@ -532,6 +532,9 @@ export function PublishConfirmModal({
       }
       if (pid === "whatsapp_business") {
         return slotArtifacts.find((a) => a.form === "image" || a.form === "video" || a.form === "audio");
+      }
+      if (pid === "wechatmp" || pid === "weibo") {
+        return slotArtifacts.find((a) => a.form === "image");
       }
       return undefined;
     },
@@ -807,7 +810,8 @@ export function PublishConfirmModal({
           ? rt.tagsText.split(",").map((t) => t.trim()).filter(Boolean)
           : undefined,
         target_id: rt.targetId || undefined,
-        publish_mode: rt.publishMode,
+        publish_mode:
+          socialCtx?.accounts[pid]?.authMode === "import_only" ? "export" : rt.publishMode,
         ai_media_kind: aiMediaKind,
         ai_disclosure_selected: rt.aiDisclosureSelected,
         privacy_status: rt.privacyStatus || undefined,
@@ -835,6 +839,14 @@ export function PublishConfirmModal({
           : {}),
         ...(opts?.resolveUnknown ? { resolve_unknown: opts.resolveUnknown } : {}),
       });
+      if (res.status === "exported_to_studio") {
+        if (res.formatted_text && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(res.formatted_text).catch(() => {});
+        }
+        if (res.manual_import_url) {
+          void openExternalUrl(res.manual_import_url).catch(() => {});
+        }
+      }
       patchPlatform(slot.slotId, pid, { publishing: false, result: res, error: null });
       if (isBatch) {
         onSlotPublished?.(slot.slotId, res);
@@ -1605,10 +1617,49 @@ export function PublishConfirmModal({
             style={{ "--od-gap": "4px", fontSize: 12.5, color: "var(--ink-ui)" } as CSSProperties}
           >
             <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
-              <span className="badge-pill badge-active">Published</span>
+              <span
+                className={
+                  rt.result.status === "exported_to_studio"
+                    ? "badge-pill badge-sky"
+                    : "badge-pill badge-active"
+                }
+              >
+                {rt.result.status === "exported_to_studio" ? "Exported to Studio" : "Published"}
+              </span>
               {rt.result.handle ? <span>@{rt.result.handle}</span> : null}
             </div>
-            {pubHref ? (
+            {rt.result.status === "exported_to_studio" ? (
+              <div className="od-stack" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties}>
+                <span>Formatted content copied to clipboard. Paste it into Creator Studio to finish publishing.</span>
+                {rt.result.media_paths && rt.result.media_paths.length > 0 ? (
+                  <div className="od-stack" style={{ "--od-gap": "4px" } as CSSProperties}>
+                    {rt.result.media_paths.map((mp) => (
+                      <div key={mp} className="od-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <code style={{ fontSize: 11, wordBreak: "break-all" }}>{mp}</code>
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`copy-media-path-${pid}`}
+                          onClick={() => void navigator.clipboard?.writeText(mp).catch(() => {})}
+                        >
+                          Copy Path
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {rt.result.manual_import_url ? (
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={() => void openExternalUrl(rt.result!.manual_import_url!).catch(() => {})}
+                  >
+                    Open Creator Studio
+                  </button>
+                ) : null}
+              </div>
+            ) : pubHref ? (
               <a href={pubHref} target="_blank" rel="noreferrer" data-testid="publish-post-link">
                 {pubHref}
               </a>

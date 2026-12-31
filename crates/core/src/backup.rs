@@ -840,7 +840,8 @@ pub fn dry_run_import(
 
 fn status_priority(status: PublishRecordStatus) -> u8 {
     match status {
-        PublishRecordStatus::Published => 3,
+        PublishRecordStatus::Published => 4,
+        PublishRecordStatus::ExportedToStudio => 3,
         PublishRecordStatus::Unknown => 2,
         PublishRecordStatus::Failed => 1,
         PublishRecordStatus::Sending => 0,

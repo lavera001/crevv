@@ -23,6 +23,7 @@ pub enum PublishRecordStatus {
     Published,
     Failed,
     Unknown,
+    ExportedToStudio,
 }
 
 impl PublishRecordStatus {
@@ -32,6 +33,7 @@ impl PublishRecordStatus {
             PublishRecordStatus::Published => "published",
             PublishRecordStatus::Failed => "failed",
             PublishRecordStatus::Unknown => "unknown",
+            PublishRecordStatus::ExportedToStudio => "exported_to_studio",
         }
     }
 }
@@ -379,5 +381,34 @@ mod tests {
             .find_published_duplicate("bluesky", "d1", "did:plc:alice", "other")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn exported_to_studio_serializes_and_never_blocks_published_duplicate_check() {
+        let tmp = tempdir().unwrap();
+        let store = PublishHistoryStore::open(tmp.path());
+        let mut exported = sample("r-export", "k-export", "2026-12-31T00:00:01Z");
+        exported.platform = "weibo".to_string();
+        exported.status = PublishRecordStatus::ExportedToStudio;
+        exported.publish_mode = Some("export".to_string());
+        store.upsert(exported).unwrap();
+
+        let raw = std::fs::read_to_string(store.path()).unwrap();
+        assert!(raw.contains("\"exported_to_studio\""));
+        assert_eq!(PublishRecordStatus::ExportedToStudio.as_str(), "exported_to_studio");
+        assert!(store
+            .find_published_duplicate_ext("weibo", "d1", "did:plc:alice", "abc123", None, "publish")
+            .unwrap()
+            .is_none());
+
+        let mut published = sample("r-pub", "k-pub", "2026-12-31T00:00:02Z");
+        published.platform = "weibo".to_string();
+        published.status = PublishRecordStatus::Published;
+        published.publish_mode = Some("publish".to_string());
+        store.upsert(published).unwrap();
+        assert!(store
+            .find_published_duplicate_ext("weibo", "d1", "did:plc:alice", "abc123", None, "publish")
+            .unwrap()
+            .is_some());
     }
 }

@@ -908,14 +908,16 @@ export function socialProbePermissions(params: {
 export function socialOAuth2Start(params: Record<string, unknown>): Promise<{
   platform?: string;
   authorize_url: string;
-  flow_id: string;
-  expires_at: number;
+  flow_id?: string;
+  expires_at?: number;
+  manual_code_exchange?: boolean;
 }> {
   return callBridge("bridge_social_oauth2_start", { params }, "social.oauth2.start") as Promise<{
     platform?: string;
     authorize_url: string;
-    flow_id: string;
-    expires_at: number;
+    flow_id?: string;
+    expires_at?: number;
+    manual_code_exchange?: boolean;
   }>;
 }
 
@@ -949,7 +951,7 @@ export type PublishPreflightResult = {
 };
 
 export type PublishPostResult = {
-  status: "published";
+  status: "published" | "exported_to_studio";
   record_id: string;
   platform: string;
   draft_id: string;
@@ -959,6 +961,9 @@ export type PublishPostResult = {
   handle?: string | null;
   published_at: string;
   duplicate_of?: string;
+  formatted_text?: string;
+  manual_import_url?: string | null;
+  media_paths?: string[];
 };
 
 export type PublishHistoryRecordWire = {
@@ -969,7 +974,7 @@ export type PublishHistoryRecordWire = {
   rkey?: string;
   idempotency_key: string;
   text_sha256: string;
-  status: "sending" | "published" | "failed" | "unknown";
+  status: "sending" | "published" | "failed" | "unknown" | "exported_to_studio";
   uri?: string;
   cid?: string;
   url?: string;
@@ -982,7 +987,7 @@ export type PublishHistoryRecordWire = {
   target_id?: string;
   instance_host?: string;
   title_sha256?: string;
-  publish_mode?: "publish" | "draft" | string;
+  publish_mode?: "publish" | "draft" | "export" | string;
   ai_disclosure_selected?: boolean;
 };
 
@@ -999,7 +1004,7 @@ export function publishPreflight(params: {
   title?: string;
   tags?: string[];
   target_id?: string;
-  publish_mode?: "publish" | "draft";
+  publish_mode?: "publish" | "draft" | "export";
   content_format?: string;
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
@@ -1015,6 +1020,8 @@ export function publishPreflight(params: {
   disable_duet?: boolean;
   disable_stitch?: boolean;
   genre?: string;
+  digest?: string;
+  content_source_url?: string;
 }): Promise<PublishPreflightResult> {
   return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
@@ -1031,7 +1038,7 @@ export function publishPost(params: {
   title?: string;
   tags?: string[];
   target_id?: string;
-  publish_mode?: "publish" | "draft";
+  publish_mode?: "publish" | "draft" | "export";
   content_format?: string;
   ai_media_kind?: AiMediaKindWire;
   ai_disclosure_selected?: boolean;
@@ -1047,6 +1054,8 @@ export function publishPost(params: {
   disable_duet?: boolean;
   disable_stitch?: boolean;
   genre?: string;
+  digest?: string;
+  content_source_url?: string;
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
 }
