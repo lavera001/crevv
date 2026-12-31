@@ -37,6 +37,8 @@ import { DarkSelect } from "../ui/DarkSelect";
 import { Modal } from "../ui/Modal";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import {
+  apiKeyStatusLabel,
+  ENGINE_MODE_HINT,
   engineDisplayName,
   notifyEnginesChanged,
   setCliTestState,
@@ -206,6 +208,7 @@ type EngineListRow = {
   installed?: boolean;
   path?: string;
   key_configured?: boolean;
+  key_locked?: boolean;
   model?: string;
 };
 
@@ -994,7 +997,17 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     );
     return (
       <>
-        <p className="section-sub" style={{ marginBottom: "14px" }}>Choose which CLI runs your prompts.</p>
+        <p className="section-sub" data-testid="setLocalCliModeHint" style={{ marginBottom: "10px" }}>
+          Choose which CLI runs your prompts. Local CLIs use their own sign-in and never read Crevv API keys. {ENGINE_MODE_HINT}
+        </p>
+        {(() => {
+          const homeApi = apiEngineRows.find((e) => e.engine_id === store?.homeEngineId);
+          return homeApi ? (
+            <div className="prov-warn" data-testid="setLocalCliOverrideNote" style={{ marginBottom: "10px" }}>
+              Home and Studio currently use API engine <strong>{engineDisplayName(homeApi)}</strong>. Your Active CLI stays selected here — pick it again in Home or Studio to switch back.
+            </div>
+          ) : null;
+        })()}
         <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
           <strong style={{ fontSize: "13px" }}>
             {cliScannedAt ? `Installed CLIs (${savedClis.length})` : "Installed CLIs"}
@@ -1346,6 +1359,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     const models = p.models && p.models.length ? p.models : ["custom-model"];
     return (
       <>
+        <p className="section-sub" data-testid="setApiProvidersModeHint" style={{ marginBottom: "10px" }}>
+          {ENGINE_MODE_HINT} Media generation uses its own provider keys in Media defaults.
+        </p>
         <div className="prov-chip-grid">
           {BYOK_PROVIDERS.map((x) => {
             const dotOn = apiEngineRows.some(
@@ -1378,7 +1394,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <span className="badge-pill badge-neutral" title="Endpoint type">OpenAI-compatible</span>
             </div>
             <span className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`} data-testid="setProviderKeyBadge">
-              {hasKey ? "Key saved on this device" : "Not configured yet"}
+              {hasKey ? (savedEngine?.key_locked === true ? "Key saved on this device · Unlock required" : savedEngine?.key_locked === false ? "Key saved on this device · Unlocked" : "Key saved on this device") : "Not configured yet"}
             </span>
           </div>
           <div className="prov-warn">
@@ -1509,7 +1525,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     className={`badge-pill ${eng.key_configured ? "badge-active" : "badge-neutral"}`}
                     data-testid={`setKeyTest-${eng.engine_id}`}
                   >
-                    {eng.key_configured ? "Key saved" : "No key saved"}
+                    {apiKeyStatusLabel(eng)}
                   </span>
                   <button
                     type="button"

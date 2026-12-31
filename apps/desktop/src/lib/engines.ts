@@ -65,8 +65,18 @@ export function selectActiveCliEngine(engines: EngineListRow[]): EngineListRow |
   return clis.find((e) => e.active) ?? clis[0] ?? null;
 }
 
+export const ENGINE_MODE_HINT =
+  "One engine per generation: uses either the selected Local CLI or one saved API engine, never both. Choosing an API engine keeps your Active CLI selected.";
+
 export function engineKindLabel(engine: EngineListRow): "CLI" | "API" {
   return engine.kind === "api" ? "API" : "CLI";
+}
+
+export function apiKeyStatusLabel(engine: Partial<EngineListRow> | null | undefined): string {
+  if (!engine?.key_configured) return "No key configured";
+  if (engine.key_locked === true) return "Key saved · Unlock required";
+  if (engine.key_locked === false) return "Key saved · Unlocked";
+  return "Key saved";
 }
 
 const CLI_DISPLAY_NAMES: Record<string, string> = {
@@ -197,7 +207,7 @@ export function engineStatusDotKind(
 ): "ok" | "idle" | "err" {
   if (!engine) return "err";
   if (engine.kind === "api") {
-    return engine.key_configured ? "ok" : "idle";
+    return engine.key_configured && !engine.key_locked ? "ok" : "idle";
   }
   if (engine.installed === false) return "err";
   const key = engine.cli_id || (engine.engine_id.startsWith("cli-") ? engine.engine_id.slice(4) : engine.engine_id);

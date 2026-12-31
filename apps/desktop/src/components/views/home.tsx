@@ -42,6 +42,8 @@ import {
 } from "../../lib/draftSession";
 import { engineConfigSave, engineSetActive, type EngineListRow } from "../../bridge";
 import {
+  apiKeyStatusLabel,
+  ENGINE_MODE_HINT,
   engineDisplayName,
   engineKindLabel,
   engineModelLabel,
@@ -611,7 +613,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
 
   function openExecutionSettings() {
     setPopover(null);
-    act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+    act({ type: "settings/setSection", section: "models", providerTab: eng?.kind === "api" ? "api-providers" : "local-cli" });
     go("settings");
   }
 
@@ -1778,6 +1780,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   <>
                     <span className={`engine-dot engine-dot-${engDotKind}`} data-testid="homeEngineStatusDot" data-status={engDotKind} />
                     <UiIcon name={eng.kind === "cli" ? "terminal" : "sparkles"} size={12} />
+                    <span className="badge-pill badge-neutral" data-testid="homeEngineKindBadge" style={{ padding: "1px 5px", fontSize: "10px", lineHeight: 1.2 }}>
+                      {engineKindLabel(eng)}
+                    </span>
                     <span className="engine-capsule-label">
                       {eng.kind === "cli" ? engineModelLabel(eng) : (eng.model?.trim() || engineDisplayName(eng))}
                     </span>
@@ -1871,13 +1876,16 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                               <strong>{engineDisplayName(e)}</strong>
                               <span className={`badge-pill ${selected ? "badge-active" : "badge-neutral"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
                             </div>
-                            <span className="engine-option-desc">{e.key_configured ? "Key saved" : "No key configured"}</span>
+                            <span className="engine-option-desc">{apiKeyStatusLabel(e)}</span>
                           </button>
                         );
                       })}
                     </>
                   ) : null}
                   <div className="popover-divider" />
+                  <div className="field-hint" data-testid="homeEngineModeHint" style={{ margin: "2px 4px 6px", lineHeight: 1.4 }}>
+                    {ENGINE_MODE_HINT}
+                  </div>
                   <button
                     type="button"
                     className="popover-option"
@@ -1903,6 +1911,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         onUnlocked={() => {
           const targetEngineId = unlockTarget?.id;
           setUnlockTarget(null);
+          notifyEnginesChanged();
           if (genInputRef.current && targetEngineId) {
             startHomeGeneration(genInputRef.current, "api", targetEngineId, genMessageIdRef.current, genFormRef.current);
           }

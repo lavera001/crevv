@@ -364,6 +364,7 @@ export type EngineListRow = {
   installed?: boolean;
   path?: string;
   key_configured?: boolean;
+  key_locked?: boolean;
   model?: string;
   cli_id?: string;
   active?: boolean;
