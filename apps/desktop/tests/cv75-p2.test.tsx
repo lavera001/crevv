@@ -874,7 +874,7 @@ describe("CV-75 C02 Month / Week / Agenda", () => {
     expect(m.get("cal-month-label").textContent).toBe("December 2026");
   });
 
-  it("AC-75-C02-2 week 视图：7 列 / 首日周日 / Week of 头 / Open slot / chip Publish+Studio / month 网格消失", async () => {
+  it("AC-75-C02-2 week 视图：7 列 / 首日周一 / Week of 头 / Open slot / chip Publish+Studio / month 网格消失", async () => {
     const m = mount({ view: <CalendarView /> });
     await clickTid(m, "cal-view-week");
     expect(m.data().calendar.viewMode).toBe("week");
@@ -883,9 +883,10 @@ describe("CV-75 C02 Month / Week / Agenda", () => {
     const week = m.get("cal-week-grid");
     const cells = week.querySelectorAll("[data-cal-cell-date]");
     expect(cells.length).toBe(7);
-    // focusedDate = 2026-12-16（周三）→ 该周周日 = 2026-12-13
-    expect(cells[0].getAttribute("data-cal-cell-date")).toBe("2026-12-13");
-    expect(m.get("cal-month-label").textContent).toBe("Week of 2026-12-13");
+    // focusedDate = 2026-12-16（周三）→ 该周周一 = 2026-12-14，周日 = 2026-12-20
+    expect(cells[0].getAttribute("data-cal-cell-date")).toBe("2026-12-14");
+    expect(cells[6].getAttribute("data-cal-cell-date")).toBe("2026-12-20");
+    expect(m.get("cal-month-label").textContent).toBe("Week of 2026-12-14");
     expect(week.textContent).toContain("Open slot");
     expect(m.q("cal-week-event-ev-1-publish")).toBeTruthy();
     expect(m.q("cal-week-event-ev-1-studio")!.textContent).toBe("Studio ›");
@@ -951,7 +952,7 @@ describe("CV-75 C02 Month / Week / Agenda", () => {
     m.unmount();
     const m2 = mount({ view: <CalendarView />, hydrate: hydrated });
     expect(m2.q("cal-week-grid")).toBeTruthy();
-    expect(m2.get("cal-month-label").textContent).toBe("Week of 2026-12-20");
+    expect(m2.get("cal-month-label").textContent).toBe("Week of 2026-12-21");
   });
 });
 

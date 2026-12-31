@@ -72,6 +72,7 @@ const ERROR = "Failed to load calendar data: make sure crevv-core is running";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEK_DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// 原型 planTotal() / planSpanLabel() / planChannelSummary()。
 const planTotal = (plan: Campaign) => Math.max(0, Number(plan.perDay) || 0) * Math.max(0, Number(plan.days) || 0);
@@ -108,12 +109,13 @@ function addDaysIso(iso: string, days: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 }
 
-/// CV-75 C02：原型 getDynamicWeekDates()（week 视图 7 列，首日 = anchor 所在周周日）。
+/// CV-75 C02：week 视图 7 列（Mon–Sun，首日 = anchor 所在周周一）。
 function getDynamicWeekDates(anchorIso: string): string[] {
   const parts = String(anchorIso || "").split("-").map(Number);
   const base = new Date(parts[0] || 1970, (parts[1] || 1) - 1, parts[2] || 1);
   const start = new Date(base);
-  start.setDate(base.getDate() - base.getDay());
+  const offset = (base.getDay() + 6) % 7;
+  start.setDate(base.getDate() - offset);
   return Array.from({ length: 7 }, (_, i) => {
     const d = new Date(start);
     d.setDate(start.getDate() + i);
@@ -325,6 +327,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const [publishPlanSlots, setPublishPlanSlots] = useState<PublishSlotItem[] | null>(null);
   const [scheduleFilter, setScheduleFilter] = useState<"all" | "awaiting" | "failed" | "missed" | "needs_check">("all");
   const [activityOpen, setActivityOpen] = useState(false);
+  const [dragOverIso, setDragOverIso] = useState<string | null>(null);
   const [importPromptVisible, setImportPromptVisible] = useState(() => hasPostImportReviewNotice());
 
   const applyAndPersist = async (action: WorkbenchAction): Promise<{ ok: boolean; error?: string }> => {
@@ -619,6 +622,10 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   const onOpenEvent = (ev: CalendarEvent) =>
     act({ type: "ui/openDialog", id: "calendarDialog", payload: { editingId: ev.id } });
   const onDragDay = (ev: CalendarEvent, iso: string) => act({ type: "calendar/moveEvent", eventId: ev.id, date: iso });
+  const onApprove = (ev: CalendarEvent) => {
+    act({ type: "calendar/upsertEvent", event: { ...ev, status: "scheduled" }, createLibraryAsset: false });
+    act({ type: "ui/toast", text: `Approved "${ev.title}" — scheduled for ${ev.date}` });
+  };
 
   /// C02：翻页语义按视图区分（原型 :8959-8975；month 保持 cv50 C01 既有行为）。
   const prevPeriod = () => {
@@ -681,6 +688,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
           const planSlots = cal.events.filter((ev) => ev.planId === plan.id);
           const counts = {
             draft: planSlots.filter((ev) => ev.status === "draft").length,
+            scheduled: planSlots.filter((ev) => ev.status === "scheduled").length,
             published: planSlots.filter((ev) => ev.status === "published").length,
             total: planSlots.length,
           };
@@ -689,7 +697,18 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
             <div className="cal-plan-row" key={plan.id} data-testid={`cal-plan-${plan.id}`}>
               <div className="od-stack" style={{ "--od-gap": "3px", minWidth: 0 } as React.CSSProperties}>
                 <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-                  <button type="button" className="od-truncate" style={{ fontSize: "13px", fontWeight: 700, textAlign: "left" }}>{plan.name}</button>
+                  <button
+                    type="button"
+                    className="od-truncate"
+                    data-testid={`cal-plan-open-${plan.id}`}
+                    style={{ fontSize: "13px", fontWeight: 700, textAlign: "left" }}
+                    onClick={() => {
+                      act({ type: "campaign/setActive", planId: plan.id });
+                      navigateWithStore(dispatch, "campaigns");
+                    }}
+                  >
+                    {plan.name}
+                  </button>
                   <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
                     {plan.autoApprove ? "Auto-approve on" : "Manual approval"}
                   </span>
@@ -703,8 +722,8 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                     <PlatformMark key={pid} id={pid} size={11} />
                   ))}
                   {counts.total ? (
-                    <span className={`badge-pill ${counts.published ? "badge-active" : "badge-sky"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
-                      {counts.draft} draft · {counts.published} sent
+                    <span className={`badge-pill ${counts.published ? "badge-active" : "badge-sky"}`} data-testid={`cal-plan-counts-${plan.id}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
+                      {counts.draft} draft · {counts.scheduled} scheduled · {counts.published} sent
                     </span>
                   ) : (
                     <span className="badge-pill badge-neutral" style={{ fontSize: "10.5px", padding: "1px 6px" }}>no slots written</span>
@@ -901,13 +920,32 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                 .sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")));
               return (
                 <div
-                  className={`cal-cell${iso === cal.todayIso ? " today" : ""}`}
+                  className={`cal-cell${iso === cal.todayIso ? " today" : ""}${dragOverIso === iso ? " drag-over" : ""}`}
                   data-cal-cell-date={iso}
                   key={iso}
                   style={{ minHeight: "220px" }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverIso !== iso) setDragOverIso(iso);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOverIso(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverIso(null);
+                    const id = e.dataTransfer.getData("text/plain");
+                    const dragged = cal.events.find((ev) => ev.id === id);
+                    if (dragged && dragged.date !== iso) {
+                      act({ type: "calendar/moveEvent", eventId: id, date: iso });
+                      if (!isScheduleRunLocked((dragged as CalendarEventWithDraft).scheduleRun)) {
+                        act({ type: "ui/toast", text: `Moved "${dragged.title}" to ${iso}` });
+                      }
+                    }
+                  }}
                 >
                   <div className="od-row" style={{ justifyContent: "space-between", marginBottom: "4px", paddingBottom: "6px", borderBottom: "1px solid var(--rule-soft)" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700 }}>{DAY_LABELS[i]} {iso.slice(5).replace("-", "·")}</span>
+                    <span style={{ fontSize: "12px", fontWeight: 700 }}>{WEEK_DAY_LABELS[i]} {iso.slice(5).replace("-", "·")}</span>
                     <button type="button" className="pill-btn pill-light pill-sm" style={{ padding: "2px 7px", fontSize: "11px" }} data-testid={`calAdd-${iso}`} aria-label={`Schedule on ${iso}`} onClick={() => act({ type: "ui/openDialog", id: "calendarDialog", payload: { date: iso } })}>+</button>
                   </div>
                   {dayEvs.length ? dayEvs.map((rawEv) => {
@@ -916,7 +954,27 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                     const runBadge = ev.status !== "published" ? formatScheduleRunBadge(run) : null;
                     const locked = isScheduleRunLocked(run);
                     return (
-                    <div className={`cal-ev-chip ${ev.status}`} key={ev.id} data-testid={`cal-week-event-${ev.id}`} data-cal-drag-ev={ev.id}>
+                    <div
+                      className={`cal-ev-chip ${ev.status}`}
+                      key={ev.id}
+                      draggable={!locked}
+                      data-testid={`cal-week-event-${ev.id}`}
+                      data-cal-drag-ev={ev.id}
+                      onDragStart={(e) => {
+                        if (locked) {
+                          e.preventDefault();
+                          return;
+                        }
+                        e.dataTransfer.setData("text/plain", ev.id);
+                        e.dataTransfer.effectAllowed = "move";
+                      }}
+                      onDragEnd={(e) => {
+                        setDragOverIso(null);
+                        if (locked) return;
+                        const targetIso = e.dataTransfer.getData("application/x-crevv-calendar-date");
+                        if (targetIso && targetIso !== ev.date) onDragDay(ev, targetIso);
+                      }}
+                    >
                       <div className="od-row" style={{ justifyContent: "space-between", gap: "4px" }}>
                         <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", fontWeight: 700 }}>{formatDisplayTime(ev.time)}</span>
                         <span className="od-cluster" style={{ "--od-gap": "2px" } as React.CSSProperties}>
@@ -943,7 +1001,12 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                         ) : run?.state === "missed" ? (
                           <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-review-now`} onClick={() => void handleRetryOrReview(ev, "manual_review")}>Review now</button>
                         ) : (
-                          <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Publish</button>
+                          <>
+                            {ev.status === "draft" ? (
+                              <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-approve`} onClick={() => onApprove(ev)}>Approve</button>
+                            ) : null}
+                            <button type="button" style={{ fontSize: "10px", fontWeight: 700, textDecoration: "underline" }} data-testid={`cal-week-event-${ev.id}-publish`} onClick={() => onPublish(ev)}>Publish</button>
+                          </>
                         )}
                         <button type="button" style={{ fontSize: "10px", fontWeight: 700 }} data-testid={`cal-week-event-${ev.id}-studio`} onClick={() => onStudio(ev)}>Studio ›</button>
                       </div>
