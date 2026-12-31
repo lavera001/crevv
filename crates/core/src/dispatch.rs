@@ -5791,7 +5791,9 @@ impl Core {
         }
 
         if publish_mode == "export" && meta.auth_mode == "import_only" {
-            let formatted_text = if crate::social::is_batch3_pr3b_platform(platform) {
+            let formatted_text = if crate::social::is_batch3_pr3c_platform(platform) {
+                crate::social::batch3_pr3c::format_studio_export_payload(platform, &req)
+            } else if crate::social::is_batch3_pr3b_platform(platform) {
                 crate::social::batch3_pr3b::format_studio_export_payload(platform, &req)
             } else {
                 crate::social::batch3_pr3a::format_studio_export_payload(platform, &req)

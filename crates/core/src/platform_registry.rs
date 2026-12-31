@@ -12,15 +12,16 @@ use crate::external_url::{
     DISCORD_WEBHOOK_GUIDE_URL, DOUYIN_CREATOR_URL, DOUYIN_OPEN_URL, DRIBBBLE_APPS_URL,
     FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL,
     LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
-    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, SOUNDCLOUD_APPS_URL,
-    SPOTIFY_CREATORS_SUBMIT_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL,
+    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, REDNOTE_CREATOR_URL, SLACK_APPS_URL,
+    SOUNDCLOUD_APPS_URL, SPOTIFY_CREATORS_SUBMIT_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL,
     TIKTOK_DEVELOPERS_URL, TOUTIAO_CREATOR_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL,
     VK_ACCESS_TOKEN_GUIDE_URL,
-    VK_ADMIN_GROUPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
-    WHATSAPP_BUSINESS_SYSTEM_USERS_URL, X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
+    VK_ADMIN_GROUPS_URL, WECHAT_CHANNELS_CREATOR_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL,
+    WEIBO_WEB_URL, WHATSAPP_BUSINESS_SYSTEM_USERS_URL, X_DEVELOPER_CONSOLE_URL,
+    XIMALAYA_STUDIO_URL, YOUTUBE_CONSOLE_URL, ZHIHU_EDITOR_URL,
 };
 
-/// Ordered list of all 37 platforms supported by the registry.
+/// Ordered list of all 41 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -54,6 +55,10 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bilibili",
     "douyin",
     "toutiao",
+    "rednote",
+    "wechat",
+    "zhihu",
+    "ximalaya",
     "substack",
     "whatsapp_business",
     "vk",
@@ -333,7 +338,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 37 declarative platform descriptors in UI display order.
+/// Return all 41 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -368,6 +373,10 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         bilibili_descriptor(),
         douyin_descriptor(),
         toutiao_descriptor(),
+        rednote_descriptor(),
+        wechat_descriptor(),
+        zhihu_descriptor(),
+        ximalaya_descriptor(),
         substack_descriptor(),
         whatsapp_business_descriptor(),
         vk_descriptor(),
@@ -2820,6 +2829,278 @@ fn toutiao_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn rednote_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "rednote".into(),
+        display_name: "RedNote (XHS)".into(),
+        category: "social".into(),
+        batch: 3,
+        notice: Some(
+            "RedNote (XHS) has no public personal publishing API. Use Creator Studio Export to preflight, copy, and publish in RedNote Creator Studio."
+                .into(),
+        ),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "import_only".into(),
+            label: "Creator Studio Export".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: REDNOTE_CREATOR_URL.into(),
+            requires_instance_host: false,
+            hint: Some(
+                "Copy Title, Body, and Tags and publish directly in RedNote Creator Studio."
+                    .into(),
+            ),
+            warning: None,
+            fields: vec![],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 1000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(10),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(REDNOTE_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["image".into(), "video".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Write first-person, utility-rich notes broken into airy bullet points with light emoji anchors; RedNote's CES (Community Engagement Score) weights saves (collects) and comments far above passive likes.".into(),
+            hook_guide: "Design a 3:4 vertical cover image with clean big-font value text and pair it with an <= 20-char search-keyword title (users treat RedNote as a visual search engine).".into(),
+            link_and_compliance_guide: "Strictly prohibit external URLs, WeChat/contact solicitation, and absolute superlative ad words (\"#1\", \"best ever\"); use RedNote's native AI content declaration for realistic AI imagery.".into(),
+            preflight_summary: "Verify title <= 20 chars, body <= 1,000 chars, at least 1 3:4 image or video attached, 5-10 search-relevant # tags, and zero prohibited contact/external-link patterns.".into(),
+            recommended_formats: vec!["3:4 image carousel".into(), "Vertical tutorial note".into(), "Checklist guide".into()],
+            auto_adapt_prompt_hint: "Write a first-person RedNote note with an <= 20-char search-keyword title, airy bullet points under 1,000 chars, 5-10 relevant # tags, and zero external URLs or contact solicitation.".into(),
+            preflight_rules: vec!["rednote_title_20".into(), "rednote_length_1000".into(), "rednote_max_10_tags".into(), "rednote_media_required".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track impressions, saves, comments, and search traffic inside RedNote Creator Studio.".into(),
+        },
+    }
+}
+
+fn wechat_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "wechat".into(),
+        display_name: "WeChat Channels".into(),
+        category: "video".into(),
+        batch: 3,
+        notice: Some(
+            "WeChat Channels has no public personal publishing API. Use Creator Studio Export to preflight, copy, and publish in WeChat Channels Studio."
+                .into(),
+        ),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "import_only".into(),
+            label: "Creator Studio Export".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: WECHAT_CHANNELS_CREATOR_URL.into(),
+            requires_instance_host: false,
+            hint: Some(
+                "Copy Caption and Tags and publish directly in WeChat Channels Studio."
+                    .into(),
+            ),
+            warning: None,
+            fields: vec![],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 1000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(WECHAT_CHANNELS_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into(), "image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Keep descriptions concise and share-worthy for private WeChat groups and Moments; WeChat Channels' social-recommendation engine amplifies videos that earn friend Likes (red hearts) and group forwards.".into(),
+            hook_guide: "Deliver an emotionally resonant or practical takeaway within 3 seconds and craft a clean 6-16 char short title that renders clearly on Moments preview cards.".into(),
+            link_and_compliance_guide: "Use native WeChat Official Account article links (extended link slot) rather than raw external URLs; disclose realistic AI video/audio via Channels' creator toggle.".into(),
+            preflight_summary: "Verify video attached (<= 1 hour, MP4/H.264), short title 6-16 chars, caption <= 1,000 chars, <= 5 # tags, and optional linked WeChat OA article noted.".into(),
+            recommended_formats: vec!["Short social video".into(), "Moments-ready vertical clip".into(), "Linked OA teaser".into()],
+            auto_adapt_prompt_hint: "Write a concise WeChat Channels caption under 1,000 chars with a 6-16 char short title for Moments preview cards, <= 5 # tags, and no raw external URLs.".into(),
+            preflight_rules: vec!["wechat_short_title_6_16".into(), "wechat_caption_1000".into(), "wechat_max_5_tags".into(), "wechat_media_required".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track views, friend Likes, forwards, and completion rate inside WeChat Channels Studio.".into(),
+        },
+    }
+}
+
+fn zhihu_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "zhihu".into(),
+        display_name: "Zhihu".into(),
+        category: "blog".into(),
+        batch: 3,
+        notice: Some(
+            "Zhihu has no public personal publishing API. Use Creator Studio Export to preflight, copy Markdown, and publish in Zhihu Column Editor."
+                .into(),
+        ),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "import_only".into(),
+            label: "Creator Studio Export".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: ZHIHU_EDITOR_URL.into(),
+            requires_instance_host: false,
+            hint: Some(
+                "Copy formatted Markdown and publish directly in Zhihu Column Editor."
+                    .into(),
+            ),
+            warning: None,
+            fields: vec![],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 50_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: true,
+            manual_import_url: Some(ZHIHU_EDITOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Open with a crisp TL;DR conclusion backed by structured evidence, data tables, or first-hand methodology; Zhihu's professionalism ranking rewards high upvote-to-view ratio and long-tail search authority.".into(),
+            hook_guide: "Frame the title around a concrete \"How / Why / Breakdown\" question or counter-intuitive finding and preview the core takeaway in the first 100 characters.".into(),
+            link_and_compliance_guide: "External commercial links or QR codes trigger fold/removal; cite authoritative sources neutrally and toggle Zhihu's AI-assisted creation declaration when using realistic AI visuals.".into(),
+            preflight_summary: "Verify title <= 100 chars, valid Markdown headings/code blocks, 3-5 topic tags selected, and zero hard-sell external redirects.".into(),
+            recommended_formats: vec!["Deep-dive column article".into(), "Data-backed breakdown".into(), "Methodology guide".into()],
+            auto_adapt_prompt_hint: "Write a structured Zhihu Markdown column article with a <= 100-char How/Why/Breakdown title, crisp TL;DR opening, evidence-backed sections, 3-5 topic tags, and zero hard-sell external redirects.".into(),
+            preflight_rules: vec!["zhihu_title_100".into(), "zhihu_length_50000".into(), "zhihu_max_5_tags".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track views, upvotes, favorites, and search impressions inside Zhihu Creator Center.".into(),
+        },
+    }
+}
+
+fn ximalaya_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "ximalaya".into(),
+        display_name: "Ximalaya".into(),
+        category: "audio".into(),
+        batch: 3,
+        notice: Some(
+            "Ximalaya has no public personal publishing API. Use Creator Studio Export to preflight, copy Title and Show Notes, and upload in Ximalaya Studio."
+                .into(),
+        ),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "import_only".into(),
+            label: "Creator Studio Export".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: XIMALAYA_STUDIO_URL.into(),
+            requires_instance_host: false,
+            hint: Some(
+                "Copy Episode Title and Show Notes and upload your audio in Ximalaya Studio."
+                    .into(),
+            ),
+            warning: None,
+            fields: vec![],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 5000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(XIMALAYA_STUDIO_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["audio".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Structure show notes with episode highlights, timestamped segments, and a recurring series callout; Ximalaya prioritizes album subscription conversion and average listening completion.".into(),
+            hook_guide: "Use a clear episode numbering + topic benefit title (<= 40 chars) and hook listeners in the first 15 seconds of audio before music/intro credits.".into(),
+            link_and_compliance_guide: "Avoid off-platform commercial links or phone/WeChat handles in show notes; declare AI-synthesized voice/narration when using TTS or cloned audio.".into(),
+            preflight_summary: "Verify audio file attached (MP3/WAV/M4A), title <= 40 chars, show notes <= 5,000 chars, album/category ready, and AI-voice disclosure checked if TTS/cloned audio is used.".into(),
+            recommended_formats: vec!["Audio episode with show notes".into(), "Series deep dive".into(), "Timestamped recap".into()],
+            auto_adapt_prompt_hint: "Write Ximalaya episode metadata with an <= 40-char episode number + benefit title, show notes under 5,000 chars with timestamped segments, <= 5 tags, and zero off-platform contact links.".into(),
+            preflight_rules: vec!["ximalaya_title_40".into(), "ximalaya_notes_5000".into(), "ximalaya_max_5_tags".into(), "ximalaya_audio_required".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track plays, album subscriptions, and listening completion inside Ximalaya Studio.".into(),
+        },
+    }
+}
+
 fn substack_descriptor() -> PlatformDescriptor {
     PlatformDescriptor {
         id: "substack".into(),
@@ -3154,10 +3435,10 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_37_platforms_with_distinct_strategies() {
+    fn registry_contains_all_41_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
         assert_eq!(all.len(), ALL_PLATFORM_IDS.len());
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 41);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -3176,7 +3457,10 @@ mod tests {
 
     #[test]
     fn batch3_pr3a_ai_disclosure_policy_nudges_only_realistic_media() {
-        for id in ["wechatmp", "weibo", "kuaishou", "bilibili", "douyin", "toutiao"] {
+        for id in [
+            "wechatmp", "weibo", "kuaishou", "bilibili", "douyin", "toutiao",
+            "rednote", "wechat", "zhihu", "ximalaya",
+        ] {
             assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::None, false).should_nudge);
             assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, false).should_nudge);
             for kind in [

@@ -86,6 +86,11 @@ pub const BILIBILI_CREATOR_URL: &str = "https://member.bilibili.com/platform/upl
 pub const DOUYIN_OPEN_URL: &str = "https://developer.open-douyin.com/";
 pub const DOUYIN_CREATOR_URL: &str = "https://creator.douyin.com/creator-micro/content/upload";
 pub const TOUTIAO_CREATOR_URL: &str = "https://mp.toutiao.com/profile_v4/graphic/publish";
+pub const REDNOTE_CREATOR_URL: &str = "https://creator.xiaohongshu.com/publish/publish";
+pub const WECHAT_CHANNELS_CREATOR_URL: &str =
+    "https://channels.weixin.qq.com/platform/post/create";
+pub const ZHIHU_EDITOR_URL: &str = "https://zhuanlan.zhihu.com/write";
+pub const XIMALAYA_STUDIO_URL: &str = "https://studio.ximalaya.com/";
 pub const SPOTIFY_CREATORS_SUBMIT_URL: &str = "https://podcasters.spotify.com/dash/submit";
 pub const SPOTIFY_CREATORS_DASH_URL: &str = "https://creators.spotify.com/";
 pub const APPLE_PODCASTS_CONNECT_URL: &str = "https://podcastsconnect.apple.com/";
@@ -128,6 +133,10 @@ const STATIC_ALLOWLIST: &[&str] = &[
     DOUYIN_OPEN_URL,
     DOUYIN_CREATOR_URL,
     TOUTIAO_CREATOR_URL,
+    REDNOTE_CREATOR_URL,
+    WECHAT_CHANNELS_CREATOR_URL,
+    ZHIHU_EDITOR_URL,
+    XIMALAYA_STUDIO_URL,
     SPOTIFY_CREATORS_SUBMIT_URL,
     SPOTIFY_CREATORS_DASH_URL,
     APPLE_PODCASTS_CONNECT_URL,
@@ -1208,6 +1217,10 @@ mod tests {
             DOUYIN_OPEN_URL,
             DOUYIN_CREATOR_URL,
             TOUTIAO_CREATOR_URL,
+    REDNOTE_CREATOR_URL,
+    WECHAT_CHANNELS_CREATOR_URL,
+    ZHIHU_EDITOR_URL,
+    XIMALAYA_STUDIO_URL,
         ] {
             assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
         }
@@ -1235,6 +1248,45 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-3b url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch3_pr3c_urls() {
+        for url in [
+            REDNOTE_CREATOR_URL,
+            WECHAT_CHANNELS_CREATOR_URL,
+            ZHIHU_EDITOR_URL,
+            XIMALAYA_STUDIO_URL,
+        ] {
+            assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
+        }
+
+        for bad in [
+            "http://creator.xiaohongshu.com/publish/publish",
+            "https://creator.xiaohongshu.com/publish/publish?foo=bar",
+            "https://creator.xiaohongshu.com.evil.example/publish/publish",
+            "https://user:pass@creator.xiaohongshu.com/publish/publish",
+            "https://creator.xiaohongshu.com:8443/publish/publish",
+            "http://channels.weixin.qq.com/platform/post/create",
+            "https://channels.weixin.qq.com/platform/post/create#frag",
+            "https://channels.weixin.qq.com.evil.example/platform/post/create",
+            "https://user@channels.weixin.qq.com/platform/post/create",
+            "http://zhuanlan.zhihu.com/write",
+            "https://zhuanlan.zhihu.com/write?draft=1",
+            "https://zhuanlan.zhihu.com:8080/write",
+            "https://zhihu.com.evil.example/write",
+            "http://studio.ximalaya.com/",
+            "https://studio.ximalaya.com/?a=1",
+            "https://studio.ximalaya.com/#tab",
+            "https://user:pass@studio.ximalaya.com/",
+            "https://127.0.0.1/",
+        ] {
+            assert_eq!(
+                validate_external_url(bad),
+                Err(ExternalUrlRejected),
+                "should reject PR-3c url {bad}"
             );
         }
     }

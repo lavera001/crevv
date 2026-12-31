@@ -768,6 +768,10 @@ export const ISOLATED_WEB_LOGIN_PLATFORMS = new Set([
   "wechatmp",
   "weibo",
   "kuaishou",
+  "rednote",
+  "wechat",
+  "zhihu",
+  "ximalaya",
 ]);
 
 /// Open an optional isolated native web login popup in Tauri (dedicated per-platform
