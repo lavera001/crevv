@@ -789,8 +789,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 </div>
                 <div className="od-cluster" style={{ "--od-gap": "5px", flexShrink: 0 } as React.CSSProperties}>
                   <button type="button" className={`pill-btn ${picked ? "pill-dark" : "pill-light"} pill-sm`} data-testid={`wfPickSignal-${sig.id}`} onClick={() => act({ type: "closedLoop/selectSignal", signalId: sig.id })}>{picked ? "Picked" : "Pick"}</button>
-                  <button type="button" className="pill-btn pill-sky pill-sm" data-testid={`wfSignalStudio-${sig.id}`} onClick={() => go("studio")}>Studio ›</button>
-                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfSignalProject-${sig.id}`} onClick={() => go("project")}>+ Project</button>
+                  <button type="button" className="pill-btn pill-sky pill-sm" data-testid={`wfSignalStudio-${sig.id}`} onClick={() => { act({ type: "closedLoop/selectSignal", signalId: sig.id }); go("studio"); }}>Studio ›</button>
+                  <button type="button" className="pill-btn pill-outline pill-sm" data-testid={`wfSignalProject-${sig.id}`} onClick={() => { act({ type: "closedLoop/selectSignal", signalId: sig.id }); go("project"); }}>+ Project</button>
                 </div>
               </div>
             );
@@ -808,7 +808,12 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 {(store?.calendar.events ?? []).filter((e) => e.status === "published").length} published · {(store?.calendar.events ?? []).filter((e) => e.status === "scheduled").length} scheduled
               </span>
             </div>
-            <span className="badge-pill badge-active">Feedback Loop</span>
+            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+              <span className="badge-pill badge-neutral" data-testid="wfEvolveAppliedBadge">
+                {cl.analytics.filter((a) => a.applied).length}/{cl.analytics.length} applied
+              </span>
+              <span className="badge-pill badge-active">Feedback Loop</span>
+            </div>
           </div>
           {cl.analytics.map((an) => (
             <div key={an.id} className="card-subtle od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties}>
@@ -817,7 +822,24 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px" }}>{an.reads} · {an.saves} saves</span>
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>{an.insight}</div>
-              <div className="od-row" style={{ justifyContent: "flex-end" }}>
+              <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                {an.applied ? (
+                  <div className="od-cluster" style={{ "--od-gap": "6px", fontSize: "11.5px", color: "var(--ink-muted)" } as React.CSSProperties}>
+                    <span className="badge-pill badge-active" data-testid={`wfInsightApplied-${an.id}`}>Saved to Memory</span>
+                    <button
+                      type="button"
+                      className="home-path-linkbtn"
+                      data-testid={`wfEvolveViewPersonaBtn-${an.id}`}
+                      onClick={() => go("persona")}
+                    >
+                      View in Persona ›
+                    </button>
+                  </div>
+                ) : (
+                  <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
+                    Saves to active scope Memory for future drafts.
+                  </span>
+                )}
                 <button
                   type="button"
                   className={`pill-btn ${an.applied ? "pill-light" : "pill-sky"} pill-sm`}
@@ -829,6 +851,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                       : store?.activePersonaId
                         ? `persona:${store.activePersonaId}`
                         : "global";
+                    act({ type: "closedLoop/applyInsight", insightId: an.id });
                     act({
                       type: "settings/addMemory",
                       memory: {

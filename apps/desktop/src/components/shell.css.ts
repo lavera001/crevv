@@ -250,8 +250,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .sidebar.sidebar-collapsed .user-meta,
 .sidebar.sidebar-collapsed .user-chevron,
 .sidebar.sidebar-collapsed .sidebar-space-meta,
-.sidebar.sidebar-collapsed .sidebar-space-chev {
+.sidebar.sidebar-collapsed .sidebar-space-chev,
+.sidebar.sidebar-collapsed .sidebar-persona-badge {
   display: none !important;
+}
+.sidebar.sidebar-collapsed .sidebar-persona-pill {
+  justify-content: center;
+  padding: 5px 0 !important;
 }
 @media (min-width: 921px) {
   .sidebar.sidebar-collapsed .brand-lockup { display: none; }

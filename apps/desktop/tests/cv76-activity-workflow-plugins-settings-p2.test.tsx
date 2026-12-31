@@ -462,7 +462,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     const past = ui.state().past;
     await click(ui.getByTestId("wfApplyInsight-an-1"));
     await click(ui.getByTestId("wfApplyInsight-an-1"));
-    expect(ui.state().closedLoop.appliedInsightIds ?? []).not.toContain("an-1");
+    expect(ui.state().closedLoop.appliedInsightIds ?? []).toContain("an-1");
     expect(ui.state().past).toBe(past);
   });
 
