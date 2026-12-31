@@ -16,6 +16,7 @@
 import { normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
 import { HOME_STEPS } from "../../nav";
+import { ThinkingPanelMeta } from "../ThinkingPanel";
 import { MOCK_DESTINATIONS, type CanvasBoard } from "../../bridge-contract.draft";
 import { createInitialWorkbenchData } from "../state/initial";
 import {
@@ -860,6 +861,38 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         </div>
         <h2 className="home-hero-title">Your Publishing Workbench</h2>
         <p className="home-hero-sub">Connect your own CLIs and your own API keys. Keys stay on this device. Create, send to your channels, then turn the steps into a workflow you own.</p>
+        <div
+          className="od-cluster"
+          data-testid="homeFirstHint"
+          style={{
+            justifyContent: "center",
+            gap: "6px",
+            marginTop: "6px",
+            fontSize: "12px",
+            color: "var(--ink-muted)",
+          }}
+        >
+          <span>Start here: pick a Persona in the sidebar under crevv, type a topic below, then move Project → Studio → Calendar → Workflows.</span>
+          <button
+            type="button"
+            className="home-path-linkbtn"
+            data-testid="homeHintPersonaBtn"
+            onClick={() => go("persona")}
+          >
+            Persona ›
+          </button>
+          <button
+            type="button"
+            className="home-path-linkbtn"
+            data-testid="homeHintSettingsBtn"
+            onClick={() => {
+              act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+              go("settings");
+            }}
+          >
+            Engines ›
+          </button>
+        </div>
         {!wb.homeOnboardingDismissed ? (
         <div className="home-onboarding-guide" data-testid="home-onboarding-guide">
         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "10px", maxWidth: "950px", marginInline: "auto" }}>
@@ -1696,6 +1729,11 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                 Open Settings
               </button>
             ) : null}
+            <ThinkingPanelMeta
+              testIdPrefix="homeGen"
+              personaName={per?.name}
+              memoryCount={(wb.settings.memoryEntries ?? []).length}
+            />
           </div>
         ) : null}
 

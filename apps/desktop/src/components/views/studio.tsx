@@ -18,6 +18,7 @@ import { MOCK_DESTINATIONS, type StudioState } from "../../bridge-contract.draft
 import { createInitialWorkbenchData } from "../state/initial";
 import { engineSetActive, publishHistory, type PublishHistoryRecordWire } from "../../bridge";
 import { normalizeLanguageCode } from "../../lib/language";
+import { ThinkingPanelMeta } from "../ThinkingPanel";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   createDraftSession,
@@ -1027,6 +1028,13 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </button>
                 ) : null}
                 {inFlight ? <span data-testid="studioDraftPhase">{thinkingStatusLabel(draftPhase, Boolean(thinkingText), Boolean(streamText))}</span> : null}
+                {(inFlight || thinkingText || streamText || draftError) ? (
+                  <ThinkingPanelMeta
+                    testIdPrefix="studioDraft"
+                    personaName={per?.name}
+                    memoryCount={(wb.settings.memoryEntries ?? []).length}
+                  />
+                ) : null}
               </div>
             </div>
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>

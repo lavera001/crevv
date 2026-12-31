@@ -14,6 +14,7 @@
 
 import { type Project, type StudioState } from "../../bridge-contract.draft";
 import { readAuthState } from "../AuthGate";
+import { ThinkingPanelMeta } from "../ThinkingPanel";
 import { createInitialWorkbenchData } from "../state/initial";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
 import {
@@ -667,6 +668,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               </button>
             ) : null}
             {copilotError ? <span data-testid="prjCopilotError">{copilotError}</span> : null}
+            <ThinkingPanelMeta
+              testIdPrefix="prjCopilot"
+              personaName={per?.name}
+              memoryCount={(wb.settings.memoryEntries ?? []).length}
+            />
           </div>
         ) : null}
         <div className="od-cluster">
