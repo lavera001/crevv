@@ -185,6 +185,11 @@ pub fn connect_platform(
             platform, params, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        return crate::social::batch2_pr2c::connect_pr2c(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     match platform {
         "mastodon" => {
@@ -1068,6 +1073,9 @@ pub fn status_platform(
             platform, root, keyring, probe, http, now_secs,
         );
     }
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        return crate::social::batch2_pr2c::status_pr2c(platform, root, keyring, now_secs);
+    }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
         return Ok(SocialStatusInfo::disconnected(platform, checked_at));
@@ -1165,6 +1173,10 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
         crate::social::batch2_pr2b::disconnect_pr2b(platform, root, keyring);
         return;
     }
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        crate::social::batch2_pr2c::disconnect_pr2c(platform, root, keyring);
+        return;
+    }
     for slot in [
         "token",
         "bunker",
@@ -1195,6 +1207,9 @@ pub fn probe_permissions(
     keyring: &dyn KeyringStore,
     http: &mut dyn SocialHttpTransport,
 ) -> Result<PermissionProbeResult, SocialAdapterError> {
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        return crate::social::batch2_pr2c::probe_permissions_pr2c(platform, root, keyring, http);
+    }
     let Some(meta) = load_meta(root, platform)? else {
         return Err(SocialAdapterError::new("not_connected", "Connect this platform first."));
     };
@@ -1236,6 +1251,7 @@ pub fn probe_permissions(
                 } else {
                     "Could not confirm can_post_messages. Check the bot's admin permissions.".into()
                 },
+                creator_info: None,
             })
         }
         "discord" => {
@@ -1259,6 +1275,7 @@ pub fn probe_permissions(
                     } else {
                         "Discord webhook check failed. Verify the webhook still exists.".into()
                     },
+                    creator_info: None,
                 })
             } else {
                 let token = load_secret(keyring, "discord", "bot_token")?
@@ -1281,6 +1298,7 @@ pub fn probe_permissions(
                     } else {
                         "Bot cannot access the target channel. Verify Send Messages permission.".into()
                     },
+                    creator_info: None,
                 })
             }
         }
@@ -1290,6 +1308,7 @@ pub fn probe_permissions(
                     ok: true,
                     can_post: None,
                     summary: "Slack Incoming Webhooks have no read-only permission endpoint.".into(),
+                    creator_info: None,
                 })
             } else {
                 let token = load_secret(keyring, "slack", "bot_token")?
@@ -1312,6 +1331,7 @@ pub fn probe_permissions(
                     } else {
                         "Slack auth.test failed. Verify your bot token.".into()
                     },
+                    creator_info: None,
                 })
             }
         }
@@ -1334,6 +1354,9 @@ pub fn preflight_platform(
     }
     if crate::social::is_batch2_pr2b_platform(platform) {
         return crate::social::batch2_pr2b::preflight_pr2b(platform, req, meta);
+    }
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        return crate::social::batch2_pr2c::preflight_pr2c(platform, req, meta);
     }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
@@ -1682,6 +1705,11 @@ pub fn publish_platform(
     }
     if crate::social::is_batch2_pr2b_platform(platform) {
         return crate::social::batch2_pr2b::publish_pr2b(platform, req, root, keyring, http);
+    }
+    if crate::social::is_batch2_pr2c_platform(platform) {
+        return crate::social::batch2_pr2c::publish_pr2c(
+            platform, req, root, keyring, http, now_secs,
+        );
     }
     let meta = load_meta(root, platform)?
         .ok_or_else(|| SocialAdapterError::new("not_connected", "Connect this platform first."))?;

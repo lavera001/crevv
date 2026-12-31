@@ -4826,13 +4826,24 @@ impl Core {
                 .get("media_base64")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            let mut media_filename = request
+                .params
+                .get("media_filename")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             if let Some(ref art_id) = media_artifact_id {
-                if let Ok((entry, _path)) = crate::draft::media::resolve_artifact_path(&root, art_id) {
+                if let Ok((entry, path)) = crate::draft::media::resolve_artifact_path(&root, art_id) {
                     if media_mime.is_none() {
                         media_mime = Some(entry.mime);
                     }
                     if media_bytes.is_none() {
                         media_bytes = Some(entry.bytes as usize);
+                    }
+                    if media_filename.is_none() {
+                        media_filename = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::to_string);
                     }
                 }
             }
@@ -4856,10 +4867,38 @@ impl Core {
                     media_height: request.params.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
                     media_bytes,
                     media_mime,
+                    media_filename,
+                    media_raw_bytes: None,
                     alt_text: request.params.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
                     destination_url: request.params.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
                     announcement_color: request.params.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
                     use_sandbox: request.params.get("use_sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
+                    privacy_status: request
+                        .params
+                        .get("privacy_status")
+                        .or_else(|| request.params.get("privacy_level"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    disable_comment: request
+                        .params
+                        .get("disable_comment")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    disable_duet: request
+                        .params
+                        .get("disable_duet")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    disable_stitch: request
+                        .params
+                        .get("disable_stitch")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    genre: request
+                        .params
+                        .get("genre")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                 },
                 meta.as_ref(),
             );
@@ -5491,6 +5530,11 @@ impl Core {
             .get("media_mime")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+        let mut media_filename = map
+            .get("media_filename")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let mut media_raw_bytes: Option<Vec<u8>> = None;
         if media_base64.as_deref().unwrap_or("").trim().is_empty() {
             if let Some(ref art_id) = media_artifact_id {
                 let (entry, path) = match crate::draft::media::resolve_artifact_path(&root, art_id) {
@@ -5536,7 +5580,18 @@ impl Core {
                 if media_mime.is_none() {
                     media_mime = Some(entry.mime);
                 }
-                media_base64 = Some(crate::x_crypto::base64_encode(&raw));
+                if media_filename.is_none() {
+                    media_filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string);
+                }
+                if crate::social::is_batch2_pr2c_platform(platform) {
+                    // Pass raw decoded binary bytes directly without base64 round-trip.
+                    media_raw_bytes = Some(raw);
+                } else {
+                    media_base64 = Some(crate::x_crypto::base64_encode(&raw));
+                }
             }
         }
 
@@ -5558,10 +5613,33 @@ impl Core {
             media_height: map.get("media_height").and_then(|v| v.as_u64()).map(|n| n as u32),
             media_bytes,
             media_mime,
+            media_filename,
+            media_raw_bytes,
             alt_text: map.get("alt_text").and_then(|v| v.as_str()).map(str::to_string),
             destination_url: map.get("destination_url").and_then(|v| v.as_str()).map(str::to_string),
             announcement_color: map.get("announcement_color").and_then(|v| v.as_str()).map(str::to_string),
             use_sandbox: map.get("use_sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
+            privacy_status: map
+                .get("privacy_status")
+                .or_else(|| map.get("privacy_level"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            disable_comment: map
+                .get("disable_comment")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            disable_duet: map
+                .get("disable_duet")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            disable_stitch: map
+                .get("disable_stitch")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            genre: map
+                .get("genre")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         };
         let preflight = crate::social::platforms::preflight_platform(platform, &req, Some(&meta));
         if !preflight.ok {
@@ -13217,10 +13295,10 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "social.status",
-            serde_json::json!({ "platform": "tiktok" }),
+            serde_json::json!({ "platform": "myspace" }),
         ));
         let res = resp.result.unwrap();
-        assert_eq!(res["platforms"][0]["platform"], "tiktok");
+        assert_eq!(res["platforms"][0]["platform"], "myspace");
         assert_eq!(res["platforms"][0]["status"], "unsupported");
 
         let (resp, _) = core.dispatch(&cv70_request(
@@ -13693,7 +13771,7 @@ printf 'cli:%s\n' "$prompt"
         let (resp, _) = core.dispatch(&cv70_request(
             2,
             "publish.preflight",
-            serde_json::json!({ "platform": "tiktok", "text": "hello" }),
+            serde_json::json!({ "platform": "myspace", "text": "hello" }),
         ));
         let res = resp.result.unwrap();
         assert_eq!(res["ok"], false);
