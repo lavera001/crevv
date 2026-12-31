@@ -353,8 +353,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <input className="input" id="planNameInput" data-testid="campPlanNameInput" type="text" value={plan.name} aria-label="Plan name" onChange={(e) => { if (e.target.value.trim()) act({ type: "plan/rename", planId: plan.id, name: e.target.value }); }} onBlur={() => act({ type: "ui/toast", text: `Renamed plan "${plan.name}"` })} style={{ fontSize: "15.5px", fontWeight: 700, padding: "4px 9px", minWidth: "240px" }} />
               <span className={`badge-pill ${statusBadge[0]}`}>{statusBadge[1]}</span>
-              <span className="badge-pill badge-active" title="Publishing always requires confirmation">
-                <UiIcon name="lock" size={10} /> Manual approval
+              <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`} data-testid="campApprovalBadge" title="Publishing always requires confirmation">
+                <UiIcon name={plan.autoApprove ? "bolt" : "lock"} size={10} /> {approvalBadgeLabel(plan.autoApprove)}
               </span>
             </div>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
