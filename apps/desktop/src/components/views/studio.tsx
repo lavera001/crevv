@@ -16,7 +16,7 @@
 
 import { MOCK_DESTINATIONS, type StudioState } from "../../bridge-contract.draft";
 import { createInitialWorkbenchData } from "../state/initial";
-import { publishHistory, type PublishHistoryRecordWire } from "../../bridge";
+import { engineSetActive, publishHistory, type PublishHistoryRecordWire } from "../../bridge";
 import { normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
@@ -24,7 +24,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   createSyncedDraft,
   defaultTitleFromText,
@@ -848,7 +848,21 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     style={{ width: "auto", padding: "3px 8px", fontSize: "11.5px" }}
                     value={eng?.engine_id ?? ""}
                     onChange={(e) => {
-                      if (e.target.value) act({ type: "home/setEngine", engineId: e.target.value });
+                      const nextId = e.target.value;
+                      if (!nextId) return;
+                      const row = engines.find((r) => r.engine_id === nextId);
+                      if (row?.kind === "cli") {
+                        void engineSetActive({ engine_id: nextId })
+                          .then(() => {
+                            act({ type: "home/setEngine", engineId: nextId });
+                            notifyEnginesChanged();
+                          })
+                          .catch((err) => {
+                            act({ type: "ui/toast", text: err instanceof Error ? err.message : "Failed to switch Local CLI" });
+                          });
+                        return;
+                      }
+                      act({ type: "home/setEngine", engineId: nextId });
                     }}
                   >
                     {engines.length ? engines.map((row) => (

@@ -778,7 +778,7 @@ pub fn run_cli_oneshot(
 }
 
 /// Resolve the launchable binary path for a `cli_id` without modifying config.
-fn resolve_binary_for_cli(
+pub(crate) fn resolve_binary_for_cli(
     root: &Path,
     cli_id: &str,
     custom_path: Option<&str>,

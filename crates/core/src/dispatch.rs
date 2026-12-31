@@ -2418,11 +2418,27 @@ impl Core {
                         entry.cli_id.as_deref(),
                         entry.command.as_deref(),
                     );
+                    let program = match entry.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(cmd) if std::path::Path::new(cmd).exists() => cmd.to_string(),
+                        _ => match crate::engine::cli_exec::resolve_binary_for_cli(&root, &cli_id, None) {
+                            Ok((_name, path, _model, _args)) => path.to_string_lossy().into_owned(),
+                            Err(err) => {
+                                return (
+                                    error(
+                                        request.id,
+                                        -32000,
+                                        &err.message,
+                                    ),
+                                    AfterResponse::Continue,
+                                );
+                            }
+                        },
+                    };
                     (
                         DraftJob::Cli {
                             cli_id,
                             display_name,
-                            program: entry.command.clone().unwrap_or_default(),
+                            program,
                             model: entry.model.clone(),
                             args: entry.args.clone(),
                         },

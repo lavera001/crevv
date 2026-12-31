@@ -388,17 +388,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       });
       act({ type: "ui/toast", text: `Created project "${name}"` });
       go("project");
+      return { prjId, newThreadId };
     };
-    if (intent === "project") {
-      createProjectAndOpen();
-      // Reset any local draft streaming feedback so Home stays clean.
-      setGenStream("");
-      setGenFinal(null);
-      setGenError(null);
-      setGenPhase("idle");
-      return;
-    }
-    createProjectAndOpen();
+    const { prjId, newThreadId } = createProjectAndOpen();
     // Infer target form from input text locally (never requires a manual selector).
     const resolvedForm: DraftForm = resolveAutoForm(text, []);
     // Media generation uses the media provider config; text uses writing engines.
@@ -419,7 +411,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       setNoEngineNotice(false);
       genMessageIdRef.current = msg.id;
       act({ type: "chat/updateMessage", messageId: msg.id, patch: { form: resolvedForm, genStatus: "running" } });
-      startHomeGeneration(text, "api", mediaMatch.provider_id, msg.id, resolvedForm);
+      startHomeGeneration(text, "api", mediaMatch.provider_id, msg.id, resolvedForm, { projectId: prjId, threadId: newThreadId });
       return;
     }
     // Only invoke draft.generate when a real engine from engine.list is configured.
@@ -437,7 +429,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     setNoEngineNotice(false);
     genMessageIdRef.current = msg.id;
     act({ type: "chat/updateMessage", messageId: msg.id, patch: { genStatus: "running" } });
-    startHomeGeneration(text, eng.kind, eng.engine_id, msg.id, "text");
+    startHomeGeneration(text, eng.kind, eng.engine_id, msg.id, "text", { projectId: prjId, threadId: newThreadId });
   }
 
   function startHomeGeneration(
@@ -446,6 +438,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     engineId: string,
     msgId?: string | null,
     form: DraftForm = "text",
+    target?: { projectId?: string; threadId?: string },
   ) {
     genInputRef.current = text;
     genFormRef.current = form;
@@ -495,7 +488,8 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       onTerminal: (snap) => {
         if (snap.draftId) setDraftGenerating(snap.draftId, false);
         if (snap.phase === "succeeded") {
-          setGenFinal(snap.text || genStreamRef.current);
+          const finalText = snap.text || genStreamRef.current;
+          setGenFinal(finalText);
           genStreamRef.current = "";
           setGenStream("");
           if (snap.draftId) {
@@ -511,6 +505,28 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                   genError: undefined,
                   ...(snap.artifacts && snap.artifacts.length > 0 ? { artifacts: snap.artifacts } : {}),
                 },
+              });
+            }
+            if (target?.projectId) {
+              act({
+                type: "studio/bindDraft",
+                projectId: target.projectId,
+                draftId: snap.draftId,
+                ...(finalText ? { title: defaultTitleFromText(finalText), body: finalText } : {}),
+              });
+            }
+            if (target?.threadId && finalText) {
+              act({
+                type: "chat/send",
+                message: {
+                  id: `m-ai-${Date.now()}`,
+                  role: "ai",
+                  text: finalText,
+                  draftId: snap.draftId,
+                  ...(snap.artifacts && snap.artifacts.length > 0 ? { artifacts: snap.artifacts } : {}),
+                },
+                intent: "quick",
+                threadId: target.threadId,
               });
             }
             void readSyncedDraft(snap.draftId).catch(() => {});
@@ -1396,7 +1412,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
           </div>
           <span className="home-intent-hint">
             {intent === "project"
-              ? "Creates a new project in Projects in space (Canvas + Studio) and opens it"
+              ? "Creates a new project (Canvas + Studio), generates an initial draft, and opens it"
               : "Drafts a short post with #hashtags — review it, then Confirm & Publish"}
           </span>
         </div>

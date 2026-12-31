@@ -1320,11 +1320,15 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         </div>
 
         <div style={{ background: "#0a0a0a", border: "1px solid var(--rule-light)", color: "#e8e8e8", borderRadius: "12px", padding: "14px", fontFamily: "var(--font-mono)", fontSize: "12px", lineHeight: 1.6, marginTop: "14px" }}>
+          <div style={{ fontSize: "11px", color: "#9ca3af", marginBottom: "6px" }} data-testid="setCliConsoleNote">
+            Command preview only — this panel does not execute shell commands.
+          </div>
           <div style={{ maxHeight: "110px", overflowY: "auto", marginBottom: "10px" }} id="settingsCliConsoleLog">
             {((s as { cliLogs?: string[] }).cliLogs ?? []).map((line, i) => <div key={i}>&gt; {line}</div>)}
+            {s.rescanMessage ? <div data-testid="setCliConsoleStatus">&gt; [preview only] {s.rescanMessage}</div> : null}
           </div>
           <div className="od-row">
-            <input id="settingsCliCmdInput" type="text" value={cliCmdDraft} onChange={(e) => setCliCmdDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }} placeholder="Try: crevv status | crevv keys | help" style={{ flex: 1, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px", padding: "7px 10px", color: "#fff", fontFamily: "var(--font-mono)", fontSize: "12px" }} data-testid="setCliCmdInput" />
+            <input id="settingsCliCmdInput" type="text" value={cliCmdDraft} onChange={(e) => setCliCmdDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }} placeholder="Preview only (does not execute shell commands)" style={{ flex: 1, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px", padding: "7px 10px", color: "#fff", fontFamily: "var(--font-mono)", fontSize: "12px" }} data-testid="setCliCmdInput" />
             <button type="button" className="pill-btn pill-sky pill-sm" data-testid="setCliRunBtn" onClick={() => { if (cliCmdDraft.trim()) { act({ type: "settings/cliAction", cliId: "cli-console", action: "run", value: cliCmdDraft.trim() }); setCliCmdDraft(""); } }}>Run</button>
           </div>
         </div>
