@@ -192,6 +192,7 @@ pub fn connect_pr3b(
                     ],
                     body: None,
                     form_encoded: false,
+                    max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if info_resp.status != 200 {
@@ -269,6 +270,7 @@ pub fn connect_pr3b(
                     headers: vec![("access-token".into(), access_token.clone())],
                     body: Some(json!({ "open_id": open_id, "access_token": access_token }).to_string()),
                     form_encoded: false,
+                    max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if info_resp.status != 200 {
@@ -635,6 +637,7 @@ pub fn publish_pr3b(
                     ],
                     body: Some(json!({ "name": filename, "utype": "0" }).to_string()),
                     form_encoded: false,
+                    max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if init_resp.status != 200 {
@@ -706,6 +709,7 @@ pub fn publish_pr3b(
                         ],
                         body: Some(json!({ "upload_token": upload_token }).to_string()),
                         form_encoded: false,
+                        max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 if !(200..300).contains(&comp_resp.status) {
@@ -743,6 +747,7 @@ pub fn publish_pr3b(
                         .to_string(),
                     ),
                     form_encoded: false,
+                    max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -845,6 +850,7 @@ pub fn publish_pr3b(
                         .to_string(),
                     ),
                     form_encoded: false,
+                    max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(

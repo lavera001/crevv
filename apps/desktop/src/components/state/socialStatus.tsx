@@ -2,7 +2,7 @@
  * socialStatus.tsx — Shared site-wide social connection state and declarative
  * platform registry client.
  *
- * Bluesky, X, and all 13 batch-1 platforms are driven by `social.platforms`,
+ * Bluesky, X, and all registered live-connectable platforms are driven by `social.platforms`,
  * `social.status`, `social.connect`, and `social.disconnect`. Startup checks
  * always pass `probe: false` (zero network traffic).
  * Other platforms remain local-note-only ("Local note only · unverified").
@@ -57,6 +57,8 @@ export const DEFAULT_LIVE_PLATFORM_IDS: readonly string[] = [
   "substack",
   "whatsapp_business",
   "vk",
+  "spotify",
+  "apple_podcasts",
 ];
 
 export const LIVE_CONNECTABLE_PLATFORMS = new Set<string>(DEFAULT_LIVE_PLATFORM_IDS);

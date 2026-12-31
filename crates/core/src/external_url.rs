@@ -86,6 +86,9 @@ pub const BILIBILI_CREATOR_URL: &str = "https://member.bilibili.com/platform/upl
 pub const DOUYIN_OPEN_URL: &str = "https://developer.open-douyin.com/";
 pub const DOUYIN_CREATOR_URL: &str = "https://creator.douyin.com/creator-micro/content/upload";
 pub const TOUTIAO_CREATOR_URL: &str = "https://mp.toutiao.com/profile_v4/graphic/publish";
+pub const SPOTIFY_CREATORS_SUBMIT_URL: &str = "https://podcasters.spotify.com/dash/submit";
+pub const SPOTIFY_CREATORS_DASH_URL: &str = "https://creators.spotify.com/";
+pub const APPLE_PODCASTS_CONNECT_URL: &str = "https://podcastsconnect.apple.com/";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -125,6 +128,9 @@ const STATIC_ALLOWLIST: &[&str] = &[
     DOUYIN_OPEN_URL,
     DOUYIN_CREATOR_URL,
     TOUTIAO_CREATOR_URL,
+    SPOTIFY_CREATORS_SUBMIT_URL,
+    SPOTIFY_CREATORS_DASH_URL,
+    APPLE_PODCASTS_CONNECT_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -1229,6 +1235,36 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-3b url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch4_pr4b_podcast_urls() {
+        for url in [
+            SPOTIFY_CREATORS_SUBMIT_URL,
+            SPOTIFY_CREATORS_DASH_URL,
+            APPLE_PODCASTS_CONNECT_URL,
+        ] {
+            assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
+        }
+
+        for bad in [
+            "http://podcasters.spotify.com/dash/submit",
+            "https://podcasters.spotify.com/dash/submit?foo=bar",
+            "https://podcasters.spotify.com.evil.example/dash/submit",
+            "http://creators.spotify.com/",
+            "https://creators.spotify.com/other",
+            "http://podcastsconnect.apple.com/",
+            "https://podcastsconnect.apple.com/?x=1",
+            "https://podcastsconnect.apple.com/#frag",
+            "https://127.0.0.1/dash/submit",
+            "https://user:pass@podcastsconnect.apple.com/",
+        ] {
+            assert_eq!(
+                validate_external_url(bad),
+                Err(ExternalUrlRejected),
+                "should reject PR-4b url {bad}"
             );
         }
     }

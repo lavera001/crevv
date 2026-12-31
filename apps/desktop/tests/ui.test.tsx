@@ -176,6 +176,9 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
       "http://127.0.0.1:53682/callback",
       "https://substack.com/publish/post",
       "https://substack.com/notes",
+      "https://podcasters.spotify.com/dash/submit",
+      "https://creators.spotify.com/",
+      "https://podcastsconnect.apple.com/",
     ]);
     const files = import.meta.glob("../src/**/*.{ts,tsx}", {
       eager: true,

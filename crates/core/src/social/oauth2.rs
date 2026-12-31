@@ -394,7 +394,7 @@ pub fn refresh_oauth2_token(
             url: config.token_url.to_string(),
             headers,
             body: Some(form),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", e.message))?;
 
@@ -548,7 +548,7 @@ pub fn exchange_manual_oauth2_code(
             url: config.token_url.to_string(),
             headers: vec![],
             body: Some(form),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", e.message))?;
 
@@ -685,7 +685,7 @@ pub fn start_generic_oauth2_flow(
                         })
                         .to_string(),
                     ),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| e.message.to_string())?;
             if !(200..300).contains(&reg.status) {
@@ -893,7 +893,7 @@ pub fn start_generic_oauth2_flow(
             url: token_url,
             headers,
             body: Some(form),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         }) {
             Ok(r) if (200..300).contains(&r.status) => r,
             _ => {

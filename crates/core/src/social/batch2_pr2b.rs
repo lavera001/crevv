@@ -292,7 +292,7 @@ pub fn connect_pr2b(
                     url: format!("{THREADS_GRAPH_BASE}/me?fields=id,username"),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -354,7 +354,7 @@ pub fn connect_pr2b(
                     url,
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -424,7 +424,7 @@ pub fn connect_pr2b(
                         ),
                         headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 if resp.status != 200 {
@@ -450,7 +450,7 @@ pub fn connect_pr2b(
                         url: format!("{META_GRAPH_BASE}/me/accounts?fields=id,name,access_token"),
                         headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 if resp.status != 200 {
@@ -571,7 +571,7 @@ pub fn status_pr2b(
                     format!("Bearer {}", access.expose()),
                 )],
                 body: None,
-                form_encoded: false,
+                form_encoded: false, max_response_bytes: None,
             })
             .map_err(|e| SocialAdapterError::new("network", e.message))?;
         let token_expired = resp.status == 401
@@ -878,7 +878,7 @@ pub fn fetch_threads_publishing_limit(
             ),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: None,
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", e.message))?;
     if resp.status != 200 {
@@ -911,7 +911,7 @@ pub fn fetch_instagram_publishing_limit(
             ),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: None,
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", e.message))?;
     if resp.status != 200 {
@@ -1041,7 +1041,7 @@ fn publish_threads(
                     url: format!("{THREADS_GRAPH_BASE}/{}/threads", percent_encode(uid)),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: Some(child_body),
-                    form_encoded: true,
+                    form_encoded: true, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -1077,7 +1077,7 @@ fn publish_threads(
                             ),
                             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                             body: None,
-                            form_encoded: false,
+                            form_encoded: false, max_response_bytes: None,
                         })
                         .map_err(|_| {
                             SocialAdapterError::unknown(
@@ -1149,7 +1149,7 @@ fn publish_threads(
             url: format!("{THREADS_GRAPH_BASE}/{}/threads", percent_encode(uid)),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: Some(container_body),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|_| {
             SocialAdapterError::unknown(
@@ -1180,7 +1180,7 @@ fn publish_threads(
             ),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: Some(format!("creation_id={}", percent_encode(&container_id))),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|_| {
             SocialAdapterError::unknown(
@@ -1262,7 +1262,7 @@ fn publish_instagram(
             url: format!("{META_GRAPH_BASE}/{}/media", percent_encode(ig_id)),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: Some(container_body),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|_| {
             SocialAdapterError::unknown(
@@ -1335,7 +1335,7 @@ fn publish_instagram(
                 ),
                 headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                 body: None,
-                form_encoded: false,
+                form_encoded: false, max_response_bytes: None,
             })
             .map_err(|_| {
                 SocialAdapterError::unknown(
@@ -1380,7 +1380,7 @@ fn publish_instagram(
             url: format!("{META_GRAPH_BASE}/{}/media_publish", percent_encode(ig_id)),
             headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
             body: Some(format!("creation_id={}", percent_encode(&container_id))),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|_| {
             SocialAdapterError::unknown(
@@ -1490,7 +1490,7 @@ fn publish_facebook(
             url: format!("{META_GRAPH_BASE}/{}/{endpoint}", percent_encode(&page_id)),
             headers: vec![("Authorization".to_string(), format!("Bearer {page_token}"))],
             body: Some(body),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
     } else {
         let mut parts = vec![("message", req.text.as_str())];
@@ -1509,7 +1509,7 @@ fn publish_facebook(
             url: format!("{META_GRAPH_BASE}/{}/feed", percent_encode(&page_id)),
             headers: vec![("Authorization".to_string(), format!("Bearer {page_token}"))],
             body: Some(body),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
     }
     .map_err(|_| {
@@ -1541,7 +1541,7 @@ fn publish_facebook(
                 url: format!("{META_GRAPH_BASE}/{}", percent_encode(&post_id)),
                 headers: vec![("Authorization".to_string(), format!("Bearer {page_token}"))],
                 body: Some("is_ai_generated=true".to_string()),
-                form_encoded: true,
+                form_encoded: true, max_response_bytes: None,
             })
             .map_err(|_| {
                 SocialAdapterError::unknown(

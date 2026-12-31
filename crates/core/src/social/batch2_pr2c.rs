@@ -355,7 +355,7 @@ fn query_tiktok_creator_info(
             url: TIKTOK_CREATOR_INFO_URL.into(),
             headers: vec![("Authorization".into(), format!("Bearer {token}"))],
             body: Some("{}".into()),
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", redact_pr2c_tokens(e.message, &[token])))?;
     if resp.status == 401 {
@@ -474,7 +474,7 @@ pub fn connect_pr2c(
                     url: YOUTUBE_CHANNELS_URL.into(),
                     headers: vec![("Authorization".into(), format!("Bearer {access_token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| {
                     SocialAdapterError::new(
@@ -591,7 +591,7 @@ pub fn connect_pr2c(
                     url: SOUNDCLOUD_ME_URL.into(),
                     headers: vec![("Authorization".into(), format!("OAuth {access_token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| {
                     SocialAdapterError::new(
@@ -1027,7 +1027,7 @@ fn publish_youtube(
                 ("X-Upload-Content-Length".into(), raw_bytes.len().to_string()),
             ],
             body: Some(payload.to_string()),
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", redact_pr2c_tokens(e.message, &[tok])))?;
 
@@ -1212,7 +1212,7 @@ fn publish_tiktok(
             url: init_url.into(),
             headers: vec![("Authorization".into(), format!("Bearer {tok}"))],
             body: Some(init_payload.to_string()),
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", redact_pr2c_tokens(e.message, &[tok])))?;
 

@@ -7,18 +7,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::external_url::{
-    BILIBILI_CREATOR_URL, BILIBILI_OPEN_URL, BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL,
-    DISCORD_DEV_PORTAL_URL, DISCORD_WEBHOOK_GUIDE_URL, DOUYIN_CREATOR_URL, DOUYIN_OPEN_URL,
-    DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, KUAISHOU_CREATOR_URL,
-    KUAISHOU_OPEN_URL, LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL,
-    PINTEREST_APPS_URL, REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL,
-    SOUNDCLOUD_APPS_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL, TIKTOK_DEVELOPERS_URL,
-    TOUTIAO_CREATOR_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL, VK_ACCESS_TOKEN_GUIDE_URL,
+    APPLE_PODCASTS_CONNECT_URL, BILIBILI_CREATOR_URL, BILIBILI_OPEN_URL,
+    BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
+    DISCORD_WEBHOOK_GUIDE_URL, DOUYIN_CREATOR_URL, DOUYIN_OPEN_URL, DRIBBBLE_APPS_URL,
+    FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL,
+    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
+    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, SOUNDCLOUD_APPS_URL,
+    SPOTIFY_CREATORS_SUBMIT_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL,
+    TIKTOK_DEVELOPERS_URL, TOUTIAO_CREATOR_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL,
+    VK_ACCESS_TOKEN_GUIDE_URL,
     VK_ADMIN_GROUPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
     WHATSAPP_BUSINESS_SYSTEM_USERS_URL, X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
 };
 
-/// Ordered list of all 35 platforms supported by the registry.
+/// Ordered list of all 37 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -55,6 +57,8 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "substack",
     "whatsapp_business",
     "vk",
+    "spotify",
+    "apple_podcasts",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,7 +333,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 35 declarative platform descriptors in UI display order.
+/// Return all 37 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -367,6 +371,8 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         substack_descriptor(),
         whatsapp_business_descriptor(),
         vk_descriptor(),
+        spotify_descriptor(),
+        apple_podcasts_descriptor(),
     ]
 }
 
@@ -3018,16 +3024,140 @@ fn vk_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn spotify_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "spotify".into(),
+        display_name: "Spotify (Podcast RSS)".into(),
+        category: "design_audio".into(),
+        batch: 4,
+        notice: Some("Spotify does not offer a public API to upload podcast episodes directly. Crevv validates your podcast RSS 2.0 feed, generates Spotify-compliant episode XML, and opens Spotify for Creators directly.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "podcast_rss_feed".into(),
+            label: "Podcast RSS 2.0 Feed".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: SPOTIFY_CREATORS_SUBMIT_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Enter your public HTTPS podcast RSS feed URL (and optional show defaults). Crevv validates Spotify's RSS Delivery Spec v1.10 and generates ready-to-publish episode XML.".into()),
+            warning: None,
+            fields: vec![
+                field("feed_url", "Podcast RSS feed URL", false, true, "https://feeds.example.com/show.xml", Some("Public HTTPS RSS 2.0 feed URL (port 443)."), false),
+                field("show_title", "Show title (optional)", false, false, "My Podcast", Some("Auto-filled from your live RSS feed if left blank."), false),
+                field("owner_email", "Owner email (optional)", false, false, "owner@example.com", Some("Used by Spotify for 8-digit RSS ownership verification."), false),
+                field("artwork_url", "Cover artwork URL (optional)", false, false, "https://cdn.example.com/cover.jpg", Some("1400–3000 px square JPEG or PNG over HTTPS."), true),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 4000,
+            length_unit: LengthUnit::Chars,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: true,
+            manual_import_url: Some(SPOTIFY_CREATORS_SUBMIT_URL.into()),
+            supports_permission_probe: true,
+            requires_public_media_url: true,
+            accepted_media_kinds: vec!["audio".into()],
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Package episodes for Spotify mobile discovery: <=60-char front-loaded title, punchy 2-line show-notes hook, clickable 00:00 chapter timestamps, and a closing listener Q&A/poll prompt.".into(),
+            hook_guide: "The first 120 characters of your episode description appear in Spotify's browse cards — state the core guest/topic and listener payoff immediately.".into(),
+            link_and_compliance_guide: "Host audio as MP3 (>=128 kbps) or MP4 AAC-LC (max 12h) on a public HTTPS URL; always use a new media URL when replacing audio or cover art, and never impersonate real voices without consent.".into(),
+            preflight_summary: "RSS 2.0 + iTunes XML validation, 4,000-char description limit, public HTTPS enclosure check, artwork 1400–3000 px check, and unique-GUID verification.".into(),
+            recommended_formats: vec!["podcast_episode_rss".into(), "show_notes".into()],
+            auto_adapt_prompt_hint: "Write Spotify podcast episode metadata: a <=60-char title, a 2-sentence hook, bulleted key takeaways, 00:00 chapter timestamps, and a listener poll question.".into(),
+            preflight_rules: vec!["podcast_rss_valid_xml".into(), "spotify_desc_4000".into(), "podcast_enclosure_https".into(), "podcast_guid_unique".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No public episode analytics API.".into(),
+            fields: vec![],
+            honest_note: "Spotify Web API does not expose creator episode streams or retention; view plays, starts, and audience demographics in Spotify for Creators.".into(),
+        },
+    }
+}
+
+fn apple_podcasts_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "apple_podcasts".into(),
+        display_name: "Apple Podcasts".into(),
+        category: "design_audio".into(),
+        batch: 4,
+        notice: Some("Individual creators distribute episodes via RSS 2.0 in Apple Podcasts Connect (Delegated Delivery API is restricted to participating hosting providers). Crevv validates Apple's strict RSS & byte-range requirements, generates episode XML, and opens Apple Podcasts Connect.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "podcast_rss_feed".into(),
+            label: "Podcast RSS 2.0 Feed".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: APPLE_PODCASTS_CONNECT_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Enter your canonical public HTTPS podcast RSS feed URL. Crevv checks Apple's official category taxonomy, artwork rules (1400–3000 px), and HTTP byte-range support (206 Partial Content).".into()),
+            warning: None,
+            fields: vec![
+                field("feed_url", "Podcast RSS feed URL", false, true, "https://feeds.example.com/show.xml", Some("Canonical public HTTPS RSS 2.0 feed URL."), false),
+                field("primary_category", "Primary Apple category (optional)", false, false, "Technology", Some("Must match Apple Podcasts official category taxonomy."), false),
+                field("explicit", "Explicit flag (optional)", false, false, "false", Some("Lowercase boolean: true or false."), false),
+                field("owner_email", "Owner email (optional)", false, false, "owner@example.com", Some("Used for show ownership contact in <itunes:owner>."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 4000,
+            length_unit: LengthUnit::Chars,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: true,
+            manual_import_url: Some(APPLE_PODCASTS_CONNECT_URL.into()),
+            supports_permission_probe: true,
+            requires_public_media_url: true,
+            accepted_media_kinds: vec!["audio".into()],
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: false,
+            tip_message: Some("Recommended to check: Apple Podcasts Guideline 1.11 requires disclosing synthetic voices or AI-generated audio in both episode metadata and audio. Plain-text AI script assistance does not require disclosure.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Keep episode titles clean and searchable without 'Ep. 12' prefixes (put numbers in <itunes:episode> and <itunes:season>); structure HTML show notes with <p>, <ul>, and timestamped highlights.".into(),
+            hook_guide: "Apple Podcasts ranks shows heavily on follower growth and episode completion — open with a tight 60-second audio hook and match the title to the exact listener search query.".into(),
+            link_and_compliance_guide: "Ensure artwork is 1400×1400–3000×3000 px RGB JPEG/PNG, audio hosting supports HTTP byte-range requests (206 Partial Content), and synthetic voices/AI audio are disclosed in both audio and metadata per Apple Guideline 1.11.".into(),
+            preflight_summary: "Apple category taxonomy check, <itunes:explicit> boolean check, HTTP byte-range (206) probe, artwork spec check, and Guideline 1.11 AI-audio reminder.".into(),
+            recommended_formats: vec!["podcast_episode_rss".into(), "apple_show_notes".into()],
+            auto_adapt_prompt_hint: "Write Apple Podcasts episode metadata: a clean searchable title (no episode number prefix), structured HTML show notes with bulleted takeaways and resource links, and suggested Apple category.".into(),
+            preflight_rules: vec!["podcast_rss_valid_xml".into(), "apple_category_taxonomy".into(), "apple_byte_range_206".into(), "apple_explicit_boolean".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No public creator analytics API.".into(),
+            fields: vec![],
+            honest_note: "Apple Podcasts Connect does not expose a public creator analytics API; view listeners, engaged listeners, and average consumption in Apple Podcasts Connect.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_35_platforms_with_distinct_strategies() {
+    fn registry_contains_all_37_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
         assert_eq!(all.len(), ALL_PLATFORM_IDS.len());
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 37);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -3094,6 +3224,7 @@ mod tests {
             "substack",
             "whatsapp_business",
             "vk",
+            "spotify",
         ] {
             let hint = evaluate_ai_disclosure_hint(community, AiMediaKind::RealisticImage, true);
             assert!(
@@ -3101,6 +3232,15 @@ mod tests {
                 "{community} must not auto-trigger AI disclosure tip"
             );
         }
+
+        // Apple Podcasts nudges on realistic AI audio (Guideline 1.11) without an API field.
+        assert!(!evaluate_ai_disclosure_hint("apple_podcasts", AiMediaKind::None, false).should_nudge);
+        assert!(!evaluate_ai_disclosure_hint("apple_podcasts", AiMediaKind::TextOnly, false).should_nudge);
+        let apple_audio_hint =
+            evaluate_ai_disclosure_hint("apple_podcasts", AiMediaKind::RealisticAudio, false);
+        assert!(apple_audio_hint.should_nudge);
+        assert!(!apple_audio_hint.supports_api_label);
+        assert!(apple_audio_hint.message.contains("1.11"));
 
         // Medium has platform-level distribution policy for undisclosed AI media (no API field).
         let medium_hint = evaluate_ai_disclosure_hint("medium", AiMediaKind::RealisticImage, true);

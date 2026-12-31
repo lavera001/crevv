@@ -641,6 +641,9 @@ export const X_DEVELOPER_CONSOLE_URL = "https://developer.x.com/en/portal/dashbo
 export const X_OAUTH2_CALLBACK_URL = "http://127.0.0.1:53682/callback";
 export const SUBSTACK_PUBLISH_URL = "https://substack.com/publish/post";
 export const SUBSTACK_NOTES_URL = "https://substack.com/notes";
+export const SPOTIFY_CREATORS_SUBMIT_URL = "https://podcasters.spotify.com/dash/submit";
+export const SPOTIFY_CREATORS_DASH_URL = "https://creators.spotify.com/";
+export const APPLE_PODCASTS_CONNECT_URL = "https://podcastsconnect.apple.com/";
 
 export type SocialConnectParams =
   | {
@@ -1020,6 +1023,15 @@ export type PublishPreflightResult = {
   ai_disclosure_hint?: AiDisclosureHintWire;
 };
 
+export type PodcastExportWire = {
+  feed_path: string;
+  item_xml: string;
+  show_notes: string;
+  warnings: string[];
+  ai_audio_reminder?: string | null;
+  official_url?: string | null;
+};
+
 export type PublishPostResult = {
   status: "published" | "exported_to_studio";
   record_id: string;
@@ -1034,6 +1046,7 @@ export type PublishPostResult = {
   formatted_text?: string;
   manual_import_url?: string | null;
   media_paths?: string[];
+  podcast_export?: PodcastExportWire;
 };
 
 export type PublishHistoryRecordWire = {

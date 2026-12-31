@@ -17,13 +17,15 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const SOCIAL_USER_AGENT: &str = "Crevv/0.1 (desktop publisher)";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SocialHttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub form_encoded: bool,
+    /// Optional per-request response body cap in bytes. Defaults to 2 MB when `None`.
+    pub max_response_bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,7 +87,8 @@ pub trait SocialHttpTransport: Send {
     fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError>;
 
     /// Execute an HTTP request and return selected safe response headers
-    /// (`location`, `x-ratelimit-*`, `ratelimit-*`, `retry-after`).
+    /// (`location`, `x-ratelimit-*`, `ratelimit-*`, `retry-after`,
+    /// `accept-ranges`, `content-type`, `content-length`).
     fn execute_with_headers(
         &mut self,
         req: &SocialHttpRequest,
@@ -123,6 +126,9 @@ impl PinnedSocialHttpTransport {
             let lower = name.as_str().to_ascii_lowercase();
             let keep = lower == "location"
                 || lower == "retry-after"
+                || lower == "accept-ranges"
+                || lower == "content-type"
+                || lower == "content-length"
                 || lower.starts_with("x-ratelimit-")
                 || lower.starts_with("ratelimit-");
             if !keep {
@@ -137,19 +143,20 @@ impl PinnedSocialHttpTransport {
 
     fn read_response_with_headers(
         response: ureq::http::Response<ureq::Body>,
+        max_bytes: usize,
     ) -> Result<SocialHttpResponseWithHeaders, SocialHttpError> {
         let status = response.status().as_u16();
         let headers = Self::extract_safe_headers(response.headers());
         let mut reader = response
             .into_body()
             .into_reader()
-            .take((MAX_RESPONSE_BYTES + 1) as u64);
+            .take((max_bytes + 1) as u64);
         let mut buf = Vec::new();
         reader.read_to_end(&mut buf).map_err(|_| SocialHttpError {
             kind: SocialHttpErrorKind::Network,
             message: "Failed reading server response.",
         })?;
-        if buf.len() > MAX_RESPONSE_BYTES {
+        if buf.len() > max_bytes {
             return Err(SocialHttpError {
                 kind: SocialHttpErrorKind::ResponseTooLarge,
                 message: "Server response exceeded size limit.",
@@ -165,8 +172,9 @@ impl PinnedSocialHttpTransport {
 
     fn read_response(
         response: ureq::http::Response<ureq::Body>,
+        max_bytes: usize,
     ) -> Result<SocialHttpResponse, SocialHttpError> {
-        let r = Self::read_response_with_headers(response)?;
+        let r = Self::read_response_with_headers(response, max_bytes)?;
         Ok(SocialHttpResponse {
             status: r.status,
             body: r.body,
@@ -203,6 +211,13 @@ impl PinnedSocialHttpTransport {
         let result = match req.method.as_str() {
             "GET" => {
                 let mut builder = agent.get(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
+                for (k, v) in &req.headers {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+                builder.call()
+            }
+            "HEAD" => {
+                let mut builder = agent.head(&req.url).header(USER_AGENT, SOCIAL_USER_AGENT);
                 for (k, v) in &req.headers {
                     builder = builder.header(k.as_str(), v.as_str());
                 }
@@ -247,7 +262,7 @@ impl PinnedSocialHttpTransport {
 impl SocialHttpTransport for PinnedSocialHttpTransport {
     fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
         let response = Self::send_request(req)?;
-        Self::read_response(response)
+        Self::read_response(response, req.max_response_bytes.unwrap_or(MAX_RESPONSE_BYTES))
     }
 
     fn execute_with_headers(
@@ -255,7 +270,10 @@ impl SocialHttpTransport for PinnedSocialHttpTransport {
         req: &SocialHttpRequest,
     ) -> Result<SocialHttpResponseWithHeaders, SocialHttpError> {
         let response = Self::send_request(req)?;
-        Self::read_response_with_headers(response)
+        Self::read_response_with_headers(
+            response,
+            req.max_response_bytes.unwrap_or(MAX_RESPONSE_BYTES),
+        )
     }
 
     fn execute_bytes(
@@ -306,7 +324,7 @@ impl SocialHttpTransport for PinnedSocialHttpTransport {
         };
 
         let response = result.map_err(Self::map_ureq_error)?;
-        Self::read_response(response)
+        Self::read_response(response, MAX_RESPONSE_BYTES)
     }
 }
 
@@ -396,4 +414,68 @@ pub fn validate_slack_webhook_url(raw: &str) -> Result<String, &'static str> {
         return Err("Webhook URL must not include query parameters or fragments.");
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_safe_headers_keeps_podcast_and_ratelimit_headers_only() {
+        let mut map = ureq::http::HeaderMap::new();
+        map.insert("accept-ranges", "bytes".parse().unwrap());
+        map.insert("content-type", "audio/mpeg".parse().unwrap());
+        map.insert("content-length", "123456".parse().unwrap());
+        map.insert("location", "https://feeds.example.com/final.xml".parse().unwrap());
+        map.insert("retry-after", "30".parse().unwrap());
+        map.insert("x-ratelimit-remaining", "9".parse().unwrap());
+        map.insert("set-cookie", "session=secret".parse().unwrap());
+        map.insert("authorization", "Bearer secret".parse().unwrap());
+
+        let kept = PinnedSocialHttpTransport::extract_safe_headers(&map);
+        let has = |k: &str, v: &str| kept.iter().any(|(hk, hv)| hk == k && hv == v);
+        assert!(has("accept-ranges", "bytes"));
+        assert!(has("content-type", "audio/mpeg"));
+        assert!(has("content-length", "123456"));
+        assert!(has("location", "https://feeds.example.com/final.xml"));
+        assert!(has("retry-after", "30"));
+        assert!(has("x-ratelimit-remaining", "9"));
+        assert!(!kept.iter().any(|(hk, _)| hk == "set-cookie" || hk == "authorization"));
+    }
+
+    #[test]
+    fn read_response_enforces_default_and_custom_max_response_bytes() {
+        let body = "a".repeat(64);
+        let ok_resp = ureq::http::Response::builder()
+            .status(200)
+            .header("accept-ranges", "bytes")
+            .body(ureq::Body::builder().data(body.clone()))
+            .unwrap();
+        let parsed = PinnedSocialHttpTransport::read_response_with_headers(ok_resp, 64).unwrap();
+        assert_eq!(parsed.status, 200);
+        assert_eq!(parsed.header("accept-ranges"), Some("bytes"));
+        assert_eq!(parsed.body.len(), 64);
+
+        let too_big = ureq::http::Response::builder()
+            .status(200)
+            .body(ureq::Body::builder().data(body))
+            .unwrap();
+        let err = PinnedSocialHttpTransport::read_response_with_headers(too_big, 63).unwrap_err();
+        assert_eq!(err.kind, SocialHttpErrorKind::ResponseTooLarge);
+    }
+
+    #[test]
+    fn head_request_rejects_private_or_http_url_without_echoing_secret() {
+        let mut transport = PinnedSocialHttpTransport;
+        let err = transport
+            .execute_with_headers(&SocialHttpRequest {
+                method: "HEAD".into(),
+                url: "http://127.0.0.1/private-audio.mp3?token=secret".into(),
+                headers: vec![("Range".into(), "bytes=0-1".into())],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, SocialHttpErrorKind::InvalidUrl);
+        assert!(!err.message.contains("secret"));
+    }
 }
