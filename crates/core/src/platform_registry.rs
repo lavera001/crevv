@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 use crate::external_url::{
     BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
     DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
-    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
-    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, SOUNDCLOUD_APPS_URL,
-    TELEGRAM_BOTFATHER_URL, TIKTOK_DEVELOPERS_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL,
+    KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL, LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL,
+    NOSTR_GUIDE_URL, PINTEREST_APPS_URL, REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL,
+    SLACK_APPS_URL, SOUNDCLOUD_APPS_URL, TELEGRAM_BOTFATHER_URL, TIKTOK_DEVELOPERS_URL,
+    TUMBLR_APPS_URL, TWITCH_APPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
     X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
 };
 
-/// Ordered list of all 26 platforms supported by the registry.
+/// Ordered list of all 29 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -43,6 +44,9 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "youtube",
     "tiktok",
     "soundcloud",
+    "wechatmp",
+    "weibo",
+    "kuaishou",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,7 +321,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 26 declarative platform descriptors in UI display order.
+/// Return all 29 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -346,6 +350,9 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         youtube_descriptor(),
         tiktok_descriptor(),
         soundcloud_descriptor(),
+        wechatmp_descriptor(),
+        weibo_descriptor(),
+        kuaishou_descriptor(),
     ]
 }
 
@@ -2094,15 +2101,398 @@ fn soundcloud_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn cac_ai_disclosure_policy() -> AiDisclosurePolicy {
+    AiDisclosurePolicy {
+        requires_label_or_throttles: true,
+        has_api_label_field: false,
+        tip_message: Some(
+            "Recommended: enable this platform's AI-generated content label before publishing realistic AI media to comply with domestic AI labeling rules and avoid distribution throttling."
+                .into(),
+        ),
+    }
+}
+
+fn wechatmp_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "wechatmp".into(),
+        display_name: "WeChat Official Account".into(),
+        category: "blog".into(),
+        batch: 3,
+        notice: Some(
+            "Direct Draft Box API requires BYO AppID/AppSecret and an allowlisted egress IP (errcode 40164). Mass push to subscriber chat lists still requires admin QR confirmation in WeChat MP."
+                .into(),
+        ),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "app_credentials".into(),
+                label: "AppID & AppSecret".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: WECHATMP_PORTAL_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Find AppID and AppSecret under Settings & Development > Basic Configuration in WeChat MP. Add your current public IP to the IP whitelist."
+                        .into(),
+                ),
+                warning: Some(
+                    "FreePublish (optional) publishes to your profile page only — it does not trigger subscriber chat-list mass notifications."
+                        .into(),
+                ),
+                fields: vec![
+                    AuthFieldDescriptor {
+                        key: "app_id".into(),
+                        label: "AppID".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "wx1234567890abcdef".into(),
+                        help: Some("Official Account AppID.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "app_secret".into(),
+                        label: "AppSecret".into(),
+                        secret: true,
+                        required: true,
+                        placeholder: "Enter AppSecret".into(),
+                        help: Some("Stored securely in the OS Keychain.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "default_author".into(),
+                        label: "Default Author (optional)".into(),
+                        secret: false,
+                        required: false,
+                        placeholder: "Your name or studio".into(),
+                        help: Some("Optional author shown on WeChat MP drafts.".into()),
+                        advanced: false,
+                    },
+                ],
+            },
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Creator Studio Export".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: WECHATMP_PORTAL_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "No static egress IP? Copy inline-styled HTML and paste directly into WeChat MP."
+                        .into(),
+                ),
+                warning: None,
+                fields: vec![],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 20_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: None,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "draft".into(),
+            content_format: ContentFormat::Html,
+            supports_manual_import: true,
+            manual_import_url: Some(WECHATMP_PORTAL_URL.into()),
+            supports_test_draft: true,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Structure long-form essays into scannable 3-5 line mobile paragraphs with clear section subheadings and a concise summary box; WeChat readers scan inside chat sessions.".into(),
+            hook_guide: "Lead with a 12-28 character curiosity- or value-driven title paired with a clean 2.35:1 cover image; open the first 120 characters with the core tension because it doubles as the card digest.".into(),
+            link_and_compliance_guide: "Non-verified accounts cannot insert clickable external URLs in body text — use Read More (content_source_url) or reference links at the bottom; follow WeChat original-content and CAC AI-media declaration rules.".into(),
+            preflight_summary: "Title <= 64 chars, digest <= 120 chars, cover image attached for Draft Box, inline HTML styles only, and egress IP allowlisted.".into(),
+            recommended_formats: vec!["Long-form HTML essay (news)".into(), "Image-text post (newspic)".into(), "Tutorial with summary box".into()],
+            auto_adapt_prompt_hint: "Format as a WeChat Official Account article with a crisp title (<= 64 chars), 120-char digest, short 3-5 line mobile paragraphs, and clean subheadings.".into(),
+            preflight_rules: vec!["wechatmp_title_64".into(), "wechatmp_digest_120".into(), "wechatmp_cover_image_for_draft".into(), "wechatmp_inline_html".into(), "wechatmp_ip_whitelist".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Verified accounts expose article summary stats via datacube/getarticlesummary.".into(),
+            fields: vec!["int_page_read_user".into(), "share_user".into(), "add_to_fav_user".into()],
+            honest_note: "Personal unverified accounts do not expose metrics APIs; Studio Export mode records handoffs only.".into(),
+        },
+    }
+}
+
+fn weibo_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "weibo".into(),
+        display_name: "Weibo".into(),
+        category: "microblog".into(),
+        batch: 3,
+        notice: Some(
+            "Creator Studio Export is recommended for personal accounts. Optional OAuth 2.0 API (statuses/share.json) requires an approved Safe Domain URL and truncates/rejects posts over 140 characters."
+                .into(),
+        ),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Creator Studio Export".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: WEIBO_WEB_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Copy formatted post text and hashtags, then publish directly on weibo.com."
+                        .into(),
+                ),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 API (Safe Domain)".into(),
+                recommended: false,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: WEIBO_OPEN_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Use a manual HTTPS authorization code exchange. Every share.json post must include a link under your app's verified Safe Domain."
+                        .into(),
+                ),
+                warning: Some(
+                    "API statuses/share.json enforces a 140-character limit and restricts #topic# syntax."
+                        .into(),
+                ),
+                fields: vec![
+                    AuthFieldDescriptor {
+                        key: "client_id".into(),
+                        label: "App Key".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "Weibo App Key".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "client_secret".into(),
+                        label: "App Secret".into(),
+                        secret: true,
+                        required: true,
+                        placeholder: "Weibo App Secret".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "redirect_uri".into(),
+                        label: "HTTPS Redirect URI".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "https://your-domain.example/weibo/callback".into(),
+                        help: Some("Must match your app's registered callback URL.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "safe_domain_url".into(),
+                        label: "Safe Domain URL".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "https://your-safe-domain.example/".into(),
+                        help: Some("Required by Weibo statuses/share.json.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "code".into(),
+                        label: "Authorization Code".into(),
+                        secret: true,
+                        required: false,
+                        placeholder: "Paste the code returned to your HTTPS redirect URI".into(),
+                        help: Some("Paste after clicking Authorize in your browser.".into()),
+                        advanced: false,
+                    },
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 2000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(3),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(WEIBO_WEB_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: true,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Front-load a sharp viewpoint or breaking insight in the first 2 lines before Weibo's Expand fold; pair with 1-9 cohesive images (9-grid or 3-grid) for higher feed dwell time.".into(),
+            hook_guide: "Anchor to 1-2 active #Topic# hashtags (in web Studio) and ask a polarizing or experience-sharing question to spark early comment velocity within the first 30 minutes.".into(),
+            link_and_compliance_guide: "External non-Weibo links trigger interstitial warnings and reduce organic reach; place links in the first comment or use Safe Domain cards; avoid aggressive promotional keywords.".into(),
+            preflight_summary: "Check 140-char fold (strict for API share.json), verify Safe Domain URL if using OAuth API, limit #Topic# tags to <= 3, and verify image count.".into(),
+            recommended_formats: vec!["Short opinion post".into(), "3- or 9-image thread card".into(), "Topic-anchored update".into()],
+            auto_adapt_prompt_hint: "Write a punchy Weibo post that hooks in the first 2 lines (under 140 chars if using API share.json), with up to 2 #Topic# tags and an engaging question.".into(),
+            preflight_rules: vec!["weibo_140_char_fold".into(), "weibo_safe_domain_url".into(), "weibo_max_3_tags".into(), "weibo_image_check".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No general personal metrics API is exposed.".into(),
+            fields: vec![],
+            honest_note: "Track engagement directly inside Weibo Creator Center.".into(),
+        },
+    }
+}
+
+fn kuaishou_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "kuaishou".into(),
+        display_name: "Kuaishou".into(),
+        category: "video".into(),
+        batch: 3,
+        notice: Some(
+            "Creator Studio Export is recommended for personal creators. Optional Open Platform OAuth 2.0 (user_video_publish) requires app review and a public HTTPS redirect URI."
+                .into(),
+        ),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Creator Studio Export".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: KUAISHOU_CREATOR_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Copy caption and hashtags, copy your local video path, and upload in Kuaishou Creator Studio."
+                        .into(),
+                ),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 API (Approved App)".into(),
+                recommended: false,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: KUAISHOU_OPEN_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Uses manual HTTPS authorization code exchange with Kuaishou's app_id parameter."
+                        .into(),
+                ),
+                warning: Some(
+                    "user_video_publish scope requires Kuaishou Open Platform app review."
+                        .into(),
+                ),
+                fields: vec![
+                    AuthFieldDescriptor {
+                        key: "app_id".into(),
+                        label: "App ID (app_id)".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "Kuaishou app_id".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "app_secret".into(),
+                        label: "App Secret".into(),
+                        secret: true,
+                        required: true,
+                        placeholder: "Kuaishou app_secret".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "redirect_uri".into(),
+                        label: "HTTPS Redirect URI".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "https://your-domain.example/kuaishou/callback".into(),
+                        help: Some("Must match your approved app callback URL.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "code".into(),
+                        label: "Authorization Code".into(),
+                        secret: true,
+                        required: false,
+                        placeholder: "Paste the code returned to your HTTPS redirect URI".into(),
+                        help: Some("Paste after authorizing in your browser.".into()),
+                        advanced: false,
+                    },
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 500,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(KUAISHOU_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Use direct, conversational, grounded language that speaks to everyday utility or authentic behind-the-scenes craft — Kuaishou's fairness-weighted trust graph rewards relatability over polished ad copy.".into(),
+            hook_guide: "Deliver visual payoff or spoken hook in the first 2 seconds and design a high-contrast vertical cover with 4-8 bold words readable in the double-column discovery grid.".into(),
+            link_and_compliance_guide: "Avoid third-party contact handles or off-platform funnel prompts in captions/subtitles; toggle Kuaishou's native AI synthesis label for realistic AI video/audio.".into(),
+            preflight_summary: "Confirm vertical MP4/MOV video attached, caption <= 500 chars, <= 5 # hashtags, cover frame planned, and AI label reminder checked if realistic AI media.".into(),
+            recommended_formats: vec!["Vertical short video (MP4/MOV)".into(), "Authentic behind-the-scenes clip".into(), "Everyday utility demo".into()],
+            auto_adapt_prompt_hint: "Write a direct, conversational Kuaishou caption under 500 chars with up to 5 #hashtags and zero off-platform contact prompts.".into(),
+            preflight_rules: vec!["kuaishou_video_required".into(), "kuaishou_caption_500".into(), "kuaishou_max_5_tags".into(), "kuaishou_ai_label_reminder".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Approved Open Platform OAuth apps can read basic video counts.".into(),
+            fields: vec!["view_count".into(), "like_count".into(), "comment_count".into()],
+            honest_note: "Studio Export mode does not fetch analytics; view stats inside Kuaishou Creator Studio.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_26_platforms_with_distinct_strategies() {
+    fn registry_contains_all_29_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
-        assert_eq!(all.len(), 26);
+        assert_eq!(all.len(), 29);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -2112,11 +2502,28 @@ mod tests {
         // Every platform must have a unique rewrite guide and preflight rule set.
         let rewrite_guides: HashSet<&str> =
             all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
-        assert_eq!(rewrite_guides.len(), 26, "rewrite guides must be distinct");
+        assert_eq!(rewrite_guides.len(), 29, "rewrite guides must be distinct");
 
         let preflight_sets: HashSet<Vec<String>> =
             all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
-        assert_eq!(preflight_sets.len(), 26, "preflight rules must be distinct");
+        assert_eq!(preflight_sets.len(), 29, "preflight rules must be distinct");
+    }
+
+    #[test]
+    fn batch3_pr3a_ai_disclosure_policy_nudges_only_realistic_media() {
+        for id in ["wechatmp", "weibo", "kuaishou"] {
+            assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::None, false).should_nudge);
+            assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, false).should_nudge);
+            for kind in [
+                AiMediaKind::RealisticImage,
+                AiMediaKind::RealisticVideo,
+                AiMediaKind::RealisticAudio,
+            ] {
+                let hint = evaluate_ai_disclosure_hint(id, kind, false);
+                assert!(hint.should_nudge, "{id} should nudge for {kind:?}");
+                assert!(!hint.supports_api_label, "{id} has no API AI label field");
+            }
+        }
     }
 
     #[test]

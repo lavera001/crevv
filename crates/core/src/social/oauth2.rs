@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::external_url::{
-    validate_external_url, ALLOWED_DRIBBBLE_SCOPES, ALLOWED_LINKEDIN_SCOPES,
-    ALLOWED_MASTODON_SCOPES, ALLOWED_PINTEREST_SCOPES, ALLOWED_REDDIT_SCOPES,
-    ALLOWED_SOUNDCLOUD_SCOPES, ALLOWED_TIKTOK_SCOPES, ALLOWED_TUMBLR_SCOPES, ALLOWED_TWITCH_SCOPES,
-    ALLOWED_YOUTUBE_SCOPES, DRIBBBLE_OAUTH2_AUTHORIZE_URL, LINKEDIN_OAUTH2_AUTHORIZE_URL,
+    validate_external_url, ALLOWED_DRIBBBLE_SCOPES, ALLOWED_KUAISHOU_SCOPES,
+    ALLOWED_LINKEDIN_SCOPES, ALLOWED_MASTODON_SCOPES, ALLOWED_PINTEREST_SCOPES,
+    ALLOWED_REDDIT_SCOPES, ALLOWED_SOUNDCLOUD_SCOPES, ALLOWED_TIKTOK_SCOPES,
+    ALLOWED_TUMBLR_SCOPES, ALLOWED_TWITCH_SCOPES, ALLOWED_WEIBO_SCOPES, ALLOWED_YOUTUBE_SCOPES,
+    DRIBBBLE_OAUTH2_AUTHORIZE_URL, KUAISHOU_OAUTH2_AUTHORIZE_URL, LINKEDIN_OAUTH2_AUTHORIZE_URL,
     PINTEREST_OAUTH2_AUTHORIZE_URL, REDDIT_OAUTH2_AUTHORIZE_URL, SOUNDCLOUD_OAUTH2_AUTHORIZE_URL,
     TIKTOK_OAUTH2_AUTHORIZE_URL, TUMBLR_OAUTH2_AUTHORIZE_URL, TWITCH_OAUTH2_AUTHORIZE_URL,
-    X_OAUTH2_REDIRECT_URI, YOUTUBE_OAUTH2_AUTHORIZE_URL,
+    WEIBO_OAUTH2_AUTHORIZE_URL, X_OAUTH2_REDIRECT_URI, YOUTUBE_OAUTH2_AUTHORIZE_URL,
 };
 use crate::keyring::KeyringStore;
 use crate::publish::sha256_bytes;
@@ -224,6 +225,36 @@ pub fn static_oauth2_provider_config(platform: &str) -> Option<OAuth2ProviderCon
             use_basic_auth_token_exchange: false,
             extra_authorize_param: None,
         }),
+        "weibo" => Some(OAuth2ProviderConfig {
+            platform: "weibo",
+            authorize_url: WEIBO_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://api.weibo.com/oauth2/access_token",
+            client_id_param: "client_id",
+            pkce_encoding: None,
+            requires_client_secret: true,
+            scope_separator: ",",
+            allowed_scopes: ALLOWED_WEIBO_SCOPES,
+            default_scopes: &[],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "kuaishou" => Some(OAuth2ProviderConfig {
+            platform: "kuaishou",
+            authorize_url: KUAISHOU_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://open.kuaishou.com/oauth2/access_token",
+            client_id_param: "app_id",
+            pkce_encoding: None,
+            requires_client_secret: true,
+            scope_separator: ",",
+            allowed_scopes: ALLOWED_KUAISHOU_SCOPES,
+            default_scopes: &["user_info", "user_video_publish"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
         _ => None,
     }
 }
@@ -238,7 +269,7 @@ pub fn build_authorize_url(
     scopes: Option<&[&str]>,
 ) -> Result<String, String> {
     let chosen = scopes.unwrap_or(config.default_scopes);
-    if chosen.is_empty() && config.platform != "soundcloud" {
+    if chosen.is_empty() && !matches!(config.platform, "soundcloud" | "weibo") {
         return Err("At least one OAuth scope is required.".into());
     }
     for s in chosen {
@@ -386,6 +417,153 @@ pub fn refresh_oauth2_token(
     Ok(RefreshedOAuth2Token {
         access_token: new_access,
         refresh_token: new_refresh,
+        expires_at,
+    })
+}
+
+/// Build and allowlist-validate a manual HTTPS OAuth 2.0 authorization URL for
+/// platforms that require registered public HTTPS redirect URIs (e.g. Weibo, Kuaishou).
+pub fn build_manual_https_authorize_url(
+    config: &OAuth2ProviderConfig,
+    client_id: &str,
+    redirect_uri: &str,
+    state: Option<&str>,
+    scopes: Option<&[&str]>,
+) -> Result<String, SocialAdapterError> {
+    let cid = client_id.trim();
+    if cid.is_empty() {
+        return Err(SocialAdapterError::new(
+            "invalid_params",
+            format!("{} is required.", config.client_id_param),
+        ));
+    }
+    let redirect = redirect_uri.trim();
+    crevv_adapters::validate_public_url_443(redirect, "https").map_err(|_| {
+        SocialAdapterError::new(
+            "invalid_url",
+            "Redirect URI must be a public HTTPS URL on port 443.",
+        )
+    })?;
+    let state_val = match state.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None => gen_token(16).map_err(|m| SocialAdapterError::new("crypto_error", m))?,
+    };
+    let url = build_authorize_url(config, cid, redirect, &state_val, None, scopes)
+        .map_err(|m| SocialAdapterError::new("invalid_params", m))?;
+    validate_external_url(&url).map_err(|_| {
+        SocialAdapterError::new(
+            "invalid_url",
+            "Generated authorization URL failed allowlist validation.",
+        )
+    })?;
+    Ok(url)
+}
+
+/// Exchange a user-pasted authorization `code` for tokens using a public HTTPS
+/// `redirect_uri` over `SocialHttpTransport` (no loopback listener required).
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_manual_oauth2_code(
+    config: &OAuth2ProviderConfig,
+    client_id: &str,
+    client_secret: &str,
+    redirect_uri: &str,
+    code: &str,
+    now_secs: u64,
+    keyring: &dyn KeyringStore,
+    http: &mut dyn SocialHttpTransport,
+) -> Result<RefreshedOAuth2Token, SocialAdapterError> {
+    let cid = client_id.trim();
+    let csec = client_secret.trim();
+    let redirect = redirect_uri.trim();
+    let auth_code = code.trim();
+    if cid.is_empty() || auth_code.is_empty() {
+        return Err(SocialAdapterError::new(
+            "invalid_params",
+            "Client ID and authorization code are required.",
+        ));
+    }
+    if config.requires_client_secret && csec.is_empty() {
+        return Err(SocialAdapterError::new(
+            "invalid_params",
+            "Client secret is required.",
+        ));
+    }
+    crevv_adapters::validate_public_url_443(redirect, "https").map_err(|_| {
+        SocialAdapterError::new(
+            "invalid_url",
+            "Redirect URI must be a public HTTPS URL on port 443.",
+        )
+    })?;
+
+    let mut form = format!(
+        "grant_type=authorization_code&{}={}&redirect_uri={}&code={}",
+        config.client_id_param,
+        percent_encode(cid),
+        percent_encode(redirect),
+        percent_encode(auth_code),
+    );
+    if !csec.is_empty() {
+        let secret_param = if config.client_id_param == "app_id" {
+            "app_secret"
+        } else {
+            "client_secret"
+        };
+        form.push_str(&format!("&{secret_param}={}", percent_encode(csec)));
+    }
+
+    let resp = http
+        .execute(&SocialHttpRequest {
+            method: "POST".into(),
+            url: config.token_url.to_string(),
+            headers: vec![],
+            body: Some(form),
+            form_encoded: true,
+        })
+        .map_err(|e| SocialAdapterError::new("network", e.message))?;
+
+    if !(200..300).contains(&resp.status) {
+        return Err(SocialAdapterError::new(
+            "auth_failed",
+            "Authorization code exchange failed. Verify your app credentials, redirect URI, and code.",
+        ));
+    }
+    let data = resp.json().ok_or_else(|| {
+        SocialAdapterError::new("invalid_response", "Invalid token exchange response.")
+    })?;
+    let access_token = data
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            SocialAdapterError::new(
+                "invalid_response",
+                "Token exchange did not return an access token.",
+            )
+        })?;
+    let refresh_token = data
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let expires_at = data
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .map(|secs| now_secs.saturating_add(secs));
+
+    save_secret_bounded(keyring, config.platform, "access", &access_token)?;
+    if let Some(ref r) = refresh_token {
+        save_secret_bounded(keyring, config.platform, "refresh", r)?;
+    }
+    if !csec.is_empty() {
+        save_secret_bounded(keyring, config.platform, "client_secret", csec)?;
+    }
+
+    Ok(RefreshedOAuth2Token {
+        access_token,
+        refresh_token,
         expires_at,
     })
 }

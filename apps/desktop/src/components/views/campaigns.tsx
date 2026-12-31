@@ -187,6 +187,78 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     };
   }, [plan?.id]);
 
+  const createBatchPlan = (options?: {
+    name?: string;
+    days?: number;
+    perDay?: number;
+    platforms?: string[];
+    source?: string;
+  }) => {
+    const id = `plan-${Date.now()}`;
+    act({
+      type: "campaign/create",
+      campaign: {
+        id,
+        name: options?.name ?? "New batch plan",
+        kind: "batch",
+        startDate: wb.calendar.todayIso || getLocalTodayParts().todayIso,
+        days: options?.days ?? 7,
+        perDay: options?.perDay ?? 2,
+        platforms: options?.platforms ?? [],
+        personaId: wb.activePersonaId || "",
+        autoApprove: false,
+        status: "draft",
+        assetIds: [],
+        source: options?.source ?? "",
+        preparedAt: "",
+        dryRunAt: "",
+        expanded: false,
+        lastAction: "Not prepared yet",
+      },
+    });
+    act({ type: "campaign/setActive", planId: id });
+  };
+
+  const renderPlanList = (activeId: string | null) => (
+    <aside className="campaign-list od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="campaign-list">
+      <div className="od-row" style={{ justifyContent: "space-between" }}>
+        <strong style={{ fontSize: "12.5px" }}>Batch plans</strong>
+        <button
+          type="button"
+          className="pill-btn pill-light pill-sm"
+          id="planNewBtn"
+          data-testid="campNewPlanBtn"
+          aria-label="New campaign plan"
+          title="New campaign plan"
+          onClick={() => createBatchPlan()}
+        >
+          <UiIcon name="plus" size={12} />
+        </button>
+      </div>
+      {plans.map((p) => (
+        <button
+          type="button"
+          key={p.id}
+          className={`camp-plan-card${p.id === activeId ? " active" : ""}`}
+          data-testid={`campPlan-${p.id}`}
+          onClick={() => act({ type: "campaign/setActive", planId: p.id })}
+          aria-pressed={p.id === activeId}
+          aria-label={`Select plan ${p.name}`}
+        >
+          <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
+            <strong className="od-truncate" style={{ fontSize: "13px" }}>{p.name}</strong>
+            <span className={`badge-pill ${p.status === "published" ? "badge-active" : p.status === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
+              {p.status === "published" ? "Sent" : p.status === "prepared" ? "Prepared" : "Draft"}
+            </span>
+          </div>
+          <span className="camp-plan-meta">{planTotal(p)} items · {p.days}d · {p.perDay}/day</span>
+          <span className="camp-plan-meta">{planSpanLabel(p)}</span>
+        </button>
+      ))}
+      <span className="section-sub" style={{ fontSize: "11px" }}>Batch a month of slots ahead of time. Single posts still go through Quick.</span>
+    </aside>
+  );
+
   if (!plan) {
     return (
       <PageFrame id="campaigns" title="Campaigns" subtitle="Batch plans · prepare weeks or months of slots, then finalise once">
@@ -197,42 +269,29 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
           emptyActions={<ActionButton id="plan-new">New campaign plan</ActionButton>}
           skeleton={<SkeletonCampaigns />}
         >
-          <div className="card od-stack" data-testid="campaigns-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
-            <strong style={{ fontSize: "16px" }}>No campaign plans yet</strong>
-            <p className="section-sub" style={{ margin: 0 }}>Create a batch plan to prepare weeks of scheduled slots before confirming publish.</p>
-            <button
-              type="button"
-              className="pill-btn pill-dark pill-sm"
-              id="planNewBtn"
-              data-testid="campNewPlanBtn"
-              onClick={() => {
-                const id = `plan-${Date.now()}`;
-                act({
-                  type: "campaign/create",
-                  campaign: {
-                    id,
+          <div className="campaign-shell" data-testid="campaign-shell">
+            {renderPlanList(null)}
+            <div className="card od-stack" data-testid="campaigns-empty-state" style={{ alignItems: "flex-start", gap: "12px", padding: "28px" }}>
+              <strong style={{ fontSize: "16px" }}>No campaign plans yet</strong>
+              <p className="section-sub" style={{ margin: 0 }}>Create a batch plan to prepare weeks of scheduled slots before confirming publish.</p>
+              <button
+                type="button"
+                className="pill-btn pill-dark pill-sm"
+                id="planEmptyNewBtn"
+                data-testid="campEmptyNewPlanBtn"
+                onClick={() =>
+                  createBatchPlan({
                     name: "New campaign plan",
-                    kind: "batch",
-                    startDate: wb.calendar.todayIso || getLocalTodayParts().todayIso,
                     days: 15,
                     perDay: 3,
                     platforms: ["bluesky"],
-                    personaId: wb.activePersonaId || "",
-                    autoApprove: false,
-                    status: "draft",
-                    assetIds: [],
                     source: "Studio drafts",
-                    preparedAt: "",
-                    dryRunAt: "",
-                    expanded: false,
-                    lastAction: "Not prepared yet",
-                  },
-                });
-                act({ type: "campaign/setActive", planId: id });
-              }}
-            >
-              <UiIcon name="plus" size={13} /> New campaign plan
-            </button>
+                  })
+                }
+              >
+                <UiIcon name="plus" size={13} /> New campaign plan
+              </button>
+            </div>
           </div>
         </PageStates>
       </PageFrame>
@@ -290,51 +349,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
 
   const populated = (
     <div className="campaign-shell" data-testid="campaign-shell">
-      <aside className="campaign-list od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="campaign-list">
-        <div className="od-row" style={{ justifyContent: "space-between" }}>
-          <strong style={{ fontSize: "12.5px" }}>Batch plans</strong>
-          <button
-            type="button"
-            className="pill-btn pill-light pill-sm"
-            id="planNewBtn"
-            data-testid="campNewPlanBtn"
-            onClick={() => {
-              const id = `plan-${Date.now()}`;
-              act({
-                type: "campaign/create",
-                campaign: {
-                  id, name: "New batch plan", kind: "batch", startDate: wb.calendar.todayIso || getLocalTodayParts().todayIso,
-                  days: 7, perDay: 2, platforms: [], personaId: wb.activePersonaId, autoApprove: false,
-                  status: "draft", assetIds: [], source: "", preparedAt: "", dryRunAt: "", expanded: false, lastAction: "Not prepared yet",
-                },
-              });
-            }}
-          >
-            <UiIcon name="plus" size={12} />
-          </button>
-        </div>
-        {plans.map((p) => (
-          <button
-            type="button"
-            key={p.id}
-            className={`camp-plan-card${p.id === plan.id ? " active" : ""}`}
-            data-testid={`campPlan-${p.id}`}
-            onClick={() => act({ type: "campaign/setActive", planId: p.id })}
-            aria-pressed={p.id === plan.id}
-            aria-label={`Select plan ${p.name}`}
-          >
-            <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
-              <strong className="od-truncate" style={{ fontSize: "13px" }}>{p.name}</strong>
-              <span className={`badge-pill ${p.status === "published" ? "badge-active" : p.status === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
-                {p.status === "published" ? "Sent" : p.status === "prepared" ? "Prepared" : "Draft"}
-              </span>
-            </div>
-            <span className="camp-plan-meta">{planTotal(p)} items · {p.days}d · {p.perDay}/day</span>
-            <span className="camp-plan-meta">{planSpanLabel(p)}</span>
-          </button>
-        ))}
-        <span className="section-sub" style={{ fontSize: "11px" }}>Batch a month of slots ahead of time. Single posts still go through Quick.</span>
-      </aside>
+      {renderPlanList(plan.id)}
 
       <div className="od-stack" style={{ "--od-gap": "14px", minWidth: 0 } as React.CSSProperties}>
         <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties} data-testid="campaign-head">
