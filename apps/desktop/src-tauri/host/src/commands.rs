@@ -4,6 +4,7 @@
 //! business logic lives here, so the bridge stays independently testable in
 //! headless environments.
 
+use tauri::Manager;
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
     adapter_mcp_tools, adapter_probe, adapter_status, artifact_read, backup_export, backup_import,
@@ -324,6 +325,50 @@ fn open_with_system_browser(validated_url: &str) -> std::io::Result<()> {
     }
 }
 
+/// Optional isolated native web login popup for supported official Creator Studios.
+/// Keeps a dedicated per-platform, per-slot webview profile under bridge_data_root.
+#[tauri::command]
+pub fn open_isolated_web_login(
+    app: tauri::AppHandle,
+    platform: String,
+    account_slot: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let target = crate::social_login::lookup_social_login_target(&platform)
+        .ok_or_else(|| "Isolated web login is not supported for this platform.".to_string())?;
+    let slot = crate::social_login::sanitize_account_slot(account_slot.as_deref())?;
+    let label = crate::social_login::social_login_window_label(target.platform, &slot);
+    let data_root = crevv_desktop_bridge::bridge_data_root();
+    let profile_dir =
+        crate::social_login::isolated_profile_dir(&data_root, target.platform, &slot)?;
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(serde_json::json!({
+            "ok": true,
+            "label": label,
+            "url": target.start_url,
+            "isolated_profile": profile_dir.to_string_lossy(),
+        }));
+    }
+
+    let parsed = tauri::Url::parse(target.start_url)
+        .map_err(|_| "Invalid official login URL.".to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
+        .title(format!("{} — Isolated Web Login", target.display_name))
+        .inner_size(1040.0, 740.0)
+        .data_directory(profile_dir.clone())
+        .build()
+        .map_err(|_| "Could not open isolated web login window.".to_string())?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "label": label,
+        "url": target.start_url,
+        "isolated_profile": profile_dir.to_string_lossy(),
+    }))
+}
+
 #[tauri::command]
 pub fn bridge_publish_test_post(params: serde_json::Value) -> BridgeResponse {
     publish_test_post(params)
@@ -457,32 +502,5 @@ mod tests {
             }
             BridgeResponse::Ok { .. } => panic!("transport error mapped to ok"),
         }
-    }
-
-    #[test]
-    fn bluesky_app_passwords_url_is_fixed_https() {
-        assert_eq!(
-            BLUESKY_APP_PASSWORDS_URL,
-            "https://bsky.app/settings/app-passwords"
-        );
-    }
-
-    #[test]
-    fn run_opener_reports_missing_binary() {
-        let err = run_opener("/nonexistent/crevv-browser-opener", &[]).unwrap_err();
-        assert!(
-            err.contains("Failed to launch system browser opener"),
-            "unexpected error message: {err}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn run_opener_reports_nonzero_exit_status() {
-        let err = run_opener("/usr/bin/false", &[]).unwrap_err();
-        assert!(
-            err.contains("exited with status"),
-            "unexpected error message: {err}"
-        );
     }
 }

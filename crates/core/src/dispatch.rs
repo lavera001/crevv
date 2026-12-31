@@ -3805,7 +3805,9 @@ impl Core {
             }
             return self.social_x_oauth2_start(&forwarded);
         }
-        if crate::social::is_batch3_pr3a_platform(platform) {
+        if crate::social::is_batch3_pr3a_platform(platform)
+            || crate::social::is_batch3_pr3b_platform(platform)
+        {
             let Some(cfg) = crate::social::oauth2::static_oauth2_provider_config(platform) else {
                 return (
                     error_with_data(
@@ -5651,6 +5653,7 @@ impl Core {
                 }
                 if crate::social::is_batch2_pr2c_platform(platform)
                     || crate::social::is_batch3_pr3a_platform(platform)
+                    || crate::social::is_batch3_pr3b_platform(platform)
                     || matches!(platform, "vk" | "whatsapp_business")
                 {
                     // Pass raw decoded binary bytes directly without base64 round-trip.
@@ -5730,8 +5733,11 @@ impl Core {
         }
 
         if publish_mode == "export" && meta.auth_mode == "import_only" {
-            let formatted_text =
-                crate::social::batch3_pr3a::format_studio_export_payload(platform, &req);
+            let formatted_text = if crate::social::is_batch3_pr3b_platform(platform) {
+                crate::social::batch3_pr3b::format_studio_export_payload(platform, &req)
+            } else {
+                crate::social::batch3_pr3a::format_studio_export_payload(platform, &req)
+            };
             let manual_import_url = crate::platform_registry::platform_descriptor(platform)
                 .and_then(|d| d.capabilities.manual_import_url);
             let mut media_paths: Vec<String> = Vec::new();

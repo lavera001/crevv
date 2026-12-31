@@ -12,6 +12,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod social_login;
 
 fn is_allowed_navigation(url: &tauri::Url) -> bool {
     match url.scheme() {
@@ -35,7 +36,13 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
-                .on_navigation(|_webview, url| is_allowed_navigation(url))
+                .on_navigation(|webview, url| {
+                    if social_login::is_social_login_label(webview.label()) {
+                        social_login::is_allowed_social_login_navigation(webview.label(), url)
+                    } else {
+                        is_allowed_navigation(url)
+                    }
+                })
                 .build(),
         )
         .register_uri_scheme_protocol("crevv-artifact", |_ctx, request| {
@@ -116,6 +123,7 @@ fn main() {
             commands::bridge_publish_test_post,
             commands::bridge_publish_history,
             commands::open_external_url,
+            commands::open_isolated_web_login,
             commands::bridge_backup_export,
             commands::bridge_backup_import,
             commands::bridge_backup_reset,
