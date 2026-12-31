@@ -29,6 +29,7 @@ import { UiIcon } from "../icons";
 import { projectIcon } from "./project";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 import { isFileDrag } from "../../fileDropGuard";
+import { defaultTitleFromText, listAllDrafts } from "../../lib/draftSync";
 
 const ERROR = "Failed to load library: retry or restart the core";
 const IMAGE_RESIZE_THRESHOLD_BYTES = 240_000;
@@ -401,6 +402,46 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   }, [playingId, dispatch]);
 
   useEffect(() => () => clearBulkArmTimer(), []);
+
+  useEffect(() => {
+    if (!dispatch || state !== "populated") return;
+    let alive = true;
+    void listAllDrafts()
+      .then((drafts) => {
+        if (!alive || !drafts.length) return;
+        const existingIds = new Set((storeRef.current?.library ?? []).map((x) => x.id));
+        for (const d of drafts) {
+          const libId = `draft-${d.draft_id}`;
+          if (existingIds.has(libId)) continue;
+          const body = (d.text || d.one_liner || "").trim();
+          if (!body) continue;
+          dispatch({
+            type: "asset/create",
+            asset: {
+              id: libId,
+              title: defaultTitleFromText(body, d.one_liner || d.draft_id),
+              type: "write",
+              body,
+              projectId: storeRef.current?.activeProjectId ?? "",
+              author: "Draft",
+              updated: "Synced",
+              tags: ["draft"],
+              pinned: false,
+              imageSrc: "",
+              w: 0,
+              h: 0,
+              alt: "",
+            },
+          });
+        }
+      })
+      .catch(() => {
+        // Offline / unmocked bridge: silently skip draft auto-indexing.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [dispatch, state]);
 
   /// CV-75 L07（D-8 选项 A）：换文件导入与拖放共用同源（原型 importLocalFilesToLibrary）。
   const importLocalFiles = (files: File[], source: "upload" | "drop") => {

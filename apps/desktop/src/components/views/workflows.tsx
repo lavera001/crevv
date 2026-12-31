@@ -801,10 +801,12 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
         <div className="card od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
-          <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
+          <div className="od-row" style={{ justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <strong>05 · Post Data &amp; Memory Evolution</strong>
-              <span className="badge-pill badge-neutral" data-testid="wfAnalyticsSampleBadge">Sample data</span>
+              <span className="badge-pill badge-neutral" data-testid="wfAnalyticsSampleBadge">
+                {(store?.calendar.events ?? []).filter((e) => e.status === "published").length} published · {(store?.calendar.events ?? []).filter((e) => e.status === "scheduled").length} scheduled
+              </span>
             </div>
             <span className="badge-pill badge-active">Feedback Loop</span>
           </div>
@@ -822,7 +824,22 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   disabled={an.applied}
                   data-testid={`wfApplyInsight-${an.id}`}
                   onClick={() => {
-                    act({ type: "ui/toast", text: "This card does not write to Memory" });
+                    const scope = store?.activeProjectId
+                      ? `project:${store.activeProjectId}`
+                      : store?.activePersonaId
+                        ? `persona:${store.activePersonaId}`
+                        : "global";
+                    act({
+                      type: "settings/addMemory",
+                      memory: {
+                        id: `mem-wf-${an.id}-${Date.now()}`,
+                        title: an.title,
+                        text: an.insight,
+                        scope,
+                        locked: true,
+                      },
+                    });
+                    act({ type: "ui/toast", text: `Saved insight to Memory (${scope})` });
                   }}
                 >
                   {an.applied ? "Applied to Memory" : "Apply Insight to Memory"}

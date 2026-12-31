@@ -129,7 +129,7 @@ describe("AC-CV54-2 Studio write 模式接 core 草稿生成", () => {
         engine: "cli",
         engine_id: "cli-crevv",
         one_liner: "Morning coffee essay",
-        persona: "Maya Creates",
+        persona: expect.stringContaining("Persona: Maya Creates"),
       }),
     });
     expect(typeof (gen?.args as { params?: { request_id?: unknown } }).params?.request_id).toBe("number");

@@ -15,9 +15,15 @@
 
 pub mod brand_pack;
 pub mod marketing_calendar;
+pub mod project_files;
 pub mod publish_history;
 pub mod workbench;
 pub mod x_pricing;
+
+pub use project_files::{
+    ProjectAssetEntry, ProjectAssetKind, ProjectFileError, ProjectFileStore, ProjectManifest,
+    PROJECTS_DIR, PROJECT_MANIFEST_FILE,
+};
 
 pub use publish_history::{
     PublishHistoryRecord, PublishHistoryStore, PublishRecordStatus, DEFAULT_HISTORY_LIMIT,
