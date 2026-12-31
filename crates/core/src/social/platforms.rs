@@ -227,6 +227,11 @@ pub fn connect_platform(
             platform, params, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch3_pr3b_platform(platform) {
+        return crate::social::batch3_pr3b::connect_pr3b(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::connect_pr4a(
             platform, params, root, keyring, http, now_secs,
@@ -1141,6 +1146,9 @@ pub fn status_platform(
     if crate::social::is_batch3_pr3a_platform(platform) {
         return crate::social::batch3_pr3a::status_pr3a(platform, root, keyring, now_secs);
     }
+    if crate::social::is_batch3_pr3b_platform(platform) {
+        return crate::social::batch3_pr3b::status_pr3b(platform, root, keyring, now_secs);
+    }
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::status_pr4a(platform, root, keyring, now_secs);
     }
@@ -1250,6 +1258,10 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
     }
     if crate::social::is_batch3_pr3a_platform(platform) {
         crate::social::batch3_pr3a::disconnect_pr3a(platform, root, keyring);
+        return;
+    }
+    if crate::social::is_batch3_pr3b_platform(platform) {
+        crate::social::batch3_pr3b::disconnect_pr3b(platform, root, keyring);
         return;
     }
     if crate::social::is_batch4_pr4a_platform(platform) {
@@ -1449,6 +1461,9 @@ pub fn preflight_platform(
     }
     if crate::social::is_batch3_pr3a_platform(platform) {
         return crate::social::batch3_pr3a::preflight_pr3a(platform, req, meta);
+    }
+    if crate::social::is_batch3_pr3b_platform(platform) {
+        return crate::social::batch3_pr3b::preflight_pr3b(platform, req, meta);
     }
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::preflight_pr4a(platform, req, meta);
@@ -1811,6 +1826,11 @@ pub fn publish_platform(
     }
     if crate::social::is_batch3_pr3a_platform(platform) {
         return crate::social::batch3_pr3a::publish_pr3a(
+            platform, req, root, keyring, http, now_secs,
+        );
+    }
+    if crate::social::is_batch3_pr3b_platform(platform) {
+        return crate::social::batch3_pr3b::publish_pr3b(
             platform, req, root, keyring, http, now_secs,
         );
     }

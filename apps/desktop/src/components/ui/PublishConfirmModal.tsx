@@ -540,10 +540,15 @@ export function PublishConfirmModal({
       if (pid === "facebook") {
         return slotArtifacts.find((a) => a.form === "image" || a.form === "video");
       }
-      if (pid === "instagram" || pid === "youtube" || pid === "kuaishou") {
+      if (
+        pid === "instagram" ||
+        pid === "youtube" ||
+        pid === "kuaishou" ||
+        pid === "bilibili"
+      ) {
         return slotArtifacts.find((a) => a.form === "video");
       }
-      if (pid === "tiktok") {
+      if (pid === "tiktok" || pid === "douyin") {
         return slotArtifacts.find((a) => a.form === "video" || a.form === "image");
       }
       if (pid === "soundcloud") {
@@ -555,7 +560,7 @@ export function PublishConfirmModal({
       if (pid === "whatsapp_business") {
         return slotArtifacts.find((a) => a.form === "image" || a.form === "video" || a.form === "audio");
       }
-      if (pid === "wechatmp" || pid === "weibo") {
+      if (pid === "wechatmp" || pid === "weibo" || pid === "toutiao") {
         return slotArtifacts.find((a) => a.form === "image");
       }
       return undefined;

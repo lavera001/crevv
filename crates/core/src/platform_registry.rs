@@ -7,19 +7,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::external_url::{
-    APPLE_PODCASTS_CONNECT_URL, BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL,
-    DISCORD_DEV_PORTAL_URL,
-    DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
-    KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL, LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL,
-    NOSTR_GUIDE_URL, PINTEREST_APPS_URL, REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL,
-    SLACK_APPS_URL, SOUNDCLOUD_APPS_URL, SPOTIFY_CREATORS_SUBMIT_URL, SUBSTACK_PUBLISH_URL,
-    TELEGRAM_BOTFATHER_URL,
-    TIKTOK_DEVELOPERS_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL, VK_ACCESS_TOKEN_GUIDE_URL,
+    APPLE_PODCASTS_CONNECT_URL, BILIBILI_CREATOR_URL, BILIBILI_OPEN_URL,
+    BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
+    DISCORD_WEBHOOK_GUIDE_URL, DOUYIN_CREATOR_URL, DOUYIN_OPEN_URL, DRIBBBLE_APPS_URL,
+    FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL, KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL,
+    LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
+    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, SOUNDCLOUD_APPS_URL,
+    SPOTIFY_CREATORS_SUBMIT_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL,
+    TIKTOK_DEVELOPERS_URL, TOUTIAO_CREATOR_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL,
+    VK_ACCESS_TOKEN_GUIDE_URL,
     VK_ADMIN_GROUPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
     WHATSAPP_BUSINESS_SYSTEM_USERS_URL, X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
 };
 
-/// Ordered list of all 34 platforms supported by the registry.
+/// Ordered list of all 37 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -50,6 +51,9 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "wechatmp",
     "weibo",
     "kuaishou",
+    "bilibili",
+    "douyin",
+    "toutiao",
     "substack",
     "whatsapp_business",
     "vk",
@@ -329,7 +333,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 29 declarative platform descriptors in UI display order.
+/// Return all 37 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -361,6 +365,9 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         wechatmp_descriptor(),
         weibo_descriptor(),
         kuaishou_descriptor(),
+        bilibili_descriptor(),
+        douyin_descriptor(),
+        toutiao_descriptor(),
         substack_descriptor(),
         whatsapp_business_descriptor(),
         vk_descriptor(),
@@ -2497,6 +2504,322 @@ fn kuaishou_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn bilibili_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "bilibili".into(),
+        display_name: "Bilibili".into(),
+        category: "video".into(),
+        batch: 3,
+        notice: Some(
+            "Creator Studio Export is recommended for personal creators. Optional Open Platform OAuth 2.0 (arcopen) requires Enterprise developer verification and a public HTTPS redirect URI."
+                .into(),
+        ),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Creator Studio Export".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: BILIBILI_CREATOR_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Copy title, description, and tags, copy your local video path, and upload in Bilibili Creator Center."
+                        .into(),
+                ),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 API (Enterprise arcopen)".into(),
+                recommended: false,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: BILIBILI_OPEN_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Uses manual HTTPS authorization code exchange for Bilibili Open Platform arcopen video submission."
+                        .into(),
+                ),
+                warning: Some(
+                    "Enterprise developer verification is required for arcopen video submission APIs. Personal accounts cannot self-issue keys."
+                        .into(),
+                ),
+                fields: vec![
+                    AuthFieldDescriptor {
+                        key: "client_id".into(),
+                        label: "Client ID".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "Bilibili Open Platform client_id".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "client_secret".into(),
+                        label: "Client Secret".into(),
+                        secret: true,
+                        required: true,
+                        placeholder: "Bilibili Open Platform client_secret".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "redirect_uri".into(),
+                        label: "HTTPS Redirect URI".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "https://your-domain.example/bilibili/callback".into(),
+                        help: Some("Must match your registered enterprise callback URL.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "code".into(),
+                        label: "Authorization Code".into(),
+                        secret: true,
+                        required: false,
+                        placeholder: "Paste the code returned to your HTTPS redirect URI".into(),
+                        help: Some("Paste after authorizing in your browser.".into()),
+                        advanced: false,
+                    },
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 2000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(10),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(BILIBILI_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Write an information-dense description with chapter timestamps (00:00), source references, and a clear value promise; Bilibili rewards high completion rate, coins, favorites, and bullet-comment density.".into(),
+            hook_guide: "Pair a crisp 16:9 thumbnail (clean focal subject + 1 short punchline) with an <= 80-char title that signals concrete depth or novelty without clickbait backlash.".into(),
+            link_and_compliance_guide: "Never include unapproved commercial links in description (follow official sponsorship and pinned-comment rules); declare AI-generated video/voice in Creator Center self-declaration.".into(),
+            preflight_summary: "Verify title <= 80 chars, description <= 2,000 chars, 3-10 precise partition tags, 16:9 video file ready, and copyright/repost flag noted.".into(),
+            recommended_formats: vec!["16:9 deep-dive video".into(), "Tutorial with chapter timestamps".into(), "Documentary / breakdown essay".into()],
+            auto_adapt_prompt_hint: "Write an <= 80-char Bilibili title, an information-dense description under 2,000 chars with 00:00 chapter timestamps, and 3-10 precise tags.".into(),
+            preflight_rules: vec!["bilibili_video_required".into(), "bilibili_title_80".into(), "bilibili_description_2000".into(), "bilibili_max_10_tags".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track views, completion rate, coins, and favorites in Bilibili Creator Center.".into(),
+        },
+    }
+}
+
+fn douyin_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "douyin".into(),
+        display_name: "Douyin".into(),
+        category: "video".into(),
+        batch: 3,
+        notice: Some(
+            "Creator Studio Export is recommended for personal and commercial creators. Direct API publishing (video.create.bind) is restricted solely to government and public-institution web apps."
+                .into(),
+        ),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "import_only".into(),
+                label: "Creator Studio Export".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: DOUYIN_CREATOR_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Copy caption and hashtags, copy your local video or image path, and upload in Douyin Creator Studio."
+                        .into(),
+                ),
+                warning: None,
+                fields: vec![],
+            },
+            AuthModeDescriptor {
+                id: "oauth2".into(),
+                label: "OAuth 2.0 API (Institutional Only)".into(),
+                recommended: false,
+                url_kind: UrlKind::Oauth2Dynamic,
+                official_url: DOUYIN_OPEN_URL.into(),
+                requires_instance_host: false,
+                hint: Some(
+                    "Uses manual HTTPS authorization code exchange with Douyin's client_key parameter."
+                        .into(),
+                ),
+                warning: Some(
+                    "Restricted strictly to approved government and public-institution web apps. Personal and standard commercial apps are ineligible for video.create.bind."
+                        .into(),
+                ),
+                fields: vec![
+                    AuthFieldDescriptor {
+                        key: "client_key".into(),
+                        label: "Client Key (client_key)".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "Douyin client_key".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "client_secret".into(),
+                        label: "Client Secret".into(),
+                        secret: true,
+                        required: true,
+                        placeholder: "Douyin client_secret".into(),
+                        help: None,
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "redirect_uri".into(),
+                        label: "HTTPS Redirect URI".into(),
+                        secret: false,
+                        required: true,
+                        placeholder: "https://your-domain.example/douyin/callback".into(),
+                        help: Some("Must match your approved institutional callback URL.".into()),
+                        advanced: false,
+                    },
+                    AuthFieldDescriptor {
+                        key: "code".into(),
+                        label: "Authorization Code".into(),
+                        secret: true,
+                        required: false,
+                        placeholder: "Paste the code returned to your HTTPS redirect URI".into(),
+                        help: Some("Paste after authorizing in your browser.".into()),
+                        advanced: false,
+                    },
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 1000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_manual_import: true,
+            manual_import_url: Some(DOUYIN_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into(), "image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: true,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Keep captions punchy (50-150 chars) with a search-friendly keyword phrase and 1-5 targeted # hashtags; Douyin's multi-tier traffic pool optimizes for first-3s retention, full completion, rewatch rate, and search intent.".into(),
+            hook_guide: "Open with an immediate pattern-interrupt visual or contrarian claim in the first 1.5-3 seconds and place large safe-zone subtitles above the bottom UI overlay.".into(),
+            link_and_compliance_guide: "Strictly avoid off-platform funnel cues (contact IDs, QR codes, external URLs) in captions or frames; enable Douyin's mandatory AI-generated content label for realistic AI visuals or voices.".into(),
+            preflight_summary: "Verify vertical 9:16 video <= 15 min / <= 4 GB (or image-carousel assets), title <= 30 chars, caption <= 1,000 chars, <= 5 hashtags, and zero off-platform contact strings.".into(),
+            recommended_formats: vec!["Vertical 9:16 short video".into(), "Swipeable image carousel".into(), "Search-friendly explainer clip".into()],
+            auto_adapt_prompt_hint: "Write a punchy Douyin caption (50-150 chars preferred, max 1,000 chars), optional <= 30-char title, and 1-5 topic #hashtags with zero off-platform redirects.".into(),
+            preflight_rules: vec!["douyin_media_required".into(), "douyin_title_30".into(), "douyin_caption_1000".into(), "douyin_max_5_tags".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track completion rate, 3s hold, and search traffic inside Douyin Creator Studio.".into(),
+        },
+    }
+}
+
+fn toutiao_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "toutiao".into(),
+        display_name: "Toutiao".into(),
+        category: "blog".into(),
+        batch: 3,
+        notice: Some(
+            "Toutiao has no official publishing API for articles or micro-posts. Use Creator Studio Export to preflight, copy, and publish in Toutiao Creator Studio."
+                .into(),
+        ),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "import_only".into(),
+            label: "Creator Studio Export".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: TOUTIAO_CREATOR_URL.into(),
+            requires_instance_host: false,
+            hint: Some(
+                "Copy formatted Markdown article or micro-post and publish directly in Toutiao Creator Studio."
+                    .into(),
+            ),
+            warning: None,
+            fields: vec![],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 30_000,
+            length_unit: LengthUnit::Chars,
+            media_caption_limit: None,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: false,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: true,
+            manual_import_url: Some(TOUTIAO_CREATOR_URL.into()),
+            supports_test_draft: false,
+            supports_permission_probe: false,
+            supports_dynamic_limit: false,
+            requires_media: false,
+            accepted_media_kinds: vec!["image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+        },
+        ai_disclosure: cac_ai_disclosure_policy(),
+        strategy: StrategyCard {
+            rewrite_guide: "Use clear inverted-pyramid storytelling with short mobile paragraphs and concrete numbers or examples; Toutiao's interest-graph feed rewards high CTR paired with sustained reading depth.".into(),
+            hook_guide: "Craft a 15-30 character title with explicit subject plus conflict or outcome (avoid vague literary titles) and attach 1 or 3 crisp horizontal cover images (3-image layout lifts mobile feed CTR).".into(),
+            link_and_compliance_guide: "External URLs are stripped or penalized; avoid exaggerated health or finance claims and declare AI-assisted realistic images in Toutiao's publish drawer.".into(),
+            preflight_summary: "Verify title 5-30 chars, clean Markdown structure, 1 or 3 horizontal cover images prepared, and zero external redirect links.".into(),
+            recommended_formats: vec!["Inverted-pyramid article".into(), "3-image horizontal feed post".into(), "Micro-post update".into()],
+            auto_adapt_prompt_hint: "Write a mobile-friendly Toutiao Markdown article with a 5-30 char outcome-driven title, concrete examples, <= 5 tags, and zero external redirect links.".into(),
+            preflight_rules: vec!["toutiao_title_5_30".into(), "toutiao_length_30000".into(), "toutiao_max_5_tags".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "No metrics fetched automatically.".into(),
+            fields: vec![],
+            honest_note: "Track impressions, CTR, and read depth inside Toutiao Creator Studio.".into(),
+        },
+    }
+}
+
 fn substack_descriptor() -> PlatformDescriptor {
     PlatformDescriptor {
         id: "substack".into(),
@@ -2831,10 +3154,10 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_34_platforms_with_distinct_strategies() {
+    fn registry_contains_all_37_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
         assert_eq!(all.len(), ALL_PLATFORM_IDS.len());
-        assert_eq!(all.len(), 34);
+        assert_eq!(all.len(), 37);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -2853,7 +3176,7 @@ mod tests {
 
     #[test]
     fn batch3_pr3a_ai_disclosure_policy_nudges_only_realistic_media() {
-        for id in ["wechatmp", "weibo", "kuaishou"] {
+        for id in ["wechatmp", "weibo", "kuaishou", "bilibili", "douyin", "toutiao"] {
             assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::None, false).should_nudge);
             assert!(!evaluate_ai_disclosure_hint(id, AiMediaKind::TextOnly, false).should_nudge);
             for kind in [

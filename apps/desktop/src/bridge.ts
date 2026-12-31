@@ -750,6 +750,76 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
+export type IsolatedWebLoginResult = {
+  ok: boolean;
+  label?: string;
+  url: string;
+  isolated_profile?: string;
+  profile_id?: string;
+  persistence?: "persistent" | "non_persistent";
+  notice?: string;
+  mode: "tauri_isolated" | "browser_fallback";
+};
+
+export const ISOLATED_WEB_LOGIN_PLATFORMS = new Set([
+  "bilibili",
+  "douyin",
+  "toutiao",
+  "wechatmp",
+  "weibo",
+  "kuaishou",
+]);
+
+/// Open an optional isolated native web login popup in Tauri (dedicated per-platform
+/// session storage; never reads system browser cookies). Falls back to opening the
+/// caller-provided Creator Studio URL in the system browser outside Tauri.
+export async function openIsolatedWebLogin(
+  platform: string,
+  accountSlot?: string,
+  fallbackUrl?: string,
+): Promise<IsolatedWebLoginResult> {
+  const key = platform.trim().toLowerCase();
+  const hasTauri =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+  if (hasTauri) {
+    const raw = (await invoke("open_isolated_web_login", {
+      platform: key,
+      accountSlot: accountSlot?.trim() || undefined,
+    })) as {
+      ok?: boolean;
+      label?: string;
+      url?: string;
+      isolated_profile?: string;
+      profile_id?: string;
+      persistence?: "persistent" | "non_persistent";
+      notice?: string;
+    };
+    return {
+      ok: raw?.ok !== false,
+      label: raw?.label,
+      url: raw?.url ?? fallbackUrl ?? "",
+      isolated_profile: raw?.isolated_profile,
+      profile_id: raw?.profile_id,
+      persistence: raw?.persistence,
+      notice: raw?.notice,
+      mode: "tauri_isolated",
+    };
+  }
+
+  const targetUrl = fallbackUrl?.trim();
+  if (!targetUrl || !ISOLATED_WEB_LOGIN_PLATFORMS.has(key)) {
+    throw new Error("Isolated web login is not supported for this platform.");
+  }
+  await openExternalUrl(targetUrl);
+  return {
+    ok: true,
+    url: targetUrl,
+    mode: "browser_fallback",
+  };
+}
+
 export type PublishPreflightCheck = {
   id: string;
   ok: boolean;

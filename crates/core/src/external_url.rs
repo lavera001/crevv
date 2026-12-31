@@ -39,6 +39,10 @@ pub const SOUNDCLOUD_OAUTH2_AUTHORIZE_URL: &str = "https://secure.soundcloud.com
 /// Official batch-3 PR-3a OAuth 2.0 authorization endpoints (manual HTTPS code exchange).
 pub const WEIBO_OAUTH2_AUTHORIZE_URL: &str = "https://api.weibo.com/oauth2/authorize";
 pub const KUAISHOU_OAUTH2_AUTHORIZE_URL: &str = "https://open.kuaishou.com/oauth2/authorize";
+/// Official batch-3 PR-3b OAuth 2.0 authorization endpoints (manual HTTPS code exchange).
+pub const BILIBILI_OAUTH2_AUTHORIZE_URL: &str =
+    "https://account.bilibili.com/pc/account-pc/auth/oauth";
+pub const DOUYIN_OAUTH2_AUTHORIZE_URL: &str = "https://open.douyin.com/platform/oauth/connect";
 
 /// Official static credential/setup URLs.
 pub const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
@@ -77,6 +81,11 @@ pub const WEIBO_OPEN_URL: &str = "https://open.weibo.com/";
 pub const WEIBO_WEB_URL: &str = "https://weibo.com/";
 pub const KUAISHOU_OPEN_URL: &str = "https://open.kuaishou.com/";
 pub const KUAISHOU_CREATOR_URL: &str = "https://cp.kuaishou.com/article/publish/video";
+pub const BILIBILI_OPEN_URL: &str = "https://open.bilibili.com/";
+pub const BILIBILI_CREATOR_URL: &str = "https://member.bilibili.com/platform/upload/video/frame";
+pub const DOUYIN_OPEN_URL: &str = "https://developer.open-douyin.com/";
+pub const DOUYIN_CREATOR_URL: &str = "https://creator.douyin.com/creator-micro/content/upload";
+pub const TOUTIAO_CREATOR_URL: &str = "https://mp.toutiao.com/profile_v4/graphic/publish";
 pub const SPOTIFY_CREATORS_SUBMIT_URL: &str = "https://podcasters.spotify.com/dash/submit";
 pub const SPOTIFY_CREATORS_DASH_URL: &str = "https://creators.spotify.com/";
 pub const APPLE_PODCASTS_CONNECT_URL: &str = "https://podcastsconnect.apple.com/";
@@ -114,6 +123,11 @@ const STATIC_ALLOWLIST: &[&str] = &[
     WEIBO_WEB_URL,
     KUAISHOU_OPEN_URL,
     KUAISHOU_CREATOR_URL,
+    BILIBILI_OPEN_URL,
+    BILIBILI_CREATOR_URL,
+    DOUYIN_OPEN_URL,
+    DOUYIN_CREATOR_URL,
+    TOUTIAO_CREATOR_URL,
     SPOTIFY_CREATORS_SUBMIT_URL,
     SPOTIFY_CREATORS_DASH_URL,
     APPLE_PODCASTS_CONNECT_URL,
@@ -167,6 +181,15 @@ pub const ALLOWED_SOUNDCLOUD_SCOPES: &[&str] = &["non-expiring"];
 pub const ALLOWED_WEIBO_SCOPES: &[&str] = &["statuses_to_me_read", "email", "all"];
 /// Allowed OAuth 2.0 scopes for Kuaishou Open Platform.
 pub const ALLOWED_KUAISHOU_SCOPES: &[&str] = &["user_info", "user_video_publish", "user_video_info"];
+/// Allowed OAuth 2.0 scopes for Bilibili Enterprise Open Platform (arcopen).
+pub const ALLOWED_BILIBILI_SCOPES: &[&str] = &["USER_INFO", "ARC_BASE", "ARC_DATA"];
+/// Allowed OAuth 2.0 scopes for Douyin Institutional Open Platform.
+pub const ALLOWED_DOUYIN_SCOPES: &[&str] = &[
+    "user_info",
+    "video.create.bind",
+    "video.create",
+    "video.data.bind",
+];
 
 /// Required base query keys for OAuth 2.0 authorize URLs.
 const REQUIRED_OAUTH2_BASE_KEYS: &[&str] = &[
@@ -450,6 +473,46 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 allowed_scopes: ALLOWED_KUAISHOU_SCOPES,
                 require_pkce: false,
                 client_id_param: "app_id",
+                scope_separator: ',',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: false,
+                allow_public_https_redirect: true,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("account.bilibili.com")
+        && raw_path == "pc/account-pc/auth/oauth"
+    {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_BILIBILI_SCOPES,
+                require_pkce: false,
+                client_id_param: "client_id",
+                scope_separator: ',',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: true,
+                allow_public_https_redirect: true,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("open.douyin.com") && raw_path == "platform/oauth/connect" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_DOUYIN_SCOPES,
+                require_pkce: false,
+                client_id_param: "client_key",
                 scope_separator: ',',
                 allow_optional_duration: false,
                 allow_optional_access_type: false,
@@ -1133,6 +1196,45 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-3a url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch3_pr3b_urls_and_https_oauth2_redirects() {
+        for url in [
+            BILIBILI_OPEN_URL,
+            BILIBILI_CREATOR_URL,
+            DOUYIN_OPEN_URL,
+            DOUYIN_CREATOR_URL,
+            TOUTIAO_CREATOR_URL,
+        ] {
+            assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
+        }
+
+        let bili_ok = format!(
+            "{BILIBILI_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=bili_app&redirect_uri=https%3A%2F%2Fexample.com%2Fbili-cb&scope=USER_INFO%2CARC_BASE&state=st_bili"
+        );
+        assert!(validate_external_url(&bili_ok).is_ok());
+
+        let douyin_ok = format!(
+            "{DOUYIN_OAUTH2_AUTHORIZE_URL}?response_type=code&client_key=dy_key&redirect_uri=https%3A%2F%2Fexample.com%2Fdy-cb&scope=user_info%2Cvideo.create.bind&state=st_dy"
+        );
+        assert!(validate_external_url(&douyin_ok).is_ok());
+
+        let bad = [
+            bili_ok.replace("https%3A%2F%2Fexample.com%2Fbili-cb", "http%3A%2F%2F127.0.0.1%3A53682%2Fcallback"),
+            bili_ok.replace("example.com", "127.0.0.1"),
+            douyin_ok.replace("client_key=dy_key", "client_id=dy_key"),
+            douyin_ok.replace("example.com", "192.168.1.1"),
+            douyin_ok.replace("video.create.bind", "admin_all"),
+            format!("{bili_ok}#frag"),
+        ];
+        for url in &bad {
+            assert_eq!(
+                validate_external_url(url),
+                Err(ExternalUrlRejected),
+                "should reject PR-3b url {url}"
             );
         }
     }

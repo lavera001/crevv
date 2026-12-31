@@ -4,6 +4,7 @@
 //! business logic lives here, so the bridge stays independently testable in
 //! headless environments.
 
+use tauri::Manager;
 use crevv_desktop_bridge::{
     adapter_config_list, adapter_config_save, adapter_mcp_ensure, adapter_mcp_list_changed,
     adapter_mcp_tools, adapter_probe, adapter_status, artifact_read, backup_export, backup_import,
@@ -300,28 +301,136 @@ pub fn open_external_url(url: String) -> Result<(), String> {
         .map_err(|_| "Could not open the link in your browser. Please copy and open it manually.".to_string())
 }
 
+fn spawn_browser_opener(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program).args(args).spawn()
+}
+
 fn open_with_system_browser(validated_url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("/usr/bin/open")
-            .arg(validated_url)
-            .spawn()
-            .map(|_| ())
+        spawn_browser_opener("/usr/bin/open", &[validated_url]).map(|_| ())
     }
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("xdg-open")
-            .arg(validated_url)
-            .spawn()
-            .map(|_| ())
+        spawn_browser_opener("xdg-open", &[validated_url]).map(|_| ())
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", validated_url])
-            .spawn()
+        spawn_browser_opener("rundll32", &["url.dll,FileProtocolHandler", validated_url])
             .map(|_| ())
     }
+}
+
+/// Optional isolated native web login popup for supported official Creator Studios.
+/// Uses a dedicated per-platform, per-slot `profile_identifier` on macOS 14+,
+/// non-persistent incognito mode on older macOS (never the shared default data store),
+/// and a dedicated `data_directory` under `bridge_data_root` on Windows and Linux.
+#[tauri::command]
+pub fn open_isolated_web_login(
+    app: tauri::AppHandle,
+    platform: String,
+    account_slot: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let target = crate::social_login::lookup_social_login_target(&platform)
+        .ok_or_else(|| "Isolated web login is not supported for this platform.".to_string())?;
+    let slot = crate::social_login::sanitize_account_slot(account_slot.as_deref())?;
+    let label = crate::social_login::social_login_window_label(target.platform, &slot);
+    let profile_id = crate::social_login::isolated_profile_identifier(target.platform, &slot)?;
+    let profile_id_hex = crate::social_login::format_profile_id_hex(&profile_id);
+
+    #[cfg(target_os = "macos")]
+    let macos_mode = crate::social_login::macos_session_mode(
+        crate::social_login::current_macos_major_version(),
+        profile_id,
+    );
+
+    #[cfg(not(target_os = "macos"))]
+    let profile_dir = {
+        let data_root = crevv_desktop_bridge::bridge_data_root();
+        crate::social_login::isolated_profile_dir(&data_root, target.platform, &slot)?
+    };
+
+    let build_response = || {
+        #[cfg(target_os = "macos")]
+        {
+            match macos_mode {
+                crate::social_login::MacOsSessionMode::PersistentProfile(_) => {
+                    serde_json::json!({
+                        "ok": true,
+                        "label": label,
+                        "url": target.start_url,
+                        "profile_id": profile_id_hex,
+                        "persistence": "persistent",
+                    })
+                }
+                crate::social_login::MacOsSessionMode::NonPersistentIncognito => {
+                    serde_json::json!({
+                        "ok": true,
+                        "label": label,
+                        "url": target.start_url,
+                        "persistence": "non_persistent",
+                        "notice": crate::social_login::MACOS_INCOGNITO_NOTICE,
+                    })
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            serde_json::json!({
+                "ok": true,
+                "label": label,
+                "url": target.start_url,
+                "isolated_profile": profile_dir.to_string_lossy(),
+                "persistence": "persistent",
+            })
+        }
+    };
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(build_response());
+    }
+
+    let parsed = tauri::Url::parse(target.start_url)
+        .map_err(|_| "Invalid official login URL.".to_string())?;
+    let nav_label = label.clone();
+    let app_for_new_window = app.clone();
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
+            .title(format!("{} — Isolated Web Login", target.display_name))
+            .inner_size(1040.0, 740.0)
+            .on_new_window(move |url, _features| {
+                if crate::social_login::is_allowed_social_login_navigation(&nav_label, &url) {
+                    if let Some(win) = app_for_new_window.get_webview_window(&nav_label) {
+                        let _ = win.navigate(url);
+                    }
+                }
+                tauri::webview::NewWindowResponse::Deny
+            });
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = match macos_mode {
+            crate::social_login::MacOsSessionMode::PersistentProfile(id) => {
+                builder.profile_identifier(id)
+            }
+            crate::social_login::MacOsSessionMode::NonPersistentIncognito => {
+                builder.incognito(true)
+            }
+        };
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.data_directory(profile_dir.clone());
+    }
+
+    builder
+        .build()
+        .map_err(|_| "Could not open isolated web login window.".to_string())?;
+
+    Ok(build_response())
 }
 
 #[tauri::command]
@@ -462,27 +571,22 @@ mod tests {
     #[test]
     fn bluesky_app_passwords_url_is_fixed_https() {
         assert_eq!(
-            BLUESKY_APP_PASSWORDS_URL,
+            crevv_desktop_bridge::BLUESKY_APP_PASSWORDS_URL,
             "https://bsky.app/settings/app-passwords"
         );
     }
 
     #[test]
-    fn run_opener_reports_missing_binary() {
-        let err = run_opener("/nonexistent/crevv-browser-opener", &[]).unwrap_err();
-        assert!(
-            err.contains("Failed to launch system browser opener"),
-            "unexpected error message: {err}"
-        );
+    fn spawn_browser_opener_reports_missing_binary() {
+        let err = spawn_browser_opener("/nonexistent/crevv-browser-opener", &[]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[cfg(unix)]
     #[test]
-    fn run_opener_reports_nonzero_exit_status() {
-        let err = run_opener("/usr/bin/false", &[]).unwrap_err();
-        assert!(
-            err.contains("exited with status"),
-            "unexpected error message: {err}"
-        );
+    fn spawn_browser_opener_reports_nonzero_exit_status() {
+        let mut child = spawn_browser_opener("/usr/bin/false", &[]).expect("spawn false");
+        let status = child.wait().expect("wait false");
+        assert!(!status.success(), "expected non-zero exit status");
     }
 }
