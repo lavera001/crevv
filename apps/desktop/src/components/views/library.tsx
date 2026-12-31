@@ -28,8 +28,13 @@ import { DialogTrigger } from "../dialogs/Trigger";
 import { UiIcon } from "../icons";
 import { projectIcon } from "./project";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
+import { isFileDrag } from "../../fileDropGuard";
 
 const ERROR = "Failed to load library: retry or restart the core";
+const IMAGE_RESIZE_THRESHOLD_BYTES = 240_000;
+const MAX_IMAGE_DATA_URL_BYTES = 2 * 1024 * 1024;
+const IMAGE_TOO_LARGE_NOTICE = "Image is too large to store locally; metadata was imported without a preview.";
+const handledLibraryDrops = new WeakSet<Event>();
 
 /// CV-75 L12（D-3 选项 A）：原型 formatSec()（`m:ss`）。
 function formatSec(sec: number): string {
@@ -44,11 +49,89 @@ const AUDITION_LAST_STEP = 13;
 /// CV-75 L07（D-8 选项 A）：MIME / 扩展名 → LibraryAsset.type（原型 importLocalFilesToLibrary）。
 function mimeToAssetType(name: string, mime: string): string {
   const m = String(mime || "");
-  if (m.startsWith("image/")) return "picture";
-  if (m.startsWith("video/")) return "video";
-  if (m.startsWith("audio/")) return "audio";
-  if (m.startsWith("text/") || /\.(md|txt)$/i.test(String(name || ""))) return "write";
+  const n = String(name || "");
+  if (m.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(n)) return "picture";
+  if (m.startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv)$/i.test(n)) return "video";
+  if (m.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(n)) return "audio";
+  if (m.startsWith("text/") || /\.(md|txt)$/i.test(n)) return "write";
   return "picture";
+}
+
+function isImageFile(file: File): boolean {
+  return (
+    String(file?.type ?? "").startsWith("image/") ||
+    /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(String(file?.name ?? ""))
+  );
+}
+
+function resizeImageElement(img: HTMLImageElement, maxDim: number, quality: number): { dataUrl: string; w: number; h: number } | null {
+  const w0 = img.width || 960;
+  const h0 = img.height || 720;
+  const scale = Math.min(1, maxDim / Math.max(w0, h0));
+  const w = Math.max(1, Math.round(w0 * scale));
+  const h = Math.max(1, Math.round(h0 * scale));
+  try {
+    const cvs = document.createElement("canvas");
+    cvs.width = w;
+    cvs.height = h;
+    const ctx = cvs.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    return { dataUrl: cvs.toDataURL("image/jpeg", quality), w, h };
+  } catch {
+    return null;
+  }
+}
+
+function readAndResizeLibraryImage(
+  file: File,
+  onDone: (result: { dataUrl: string; w: number; h: number } | { tooLarge: true }) => void,
+): void {
+  if (typeof FileReader === "undefined") return;
+  try {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      if (!dataUrl) return;
+      if (file.size <= IMAGE_RESIZE_THRESHOLD_BYTES || typeof Image === "undefined") {
+        if (dataUrl.length > MAX_IMAGE_DATA_URL_BYTES) {
+          onDone({ tooLarge: true });
+        } else {
+          onDone({ dataUrl, w: 960, h: 720 });
+        }
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const pass1 = resizeImageElement(img, 960, 0.84);
+        if (pass1 && pass1.dataUrl.length <= MAX_IMAGE_DATA_URL_BYTES) {
+          onDone(pass1);
+          return;
+        }
+        const pass2 = resizeImageElement(img, 640, 0.6);
+        if (pass2 && pass2.dataUrl.length <= MAX_IMAGE_DATA_URL_BYTES) {
+          onDone(pass2);
+          return;
+        }
+        if (dataUrl.length <= MAX_IMAGE_DATA_URL_BYTES) {
+          onDone({ dataUrl, w: img.width || 960, h: img.height || 720 });
+        } else {
+          onDone({ tooLarge: true });
+        }
+      };
+      img.onerror = () => {
+        if (dataUrl.length > MAX_IMAGE_DATA_URL_BYTES) {
+          onDone({ tooLarge: true });
+        } else {
+          onDone({ dataUrl, w: 960, h: 720 });
+        }
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file as unknown as Blob);
+  } catch {
+    // Environment without readAsDataURL: keep empty imageSrc without crashing.
+  }
 }
 
 /// CV-75 L07：title 去最后一个扩展名（原型 f.name.replace(/\.[^.]+$/, '')）。
@@ -261,6 +344,8 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   storeRef.current = store;
   /// CV-75 L09：批量删除 armed 两步（原型 #libBulkDeleteBtn 3.2s 自动复原）。
   const [bulkArmed, setBulkArmed] = useState(false);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const bulkArmTimerRef = useRef<number | null>(null);
   const clearBulkArmTimer = () => {
     if (bulkArmTimerRef.current !== null) window.clearTimeout(bulkArmTimerRef.current);
@@ -346,10 +431,76 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
         } catch {
           // 环境无 readAsText：保持空 body，不崩。
         }
+      } else if (type === "picture" && isImageFile(file)) {
+        readAndResizeLibraryImage(file, (result) => {
+          if ("tooLarge" in result) {
+            act({ type: "ui/toast", text: IMAGE_TOO_LARGE_NOTICE });
+            return;
+          }
+          act({
+            type: "asset/update",
+            assetId: id,
+            patch: { imageSrc: result.dataUrl, w: result.w, h: result.h, alt: name },
+          });
+        });
       }
     });
     act({ type: "ui/toast", text: `Imported ${files.length} file(s) to Library` });
   };
+
+  const importLocalFilesRef = useRef(importLocalFiles);
+  importLocalFilesRef.current = importLocalFiles;
+
+  useEffect(() => {
+    const isLibraryVisible = () => {
+      const el = document.querySelector('[data-testid="page-library"]') as HTMLElement | null;
+      return Boolean(el && !el.hidden);
+    };
+
+    const handleDragEnter = (e: globalThis.DragEvent) => {
+      if (!isFileDrag(e) || !isLibraryVisible()) return;
+      dragDepthRef.current += 1;
+      setIsFileDragOver(true);
+    };
+
+    const handleDragOver = (e: globalThis.DragEvent) => {
+      if (!isFileDrag(e) || !isLibraryVisible()) return;
+      e.preventDefault();
+      setIsFileDragOver(true);
+    };
+
+    const handleDragLeave = (e: globalThis.DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0 || !e.relatedTarget) {
+        dragDepthRef.current = 0;
+        setIsFileDragOver(false);
+      }
+    };
+
+    const handleDrop = (e: globalThis.DragEvent) => {
+      dragDepthRef.current = 0;
+      setIsFileDragOver(false);
+      if (handledLibraryDrops.has(e)) return;
+      if (!isLibraryVisible()) return;
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (!isFileDrag(e) && files.length === 0) return;
+      e.preventDefault();
+      handledLibraryDrops.add(e);
+      importLocalFilesRef.current(files, "drop");
+    };
+
+    window.addEventListener("dragenter", handleDragEnter);
+    window.addEventListener("dragover", handleDragOver);
+    window.addEventListener("dragleave", handleDragLeave);
+    window.addEventListener("drop", handleDrop);
+    return () => {
+      window.removeEventListener("dragenter", handleDragEnter);
+      window.removeEventListener("dragover", handleDragOver);
+      window.removeEventListener("dragleave", handleDragLeave);
+      window.removeEventListener("drop", handleDrop);
+    };
+  }, []);
 
   /// CV-75 L15（D-9 选项 A）：+Canvas —— 落在 active board（原型 140+offset / 120+offset），
   /// 写回后切页（INV-75-07）。
@@ -503,8 +654,12 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="lib-hint-row lib-assets-only" data-testid="lib-hint-row" onDragOver={(e: DragEvent<HTMLDivElement>) => e.preventDefault()} onDrop={(e: DragEvent<HTMLDivElement>) => {
         e.preventDefault();
+        if (handledLibraryDrops.has(e.nativeEvent)) return;
+        handledLibraryDrops.add(e.nativeEvent);
+        dragDepthRef.current = 0;
+        setIsFileDragOver(false);
         // CV-75 L07（D-8 选项 A）：拖放与上传同源导入。
-        importLocalFiles(Array.from(e.dataTransfer.files ?? []), "drop");
+        importLocalFiles(Array.from(e.dataTransfer?.files ?? []), "drop");
       }}>
         <span>Drop images, audio, video or text anywhere here to import.</span>
         <button type="button" className="pill-btn pill-light pill-sm" data-testid="libSelectVisible" onClick={() => act({ type: "library/selectVisible", ids: visibleLibrary.map((it) => it.id) })}>Select visible</button>
@@ -708,6 +863,15 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
 
   return (
     <PageFrame id="library" title="Library" subtitle="Full-frame assets, live audio audition & multi-asset Studio bundles">
+      {isFileDragOver ? (
+        <div className="lib-drop-overlay" data-testid="library-drop-overlay" aria-live="polite">
+          <div className="lib-drop-overlay-card">
+            <UiIcon name="upload" size={20} />
+            <strong>Drop files to import into Library</strong>
+            <span>Images, audio, video, and text files are supported</span>
+          </div>
+        </div>
+      ) : null}
       <PageStates
         {...stateFlags(state, ERROR)}
         emptyTitle="Your library is empty. Upload a file or add an asset to get started."

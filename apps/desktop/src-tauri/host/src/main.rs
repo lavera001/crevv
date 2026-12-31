@@ -13,6 +13,18 @@
 
 mod commands;
 
+fn is_allowed_navigation(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "crevv-artifact" => true,
+        "about" => url.as_str() == "about:blank",
+        "http" | "https" => matches!(
+            url.host_str(),
+            Some("tauri.localhost" | "127.0.0.1" | "localhost")
+        ),
+        _ => false,
+    }
+}
+
 fn main() {
     // F1 wiring: ensure the core is up before the UI starts calling it.
     // Runs off the main thread so a slow spawn never blocks window creation;
@@ -21,6 +33,11 @@ fn main() {
         let _ = crevv_desktop_bridge::ensure_core_responding();
     });
     let app = tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
+                .on_navigation(|_webview, url| is_allowed_navigation(url))
+                .build(),
+        )
         .register_uri_scheme_protocol("crevv-artifact", |_ctx, request| {
             let uri = request.uri();
             let raw_path = uri.path().trim_start_matches('/');
@@ -125,4 +142,36 @@ fn main() {
             let _ = crevv_desktop_bridge::shutdown();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_navigation;
+
+    fn parse(raw: &str) -> tauri::Url {
+        tauri::Url::parse(raw).expect("valid url")
+    }
+
+    #[test]
+    fn rejects_file_and_external_navigations() {
+        assert!(!is_allowed_navigation(&parse("file:///Users/example/photo.png")));
+        assert!(!is_allowed_navigation(&parse("file:///etc/hosts")));
+        assert!(!is_allowed_navigation(&parse("https://example.com/")));
+        assert!(!is_allowed_navigation(&parse("http://example.com/page")));
+        assert!(!is_allowed_navigation(&parse("ftp://example.com/file")));
+        assert!(!is_allowed_navigation(&parse("javascript:alert(1)")));
+        assert!(!is_allowed_navigation(&parse("data:text/html,<h1>hi</h1>")));
+    }
+
+    #[test]
+    fn allows_app_origins_and_internal_routes() {
+        assert!(is_allowed_navigation(&parse("tauri://localhost/")));
+        assert!(is_allowed_navigation(&parse("tauri://localhost/library")));
+        assert!(is_allowed_navigation(&parse("https://tauri.localhost/")));
+        assert!(is_allowed_navigation(&parse("http://tauri.localhost/library")));
+        assert!(is_allowed_navigation(&parse("http://127.0.0.1:1420/")));
+        assert!(is_allowed_navigation(&parse("http://localhost:1420/library")));
+        assert!(is_allowed_navigation(&parse("crevv-artifact://localhost/abc123")));
+        assert!(is_allowed_navigation(&parse("about:blank")));
+    }
 }
