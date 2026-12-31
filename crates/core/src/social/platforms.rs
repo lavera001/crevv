@@ -175,6 +175,38 @@ pub fn connect_platform(
     http: &mut dyn SocialHttpTransport,
     now_secs: u64,
 ) -> Result<SocialStatusInfo, SocialAdapterError> {
+    if opt_str(params, "auth_mode").as_deref() == Some("import_only") {
+        let supported = platform_descriptor(platform)
+            .map(|d| d.capabilities.supports_manual_import)
+            .unwrap_or(false);
+        if !supported {
+            return Err(SocialAdapterError::new(
+                "invalid_params",
+                "Creator Studio Export is not supported for this platform.",
+            ));
+        }
+        let checked_at = rfc3339_now();
+        let meta = SocialAccountMeta {
+            platform: platform.to_string(),
+            auth_mode: "import_only".into(),
+            account_id: format!("studio_export:{platform}"),
+            handle: "Creator Studio Export".into(),
+            updated_at: checked_at.clone(),
+            ..Default::default()
+        };
+        save_meta(root, &meta)?;
+        return Ok(SocialStatusInfo {
+            platform: platform.to_string(),
+            status: "connected".into(),
+            handle: Some(meta.handle),
+            account_id: Some(meta.account_id),
+            auth_mode: Some("import_only".into()),
+            instance_host: None,
+            targets: vec![],
+            char_limit: platform_descriptor(platform).map(|d| d.capabilities.max_length),
+            checked_at,
+        });
+    }
     if crate::social::is_batch2_pr2a_platform(platform) {
         return crate::social::batch2_pr2a::connect_pr2a(
             platform, params, root, keyring, http, now_secs,
@@ -187,6 +219,11 @@ pub fn connect_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::connect_pr2c(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
+    if crate::social::is_batch3_pr3a_platform(platform) {
+        return crate::social::batch3_pr3a::connect_pr3a(
             platform, params, root, keyring, http, now_secs,
         );
     }
@@ -1063,6 +1100,21 @@ pub fn status_platform(
     http: &mut dyn SocialHttpTransport,
     now_secs: u64,
 ) -> Result<SocialStatusInfo, SocialAdapterError> {
+    if let Some(meta) = load_meta(root, platform)? {
+        if meta.auth_mode == "import_only" {
+            return Ok(SocialStatusInfo {
+                platform: platform.to_string(),
+                status: "connected".into(),
+                handle: Some(meta.handle),
+                account_id: Some(meta.account_id),
+                auth_mode: Some("import_only".into()),
+                instance_host: None,
+                targets: vec![],
+                char_limit: platform_descriptor(platform).map(|d| d.capabilities.max_length),
+                checked_at: rfc3339_now(),
+            });
+        }
+    }
     if crate::social::is_batch2_pr2a_platform(platform) {
         return crate::social::batch2_pr2a::status_pr2a(
             platform, root, keyring, probe, http, now_secs,
@@ -1075,6 +1127,9 @@ pub fn status_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::status_pr2c(platform, root, keyring, now_secs);
+    }
+    if crate::social::is_batch3_pr3a_platform(platform) {
+        return crate::social::batch3_pr3a::status_pr3a(platform, root, keyring, now_secs);
     }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
@@ -1175,6 +1230,10 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         crate::social::batch2_pr2c::disconnect_pr2c(platform, root, keyring);
+        return;
+    }
+    if crate::social::is_batch3_pr3a_platform(platform) {
+        crate::social::batch3_pr3a::disconnect_pr3a(platform, root, keyring);
         return;
     }
     for slot in [
@@ -1357,6 +1416,9 @@ pub fn preflight_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::preflight_pr2c(platform, req, meta);
+    }
+    if crate::social::is_batch3_pr3a_platform(platform) {
+        return crate::social::batch3_pr3a::preflight_pr3a(platform, req, meta);
     }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
@@ -1708,6 +1770,11 @@ pub fn publish_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::publish_pr2c(
+            platform, req, root, keyring, http, now_secs,
+        );
+    }
+    if crate::social::is_batch3_pr3a_platform(platform) {
+        return crate::social::batch3_pr3a::publish_pr3a(
             platform, req, root, keyring, http, now_secs,
         );
     }
