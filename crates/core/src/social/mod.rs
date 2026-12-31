@@ -13,6 +13,7 @@
 pub mod batch2_pr2a;
 pub mod batch2_pr2b;
 pub mod batch2_pr2c;
+pub mod batch3_pr3a;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
@@ -61,12 +62,16 @@ pub const BATCH2_PR2B_PLATFORM_IDS: &[&str] = &["threads", "instagram", "faceboo
 /// Ordered list of batch-2 PR-2c video/audio platform IDs handled by `social::batch2_pr2c`.
 pub const BATCH2_PR2C_PLATFORM_IDS: &[&str] = &["youtube", "tiktok", "soundcloud"];
 
+/// Ordered list of batch-3 PR-3a platform IDs handled by `social::batch3_pr3a`.
+pub const BATCH3_PR3A_PLATFORM_IDS: &[&str] = &["wechatmp", "weibo", "kuaishou"];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
     let p = platform.trim();
     BATCH1_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2B_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2C_PLATFORM_IDS.contains(&p)
+        || BATCH3_PR3A_PLATFORM_IDS.contains(&p)
 }
 
 pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
@@ -79,6 +84,14 @@ pub fn is_batch2_pr2b_platform(platform: &str) -> bool {
 
 pub fn is_batch2_pr2c_platform(platform: &str) -> bool {
     BATCH2_PR2C_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch3_pr3a_platform(platform: &str) -> bool {
+    BATCH3_PR3A_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_managed_social_platform(platform: &str) -> bool {
+    is_batch1_platform(platform)
 }
 
 /// Keyring key namespace for batch-1 platforms (preserves existing Bluesky/X slots).
@@ -166,6 +179,10 @@ pub struct SocialAccountMeta {
     pub token_expires_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_domain_url: Option<String>,
     pub updated_at: String,
 }
 
@@ -327,6 +344,8 @@ pub struct SocialPublishRequest {
     pub disable_duet: bool,
     pub disable_stitch: bool,
     pub genre: Option<String>,
+    pub digest: Option<String>,
+    pub content_source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

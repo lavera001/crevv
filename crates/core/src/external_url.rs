@@ -36,6 +36,9 @@ pub const REDDIT_OAUTH2_AUTHORIZE_URL: &str = "https://www.reddit.com/api/v1/aut
 pub const YOUTUBE_OAUTH2_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TIKTOK_OAUTH2_AUTHORIZE_URL: &str = "https://www.tiktok.com/v2/auth/authorize/";
 pub const SOUNDCLOUD_OAUTH2_AUTHORIZE_URL: &str = "https://secure.soundcloud.com/authorize";
+/// Official batch-3 PR-3a OAuth 2.0 authorization endpoints (manual HTTPS code exchange).
+pub const WEIBO_OAUTH2_AUTHORIZE_URL: &str = "https://api.weibo.com/oauth2/authorize";
+pub const KUAISHOU_OAUTH2_AUTHORIZE_URL: &str = "https://open.kuaishou.com/oauth2/authorize";
 
 /// Official static credential/setup URLs.
 pub const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
@@ -62,6 +65,11 @@ pub const META_APPS_URL: &str = "https://developers.facebook.com/apps";
 pub const YOUTUBE_CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 pub const TIKTOK_DEVELOPERS_URL: &str = "https://developers.tiktok.com/";
 pub const SOUNDCLOUD_APPS_URL: &str = "https://soundcloud.com/you/apps";
+pub const WECHATMP_PORTAL_URL: &str = "https://mp.weixin.qq.com/";
+pub const WEIBO_OPEN_URL: &str = "https://open.weibo.com/";
+pub const WEIBO_WEB_URL: &str = "https://weibo.com/";
+pub const KUAISHOU_OPEN_URL: &str = "https://open.kuaishou.com/";
+pub const KUAISHOU_CREATOR_URL: &str = "https://cp.kuaishou.com/article/publish/video";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -86,6 +94,11 @@ const STATIC_ALLOWLIST: &[&str] = &[
     YOUTUBE_CONSOLE_URL,
     TIKTOK_DEVELOPERS_URL,
     SOUNDCLOUD_APPS_URL,
+    WECHATMP_PORTAL_URL,
+    WEIBO_OPEN_URL,
+    WEIBO_WEB_URL,
+    KUAISHOU_OPEN_URL,
+    KUAISHOU_CREATOR_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -132,6 +145,10 @@ pub const ALLOWED_YOUTUBE_SCOPES: &[&str] = &[
 pub const ALLOWED_TIKTOK_SCOPES: &[&str] = &["user.info.basic", "video.publish", "video.upload"];
 /// Allowed OAuth 2.1 scopes for SoundCloud (optional; empty scope is also accepted).
 pub const ALLOWED_SOUNDCLOUD_SCOPES: &[&str] = &["non-expiring"];
+/// Allowed OAuth 2.0 scopes for Weibo Open Platform (optional; default empty covers share.json).
+pub const ALLOWED_WEIBO_SCOPES: &[&str] = &["statuses_to_me_read", "email", "all"];
+/// Allowed OAuth 2.0 scopes for Kuaishou Open Platform.
+pub const ALLOWED_KUAISHOU_SCOPES: &[&str] = &["user_info", "user_video_publish", "user_video_info"];
 
 /// Required base query keys for OAuth 2.0 authorize URLs.
 const REQUIRED_OAUTH2_BASE_KEYS: &[&str] = &[
@@ -151,6 +168,7 @@ struct OAuth2AuthorizeRule {
     allow_optional_duration: bool,
     allow_optional_access_type: bool,
     allow_optional_scope: bool,
+    allow_public_https_redirect: bool,
 }
 
 impl OAuth2AuthorizeRule {
@@ -163,6 +181,7 @@ impl OAuth2AuthorizeRule {
             allow_optional_duration: false,
             allow_optional_access_type: false,
             allow_optional_scope: false,
+            allow_public_https_redirect: false,
         }
     }
 
@@ -175,6 +194,7 @@ impl OAuth2AuthorizeRule {
             allow_optional_duration: false,
             allow_optional_access_type: false,
             allow_optional_scope: false,
+            allow_public_https_redirect: false,
         }
     }
 }
@@ -321,6 +341,7 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 allow_optional_duration: true,
                 allow_optional_access_type: false,
                 allow_optional_scope: false,
+                allow_public_https_redirect: false,
             },
         )?;
         return Ok(raw.to_string());
@@ -339,6 +360,7 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 allow_optional_duration: false,
                 allow_optional_access_type: true,
                 allow_optional_scope: false,
+                allow_public_https_redirect: false,
             },
         )?;
         return Ok(raw.to_string());
@@ -357,6 +379,7 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 allow_optional_duration: false,
                 allow_optional_access_type: false,
                 allow_optional_scope: false,
+                allow_public_https_redirect: false,
             },
         )?;
         return Ok(raw.to_string());
@@ -375,6 +398,45 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 allow_optional_duration: false,
                 allow_optional_access_type: false,
                 allow_optional_scope: true,
+                allow_public_https_redirect: false,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("api.weibo.com") && raw_path == "oauth2/authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_WEIBO_SCOPES,
+                require_pkce: false,
+                client_id_param: "client_id",
+                scope_separator: ',',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: true,
+                allow_public_https_redirect: true,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("open.kuaishou.com") && raw_path == "oauth2/authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_KUAISHOU_SCOPES,
+                require_pkce: false,
+                client_id_param: "app_id",
+                scope_separator: ',',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: false,
+                allow_public_https_redirect: true,
             },
         )?;
         return Ok(raw.to_string());
@@ -561,18 +623,37 @@ fn validate_oauth2_query(
     if redirect_uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(ExternalUrlRejected);
     }
-    let parsed_redirect = Url::parse(redirect_uri).map_err(|_| ExternalUrlRejected)?;
-    if parsed_redirect.scheme() != "http"
-        || parsed_redirect.host_str() != Some("127.0.0.1")
-        || parsed_redirect.port() != Some(X_OAUTH2_CALLBACK_PORT)
-        || parsed_redirect.path() != "/callback"
-        || parsed_redirect.query().is_some()
-        || parsed_redirect.fragment().is_some()
-        || !parsed_redirect.username().is_empty()
-        || parsed_redirect.password().is_some()
-        || redirect_uri != X_OAUTH2_REDIRECT_URI
-    {
-        return Err(ExternalUrlRejected);
+    if rule.allow_public_https_redirect {
+        let (parsed_redirect, _ip) =
+            crevv_adapters::validate_public_url_443(redirect_uri, "https")
+                .map_err(|_| ExternalUrlRejected)?;
+        if parsed_redirect.fragment().is_some()
+            || !parsed_redirect.username().is_empty()
+            || parsed_redirect.password().is_some()
+        {
+            return Err(ExternalUrlRejected);
+        }
+        if let Some(host) = parsed_redirect.host_str() {
+            if !is_valid_public_host(&parsed_redirect, host) {
+                return Err(ExternalUrlRejected);
+            }
+        } else {
+            return Err(ExternalUrlRejected);
+        }
+    } else {
+        let parsed_redirect = Url::parse(redirect_uri).map_err(|_| ExternalUrlRejected)?;
+        if parsed_redirect.scheme() != "http"
+            || parsed_redirect.host_str() != Some("127.0.0.1")
+            || parsed_redirect.port() != Some(X_OAUTH2_CALLBACK_PORT)
+            || parsed_redirect.path() != "/callback"
+            || parsed_redirect.query().is_some()
+            || parsed_redirect.fragment().is_some()
+            || !parsed_redirect.username().is_empty()
+            || parsed_redirect.password().is_some()
+            || redirect_uri != X_OAUTH2_REDIRECT_URI
+        {
+            return Err(ExternalUrlRejected);
+        }
     }
 
     if let Some(scope) = seen.get("scope") {
@@ -905,6 +986,61 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-2c url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch3_pr3a_urls_and_https_oauth2_redirects() {
+        // Static allowlisted URLs
+        for url in [
+            WECHATMP_PORTAL_URL,
+            WEIBO_OPEN_URL,
+            WEIBO_WEB_URL,
+            KUAISHOU_OPEN_URL,
+            KUAISHOU_CREATOR_URL,
+        ] {
+            assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
+        }
+
+        // Weibo confidential non-PKCE with public HTTPS redirect & optional scope
+        let weibo_ok = format!(
+            "{WEIBO_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=123456&redirect_uri=https%3A%2F%2Fexample.com%2Fcallback&state=st_wb"
+        );
+        assert!(validate_external_url(&weibo_ok).is_ok());
+        let weibo_scoped = format!("{weibo_ok}&scope=email");
+        assert!(validate_external_url(&weibo_scoped).is_ok());
+
+        // Kuaishou confidential non-PKCE with app_id and public HTTPS redirect
+        let ks_ok = format!(
+            "{KUAISHOU_OAUTH2_AUTHORIZE_URL}?response_type=code&app_id=ks_app&redirect_uri=https%3A%2F%2Fexample.com%2Fks-cb&scope=user_info%2Cuser_video_publish&state=st_ks"
+        );
+        assert!(validate_external_url(&ks_ok).is_ok());
+
+        let bad = [
+            // Non-HTTPS / private / loopback redirect rejected for Weibo & Kuaishou
+            weibo_ok.replace("https%3A%2F%2Fexample.com%2Fcallback", "http%3A%2F%2F127.0.0.1%3A53682%2Fcallback"),
+            weibo_ok.replace("example.com", "127.0.0.1"),
+            weibo_ok.replace("example.com", "localhost"),
+            weibo_ok.replace("example.com", "192.168.1.1"),
+            ks_ok.replace("example.com", "10.0.0.5"),
+            // Wrong client id parameter on Kuaishou
+            ks_ok.replace("app_id=ks_app", "client_id=ks_app"),
+            // Disallowed scopes
+            format!("{weibo_ok}&scope=admin"),
+            ks_ok.replace("user_video_publish", "admin_all"),
+            // Fragment disallowed
+            format!("{weibo_ok}#frag"),
+            // Loopback platforms still reject public HTTPS redirects
+            format!(
+                "{PINTEREST_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=pin&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&scope=pins%3Awrite&state=s1"
+            ),
+        ];
+        for url in &bad {
+            assert_eq!(
+                validate_external_url(url),
+                Err(ExternalUrlRejected),
+                "should reject PR-3a url {url}"
             );
         }
     }
