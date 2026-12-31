@@ -232,6 +232,11 @@ pub fn connect_platform(
             platform, params, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        return crate::social::batch4_pr4b::connect_pr4b(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     match platform {
         "mastodon" => {
@@ -244,7 +249,7 @@ pub fn connect_platform(
                     url: format!("{base}/api/v1/accounts/verify_credentials"),
                     headers: vec![("Authorization".into(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if verify.status != 200 {
@@ -268,7 +273,7 @@ pub fn connect_platform(
                     url: format!("{base}/api/v2/instance"),
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .ok()
                 .and_then(|r| if r.status == 200 { r.json() } else { None })
@@ -402,7 +407,7 @@ pub fn connect_platform(
                     url: format!("{base}/api/v3/user/login"),
                     headers: vec![],
                     body: Some(login_body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -426,7 +431,7 @@ pub fn connect_platform(
                     url: format!("{base}/api/v3/community/list?limit=25"),
                     headers: vec![("Authorization".into(), format!("Bearer {jwt}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .ok()
                 .and_then(|r| if r.status == 200 { r.json() } else { None })
@@ -486,7 +491,7 @@ pub fn connect_platform(
                     ),
                     headers: vec![("api_key".into(), api_key.clone())],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -546,7 +551,7 @@ pub fn connect_platform(
                     url: format!("{base}/wp-json/wp/v2/users/me"),
                     headers: vec![("Authorization".into(), format!("Basic {basic}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -598,7 +603,7 @@ pub fn connect_platform(
                     url: format!("{base}/ghost/api/admin/site/"),
                     headers: vec![("Authorization".into(), format!("Ghost {jwt}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -643,7 +648,7 @@ pub fn connect_platform(
                     url: "https://dev.to/api/users/me".into(),
                     headers: vec![("api-key".into(), api_key.clone())],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -692,7 +697,7 @@ pub fn connect_platform(
                     url: "https://gql.hashnode.com".into(),
                     headers: vec![("Authorization".into(), pat.clone())],
                     body: Some(query.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -767,7 +772,7 @@ pub fn connect_platform(
                     url: "https://api.medium.com/v1/me".into(),
                     headers: vec![("Authorization".into(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -816,7 +821,7 @@ pub fn connect_platform(
                     url: "https://api.tumblr.com/v2/user/info".into(),
                     headers: vec![("Authorization".into(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -885,7 +890,7 @@ pub fn connect_platform(
                     url: format!("https://api.telegram.org/bot{bot_token}/getMe"),
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -972,7 +977,7 @@ pub fn connect_platform(
                         url: "https://discord.com/api/v10/users/@me".into(),
                         headers: vec![("Authorization".into(), format!("Bot {bot_token}"))],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 if resp.status != 200 {
@@ -1052,7 +1057,7 @@ pub fn connect_platform(
                         url: "https://slack.com/api/auth.test".into(),
                         headers: vec![("Authorization".into(), format!("Bearer {bot_token}"))],
                         body: Some("{}".into()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 let parsed = resp.json().unwrap_or(Value::Null);
@@ -1139,6 +1144,9 @@ pub fn status_platform(
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::status_pr4a(platform, root, keyring, now_secs);
     }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        return crate::social::batch4_pr4b::status_pr4b(platform, root, keyring, now_secs);
+    }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
         return Ok(SocialStatusInfo::disconnected(platform, checked_at));
@@ -1175,7 +1183,7 @@ pub fn status_platform(
                     url: format!("{base}/api/v1/accounts/verify_credentials"),
                     headers: vec![("Authorization".into(), format!("Bearer {}", secret.expose()))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
             }),
             "devto" => Some(http.execute(&SocialHttpRequest {
@@ -1183,7 +1191,7 @@ pub fn status_platform(
                 url: "https://dev.to/api/users/me".into(),
                 headers: vec![("api-key".into(), secret.expose().to_string())],
                 body: None,
-                form_encoded: false,
+                form_encoded: false, max_response_bytes: None,
             })),
             "ghost" => meta.instance_url.as_ref().and_then(|base| {
                 let jwt = sign_ghost_admin_jwt(secret.expose(), now_secs).ok()?;
@@ -1192,7 +1200,7 @@ pub fn status_platform(
                     url: format!("{base}/ghost/api/admin/site/"),
                     headers: vec![("Authorization".into(), format!("Ghost {jwt}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 }))
             }),
             "telegram" => Some(http.execute(&SocialHttpRequest {
@@ -1200,7 +1208,7 @@ pub fn status_platform(
                 url: format!("https://api.telegram.org/bot{}/getMe", secret.expose()),
                 headers: vec![],
                 body: None,
-                form_encoded: false,
+                form_encoded: false, max_response_bytes: None,
             })),
             _ => None,
         };
@@ -1248,6 +1256,10 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
         crate::social::batch4_pr4a::disconnect_pr4a(platform, root, keyring);
         return;
     }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        crate::social::batch4_pr4b::disconnect_pr4b(platform, root, keyring);
+        return;
+    }
     for slot in [
         "token",
         "bunker",
@@ -1284,6 +1296,9 @@ pub fn probe_permissions(
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::probe_permissions_pr4a(platform, root, keyring, http);
     }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        return crate::social::batch4_pr4b::probe_permissions_pr4b(platform, root, keyring, http);
+    }
     let Some(meta) = load_meta(root, platform)? else {
         return Err(SocialAdapterError::new("not_connected", "Connect this platform first."));
     };
@@ -1303,7 +1318,7 @@ pub fn probe_permissions(
                     ),
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             let body = resp.json().unwrap_or(Value::Null);
@@ -1338,7 +1353,7 @@ pub fn probe_permissions(
                         url: url.expose().to_string(),
                         headers: vec![],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 Ok(PermissionProbeResult {
@@ -1361,7 +1376,7 @@ pub fn probe_permissions(
                         url: format!("https://discord.com/api/v10/channels/{channel_id}"),
                         headers: vec![("Authorization".into(), format!("Bot {}", token.expose()))],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 Ok(PermissionProbeResult {
@@ -1393,7 +1408,7 @@ pub fn probe_permissions(
                         url: "https://slack.com/api/auth.test".into(),
                         headers: vec![("Authorization".into(), format!("Bearer {}", token.expose()))],
                         body: Some("{}".into()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::new("network", e.message))?;
                 let ok = resp.status == 200 && resp.json().and_then(|v| v.get("ok").and_then(Value::as_bool)) == Some(true);
@@ -1437,6 +1452,9 @@ pub fn preflight_platform(
     }
     if crate::social::is_batch4_pr4a_platform(platform) {
         return crate::social::batch4_pr4a::preflight_pr4a(platform, req, meta);
+    }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        return crate::social::batch4_pr4b::preflight_pr4b(platform, req, meta);
     }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
@@ -1801,6 +1819,11 @@ pub fn publish_platform(
             platform, req, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch4_pr4b_platform(platform) {
+        return crate::social::batch4_pr4b::publish_pr4b(
+            platform, req, root, keyring, http, now_secs,
+        );
+    }
     let meta = load_meta(root, platform)?
         .ok_or_else(|| SocialAdapterError::new("not_connected", "Connect this platform first."))?;
     let publish_mode = if req.publish_mode == "draft" {
@@ -1823,7 +1846,7 @@ pub fn publish_platform(
                     url: format!("{base}/api/v1/statuses"),
                     headers: vec![("Authorization".into(), format!("Bearer {}", token.expose()))],
                     body: Some(json!({ "status": req.text }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -1907,7 +1930,7 @@ pub fn publish_platform(
                         "name": title,
                         "body": req.text,
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -1950,7 +1973,7 @@ pub fn publish_platform(
                     url: "https://api.neynar.com/v2/farcaster/cast".into(),
                     headers: vec![("api_key".into(), api_key.expose().to_string())],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -1989,7 +2012,7 @@ pub fn publish_platform(
                         "content": html,
                         "status": wp_status,
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2028,7 +2051,7 @@ pub fn publish_platform(
                             "status": ghost_status,
                         }]
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2062,7 +2085,7 @@ pub fn publish_platform(
                             "tags": req.tags,
                         }
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2110,7 +2133,7 @@ pub fn publish_platform(
                     url: "https://gql.hashnode.com".into(),
                     headers: vec![("Authorization".into(), pat.expose().to_string())],
                     body: Some(mutation.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2153,7 +2176,7 @@ pub fn publish_platform(
                         "tags": req.tags.iter().take(5).collect::<Vec<_>>(),
                         "publishStatus": pub_status,
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2186,7 +2209,7 @@ pub fn publish_platform(
                         "state": state,
                         "tags": req.tags.join(","),
                     }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if resp.status == 403 {
@@ -2230,7 +2253,7 @@ pub fn publish_platform(
                     url: format!("https://api.telegram.org/bot{}/sendMessage", token.expose()),
                     headers: vec![],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -2272,7 +2295,7 @@ pub fn publish_platform(
                             "content": req.text,
                             "allowed_mentions": { "parse": [] },
                         }).to_string()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::unknown(e.message))?;
                 if !(200..300).contains(&resp.status) {
@@ -2301,7 +2324,7 @@ pub fn publish_platform(
                             "content": req.text,
                             "allowed_mentions": { "parse": [] },
                         }).to_string()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::unknown(e.message))?;
                 if !(200..300).contains(&resp.status) {
@@ -2331,7 +2354,7 @@ pub fn publish_platform(
                         url: validated,
                         headers: vec![],
                         body: Some(json!({ "text": req.text }).to_string()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::unknown(e.message))?;
                 if !(200..300).contains(&resp.status) {
@@ -2353,7 +2376,7 @@ pub fn publish_platform(
                         url: "https://slack.com/api/chat.postMessage".into(),
                         headers: vec![("Authorization".into(), format!("Bearer {}", token.expose()))],
                         body: Some(json!({ "channel": channel_id, "text": req.text }).to_string()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::unknown(e.message))?;
                 let data = resp.json().unwrap_or(Value::Null);

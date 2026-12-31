@@ -57,6 +57,8 @@ export const DEFAULT_LIVE_PLATFORM_IDS: readonly string[] = [
   "substack",
   "whatsapp_business",
   "vk",
+  "spotify",
+  "apple_podcasts",
 ];
 
 export const LIVE_CONNECTABLE_PLATFORMS = new Set<string>(DEFAULT_LIVE_PLATFORM_IDS);

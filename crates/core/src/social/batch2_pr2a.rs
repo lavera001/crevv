@@ -104,7 +104,7 @@ pub fn connect_pr2a(
                     url: "https://api.linkedin.com/v2/userinfo".to_string(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -179,7 +179,7 @@ pub fn connect_pr2a(
                     url: format!("{base}/user_account"),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if acct_resp.status != 200 {
@@ -206,7 +206,7 @@ pub fn connect_pr2a(
                     url: format!("{base}/boards?page_size=25"),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .ok()
                 .and_then(|r| if r.status == 200 { r.json() } else { None })
@@ -259,7 +259,7 @@ pub fn connect_pr2a(
                     url: "https://api.dribbble.com/v2/user".to_string(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -316,7 +316,7 @@ pub fn connect_pr2a(
                         ("Client-Id".to_string(), client_id.clone()),
                     ],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -383,7 +383,7 @@ pub fn connect_pr2a(
                     url: "https://oauth.reddit.com/api/v1/me".to_string(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             if resp.status != 200 {
@@ -490,7 +490,7 @@ pub fn status_pr2a(
                 url: url.into(),
                 headers,
                 body: None,
-                form_encoded: false,
+                form_encoded: false, max_response_bytes: None,
             })
             .map_err(|e| SocialAdapterError::new("network", e.message))?;
         if resp.status == 401 || resp.status == 403 {
@@ -904,7 +904,7 @@ pub fn publish_pr2a(
                         ("X-Restli-Protocol-Version".to_string(), "2.0.0".to_string()),
                     ],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -980,7 +980,7 @@ pub fn publish_pr2a(
                     url: url.into(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {}", token.expose()))],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -1027,7 +1027,7 @@ pub fn publish_pr2a(
                     url: "https://api.dribbble.com/v2/shots".to_string(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {}", token.expose()))],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -1075,7 +1075,7 @@ pub fn publish_pr2a(
                             ("Client-Id".to_string(), client_id),
                         ],
                         body: None,
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|_| {
                         SocialAdapterError::unknown(
@@ -1130,7 +1130,7 @@ pub fn publish_pr2a(
                         ("Client-Id".to_string(), client_id),
                     ],
                     body: Some(body.to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(
@@ -1176,7 +1176,7 @@ pub fn publish_pr2a(
                     url: "https://oauth.reddit.com/api/submit".to_string(),
                     headers: vec![("Authorization".to_string(), format!("Bearer {}", token.expose()))],
                     body: Some(form),
-                    form_encoded: true,
+                    form_encoded: true, max_response_bytes: None,
                 })
                 .map_err(|_| {
                     SocialAdapterError::unknown(

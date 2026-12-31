@@ -15,10 +15,12 @@ pub mod batch2_pr2b;
 pub mod batch2_pr2c;
 pub mod batch3_pr3a;
 pub mod batch4_pr4a;
+pub mod batch4_pr4b;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
 pub mod platforms;
+pub mod podcast_rss;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +72,9 @@ pub const BATCH3_PR3A_PLATFORM_IDS: &[&str] = &["wechatmp", "weibo", "kuaishou"]
 /// Ordered list of batch-4 PR-4a platform IDs handled by `social::batch4_pr4a`.
 pub const BATCH4_PR4A_PLATFORM_IDS: &[&str] = &["vk", "whatsapp_business", "substack"];
 
+/// Ordered list of batch-4 PR-4b platform IDs handled by `social::batch4_pr4b`.
+pub const BATCH4_PR4B_PLATFORM_IDS: &[&str] = &["spotify", "apple_podcasts"];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
     let p = platform.trim();
     BATCH1_PLATFORM_IDS.contains(&p)
@@ -78,6 +83,7 @@ pub fn is_batch1_platform(platform: &str) -> bool {
         || BATCH2_PR2C_PLATFORM_IDS.contains(&p)
         || BATCH3_PR3A_PLATFORM_IDS.contains(&p)
         || BATCH4_PR4A_PLATFORM_IDS.contains(&p)
+        || BATCH4_PR4B_PLATFORM_IDS.contains(&p)
 }
 
 pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
@@ -98,6 +104,10 @@ pub fn is_batch3_pr3a_platform(platform: &str) -> bool {
 
 pub fn is_batch4_pr4a_platform(platform: &str) -> bool {
     BATCH4_PR4A_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch4_pr4b_platform(platform: &str) -> bool {
+    BATCH4_PR4B_PLATFORM_IDS.contains(&platform.trim())
 }
 
 pub fn is_managed_social_platform(platform: &str) -> bool {

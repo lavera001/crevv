@@ -263,7 +263,7 @@ fn vk_post(
             url,
             headers: vec![],
             body: Some(body),
-            form_encoded: true,
+            form_encoded: true, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network_error", e.message))?;
     parse_vk_response(resp.status, &resp.body)
@@ -392,7 +392,7 @@ fn whatsapp_bearer_get(
             url: url.to_string(),
             headers: vec![("Authorization".into(), format!("Bearer {token}"))],
             body: None,
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network_error", e.message))?;
     let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
@@ -426,7 +426,7 @@ fn whatsapp_bearer_post_json(
                 ("Content-Type".into(), "application/json".into()),
             ],
             body: Some(body),
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network_error", e.message))?;
     let val: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
@@ -809,7 +809,7 @@ pub fn connect_pr4a(
                     url: rss_url,
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 }) {
                     if (200..300).contains(&resp.status) {
                         let parsed = parse_substack_rss(&resp.body);
@@ -965,7 +965,7 @@ pub fn probe_permissions_pr4a(
                     url: feed_url,
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network_error", e.message))?;
             if !(200..300).contains(&resp.status) {

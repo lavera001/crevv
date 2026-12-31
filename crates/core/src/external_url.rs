@@ -77,6 +77,9 @@ pub const WEIBO_OPEN_URL: &str = "https://open.weibo.com/";
 pub const WEIBO_WEB_URL: &str = "https://weibo.com/";
 pub const KUAISHOU_OPEN_URL: &str = "https://open.kuaishou.com/";
 pub const KUAISHOU_CREATOR_URL: &str = "https://cp.kuaishou.com/article/publish/video";
+pub const SPOTIFY_CREATORS_SUBMIT_URL: &str = "https://podcasters.spotify.com/dash/submit";
+pub const SPOTIFY_CREATORS_DASH_URL: &str = "https://creators.spotify.com/";
+pub const APPLE_PODCASTS_CONNECT_URL: &str = "https://podcastsconnect.apple.com/";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -111,6 +114,9 @@ const STATIC_ALLOWLIST: &[&str] = &[
     WEIBO_WEB_URL,
     KUAISHOU_OPEN_URL,
     KUAISHOU_CREATOR_URL,
+    SPOTIFY_CREATORS_SUBMIT_URL,
+    SPOTIFY_CREATORS_DASH_URL,
+    APPLE_PODCASTS_CONNECT_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -1127,6 +1133,36 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-3a url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch4_pr4b_podcast_urls() {
+        for url in [
+            SPOTIFY_CREATORS_SUBMIT_URL,
+            SPOTIFY_CREATORS_DASH_URL,
+            APPLE_PODCASTS_CONNECT_URL,
+        ] {
+            assert_eq!(validate_external_url(url).unwrap(), url, "failed for {url}");
+        }
+
+        for bad in [
+            "http://podcasters.spotify.com/dash/submit",
+            "https://podcasters.spotify.com/dash/submit?foo=bar",
+            "https://podcasters.spotify.com.evil.example/dash/submit",
+            "http://creators.spotify.com/",
+            "https://creators.spotify.com/other",
+            "http://podcastsconnect.apple.com/",
+            "https://podcastsconnect.apple.com/?x=1",
+            "https://podcastsconnect.apple.com/#frag",
+            "https://127.0.0.1/dash/submit",
+            "https://user:pass@podcastsconnect.apple.com/",
+        ] {
+            assert_eq!(
+                validate_external_url(bad),
+                Err(ExternalUrlRejected),
+                "should reject PR-4b url {bad}"
             );
         }
     }

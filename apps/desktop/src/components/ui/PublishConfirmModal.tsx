@@ -12,7 +12,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
+  APPLE_PODCASTS_CONNECT_URL,
   BridgeCallError,
+  SPOTIFY_CREATORS_DASH_URL,
+  SPOTIFY_CREATORS_SUBMIT_URL,
   SUBSTACK_NOTES_URL,
   SUBSTACK_PUBLISH_URL,
   draftRead,
@@ -138,6 +141,7 @@ type PlatformRuntime = {
   whatsappRecipients: string;
   whatsappOptInConfirmed: boolean;
   substackCopyNotice: string;
+  podcastCopyNotice: string;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
@@ -434,6 +438,7 @@ export function PublishConfirmModal({
           whatsappRecipients: "",
           whatsappOptInConfirmed: false,
           substackCopyNotice: "",
+          podcastCopyNotice: "",
           result: null,
           error: null,
         };
@@ -1123,6 +1128,27 @@ export function PublishConfirmModal({
                 <span>Label as AI-generated on {platName} (optional)</span>
               </label>
             ) : null}
+            {pid === "apple_podcasts" &&
+            hasMediaContext &&
+            containsRealisticAiMedia &&
+            pf.ai_disclosure_hint?.should_nudge &&
+            !pf.ai_disclosure_hint?.supports_api_label ? (
+              <label
+                className="od-row"
+                data-testid="publish-ai-toggle-apple_podcasts"
+                style={{ gap: 6, fontSize: 12, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rt.aiDisclosureSelected}
+                  disabled={rt.publishing}
+                  onChange={(e) =>
+                    patchPlatform(slot.slotId, pid, { aiDisclosureSelected: e.target.checked })
+                  }
+                />
+                <span>Append AI audio disclosure to show notes (optional)</span>
+              </label>
+            ) : null}
             {pid === "whatsapp_business" ? (() => {
               const waRecipients = rt.whatsappRecipients
                 .split(/[,;\n]+/)
@@ -1271,6 +1297,118 @@ export function PublishConfirmModal({
                   {rt.substackCopyNotice ? (
                     <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
                       {rt.substackCopyNotice}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })() : null}
+            {pid === "spotify" || pid === "apple_podcasts" ? (() => {
+              const escapeXml = (s: string) =>
+                s
+                  .replace(/&/g, "&amp;")
+                  .replace(/</g, "&lt;")
+                  .replace(/>/g, "&gt;")
+                  .replace(/"/g, "&quot;");
+              const epTitle = (rt.titleText || slot.title || "Untitled Episode").trim();
+              const baseNotes = (rt.draftText || "").trim();
+              const disclosure =
+                pid === "apple_podcasts" && rt.aiDisclosureSelected
+                  ? "\n\nAI Disclosure: This episode includes AI-generated or synthetic audio."
+                  : "";
+              const previewNotes = `${baseNotes}${disclosure}`.replaceAll("]]>", "]]]]><![CDATA[>");
+              const enclosureUrl = (rt.mediaUrl || "").trim();
+              const itemXmlPreview = [
+                "  <item>",
+                `    <title>${escapeXml(epTitle)}</title>`,
+                `    <description><![CDATA[${previewNotes}]]></description>`,
+                enclosureUrl
+                  ? `    <enclosure url="${escapeXml(enclosureUrl)}" length="0" type="audio/mpeg" />`
+                  : null,
+                "    <itunes:explicit>false</itunes:explicit>",
+                "  </item>",
+              ]
+                .filter(Boolean)
+                .join("\n");
+              const exportRelPath = `exports/podcast/${pid}/feed.xml`;
+              const dashUrl =
+                pid === "apple_podcasts"
+                  ? APPLE_PODCASTS_CONNECT_URL
+                  : SPOTIFY_CREATORS_DASH_URL;
+              const submitUrl =
+                pid === "apple_podcasts"
+                  ? APPLE_PODCASTS_CONNECT_URL
+                  : SPOTIFY_CREATORS_SUBMIT_URL;
+              const copyItemXml = async () => {
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(itemXmlPreview);
+                  }
+                  patchPlatform(slot.slotId, pid, { podcastCopyNotice: "Episode XML copied" });
+                } catch {
+                  patchPlatform(slot.slotId, pid, {
+                    podcastCopyNotice: "Select and copy the episode XML manually",
+                  });
+                }
+              };
+              return (
+                <div
+                  className="od-stack"
+                  style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties}
+                  data-testid={`publish-podcast-rss-${pid}`}
+                >
+                  <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+                    Podcast RSS 2.0 Export: exporting writes merged feed to{" "}
+                    <code data-testid={`publish-podcast-export-path-${pid}`}>{exportRelPath}</code>.
+                  </div>
+                  <pre
+                    data-testid={`publish-podcast-xml-preview-${pid}`}
+                    style={{
+                      margin: 0,
+                      padding: "6px 8px",
+                      fontSize: 11,
+                      lineHeight: 1.4,
+                      borderRadius: 6,
+                      border: "1px solid var(--rule-soft)",
+                      background: "var(--ground-subtle)",
+                      overflowX: "auto",
+                      maxHeight: 150,
+                    }}
+                  >
+                    {itemXmlPreview}
+                  </pre>
+                  <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`publish-podcast-copy-xml-${pid}`}
+                      onClick={() => void copyItemXml()}
+                    >
+                      Copy item XML
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`publish-podcast-open-dashboard-${pid}`}
+                      onClick={() => void openExternalUrl(dashUrl).catch(() => {})}
+                    >
+                      {pid === "apple_podcasts"
+                        ? "Open Apple Podcasts Connect"
+                        : "Open Spotify for Creators"}
+                    </button>
+                    {pid === "spotify" ? (
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid="publish-podcast-open-submit-spotify"
+                        onClick={() => void openExternalUrl(submitUrl).catch(() => {})}
+                      >
+                        Submit RSS feed
+                      </button>
+                    ) : null}
+                  </div>
+                  {rt.podcastCopyNotice ? (
+                    <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                      {rt.podcastCopyNotice}
                     </div>
                   ) : null}
                 </div>

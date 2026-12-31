@@ -332,7 +332,7 @@ pub fn fetch_or_reuse_wechat_token(
                 })
                 .to_string(),
             ),
-            form_encoded: false,
+            form_encoded: false, max_response_bytes: None,
         })
         .map_err(|e| SocialAdapterError::new("network", e.message))?;
     let data = resp.json().unwrap_or(Value::Null);
@@ -497,7 +497,7 @@ pub fn connect_pr3a(
                     ),
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .ok()
                 .and_then(|r| if r.status == 200 { r.json() } else { None })
@@ -571,7 +571,7 @@ pub fn connect_pr3a(
                     ),
                     headers: vec![],
                     body: None,
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .ok()
                 .and_then(|r| if r.status == 200 { r.json() } else { None })
@@ -935,7 +935,7 @@ pub fn publish_pr3a(
                         })
                         .to_string(),
                     ),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             let draft_json = draft_resp.json().unwrap_or(Value::Null);
@@ -968,7 +968,7 @@ pub fn publish_pr3a(
                         ),
                         headers: vec![],
                         body: Some(json!({ "media_id": draft_media_id }).to_string()),
-                        form_encoded: false,
+                        form_encoded: false, max_response_bytes: None,
                     })
                     .map_err(|e| SocialAdapterError::unknown(e.message))?;
                 let pub_json = pub_resp.json().unwrap_or(Value::Null);
@@ -1030,7 +1030,7 @@ pub fn publish_pr3a(
                     url: WEIBO_SHARE_URL.to_string(),
                     headers: vec![],
                     body: Some(form),
-                    form_encoded: true,
+                    form_encoded: true, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             if !(200..300).contains(&resp.status) {
@@ -1077,7 +1077,7 @@ pub fn publish_pr3a(
                     ),
                     headers: vec![],
                     body: Some("{}".into()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::new("network", e.message))?;
             let start_json = start_resp.json().unwrap_or(Value::Null);
@@ -1160,7 +1160,7 @@ pub fn publish_pr3a(
                     ),
                     headers: vec![],
                     body: Some(json!({ "caption": req.text.trim() }).to_string()),
-                    form_encoded: false,
+                    form_encoded: false, max_response_bytes: None,
                 })
                 .map_err(|e| SocialAdapterError::unknown(e.message))?;
             let pub_json = pub_resp.json().unwrap_or(Value::Null);
