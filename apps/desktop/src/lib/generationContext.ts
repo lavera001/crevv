@@ -95,6 +95,13 @@ export function filterMemoryForContext(
       return true;
     }
     if (scope === "persona") return true;
+    if (scope.startsWith("project:")) {
+      return Boolean(prjId && scope === `project:${prjId}`);
+    }
+    if (scope.startsWith("persona:")) {
+      const target = scope.slice("persona:".length).trim();
+      return Boolean((pId && target === pId) || (pName && target === pName));
+    }
     if (pId && scope.includes(pId)) return true;
     if (pName && scope.includes(pName)) return true;
     if (prjId && scope.includes(prjId)) return true;

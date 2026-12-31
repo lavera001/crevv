@@ -422,7 +422,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               className="textarea"
               id="prjBriefInput"
               data-testid="prjBriefInput"
-              rows={2}
+              rows={5}
+              style={{ minHeight: "112px", resize: "vertical" }}
               value={prj.brief}
               onChange={(e) => act({ type: "project/setBrief", projectId: prj.id, brief: e.target.value })}
             ></textarea>
@@ -440,10 +441,26 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               ))}
             </div>
           </div>
-          <div className="od-cluster">
+          <div className="od-cluster" data-testid="prjMemoryLocks">
             <span className="prj-locks-label">Active Memory Locks:</span>
-            {memRules.map((m) => (
-              <span key={m.id} className="badge-pill badge-neutral"><UiIcon name="lock" size={10} /> {m.title}</span>
+            {memRules.length === 0 ? (
+              <span className="prj-card-sub" data-testid="prjMemoryLocksEmpty">None scoped to this project yet.</span>
+            ) : memRules.map((m) => (
+              <span key={m.id} className="badge-pill badge-neutral" data-testid={`prjMemoryLock-${m.id}`} style={{ gap: "4px", display: "inline-flex", alignItems: "center" }}>
+                <UiIcon name="lock" size={10} /> {m.title}
+                <button
+                  type="button"
+                  aria-label={`Remove ${m.title}`}
+                  data-testid={`prjRemoveMemory-${m.id}`}
+                  style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", padding: "0 2px", fontSize: "11px", lineHeight: 1 }}
+                  onClick={() => {
+                    act({ type: "settings/removeMemory", memoryId: m.id });
+                    act({ type: "ui/toast", text: `Removed memory lock: ${m.title}` });
+                  }}
+                >
+                  ×
+                </button>
+              </span>
             ))}
           </div>
         </div>

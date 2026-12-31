@@ -38,6 +38,7 @@ import type { WorkbenchAction } from "../state/actions";
 import { PageStates } from "../ui/PageStates";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
+import { navigateTo } from "../navigate";
 
 const ERROR = "Failed to load personas: retry or restart the core";
 const GROUPS = ["Connected", "", "Coming soon · Global", "Coming soon · Chinese"];
@@ -535,13 +536,40 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="persona-chips">
         <div className="od-cluster">
           {personas.map((p) => (
-            <button type="button" key={p.id} className={`pill-btn ${p.id === per.id ? "pill-dark" : "pill-outline"}`} data-testid={`personaChip-${p.id}`} onClick={() => act({ type: "persona/setActive", personaId: p.id })}>
+            <button
+              type="button"
+              key={p.id}
+              className={`pill-btn ${p.id === per.id ? "pill-dark" : "pill-outline"}`}
+              data-testid={`personaChip-${p.id}`}
+              onClick={() => {
+                if (p.id === per.id) {
+                  act({ type: "nav/set", nav: "home" });
+                  navigateTo("home");
+                  act({ type: "ui/toast", text: `Entered ${p.name}'s space` });
+                  return;
+                }
+                act({ type: "persona/setActive", personaId: p.id });
+              }}
+            >
               <span className="persona-chip-dot">{p.initial ?? p.name.slice(0, 1)}</span>
               <span>{p.name}</span>
             </button>
           ))}
         </div>
         <div className="od-cluster">
+          <button
+            type="button"
+            className="pill-btn pill-sky pill-sm"
+            data-testid="personaOpenSpaceBtn"
+            onClick={() => {
+              act({ type: "persona/setActive", personaId: per.id });
+              act({ type: "nav/set", nav: "home" });
+              navigateTo("home");
+              act({ type: "ui/toast", text: `Opened space for ${per.name}` });
+            }}
+          >
+            Open Space ›
+          </button>
           <button type="button" className="pill-btn pill-light pill-sm" id="editCurrentPersonaBtn" data-testid="personaEditBtn" onClick={() => act({ type: "ui/openDialog", id: "personaDialog", payload: { editingId: per.id } })}><UiIcon name="edit" size={13} /> Edit Persona</button>
           <button type="button" className="pill-btn pill-dark pill-sm" id="newPersonaBtn" data-testid="personaNewBtn" onClick={() => act({ type: "ui/openDialog", id: "personaDialog", payload: { editingId: "__new__" } })}><UiIcon name="plus" size={13} /> New Persona</button>
         </div>

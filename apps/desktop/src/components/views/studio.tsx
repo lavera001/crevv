@@ -203,6 +203,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
   const [saveConflict, setSaveConflict] = useState(false);
   const [manageDraftsOpen, setManageDraftsOpen] = useState(false);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | undefined>(undefined);
   const localDirtyRef = useRef(false);
@@ -1848,8 +1849,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioDryRunBtn" onClick={() => {
                   // CV-74 任务20 / O-10=A：写 lastDryRun（非仅 toast，M28）。
                   const value = `${selected.length} destination(s) · ${new Date().toISOString()}`;
+                  setDryRunOpen((v) => !v);
                   act({ type: "studio/setLastDryRun", value });
-                  act({ type: "ui/toast", text: `Dry run: ${selected.length} destination(s)` });
+                  act({ type: "ui/toast", text: `Dry run: ${selected.length} destination(s) (no post sent)` });
                 }}>Dry run</button>
                 <button type="button" className="pill-btn pill-light pill-sm" data-testid="studioPrepareDraftsBtn" onClick={() => {
                   // CV-74 任务20 / O-10=A：无已连接目的地时拒绝（原型 :8737）；有目的地写日历草稿 + preparedAt（非仅 toast）。
@@ -1891,6 +1893,37 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   <UiIcon name="workflow" size={12} /> Save as Workflow
                 </DialogTrigger>
               </div>
+              {dryRunOpen ? (
+                <div
+                  className="card-subtle od-stack"
+                  data-testid="studioDryRunPreview"
+                  style={{ "--od-gap": "6px", fontSize: "12px", marginTop: "6px" } as React.CSSProperties}
+                >
+                  <strong>Preflight check (preview only — no post sent)</strong>
+                  {selected.length === 0 ? (
+                    <div style={{ color: "var(--ink-muted)" }}>No destinations selected. Pick at least one channel above.</div>
+                  ) : selected.map((pid) => {
+                    const dest = MOCK_DESTINATIONS.find((d) => d.id === pid);
+                    const live = isPlatformLiveConnected(pid, bluesky, xState, socialCtx?.accounts);
+                    const bodyLen = s.body.trim().length;
+                    const maxLen = pid === "x" ? 280 : pid === "bluesky" ? 300 : undefined;
+                    const over = maxLen !== undefined && bodyLen > maxLen;
+                    return (
+                      <div key={pid} className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
+                        <span>{dest ? dest.id : pid}</span>
+                        <span className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                          <span className={`badge-pill ${live ? "badge-active" : "badge-neutral"}`}>{live ? "Connected" : "Not connected"}</span>
+                          {maxLen !== undefined ? (
+                            <span className={`badge-pill ${over ? "badge-warn" : "badge-neutral"}`}>{bodyLen}/{maxLen} chars</span>
+                          ) : (
+                            <span className="badge-pill badge-neutral">{bodyLen} chars</span>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
               <div style={{ fontSize: "11px", color: "var(--ink-subtle)", textAlign: "center" }}>
                 Confirm &amp; Publish always asks you to confirm before sending live.
               </div>

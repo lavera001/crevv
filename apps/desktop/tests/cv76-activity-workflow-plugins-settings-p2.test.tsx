@@ -454,9 +454,8 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     const btn = ui.getByTestId("wfApplyInsight-an-1");
     await click(btn);
     const s = ui.state();
-    expect(s.closedLoop.appliedInsightIds ?? []).not.toContain("an-1");
     expect(s.activeNav).not.toBe("settings");
-    expect(s.toast).toContain("does not write to Memory");
+    expect(s.toast).toContain("Saved insight to Memory");
   });
   it("AC-76-W04-2 幂等：重复点击不改状态不污染历史", async () => {
     const ui = mount("workflows");

@@ -1120,6 +1120,66 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     {cli.name} test failed: {testState.error ?? "Unknown error"}
                   </div>
                 ) : null}
+                {(() => {
+                  const errLower = (testState.error ?? "").toLowerCase();
+                  const statusLower = (cli.status ?? "").toLowerCase();
+                  const needsAuth =
+                    statusLower.includes("auth") ||
+                    statusLower === "unauthenticated" ||
+                    statusLower === "missing_auth" ||
+                    errLower.includes("auth") ||
+                    errLower.includes("login") ||
+                    errLower.includes("sign in") ||
+                    errLower.includes("credential");
+                  if (!needsAuth) return null;
+                  const loginCmdMap: Record<string, string> = {
+                    claude: "claude auth login",
+                    codex: "codex login",
+                    gemini: "gemini auth login",
+                    opencode: "opencode auth login",
+                    agy: "agy auth login",
+                    antigravity: "agy auth login",
+                    pi: "pi auth login",
+                  };
+                  const key = cli.cli_id.toLowerCase();
+                  const cmd = Object.entries(loginCmdMap).find(([k]) => key.includes(k))?.[1] ?? `${cli.cli_id} login`;
+                  return (
+                    <div
+                      className="cli-test-banner err"
+                      data-testid={`setCliAuthBanner-${cli.cli_id}`}
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}
+                    >
+                      <span style={{ fontSize: "12px" }}>
+                        Sign in required. Run <code style={{ fontFamily: "var(--font-mono)" }}>{cmd}</code> in your terminal, then re-check.
+                      </span>
+                      <span className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`setCliCopyLogin-${cli.cli_id}`}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(cmd);
+                            act({ type: "ui/toast", text: `Copied: ${cmd}` });
+                          }}
+                        >
+                          Copy command
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn pill-sky pill-sm"
+                          data-testid={`setCliRecheckAuth-${cli.cli_id}`}
+                          disabled={testState.status === "testing" || cliScanning}
+                          onClick={() => {
+                            void testCliRow(cli);
+                            activeCliModels.refresh();
+                          }}
+                        >
+                          Re-check auth
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })()}
                 <div style={{ marginTop: "12px", maxWidth: "420px" }}>
                   <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
                     <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`} style={{ marginBottom: 0 }}>{modelLabel}</label>

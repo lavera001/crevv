@@ -158,6 +158,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     : (wb.personas[0] ?? null);
   const [savedDrafts, setSavedDrafts] = useState<DraftRecordWire[]>([]);
   const [publishSlots, setPublishSlots] = useState<PublishSlotItem[] | null>(null);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
 
   useEffect(() => {
     if (!plan) {
@@ -579,12 +580,13 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               className="pill-btn pill-light pill-sm"
               id="planDryRunBtn"
               data-testid="campDryRunBtn"
-              onClick={() =>
+              onClick={() => {
+                setDryRunOpen((v) => !v);
                 act({
                   type: "ui/toast",
                   text: `Dry run preview: ${total} slot(s) across ${plan.days} day(s) — nothing written to Calendar`,
-                })
-              }
+                });
+              }}
             >
               Dry run (no writes)
             </button>
@@ -713,6 +715,21 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
             Confirm &amp; Publish always asks you to confirm each slot with a bound draft. {counts.total ? `${counts.total} slot(s) in Calendar.` : ""}
           </span>
+          {dryRunOpen ? (
+            <div
+              className="card-subtle od-stack"
+              data-testid="campDryRunPreview"
+              style={{ "--od-gap": "4px", fontSize: "12px", marginTop: "6px" } as React.CSSProperties}
+            >
+              <strong>Preflight preview (no writes made)</strong>
+              <div>
+                {total} slot(s) planned across {plan.days} day(s) ({plan.perDay}/day) · {plan.platforms.length} destination(s)
+              </div>
+              <div style={{ color: "var(--ink-muted)" }}>
+                Confirmed channels: {ch.confirmed}/{ch.total} · Nothing has been written to Calendar or sent externally.
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
       {publishSlots ? (
