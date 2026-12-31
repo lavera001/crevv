@@ -10,11 +10,12 @@ use crate::external_url::{
     BLUESKY_APP_PASSWORDS_URL, DEVTO_API_KEYS_URL, DISCORD_DEV_PORTAL_URL,
     DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
     LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL, NOSTR_GUIDE_URL, PINTEREST_APPS_URL,
-    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, TELEGRAM_BOTFATHER_URL,
-    TUMBLR_APPS_URL, TWITCH_APPS_URL, X_DEVELOPER_CONSOLE_URL,
+    REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL, SLACK_APPS_URL, SOUNDCLOUD_APPS_URL,
+    TELEGRAM_BOTFATHER_URL, TIKTOK_DEVELOPERS_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL,
+    X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
 };
 
-/// Ordered list of all 23 platforms supported by the registry.
+/// Ordered list of all 26 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -39,6 +40,9 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "threads",
     "instagram",
     "facebook",
+    "youtube",
+    "tiktok",
+    "soundcloud",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,7 +317,7 @@ pub fn platform_descriptor(platform_id: &str) -> Option<PlatformDescriptor> {
     all_platform_descriptors().into_iter().find(|p| p.id == key)
 }
 
-/// Return all 23 declarative platform descriptors in UI display order.
+/// Return all 26 declarative platform descriptors in UI display order.
 pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
     vec![
         bluesky_descriptor(),
@@ -339,6 +343,9 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         threads_descriptor(),
         instagram_descriptor(),
         facebook_descriptor(),
+        youtube_descriptor(),
+        tiktok_descriptor(),
+        soundcloud_descriptor(),
     ]
 }
 
@@ -1898,15 +1905,204 @@ fn facebook_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn youtube_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "youtube".into(),
+        display_name: "YouTube".into(),
+        category: "photo_video".into(),
+        batch: 2,
+        notice: Some("Uses Google OAuth 2.0 Desktop + PKCE with resumable local video upload. Default quota bucket is 100 uploads/day/project. Unverified Google OAuth apps show a warning screen and may lock uploads private.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "oauth2".into(),
+            label: "OAuth 2.0 Desktop + PKCE".into(),
+            recommended: true,
+            url_kind: UrlKind::Oauth2Dynamic,
+            official_url: YOUTUBE_CONSOLE_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Create a Desktop app OAuth 2.0 Client ID in Google Cloud Console with YouTube Data API v3 enabled and register http://127.0.0.1:53682/callback if prompted.".into()),
+            warning: Some("Default daily upload quota is 100 uploads/day/project. Quota Extension is required for higher volume.".into()),
+            fields: vec![
+                field("client_id", "Client ID", false, true, "xxxx.apps.googleusercontent.com", None, false),
+                field("client_secret", "Client Secret (optional)", true, false, "Optional for Google Desktop clients", Some("Stored strictly in your OS Keychain."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 5000,
+            length_unit: LengthUnit::Bytes,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            max_tags: Some(30),
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: false,
+            ai_label_api_field: Some("status.containsSyntheticMedia".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("We recommend turning this on for realistic altered or synthetic scenes or voices. YouTube sets status.containsSyntheticMedia on upload (write-only via API; verify in YouTube Studio).".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Keep titles sharp and curiosity-accurate (<= 100 chars, front-load primary keywords inside 60 chars). Put the hook summary and top link/CTA in the first 2 lines of the description (<= 5,000 UTF-8 bytes), followed by chapter timestamps and 5-15 focused tags (<= 500 chars total).".into(),
+            hook_guide: "Align thumbnail visual promise with the first 15 seconds of the video; never over-promise in the title or retention drops immediately.".into(),
+            link_and_compliance_guide: "Resumable local binary upload supported. Default daily quota bucket is 100 uploads/day/project. Supports native status.containsSyntheticMedia flag on videos.insert (note: write-only via API — verify in YouTube Studio after upload).".into(),
+            preflight_summary: "Video file required, title <= 100 chars, description <= 5,000 UTF-8 bytes, tags total <= 500 chars, privacy status selected.".into(),
+            recommended_formats: vec!["16:9 long-form video".into(), "9:16 YouTube Short".into(), "Chaptered tutorial".into()],
+            auto_adapt_prompt_hint: "Write a sharp YouTube title under 100 chars and a description under 5,000 UTF-8 bytes with the hook in the first 2 lines, chapter placeholders, and focused tags.".into(),
+            preflight_rules: vec!["youtube_video_required".into(), "youtube_title_100".into(), "youtube_description_5000_bytes".into(), "youtube_tags_500_chars".into(), "youtube_privacy_required".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "YouTube Data API v3 exposes basic view, like, and comment counts via videos.list.".into(),
+            fields: vec!["viewCount".into(), "likeCount".into(), "commentCount".into()],
+            honest_note: "status.containsSyntheticMedia is write-only via API and is not echoed back by videos.list.".into(),
+        },
+    }
+}
+
+fn tiktok_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "tiktok".into(),
+        display_name: "TikTok".into(),
+        category: "photo_video".into(),
+        batch: 2,
+        notice: Some("Sandbox / Private Only (unaudited): until your TikTok app passes Direct Post Audit, posts are restricted to SELF_ONLY and max 5 unique users per 24h. Uses Login Kit Desktop OAuth 2.0 + Hex PKCE.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "oauth2".into(),
+            label: "Login Kit Desktop (OAuth 2.0 + Hex PKCE)".into(),
+            recommended: true,
+            url_kind: UrlKind::Oauth2Dynamic,
+            official_url: TIKTOK_DEVELOPERS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Create a TikTok Login Kit app with user.info.basic and video.publish scopes and register http://127.0.0.1:53682/callback.".into()),
+            warning: Some("Sandbox / Private Only (unaudited): unaudited clients can only post with SELF_ONLY visibility until Direct Post Audit is approved.".into()),
+            fields: vec![
+                field("client_id", "Client Key", false, true, "Your TikTok client_key", Some("TikTok uses client_key instead of client_id."), false),
+                field("client_secret", "Client Secret", true, true, "Your TikTok client_secret", Some("Stored strictly in your OS Keychain."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 2200,
+            length_unit: LengthUnit::Utf16Units,
+            media_caption_limit: Some(4000),
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_permission_probe: true,
+            requires_media: true,
+            accepted_media_kinds: vec!["video".into(), "image".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: true,
+            requires_https_redirect: false,
+            ai_label_api_field: Some("is_aigc".into()),
+            ..Default::default()
+        },
+        ai_disclosure: AiDisclosurePolicy {
+            requires_label_or_throttles: true,
+            has_api_label_field: true,
+            tip_message: Some("We recommend turning this on for realistic AI-generated media. TikTok attaches a Creator labeled as AI-generated notice via is_aigc.".into()),
+        },
+        strategy: StrategyCard {
+            rewrite_guide: "Write concise, punchy captions (<= 2,200 UTF-16 units) with natural search keywords people actually type, plus 3-5 targeted tags. For Photo Mode, keep descriptions scannable and swipe-worthy (<= 4,000 chars).".into(),
+            hook_guide: "Frame the payoff or visual tension in the first 2 seconds; caption line 1 teases the outcome without spoiling the climax.".into(),
+            link_and_compliance_guide: "Direct Post Audit rules: UI must call creator_info/query, show creator nickname, and require an explicit privacy selector with no pre-selected default. Unaudited clients can only post SELF_ONLY. Supports native is_aigc flag and local chunked FILE_UPLOAD.".into(),
+            preflight_summary: "Video or photo required, caption <= 2,200 UTF-16 units (photo <= 4,000), explicit privacy_level with no default, creator_info fetched before init.".into(),
+            recommended_formats: vec!["9:16 short video (15-60s)".into(), "Multi-slide Photo Mode carousel".into()],
+            auto_adapt_prompt_hint: "Write a punchy TikTok caption under 2,200 UTF-16 units with search keywords and 3-5 targeted hashtags.".into(),
+            preflight_rules: vec!["tiktok_media_required".into(), "tiktok_caption_2200_utf16".into(), "tiktok_explicit_privacy_required".into(), "tiktok_creator_info_required".into(), "tiktok_warn_self_only_unaudited".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Creator info query exposes posting limits, privacy options, and interaction defaults.".into(),
+            fields: vec!["privacy_level_options".into(), "max_video_post_duration_sec".into()],
+            honest_note: "Unaudited clients are restricted to SELF_ONLY and max 5 unique users/24h. Posting caps apply (~15 posts/day/creator).".into(),
+        },
+    }
+}
+
+fn soundcloud_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "soundcloud".into(),
+        display_name: "SoundCloud".into(),
+        category: "design_audio".into(),
+        batch: 2,
+        notice: Some("SoundCloud Artist Pro required to register an API app. Uses OAuth 2.1 + PKCE with Authorization: OAuth header and single-use rotating refresh tokens.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "oauth2".into(),
+            label: "OAuth 2.1 + PKCE".into(),
+            recommended: true,
+            url_kind: UrlKind::Oauth2Dynamic,
+            official_url: SOUNDCLOUD_APPS_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Register an app on soundcloud.com/you/apps with callback URI http://127.0.0.1:53682/callback.".into()),
+            warning: Some("SoundCloud Artist Pro required to register an API app. Refresh tokens are single-use and rotated automatically.".into()),
+            fields: vec![
+                field("client_id", "Client ID", false, true, "Your SoundCloud client_id", None, false),
+                field("client_secret", "Client Secret (optional)", true, false, "Optional for confidential apps", Some("Stored strictly in your OS Keychain."), false),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 4000,
+            length_unit: LengthUnit::Chars,
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            max_tags: Some(30),
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            requires_media: true,
+            accepted_media_kinds: vec!["audio".into()],
+            requires_public_media_url: false,
+            requires_client_review_for_public: false,
+            requires_https_redirect: false,
+            ai_label_api_field: None,
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Write a clear track title (<= 255 chars), concise story/credits/BPM/gear description (<= 4,000 chars), and accurate primary genre + mood tags so algorithmic stations match the right listeners.".into(),
+            hook_guide: "Put your cleanest, most representative sound or mood right in the first 15 seconds — listeners drop off before slow ambient intros.".into(),
+            link_and_compliance_guide: "Self-service API app creation requires SoundCloud Artist Pro. Supports direct audio upload up to 4 GB / 24h. No API AI label field — SoundCloud policy bans deceptive human labeling or unauthorized voice cloning; consider adding EU AI Act Art. 50(4) disclosure in description when applicable.".into(),
+            preflight_summary: "Supported audio file required (AIFF/WAV/FLAC/OGG/MP2/MP3/AAC/AMR/WMA), <= 4 GB, title <= 255 chars, description <= 4,000 chars.".into(),
+            recommended_formats: vec!["Original audio track (WAV/FLAC/MP3)".into(), "Podcast/voice episode".into(), "Demo/remix with rights proof".into()],
+            auto_adapt_prompt_hint: "Write a SoundCloud track title under 255 chars and a description under 4,000 chars with credits, genre, and mood tags.".into(),
+            preflight_rules: vec!["soundcloud_audio_required".into(), "soundcloud_file_4gb_limit".into(), "soundcloud_title_255".into(), "soundcloud_description_4000".into(), "soundcloud_genre_tags_recommended".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Tracks API exposes basic playback, likes, reposts, and timed comment counts.".into(),
+            fields: vec!["playback_count".into(), "favoritings_count".into(), "comment_count".into()],
+            honest_note: "Requires SoundCloud Artist Pro for API app registration; no native API AI label field exists.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_23_platforms_with_distinct_strategies() {
+    fn registry_contains_all_26_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 26);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -1916,11 +2112,11 @@ mod tests {
         // Every platform must have a unique rewrite guide and preflight rule set.
         let rewrite_guides: HashSet<&str> =
             all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
-        assert_eq!(rewrite_guides.len(), 23, "rewrite guides must be distinct");
+        assert_eq!(rewrite_guides.len(), 26, "rewrite guides must be distinct");
 
         let preflight_sets: HashSet<Vec<String>> =
             all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
-        assert_eq!(preflight_sets.len(), 23, "preflight rules must be distinct");
+        assert_eq!(preflight_sets.len(), 26, "preflight rules must be distinct");
     }
 
     #[test]
@@ -1952,6 +2148,7 @@ mod tests {
             "dribbble",
             "twitch",
             "reddit",
+            "soundcloud",
         ] {
             let hint = evaluate_ai_disclosure_hint(community, AiMediaKind::RealisticImage, true);
             assert!(
@@ -1978,6 +2175,8 @@ mod tests {
             ("threads", "Threads", "is_made_with_ai"),
             ("instagram", "Instagram", "is_ai_generated"),
             ("facebook", "Facebook Pages", "is_ai_generated"),
+            ("youtube", "YouTube", "status.containsSyntheticMedia"),
+            ("tiktok", "TikTok", "is_aigc"),
         ] {
             let hint = evaluate_ai_disclosure_hint(pid, AiMediaKind::RealisticImage, false);
             assert!(hint.should_nudge, "{pid} should nudge on realistic AI media");

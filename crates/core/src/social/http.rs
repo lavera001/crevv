@@ -13,6 +13,7 @@ use serde_json::Value;
 use ureq::http::header::{AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const SOCIAL_USER_AGENT: &str = "Crevv/0.1 (desktop publisher)";
 
@@ -45,6 +46,26 @@ impl SocialHttpResponse {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SocialHttpResponseWithHeaders {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl SocialHttpResponseWithHeaders {
+    pub fn json(&self) -> Option<Value> {
+        serde_json::from_str(&self.body).ok()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocialHttpErrorKind {
     InvalidUrl,
@@ -63,6 +84,20 @@ pub struct SocialHttpError {
 pub trait SocialHttpTransport: Send {
     fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError>;
 
+    /// Execute an HTTP request and return selected safe response headers
+    /// (`location`, `x-ratelimit-*`, `ratelimit-*`, `retry-after`).
+    fn execute_with_headers(
+        &mut self,
+        req: &SocialHttpRequest,
+    ) -> Result<SocialHttpResponseWithHeaders, SocialHttpError> {
+        let resp = self.execute(req)?;
+        Ok(SocialHttpResponseWithHeaders {
+            status: resp.status,
+            headers: Vec::new(),
+            body: resp.body,
+        })
+    }
+
     /// Execute an HTTP request carrying raw binary bytes without string conversion.
     fn execute_bytes(
         &mut self,
@@ -80,10 +115,31 @@ pub trait SocialHttpTransport: Send {
 pub struct PinnedSocialHttpTransport;
 
 impl PinnedSocialHttpTransport {
-    fn read_response(
+    fn extract_safe_headers(
+        headers: &ureq::http::HeaderMap,
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (name, val) in headers.iter() {
+            let lower = name.as_str().to_ascii_lowercase();
+            let keep = lower == "location"
+                || lower == "retry-after"
+                || lower.starts_with("x-ratelimit-")
+                || lower.starts_with("ratelimit-");
+            if !keep {
+                continue;
+            }
+            if let Ok(s) = val.to_str() {
+                out.push((lower, s.to_string()));
+            }
+        }
+        out
+    }
+
+    fn read_response_with_headers(
         response: ureq::http::Response<ureq::Body>,
-    ) -> Result<SocialHttpResponse, SocialHttpError> {
+    ) -> Result<SocialHttpResponseWithHeaders, SocialHttpError> {
         let status = response.status().as_u16();
+        let headers = Self::extract_safe_headers(response.headers());
         let mut reader = response
             .into_body()
             .into_reader()
@@ -100,7 +156,21 @@ impl PinnedSocialHttpTransport {
             });
         }
         let body = String::from_utf8_lossy(&buf).into_owned();
-        Ok(SocialHttpResponse { status, body })
+        Ok(SocialHttpResponseWithHeaders {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    fn read_response(
+        response: ureq::http::Response<ureq::Body>,
+    ) -> Result<SocialHttpResponse, SocialHttpError> {
+        let r = Self::read_response_with_headers(response)?;
+        Ok(SocialHttpResponse {
+            status: r.status,
+            body: r.body,
+        })
     }
 
     fn map_ureq_error(err: ureq::Error) -> SocialHttpError {
@@ -118,8 +188,10 @@ impl PinnedSocialHttpTransport {
     }
 }
 
-impl SocialHttpTransport for PinnedSocialHttpTransport {
-    fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
+impl PinnedSocialHttpTransport {
+    fn send_request(
+        req: &SocialHttpRequest,
+    ) -> Result<ureq::http::Response<ureq::Body>, SocialHttpError> {
         let (_parsed, literal_ip) = crevv_adapters::validate_public_url_443(&req.url, "https")
             .map_err(|_| SocialHttpError {
                 kind: SocialHttpErrorKind::InvalidUrl,
@@ -168,8 +240,22 @@ impl SocialHttpTransport for PinnedSocialHttpTransport {
             }
         };
 
-        let response = result.map_err(Self::map_ureq_error)?;
+        result.map_err(Self::map_ureq_error)
+    }
+}
+
+impl SocialHttpTransport for PinnedSocialHttpTransport {
+    fn execute(&mut self, req: &SocialHttpRequest) -> Result<SocialHttpResponse, SocialHttpError> {
+        let response = Self::send_request(req)?;
         Self::read_response(response)
+    }
+
+    fn execute_with_headers(
+        &mut self,
+        req: &SocialHttpRequest,
+    ) -> Result<SocialHttpResponseWithHeaders, SocialHttpError> {
+        let response = Self::send_request(req)?;
+        Self::read_response_with_headers(response)
     }
 
     fn execute_bytes(
@@ -182,7 +268,7 @@ impl SocialHttpTransport for PinnedSocialHttpTransport {
                 message: "Endpoint must be a public HTTPS URL on port 443.",
             })?;
 
-        let agent = crevv_adapters::build_public_https_agent(literal_ip, DEFAULT_TIMEOUT);
+        let agent = crevv_adapters::build_public_https_agent(literal_ip, UPLOAD_TIMEOUT);
 
         let result = match req.method.as_str() {
             "POST" => {

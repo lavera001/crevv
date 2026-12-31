@@ -32,6 +32,10 @@ pub const PINTEREST_OAUTH2_AUTHORIZE_URL: &str = "https://www.pinterest.com/oaut
 pub const DRIBBBLE_OAUTH2_AUTHORIZE_URL: &str = "https://dribbble.com/oauth/authorize";
 pub const TWITCH_OAUTH2_AUTHORIZE_URL: &str = "https://id.twitch.tv/oauth2/authorize";
 pub const REDDIT_OAUTH2_AUTHORIZE_URL: &str = "https://www.reddit.com/api/v1/authorize";
+/// Official batch-2 PR-2c OAuth 2.0/2.1 authorization endpoints.
+pub const YOUTUBE_OAUTH2_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+pub const TIKTOK_OAUTH2_AUTHORIZE_URL: &str = "https://www.tiktok.com/v2/auth/authorize/";
+pub const SOUNDCLOUD_OAUTH2_AUTHORIZE_URL: &str = "https://secure.soundcloud.com/authorize";
 
 /// Official static credential/setup URLs.
 pub const BLUESKY_APP_PASSWORDS_URL: &str = "https://bsky.app/settings/app-passwords";
@@ -55,6 +59,9 @@ pub const REDDIT_APPS_URL: &str = "https://www.reddit.com/prefs/apps";
 pub const REDDIT_BUILDER_POLICY_URL: &str =
     "https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy";
 pub const META_APPS_URL: &str = "https://developers.facebook.com/apps";
+pub const YOUTUBE_CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
+pub const TIKTOK_DEVELOPERS_URL: &str = "https://developers.tiktok.com/";
+pub const SOUNDCLOUD_APPS_URL: &str = "https://soundcloud.com/you/apps";
 
 const STATIC_ALLOWLIST: &[&str] = &[
     BLUESKY_APP_PASSWORDS_URL,
@@ -76,6 +83,9 @@ const STATIC_ALLOWLIST: &[&str] = &[
     REDDIT_APPS_URL,
     REDDIT_BUILDER_POLICY_URL,
     META_APPS_URL,
+    YOUTUBE_CONSOLE_URL,
+    TIKTOK_DEVELOPERS_URL,
+    SOUNDCLOUD_APPS_URL,
 ];
 
 /// Allowed OAuth 2.0 scopes for X (no media upload scope).
@@ -113,6 +123,15 @@ pub const ALLOWED_TWITCH_SCOPES: &[&str] = &[
 ];
 /// Allowed OAuth 2.0 scopes for Reddit (legacy approved installed apps only).
 pub const ALLOWED_REDDIT_SCOPES: &[&str] = &["submit", "identity", "read"];
+/// Allowed OAuth 2.0 scopes for YouTube Data API v3.
+pub const ALLOWED_YOUTUBE_SCOPES: &[&str] = &[
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+];
+/// Allowed OAuth 2.0 scopes for TikTok Login Kit Desktop / Content Posting API.
+pub const ALLOWED_TIKTOK_SCOPES: &[&str] = &["user.info.basic", "video.publish", "video.upload"];
+/// Allowed OAuth 2.1 scopes for SoundCloud (optional; empty scope is also accepted).
+pub const ALLOWED_SOUNDCLOUD_SCOPES: &[&str] = &["non-expiring"];
 
 /// Required base query keys for OAuth 2.0 authorize URLs.
 const REQUIRED_OAUTH2_BASE_KEYS: &[&str] = &[
@@ -130,6 +149,8 @@ struct OAuth2AuthorizeRule {
     client_id_param: &'static str,
     scope_separator: char,
     allow_optional_duration: bool,
+    allow_optional_access_type: bool,
+    allow_optional_scope: bool,
 }
 
 impl OAuth2AuthorizeRule {
@@ -140,6 +161,8 @@ impl OAuth2AuthorizeRule {
             client_id_param: "client_id",
             scope_separator: ' ',
             allow_optional_duration: false,
+            allow_optional_access_type: false,
+            allow_optional_scope: false,
         }
     }
 
@@ -150,6 +173,8 @@ impl OAuth2AuthorizeRule {
             client_id_param: "client_id",
             scope_separator: ' ',
             allow_optional_duration: false,
+            allow_optional_access_type: false,
+            allow_optional_scope: false,
         }
     }
 }
@@ -294,6 +319,62 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
                 client_id_param: "client_id",
                 scope_separator: ' ',
                 allow_optional_duration: true,
+                allow_optional_access_type: false,
+                allow_optional_scope: false,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("accounts.google.com") && raw_path == "o/oauth2/v2/auth" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_YOUTUBE_SCOPES,
+                require_pkce: true,
+                client_id_param: "client_id",
+                scope_separator: ' ',
+                allow_optional_duration: false,
+                allow_optional_access_type: true,
+                allow_optional_scope: false,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("www.tiktok.com") && raw_path == "v2/auth/authorize/" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_TIKTOK_SCOPES,
+                require_pkce: true,
+                client_id_param: "client_key",
+                scope_separator: ',',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: false,
+            },
+        )?;
+        return Ok(raw.to_string());
+    }
+    if raw_host.eq_ignore_ascii_case("secure.soundcloud.com") && raw_path == "authorize" {
+        if raw_fragment.is_some() {
+            return Err(ExternalUrlRejected);
+        }
+        validate_oauth2_query(
+            query_part,
+            OAuth2AuthorizeRule {
+                allowed_scopes: ALLOWED_SOUNDCLOUD_SCOPES,
+                require_pkce: true,
+                client_id_param: "client_id",
+                scope_separator: ' ',
+                allow_optional_duration: false,
+                allow_optional_access_type: false,
+                allow_optional_scope: true,
             },
         )?;
         return Ok(raw.to_string());
@@ -421,7 +502,8 @@ fn validate_oauth2_query(
         let is_client_id = key == rule.client_id_param;
         let is_pkce = PKCE_OAUTH2_KEYS.contains(&key.as_str());
         let is_duration = rule.allow_optional_duration && key == "duration";
-        if !is_base && !is_client_id && !is_pkce && !is_duration {
+        let is_access_type = rule.allow_optional_access_type && key == "access_type";
+        if !is_base && !is_client_id && !is_pkce && !is_duration && !is_access_type {
             return Err(ExternalUrlRejected);
         }
         if !rule.require_pkce && is_pkce {
@@ -433,6 +515,9 @@ fn validate_oauth2_query(
     }
 
     for required in REQUIRED_OAUTH2_BASE_KEYS {
+        if *required == "scope" && rule.allow_optional_scope {
+            continue;
+        }
         if !seen.contains_key(*required) {
             return Err(ExternalUrlRejected);
         }
@@ -443,6 +528,13 @@ fn validate_oauth2_query(
     if rule.allow_optional_duration {
         if let Some(dur) = seen.get("duration") {
             if dur != "permanent" && dur != "temporary" {
+                return Err(ExternalUrlRejected);
+            }
+        }
+    }
+    if rule.allow_optional_access_type {
+        if let Some(at) = seen.get("access_type") {
+            if at != "offline" && at != "online" {
                 return Err(ExternalUrlRejected);
             }
         }
@@ -483,18 +575,21 @@ fn validate_oauth2_query(
         return Err(ExternalUrlRejected);
     }
 
-    let scope = seen.get("scope").ok_or(ExternalUrlRejected)?;
-    let scope_tokens: Vec<&str> = scope
-        .split(rule.scope_separator)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if scope_tokens.is_empty() {
-        return Err(ExternalUrlRejected);
-    }
-    for token in &scope_tokens {
-        if !rule.allowed_scopes.contains(token) {
+    if let Some(scope) = seen.get("scope") {
+        let scope_tokens: Vec<&str> = scope
+            .split(rule.scope_separator)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if scope_tokens.is_empty() {
             return Err(ExternalUrlRejected);
         }
+        for token in &scope_tokens {
+            if !rule.allowed_scopes.contains(token) {
+                return Err(ExternalUrlRejected);
+            }
+        }
+    } else if !rule.allow_optional_scope {
+        return Err(ExternalUrlRejected);
     }
 
     let client_id = seen.get(rule.client_id_param).ok_or(ExternalUrlRejected)?;
@@ -743,6 +838,73 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject Meta url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch2_pr2c_urls() {
+        for static_url in [
+            YOUTUBE_CONSOLE_URL,
+            TIKTOK_DEVELOPERS_URL,
+            SOUNDCLOUD_APPS_URL,
+        ] {
+            assert_eq!(validate_external_url(static_url).unwrap(), static_url);
+        }
+
+        let youtube_ok = format!(
+            "{}&access_type=offline",
+            valid_authorize_url(
+                YOUTUBE_OAUTH2_AUTHORIZE_URL,
+                "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.upload%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.readonly",
+            )
+        );
+        assert!(validate_external_url(&youtube_ok).is_ok());
+
+        let tiktok_ok = format!(
+            "{TIKTOK_OAUTH2_AUTHORIZE_URL}?response_type=code&client_key=tt_key&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback&scope=user.info.basic%2Cvideo.publish&state=st_tt&code_challenge=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&code_challenge_method=S256"
+        );
+        assert!(validate_external_url(&tiktok_ok).is_ok());
+
+        let soundcloud_no_scope = format!(
+            "{SOUNDCLOUD_OAUTH2_AUTHORIZE_URL}?response_type=code&client_id=sc_id&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback&state=st_sc&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+        );
+        assert!(validate_external_url(&soundcloud_no_scope).is_ok());
+
+        let soundcloud_with_scope = format!("{soundcloud_no_scope}&scope=non-expiring");
+        assert!(validate_external_url(&soundcloud_with_scope).is_ok());
+
+        let bad = [
+            // Phishing domains
+            youtube_ok.replace("https://accounts.google.com/", "https://accounts.google.evil.com/"),
+            tiktok_ok.replace("https://www.tiktok.com/", "https://tiktok.evil.com/"),
+            soundcloud_no_scope.replace("https://secure.soundcloud.com/", "https://evil.soundcloud.com/"),
+            // Non-HTTPS
+            youtube_ok.replace("https://", "http://"),
+            tiktok_ok.replace("https://", "http://"),
+            soundcloud_no_scope.replace("https://", "http://"),
+            // Disallowed scopes
+            valid_authorize_url(YOUTUBE_OAUTH2_AUTHORIZE_URL, "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive"),
+            tiktok_ok.replace("video.publish", "video.delete"),
+            format!("{soundcloud_no_scope}&scope=admin"),
+            // Wrong client param on TikTok (client_id instead of client_key)
+            tiktok_ok.replace("client_key=tt_key", "client_id=tt_key"),
+            // Invalid redirect URI
+            tiktok_ok.replace("127.0.0.1%3A53682", "127.0.0.1%3A9999"),
+            // Bad access_type on YouTube
+            youtube_ok.replace("access_type=offline", "access_type=forever"),
+            // Missing PKCE on TikTok / SoundCloud
+            soundcloud_no_scope.replace("&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256", ""),
+            // Static URL with query / fragment / wrong scheme
+            "http://console.cloud.google.com/apis/credentials".to_string(),
+            "https://developers.tiktok.com/?evil=1".to_string(),
+            "https://soundcloud.com/you/apps#frag".to_string(),
+        ];
+        for url in &bad {
+            assert_eq!(
+                validate_external_url(url),
+                Err(ExternalUrlRejected),
+                "should reject PR-2c url {url}"
             );
         }
     }

@@ -877,13 +877,29 @@ export function socialPlatforms(): Promise<SocialPlatformsResult> {
   return callBridge("bridge_social_platforms", {}, "social.platforms") as Promise<SocialPlatformsResult>;
 }
 
+export type TikTokCreatorInfoWire = {
+  creator_nickname?: string;
+  privacy_level_options?: string[];
+  max_video_post_duration_sec?: number | null;
+  comment_disabled?: boolean;
+  duet_disabled?: boolean;
+  stitch_disabled?: boolean;
+  is_unaudited?: boolean;
+};
+
 export function socialProbePermissions(params: {
   platform: string;
-}): Promise<{ ok: boolean; can_post?: boolean | null; summary: string }> {
+}): Promise<{
+  ok: boolean;
+  can_post?: boolean | null;
+  summary: string;
+  creator_info?: TikTokCreatorInfoWire;
+}> {
   return callBridge("bridge_social_probe_permissions", { params }, "social.probe_permissions") as Promise<{
     ok: boolean;
     can_post?: boolean | null;
     summary: string;
+    creator_info?: TikTokCreatorInfoWire;
   }>;
 }
 
@@ -919,7 +935,7 @@ export type PublishPreflightResult = {
   checks: PublishPreflightCheck[];
   graphemes: number;
   grapheme_limit: number;
-  length_unit?: "graphemes" | "weighted" | "bytes" | "chars";
+  length_unit?: "graphemes" | "weighted" | "bytes" | "chars" | "utf16_units";
   bytes: number;
   byte_limit: number;
   links: PublishPreflightLink[];
@@ -990,6 +1006,13 @@ export function publishPreflight(params: {
   media_artifact_id?: string;
   media_mime?: string;
   media_bytes?: number;
+  media_filename?: string;
+  privacy_status?: string;
+  privacy_level?: string;
+  disable_comment?: boolean;
+  disable_duet?: boolean;
+  disable_stitch?: boolean;
+  genre?: string;
 }): Promise<PublishPreflightResult> {
   return callBridge("bridge_publish_preflight", { params }, "publish.preflight") as Promise<PublishPreflightResult>;
 }
@@ -1015,6 +1038,13 @@ export function publishPost(params: {
   media_artifact_id?: string;
   media_mime?: string;
   media_bytes?: number;
+  media_filename?: string;
+  privacy_status?: string;
+  privacy_level?: string;
+  disable_comment?: boolean;
+  disable_duet?: boolean;
+  disable_stitch?: boolean;
+  genre?: string;
 }): Promise<PublishPostResult> {
   return callBridge("bridge_publish_post", { params }, "publish.post") as Promise<PublishPostResult>;
 }

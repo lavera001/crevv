@@ -17,9 +17,11 @@ import {
   publishPost,
   publishPreflight,
   publishResolveUnknown,
+  socialProbePermissions,
   type PublishAlreadyPublished,
   type PublishPostResult,
   type PublishPreflightResult,
+  type TikTokCreatorInfoWire,
 } from "../../bridge";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo } from "../navigate";
@@ -124,6 +126,12 @@ type PlatformRuntime = {
   mediaUrl: string;
   carouselMode: boolean;
   aiDisclosureSelected: boolean;
+  privacyStatus: string;
+  disableComment: boolean;
+  disableDuet: boolean;
+  disableStitch: boolean;
+  genre: string;
+  tiktokCreatorInfo?: TikTokCreatorInfoWire | null;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
@@ -410,6 +418,13 @@ export function PublishConfirmModal({
           mediaUrl: "",
           carouselMode: false,
           aiDisclosureSelected: false,
+          privacyStatus:
+            pid === "youtube" ? "private" : pid === "soundcloud" ? "public" : "",
+          disableComment: false,
+          disableDuet: false,
+          disableStitch: false,
+          genre: "",
+          tiktokCreatorInfo: null,
           result: null,
           error: null,
         };
@@ -494,8 +509,14 @@ export function PublishConfirmModal({
       if (pid === "facebook") {
         return slotArtifacts.find((a) => a.form === "image" || a.form === "video");
       }
-      if (pid === "instagram") {
+      if (pid === "instagram" || pid === "youtube") {
         return slotArtifacts.find((a) => a.form === "video");
+      }
+      if (pid === "tiktok") {
+        return slotArtifacts.find((a) => a.form === "video" || a.form === "image");
+      }
+      if (pid === "soundcloud") {
+        return slotArtifacts.find((a) => a.form === "audio");
       }
       return undefined;
     },
@@ -598,6 +619,8 @@ export function PublishConfirmModal({
                 publish_mode: cur?.publishMode ?? "publish",
                 ai_media_kind: aiMediaKind,
                 ai_disclosure_selected: cur?.aiDisclosureSelected ?? false,
+                privacy_status: cur?.privacyStatus || undefined,
+                genre: cur?.genre.trim() || undefined,
                 ...mediaPayload,
                 ...(localArt
                   ? {
@@ -646,6 +669,28 @@ export function PublishConfirmModal({
     }
   }, [normalizedSlots, runPreflightForSlot]);
 
+  // Auto-fetch TikTok creator_info/query when a TikTok slot is displayed.
+  useEffect(() => {
+    for (const slot of normalizedSlots) {
+      const livePlats = getLivePlatforms(slot.platforms);
+      if (!livePlats.includes("tiktok")) continue;
+      if (runtimeRef.current[slot.slotId]?.platforms.tiktok?.tiktokCreatorInfo) continue;
+      void socialProbePermissions({ platform: "tiktok" })
+        .then((res) => {
+          if (!mountedRef.current || !res.creator_info) return;
+          patchPlatform(slot.slotId, "tiktok", {
+            tiktokCreatorInfo: res.creator_info,
+            disableComment: res.creator_info.comment_disabled ?? false,
+            disableDuet: res.creator_info.duet_disabled ?? false,
+            disableStitch: res.creator_info.stitch_disabled ?? false,
+          });
+        })
+        .catch(() => {
+          // Non-fatal: user can still see preflight warnings.
+        });
+    }
+  }, [normalizedSlots, patchPlatform]);
+
   const canPlatformPublish = (
     slot: PublishSlotItem,
     slotRt: SlotRuntime | undefined,
@@ -661,6 +706,8 @@ export function PublishConfirmModal({
     if (hasDuplicateCheck(rt.preflight) && !rt.allowDuplicate) return false;
     if (!rt.draftUpdatedAt) return false;
     if (pid === "threads" && getThreadsMediaPayload(rt).validationError) return false;
+    // TikTok Direct Post Audit: explicit privacy_level selection required with NO default.
+    if (pid === "tiktok" && !rt.privacyStatus.trim()) return false;
     // Never auto-include uncertain outcomes for non-ATProto platforms in the generic submit/retry button.
     if (pid !== "bluesky" && rt.error?.kind === "unknown_outcome" && !opts?.allowUnknownRetry) {
       return false;
@@ -739,6 +786,18 @@ export function PublishConfirmModal({
         publish_mode: rt.publishMode,
         ai_media_kind: aiMediaKind,
         ai_disclosure_selected: rt.aiDisclosureSelected,
+        privacy_status: rt.privacyStatus || undefined,
+        ...(pid === "tiktok"
+          ? {
+              privacy_level: rt.privacyStatus || undefined,
+              disable_comment: rt.disableComment,
+              disable_duet: rt.disableDuet,
+              disable_stitch: rt.disableStitch,
+            }
+          : {}),
+        ...(pid === "soundcloud" && rt.genre.trim()
+          ? { genre: rt.genre.trim() }
+          : {}),
         ...mediaPayload,
         ...(localArt
           ? {
@@ -1024,6 +1083,150 @@ export function PublishConfirmModal({
                 />
                 <span>Label as AI-generated on {platName} (optional)</span>
               </label>
+            ) : null}
+            {pid === "youtube" ? (
+              <div className="od-stack" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties} data-testid="publish-youtube-fields">
+                <label htmlFor={`publish-yt-title-${slot.slotId}`}>YouTube Title (max 100 chars)</label>
+                <input
+                  id={`publish-yt-title-${slot.slotId}`}
+                  data-testid="publish-youtube-title"
+                  type="text"
+                  value={rt.titleText}
+                  maxLength={100}
+                  disabled={rt.publishing}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { titleText: e.target.value })}
+                  style={{ width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 6, border: "1px solid var(--rule-soft)", background: "var(--ground-subtle)", color: "var(--ink-ui)" }}
+                />
+                <label htmlFor={`publish-yt-tags-${slot.slotId}`}>Tags (comma-separated, total max 500 chars)</label>
+                <input
+                  id={`publish-yt-tags-${slot.slotId}`}
+                  data-testid="publish-youtube-tags"
+                  type="text"
+                  value={rt.tagsText}
+                  disabled={rt.publishing}
+                  placeholder="tutorial, demo, release"
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { tagsText: e.target.value })}
+                  style={{ width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 6, border: "1px solid var(--rule-soft)", background: "var(--ground-subtle)", color: "var(--ink-ui)" }}
+                />
+                <label htmlFor={`publish-yt-privacy-${slot.slotId}`}>Privacy Status</label>
+                <DarkSelect
+                  id={`publish-yt-privacy-${slot.slotId}`}
+                  data-testid="publish-youtube-privacy"
+                  value={rt.privacyStatus}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { privacyStatus: e.target.value })}
+                  options={[
+                    { value: "private", label: "Private" },
+                    { value: "unlisted", label: "Unlisted" },
+                    { value: "public", label: "Public" },
+                  ]}
+                />
+              </div>
+            ) : null}
+            {pid === "tiktok" ? (
+              <div className="od-stack" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties} data-testid="publish-tiktok-fields">
+                <div className="od-row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <span data-testid="publish-tiktok-creator">
+                    Creator: <strong>{rt.tiktokCreatorInfo?.creator_nickname ?? "TikTok account"}</strong>
+                  </span>
+                  {(rt.tiktokCreatorInfo?.is_unaudited ?? true) ? (
+                    <span className="badge-pill badge-soon" data-testid="publish-tiktok-sandbox-badge">
+                      Sandbox / Private Only (unaudited)
+                    </span>
+                  ) : null}
+                </div>
+                <label htmlFor={`publish-tt-privacy-${slot.slotId}`}>Privacy Level (required — no default)</label>
+                <DarkSelect
+                  id={`publish-tt-privacy-${slot.slotId}`}
+                  data-testid="publish-tiktok-privacy"
+                  value={rt.privacyStatus}
+                  disabled={rt.publishing}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { privacyStatus: e.target.value })}
+                  options={[
+                    { value: "", label: "Select privacy level..." },
+                    ...(rt.tiktokCreatorInfo?.privacy_level_options?.length
+                      ? rt.tiktokCreatorInfo.privacy_level_options
+                      : ["SELF_ONLY"]
+                    ).map((opt) => ({ value: opt, label: opt })),
+                  ]}
+                />
+                <div className="od-row" style={{ gap: 12, flexWrap: "wrap", fontSize: 11.5 }}>
+                  <label className="od-row" style={{ gap: 4, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={!rt.disableComment}
+                      disabled={rt.publishing || Boolean(rt.tiktokCreatorInfo?.comment_disabled)}
+                      onChange={(e) => patchPlatform(slot.slotId, pid, { disableComment: !e.target.checked })}
+                    />
+                    <span>Allow comments</span>
+                  </label>
+                  <label className="od-row" style={{ gap: 4, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={!rt.disableDuet}
+                      disabled={rt.publishing || Boolean(rt.tiktokCreatorInfo?.duet_disabled)}
+                      onChange={(e) => patchPlatform(slot.slotId, pid, { disableDuet: !e.target.checked })}
+                    />
+                    <span>Allow duet</span>
+                  </label>
+                  <label className="od-row" style={{ gap: 4, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={!rt.disableStitch}
+                      disabled={rt.publishing || Boolean(rt.tiktokCreatorInfo?.stitch_disabled)}
+                      onChange={(e) => patchPlatform(slot.slotId, pid, { disableStitch: !e.target.checked })}
+                    />
+                    <span>Allow stitch</span>
+                  </label>
+                </div>
+              </div>
+            ) : null}
+            {pid === "soundcloud" ? (
+              <div className="od-stack" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties} data-testid="publish-soundcloud-fields">
+                <label htmlFor={`publish-sc-title-${slot.slotId}`}>Track Title (max 255 chars)</label>
+                <input
+                  id={`publish-sc-title-${slot.slotId}`}
+                  data-testid="publish-soundcloud-title"
+                  type="text"
+                  value={rt.titleText}
+                  maxLength={255}
+                  disabled={rt.publishing}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { titleText: e.target.value })}
+                  style={{ width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 6, border: "1px solid var(--rule-soft)", background: "var(--ground-subtle)", color: "var(--ink-ui)" }}
+                />
+                <label htmlFor={`publish-sc-genre-${slot.slotId}`}>Genre (optional)</label>
+                <input
+                  id={`publish-sc-genre-${slot.slotId}`}
+                  data-testid="publish-soundcloud-genre"
+                  type="text"
+                  value={rt.genre}
+                  disabled={rt.publishing}
+                  placeholder="Electronic, Ambient, Podcast..."
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { genre: e.target.value })}
+                  style={{ width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 6, border: "1px solid var(--rule-soft)", background: "var(--ground-subtle)", color: "var(--ink-ui)" }}
+                />
+                <label htmlFor={`publish-sc-tags-${slot.slotId}`}>Tags (comma-separated)</label>
+                <input
+                  id={`publish-sc-tags-${slot.slotId}`}
+                  data-testid="publish-soundcloud-tags"
+                  type="text"
+                  value={rt.tagsText}
+                  disabled={rt.publishing}
+                  placeholder="synthwave, demo"
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { tagsText: e.target.value })}
+                  style={{ width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 6, border: "1px solid var(--rule-soft)", background: "var(--ground-subtle)", color: "var(--ink-ui)" }}
+                />
+                <label htmlFor={`publish-sc-sharing-${slot.slotId}`}>Sharing</label>
+                <DarkSelect
+                  id={`publish-sc-sharing-${slot.slotId}`}
+                  data-testid="publish-soundcloud-sharing"
+                  value={rt.privacyStatus}
+                  onChange={(e) => patchPlatform(slot.slotId, pid, { privacyStatus: e.target.value })}
+                  options={[
+                    { value: "public", label: "Public" },
+                    { value: "private", label: "Private" },
+                  ]}
+                />
+              </div>
             ) : null}
             {desc?.capabilities.requires_public_media_url || pid === "threads" || pid === "instagram" ? (
               <div className="od-stack" style={{ "--od-gap": "4px", fontSize: 12 } as CSSProperties}>

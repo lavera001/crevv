@@ -428,8 +428,26 @@ export function Batch1ConnectSection({
           {descriptor.capabilities.requires_client_review_for_public ||
           descriptor.capabilities.requires_media ||
           descriptor.capabilities.requires_https_redirect ||
-          descriptor.capabilities.requires_public_media_url ? (
+          descriptor.capabilities.requires_public_media_url ||
+          descriptor.id === "tiktok" ||
+          descriptor.id === "soundcloud" ||
+          descriptor.id === "youtube" ? (
             <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {descriptor.id === "tiktok" ? (
+                <span className="badge-pill badge-soon" data-testid="badge-tiktok-sandbox">
+                  Sandbox / Private Only (unaudited)
+                </span>
+              ) : null}
+              {descriptor.id === "soundcloud" ? (
+                <span className="badge-pill badge-soon" data-testid="badge-soundcloud-artist-pro">
+                  SoundCloud Artist Pro required to register an API app
+                </span>
+              ) : null}
+              {descriptor.id === "youtube" ? (
+                <span className="badge-pill badge-soon" data-testid="badge-youtube-quota">
+                  100 uploads/day/project quota
+                </span>
+              ) : null}
               {descriptor.capabilities.requires_client_review_for_public ? (
                 <span className="badge-pill badge-soon">Review required for public posting</span>
               ) : null}
