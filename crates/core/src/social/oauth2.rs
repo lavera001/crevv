@@ -15,9 +15,11 @@ use serde_json::{json, Value};
 use crate::external_url::{
     validate_external_url, ALLOWED_DRIBBBLE_SCOPES, ALLOWED_LINKEDIN_SCOPES,
     ALLOWED_MASTODON_SCOPES, ALLOWED_PINTEREST_SCOPES, ALLOWED_REDDIT_SCOPES,
-    ALLOWED_TUMBLR_SCOPES, ALLOWED_TWITCH_SCOPES, DRIBBBLE_OAUTH2_AUTHORIZE_URL,
-    LINKEDIN_OAUTH2_AUTHORIZE_URL, PINTEREST_OAUTH2_AUTHORIZE_URL, REDDIT_OAUTH2_AUTHORIZE_URL,
-    TUMBLR_OAUTH2_AUTHORIZE_URL, TWITCH_OAUTH2_AUTHORIZE_URL, X_OAUTH2_REDIRECT_URI,
+    ALLOWED_SOUNDCLOUD_SCOPES, ALLOWED_TIKTOK_SCOPES, ALLOWED_TUMBLR_SCOPES, ALLOWED_TWITCH_SCOPES,
+    ALLOWED_YOUTUBE_SCOPES, DRIBBBLE_OAUTH2_AUTHORIZE_URL, LINKEDIN_OAUTH2_AUTHORIZE_URL,
+    PINTEREST_OAUTH2_AUTHORIZE_URL, REDDIT_OAUTH2_AUTHORIZE_URL, SOUNDCLOUD_OAUTH2_AUTHORIZE_URL,
+    TIKTOK_OAUTH2_AUTHORIZE_URL, TUMBLR_OAUTH2_AUTHORIZE_URL, TWITCH_OAUTH2_AUTHORIZE_URL,
+    X_OAUTH2_REDIRECT_URI, YOUTUBE_OAUTH2_AUTHORIZE_URL,
 };
 use crate::keyring::KeyringStore;
 use crate::publish::sha256_bytes;
@@ -177,6 +179,51 @@ pub fn static_oauth2_provider_config(platform: &str) -> Option<OAuth2ProviderCon
             use_basic_auth_token_exchange: true,
             extra_authorize_param: Some(("duration", "permanent")),
         }),
+        "youtube" => Some(OAuth2ProviderConfig {
+            platform: "youtube",
+            authorize_url: YOUTUBE_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://oauth2.googleapis.com/token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_YOUTUBE_SCOPES,
+            default_scopes: ALLOWED_YOUTUBE_SCOPES,
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: Some(("access_type", "offline")),
+        }),
+        "tiktok" => Some(OAuth2ProviderConfig {
+            platform: "tiktok",
+            authorize_url: TIKTOK_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://open.tiktokapis.com/v2/oauth/token/",
+            client_id_param: "client_key",
+            pkce_encoding: Some(PkceEncoding::HexLower),
+            requires_client_secret: true,
+            scope_separator: ",",
+            allowed_scopes: ALLOWED_TIKTOK_SCOPES,
+            default_scopes: &["user.info.basic", "video.publish"],
+            token_auth_scheme: TokenAuthScheme::Bearer,
+            rotating_refresh_token: false,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
+        "soundcloud" => Some(OAuth2ProviderConfig {
+            platform: "soundcloud",
+            authorize_url: SOUNDCLOUD_OAUTH2_AUTHORIZE_URL,
+            token_url: "https://secure.soundcloud.com/oauth/token",
+            client_id_param: "client_id",
+            pkce_encoding: Some(PkceEncoding::Base64Url),
+            requires_client_secret: false,
+            scope_separator: " ",
+            allowed_scopes: ALLOWED_SOUNDCLOUD_SCOPES,
+            default_scopes: &[],
+            token_auth_scheme: TokenAuthScheme::OAuth,
+            rotating_refresh_token: true,
+            use_basic_auth_token_exchange: false,
+            extra_authorize_param: None,
+        }),
         _ => None,
     }
 }
@@ -191,7 +238,7 @@ pub fn build_authorize_url(
     scopes: Option<&[&str]>,
 ) -> Result<String, String> {
     let chosen = scopes.unwrap_or(config.default_scopes);
-    if chosen.is_empty() {
+    if chosen.is_empty() && config.platform != "soundcloud" {
         return Err("At least one OAuth scope is required.".into());
     }
     for s in chosen {
@@ -201,14 +248,16 @@ pub fn build_authorize_url(
     }
     let scope_str = chosen.join(config.scope_separator);
     let mut url = format!(
-        "{}?response_type=code&{}={}&redirect_uri={}&scope={}&state={}",
+        "{}?response_type=code&{}={}&redirect_uri={}&state={}",
         config.authorize_url,
         config.client_id_param,
         percent_encode(client_id),
         percent_encode(redirect_uri),
-        percent_encode(&scope_str),
         percent_encode(state),
     );
+    if !scope_str.is_empty() {
+        url.push_str(&format!("&scope={}", percent_encode(&scope_str)));
+    }
     if let Some(enc) = config.pkce_encoding {
         let verifier = code_verifier
             .ok_or_else(|| "PKCE code verifier is required for this platform.".to_string())?;
@@ -468,10 +517,13 @@ pub fn start_generic_oauth2_flow(
             })?;
             let cid = params
                 .get("client_id")
+                .or_else(|| params.get("client_key"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("{} client_id is required.", platform))?
+                .ok_or_else(|| {
+                    format!("{} {} is required.", platform, cfg.client_id_param)
+                })?
                 .to_string();
             let csec = params
                 .get("client_secret")
@@ -519,12 +571,14 @@ pub fn start_generic_oauth2_flow(
     let scope_str = default_scopes.join(scope_sep);
     let _ = allowed_scopes;
     let mut auth_url = format!(
-        "{authorize_url}?response_type=code&{client_id_param}={}&redirect_uri={}&scope={}&state={}",
+        "{authorize_url}?response_type=code&{client_id_param}={}&redirect_uri={}&state={}",
         percent_encode(&client_id),
         percent_encode(X_OAUTH2_REDIRECT_URI),
-        percent_encode(&scope_str),
         percent_encode(&state_tok),
     );
+    if !scope_str.is_empty() {
+        auth_url.push_str(&format!("&scope={}", percent_encode(&scope_str)));
+    }
     if let (Some(enc), Some(ver)) = (pkce_encoding, verifier.as_deref()) {
         let challenge = enc.compute_challenge(ver);
         auth_url.push_str(&format!(
@@ -846,6 +900,60 @@ mod tests {
         assert_eq!(res.expires_at, Some(4600));
         assert_eq!(kr.get("social:soundcloud:refresh").unwrap().expose(), "new_ref");
         assert_eq!(kr.get("social:soundcloud:access").unwrap().expose(), "new_acc");
+    }
+
+    #[test]
+    fn static_configs_for_pr2c_platforms_match_specs() {
+        let yt = static_oauth2_provider_config("youtube").unwrap();
+        assert_eq!(yt.pkce_encoding, Some(PkceEncoding::Base64Url));
+        assert_eq!(yt.token_auth_scheme, TokenAuthScheme::Bearer);
+        assert_eq!(yt.client_id_param, "client_id");
+        assert!(!yt.requires_client_secret);
+        assert_eq!(yt.extra_authorize_param, Some(("access_type", "offline")));
+
+        let tt = static_oauth2_provider_config("tiktok").unwrap();
+        assert_eq!(tt.pkce_encoding, Some(PkceEncoding::HexLower));
+        assert_eq!(tt.client_id_param, "client_key");
+        assert!(tt.requires_client_secret);
+        assert_eq!(tt.scope_separator, ",");
+
+        let sc = static_oauth2_provider_config("soundcloud").unwrap();
+        assert_eq!(sc.pkce_encoding, Some(PkceEncoding::Base64Url));
+        assert_eq!(sc.token_auth_scheme, TokenAuthScheme::OAuth);
+        assert!(sc.rotating_refresh_token);
+
+        let sc_url = build_authorize_url(
+            &sc,
+            "sc_app",
+            X_OAUTH2_REDIRECT_URI,
+            "state_sc",
+            Some("verifier_123456"),
+            None,
+        )
+        .unwrap();
+        assert!(validate_external_url(&sc_url).is_ok());
+
+        let tt_url = build_authorize_url(
+            &tt,
+            "tt_key",
+            X_OAUTH2_REDIRECT_URI,
+            "state_tt",
+            Some("verifier_123456"),
+            None,
+        )
+        .unwrap();
+        assert!(validate_external_url(&tt_url).is_ok());
+
+        let yt_url = build_authorize_url(
+            &yt,
+            "yt_cid",
+            X_OAUTH2_REDIRECT_URI,
+            "state_yt",
+            Some("verifier_123456"),
+            None,
+        )
+        .unwrap();
+        assert!(validate_external_url(&yt_url).is_ok());
     }
 
     #[test]

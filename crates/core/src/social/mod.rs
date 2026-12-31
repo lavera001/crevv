@@ -12,6 +12,7 @@
 
 pub mod batch2_pr2a;
 pub mod batch2_pr2b;
+pub mod batch2_pr2c;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
@@ -57,11 +58,15 @@ pub const BATCH2_PR2A_PLATFORM_IDS: &[&str] = &[
 /// Ordered list of batch-2 PR-2b Meta platform IDs handled by `social::batch2_pr2b`.
 pub const BATCH2_PR2B_PLATFORM_IDS: &[&str] = &["threads", "instagram", "facebook"];
 
+/// Ordered list of batch-2 PR-2c video/audio platform IDs handled by `social::batch2_pr2c`.
+pub const BATCH2_PR2C_PLATFORM_IDS: &[&str] = &["youtube", "tiktok", "soundcloud"];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
     let p = platform.trim();
     BATCH1_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2B_PLATFORM_IDS.contains(&p)
+        || BATCH2_PR2C_PLATFORM_IDS.contains(&p)
 }
 
 pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
@@ -70,6 +75,10 @@ pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
 
 pub fn is_batch2_pr2b_platform(platform: &str) -> bool {
     BATCH2_PR2B_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch2_pr2c_platform(platform: &str) -> bool {
+    BATCH2_PR2C_PLATFORM_IDS.contains(&platform.trim())
 }
 
 /// Keyring key namespace for batch-1 platforms (preserves existing Bluesky/X slots).
@@ -307,10 +316,17 @@ pub struct SocialPublishRequest {
     pub media_height: Option<u32>,
     pub media_bytes: Option<usize>,
     pub media_mime: Option<String>,
+    pub media_filename: Option<String>,
+    pub media_raw_bytes: Option<Vec<u8>>,
     pub alt_text: Option<String>,
     pub destination_url: Option<String>,
     pub announcement_color: Option<String>,
     pub use_sandbox: bool,
+    pub privacy_status: Option<String>,
+    pub disable_comment: bool,
+    pub disable_duet: bool,
+    pub disable_stitch: bool,
+    pub genre: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +342,8 @@ pub struct PermissionProbeResult {
     pub ok: bool,
     pub can_post: Option<bool>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_info: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
