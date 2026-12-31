@@ -752,6 +752,9 @@ export type IsolatedWebLoginResult = {
   label?: string;
   url: string;
   isolated_profile?: string;
+  profile_id?: string;
+  persistence?: "persistent" | "non_persistent";
+  notice?: string;
   mode: "tauri_isolated" | "browser_fallback";
 };
 
@@ -781,12 +784,23 @@ export async function openIsolatedWebLogin(
     const raw = (await invoke("open_isolated_web_login", {
       platform: key,
       accountSlot: accountSlot?.trim() || undefined,
-    })) as { ok?: boolean; label?: string; url?: string; isolated_profile?: string };
+    })) as {
+      ok?: boolean;
+      label?: string;
+      url?: string;
+      isolated_profile?: string;
+      profile_id?: string;
+      persistence?: "persistent" | "non_persistent";
+      notice?: string;
+    };
     return {
       ok: raw?.ok !== false,
       label: raw?.label,
       url: raw?.url ?? fallbackUrl ?? "",
       isolated_profile: raw?.isolated_profile,
+      profile_id: raw?.profile_id,
+      persistence: raw?.persistence,
+      notice: raw?.notice,
       mode: "tauri_isolated",
     };
   }

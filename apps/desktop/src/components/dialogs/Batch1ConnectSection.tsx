@@ -593,9 +593,11 @@ export function Batch1ConnectSection({
                           descriptor.capabilities.manual_import_url ?? activeMode.official_url,
                         );
                         onToast(
-                          res.mode === "tauri_isolated"
-                            ? `Opened isolated web login for ${descriptor.display_name}`
-                            : `Opened ${descriptor.display_name} Creator Studio in your browser`,
+                          res.notice
+                            ? res.notice
+                            : res.mode === "tauri_isolated"
+                              ? `Opened isolated web login for ${descriptor.display_name}`
+                              : `Opened ${descriptor.display_name} Creator Studio in your browser`,
                         );
                       } catch {
                         setError("Could not open isolated web login.");

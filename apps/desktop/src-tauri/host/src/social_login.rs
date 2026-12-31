@@ -2,16 +2,33 @@
 //!
 //! Security rules:
 //! - Only hardcoded official HTTPS Creator Studio / SSO domains are permitted.
-//! - Each `(platform, account_slot)` gets its own isolated webview profile dir
-//!   under `<bridge_data_root>/web-login-profiles/<platform>/<slot>` (0700 on Unix).
+//! - Each `(platform, account_slot)` gets its own isolated webview storage:
+//!   - macOS 14+: deterministic 16-byte `profile_identifier` (WKWebsiteDataStore).
+//!   - macOS < 14: non-persistent `incognito` session (never uses shared defaultDataStore).
+//!   - Windows / Linux: dedicated profile dir under
+//!     `<bridge_data_root>/web-login-profiles/<platform>/<slot>` (0700 on Unix).
+//! - Slot names are normalized to ASCII lowercase so case-insensitive filesystems
+//!   cannot collide unexpectedly.
 //! - Never reads, copies, or touches system browser cookies or profiles.
 //! - Navigation guard enforces strict per-platform HTTPS hostname allowlists
-//!   for popup webviews without relaxing the `main` window's local-only guard.
+//!   (no userinfo, port 443 only) for popup webviews without relaxing the `main`
+//!   window's local-only guard.
 
+use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "macos"))]
 use std::path::{Path, PathBuf};
 
 pub const SOCIAL_LOGIN_LABEL_PREFIX: &str = "social-login-";
 const MAX_SLOT_LEN: usize = 32;
+const PROFILE_ID_DOMAIN: &[u8] = b"crevv.social_login.profile.v1\0";
+pub const MACOS_MIN_PERSISTENT_PROFILE_MAJOR: u64 = 14;
+pub const MACOS_INCOGNITO_NOTICE: &str = "Persistent isolated login sessions require macOS 14 or newer. This window uses a temporary private session that does not persist after closing and does not share cookies with the app or other accounts.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacOsSessionMode {
+    PersistentProfile([u8; 16]),
+    NonPersistentIncognito,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocialLoginTarget {
@@ -112,7 +129,62 @@ pub fn sanitize_account_slot(raw: Option<&str>) -> Result<String, String> {
             "Account slot may only contain letters, numbers, hyphens, and underscores.".into(),
         );
     }
-    Ok(slot.to_string())
+    Ok(slot.to_ascii_lowercase())
+}
+
+/// Derive a stable, distinct 16-byte profile identifier from an unambiguous
+/// length-prefixed encoding of canonical `(platform, slot)` using SHA-256.
+pub fn isolated_profile_identifier(platform: &str, slot: &str) -> Result<[u8; 16], String> {
+    let safe_platform = lookup_social_login_target(platform)
+        .ok_or_else(|| "Unsupported platform for isolated web login.".to_string())?
+        .platform;
+    let safe_slot = sanitize_account_slot(Some(slot))?;
+    let mut hasher = Sha256::new();
+    hasher.update(PROFILE_ID_DOMAIN);
+    hasher.update((safe_platform.len() as u64).to_be_bytes());
+    hasher.update(safe_platform.as_bytes());
+    hasher.update((safe_slot.len() as u64).to_be_bytes());
+    hasher.update(safe_slot.as_bytes());
+    let digest = hasher.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    Ok(id)
+}
+
+pub fn format_profile_id_hex(id: &[u8; 16]) -> String {
+    let mut out = String::with_capacity(32);
+    for byte in id {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn parse_macos_major_version(output: &str) -> Option<u64> {
+    let first = output.trim().split('.').next()?;
+    first.parse::<u64>().ok()
+}
+
+pub fn macos_session_mode(major_version: Option<u64>, profile_id: [u8; 16]) -> MacOsSessionMode {
+    match major_version {
+        Some(v) if v >= MACOS_MIN_PERSISTENT_PROFILE_MAJOR => {
+            MacOsSessionMode::PersistentProfile(profile_id)
+        }
+        _ => MacOsSessionMode::NonPersistentIncognito,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn current_macos_major_version() -> Option<u64> {
+    let output = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    parse_macos_major_version(&text)
 }
 
 pub fn social_login_window_label(platform: &str, slot: &str) -> String {
@@ -139,6 +211,12 @@ pub fn is_allowed_social_login_navigation(label: &str, url: &tauri::Url) -> bool
     if url.scheme() != "https" {
         return false;
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.port_or_known_default() != Some(443) {
+        return false;
+    }
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -155,6 +233,7 @@ pub fn is_allowed_social_login_navigation(label: &str, url: &tauri::Url) -> bool
         .any(|allowed| host_lower == *allowed)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn isolated_profile_dir(
     data_root: &Path,
     platform: &str,
@@ -211,10 +290,79 @@ mod tests {
             sanitize_account_slot(Some("creator_01-main")).unwrap(),
             "creator_01-main"
         );
+        assert_eq!(
+            sanitize_account_slot(Some("Creator_01-MAIN")).unwrap(),
+            "creator_01-main"
+        );
+        assert_eq!(
+            sanitize_account_slot(Some("Main")).unwrap(),
+            sanitize_account_slot(Some("main")).unwrap()
+        );
         assert!(sanitize_account_slot(Some("../escape")).is_err());
         assert!(sanitize_account_slot(Some("a/b")).is_err());
         assert!(sanitize_account_slot(Some("bad slot")).is_err());
         assert!(sanitize_account_slot(Some(&"x".repeat(33))).is_err());
+    }
+
+    #[test]
+    fn profile_identifier_is_stable_distinct_and_case_normalized() {
+        let bili_default_1 = isolated_profile_identifier("bilibili", "default").unwrap();
+        let bili_default_2 = isolated_profile_identifier("bilibili", "DEFAULT").unwrap();
+        assert_eq!(bili_default_1, bili_default_2);
+
+        let bili_alt = isolated_profile_identifier("bilibili", "alt").unwrap();
+        assert_ne!(bili_default_1, bili_alt);
+
+        let douyin_default = isolated_profile_identifier("douyin", "default").unwrap();
+        assert_ne!(bili_default_1, douyin_default);
+
+        // Distinct across all supported platforms for the same slot.
+        let mut seen = std::collections::HashSet::new();
+        for p in [
+            "bilibili",
+            "douyin",
+            "toutiao",
+            "wechatmp",
+            "weibo",
+            "kuaishou",
+        ] {
+            let id = isolated_profile_identifier(p, "default").unwrap();
+            assert!(seen.insert(id), "collision for platform {p}");
+            assert_eq!(format_profile_id_hex(&id).len(), 32);
+        }
+
+        // Rejects unknown platforms and invalid slots.
+        assert!(isolated_profile_identifier("unknown", "default").is_err());
+        assert!(isolated_profile_identifier("bilibili", "../escape").is_err());
+    }
+
+    #[test]
+    fn macos_session_mode_never_falls_back_to_default_store() {
+        let id = isolated_profile_identifier("bilibili", "default").unwrap();
+        assert_eq!(
+            macos_session_mode(parse_macos_major_version("14.0\n"), id),
+            MacOsSessionMode::PersistentProfile(id)
+        );
+        assert_eq!(
+            macos_session_mode(parse_macos_major_version("15.2.1"), id),
+            MacOsSessionMode::PersistentProfile(id)
+        );
+        assert_eq!(
+            macos_session_mode(parse_macos_major_version("13.6.7"), id),
+            MacOsSessionMode::NonPersistentIncognito
+        );
+        assert_eq!(
+            macos_session_mode(parse_macos_major_version("12.7.5"), id),
+            MacOsSessionMode::NonPersistentIncognito
+        );
+        assert_eq!(
+            macos_session_mode(parse_macos_major_version("invalid"), id),
+            MacOsSessionMode::NonPersistentIncognito
+        );
+        assert_eq!(
+            macos_session_mode(None, id),
+            MacOsSessionMode::NonPersistentIncognito
+        );
     }
 
     #[test]
@@ -244,8 +392,13 @@ mod tests {
             "social-login-toutiao-default",
             &parse("about:blank")
         ));
+        assert!(is_allowed_social_login_navigation(
+            "social-login-bilibili-default",
+            &parse("https://member.bilibili.com:443/platform/upload/video/frame")
+        ));
 
-        // Blocked: non-HTTPS, file://, javascript:, cross-platform, subdomain spoofing
+        // Blocked: non-HTTPS, file://, javascript:, userinfo, non-443 port,
+        // cross-platform, subdomain spoofing
         for (label, bad_url) in [
             ("social-login-bilibili-default", "file:///etc/passwd"),
             (
@@ -253,6 +406,26 @@ mod tests {
                 "http://member.bilibili.com/platform/upload/video/frame",
             ),
             ("social-login-bilibili-default", "javascript:alert(1)"),
+            (
+                "social-login-bilibili-default",
+                "https://user@member.bilibili.com/",
+            ),
+            (
+                "social-login-bilibili-default",
+                "https://user:pass@member.bilibili.com/login",
+            ),
+            (
+                "social-login-bilibili-default",
+                "https://:pass@member.bilibili.com/login",
+            ),
+            (
+                "social-login-bilibili-default",
+                "https://member.bilibili.com:8443/platform/upload/video/frame",
+            ),
+            (
+                "social-login-bilibili-default",
+                "https://member.bilibili.com:80/",
+            ),
             ("social-login-bilibili-default", "https://evil.com/"),
             (
                 "social-login-bilibili-default",
