@@ -158,7 +158,8 @@ describe("Local CLI UX", () => {
     expect(view.getByTestId("setCliCard-antigravity")).toBeTruthy();
     expect(view.getByTestId("setCliSummary-pi")).toBeTruthy();
     expect(view.getByTestId("setCliSummary-opencode")).toBeTruthy();
-    expect(view.getByTestId("setCliSummaryModel-pi").textContent).toBe("Model CLI default");
+    expect(document.querySelector('[data-testid="setCliSummaryModel-pi"]')).toBeNull();
+    expect(view.getByTestId("setCliSummary-pi").textContent?.toLowerCase()).not.toContain("default");
 
     // Path is hidden from the main card body until Advanced is expanded.
     expect(view.getByTestId("setCliCard-antigravity").textContent).not.toContain("/opt/local/bin/agy");
