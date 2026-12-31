@@ -103,7 +103,7 @@ describe("batch 2b — campaigns", () => {
     expect(getByTestId("camp-grid").textContent).toContain("Show all 15 days");
     expect(getByTestId("camp-grid").textContent).toContain("0/3 confirmed");
     const tomorrow = addDaysLocalIso(getLocalTodayParts().todayIso, 1);
-    const tomorrowLabel = `${Number(tomorrow.slice(5, 7))}·${Number(tomorrow.slice(8, 10))}`;
+    const tomorrowLabel = `${tomorrow.slice(5, 7)}·${tomorrow.slice(8, 10)}`;
     expect(getByTestId("plan-day-row-0").textContent).toContain(tomorrowLabel);
   });
 
