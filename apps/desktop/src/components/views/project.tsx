@@ -172,7 +172,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const projectAssets = wb.library.filter((x: { projectId?: string }) => x.projectId === prj.id);
   const projectEvents = calEvents.filter((e) => e.projectId === prj.id);
   const copilotInFlight = copilotPhase === "queued" || copilotPhase === "waiting" || copilotPhase === "streaming";
-  function startCopilotGeneration(instruction: string, engine: "cli" | "api", engineId: string) {
+  function startCopilotGeneration(instruction: string, engine: "cli" | "api", engineId: string, sourceMsgId?: string) {
     if (!prj) return;
     pendingPromptRef.current = instruction;
     copilotStreamRef.current = "";
@@ -209,6 +209,13 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           const nextText = snap.text || copilotStreamRef.current;
           copilotStreamRef.current = "";
           setCopilotStream("");
+          if (sourceMsgId) {
+            act({
+              type: "chat/updateMessage",
+              messageId: sourceMsgId,
+              patch: { genStatus: "succeeded", genError: undefined },
+            });
+          }
           const replyMsgId = `m-ai-${Date.now()}`;
           if (existingDraftId) {
             void overwriteSyncedDraft(existingDraftId, nextText)
@@ -248,9 +255,24 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             void readSyncedDraft(targetId).catch(() => {});
           }
         } else if (snap.phase === "cancelled") {
+          if (sourceMsgId) {
+            act({
+              type: "chat/updateMessage",
+              messageId: sourceMsgId,
+              patch: { genStatus: "cancelled", genError: undefined },
+            });
+          }
           setCopilotError(`Stopped; kept ${snap.keptChars} characters`);
         } else if (snap.phase === "failed") {
-          setCopilotError(snap.error ?? "Generation failed. Retry or check engine settings.");
+          const message = snap.error ?? "Generation failed. Retry or check engine settings.";
+          if (sourceMsgId) {
+            act({
+              type: "chat/updateMessage",
+              messageId: sourceMsgId,
+              patch: { genStatus: "failed", genError: message },
+            });
+          }
+          setCopilotError(message);
         }
       },
     });
@@ -475,9 +497,42 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                   Generating...
                 </div>
               ) : null}
+              {m.genStatus === "cancelled" && !m.genError ? (
+                <div className="copilot-msg-status" data-testid={`copilot-msg-cancelled-${m.id}`} style={{ fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "4px" }}>
+                  Generation stopped.
+                </div>
+              ) : null}
               {m.genError ? (
                 <div className="chat-msg-error" data-testid={`copilot-msg-error-${m.id}`}>
                   <span>{m.genError}</span>
+                  {m.role === "user" ? (
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid={`copilot-msg-retry-${m.id}`}
+                      onClick={() => {
+                        if (!eng || !eng.engine_id) {
+                          setNoEngineNotice(true);
+                          return;
+                        }
+                        act({ type: "chat/updateMessage", messageId: m.id, patch: { genError: undefined, genStatus: "running" } });
+                        startCopilotGeneration(m.text, eng.kind, eng.engine_id, m.id);
+                      }}
+                    >
+                      Retry
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid={`copilot-msg-settings-${m.id}`}
+                    onClick={() => {
+                      act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                      go("settings");
+                    }}
+                  >
+                    Open execution settings
+                  </button>
                 </div>
               ) : null}
             </div>

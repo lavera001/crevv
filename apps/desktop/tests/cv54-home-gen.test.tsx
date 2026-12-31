@@ -137,7 +137,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     expect(captured.filter((c) => c.command === "bridge_draft_generate")).toHaveLength(1);
   });
 
-  it("终态一次写回本地终稿（不写 reducer），可重试", async () => {
+  it("终态一次写回本地终稿并写入项目对话，可重试", async () => {
     mockBridge();
     const view = mount();
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 0)); });
@@ -147,8 +147,8 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     });
     expect(view.getByTestId("homeGenFinal")?.textContent).toContain("晨间手冲终稿");
     const store = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
-    // 终稿在本地反馈，不进 store 消息数组。
-    expect(store.messages.some((m: string) => m.includes("晨间手冲终稿"))).toBe(false);
+    // CV-111 D3：终态成功时把生成正文作为助手回复写入项目线程。
+    expect(store.messages.some((m: string) => m.includes("晨间手冲终稿"))).toBe(true);
   });
 
   it("取消幂等：Stop 调 draftCancel，保留前缀提示", async () => {

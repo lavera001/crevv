@@ -33,7 +33,7 @@ import { resetEnginesCacheForTests } from "../src/lib/engines";
 
 const QUICK_PLACEHOLDER = 'Draft a quick post idea (e.g. "Share 2 tips on shooting with one 35mm prime on X and RedNote")...';
 const QUICK_HINT = "Drafts a short post with #hashtags — review it, then Confirm & Publish";
-const PROJECT_HINT = "Creates a new project in Projects in space (Canvas + Studio) and opens it";
+const PROJECT_HINT = "Creates a new project (Canvas + Studio), generates an initial draft, and opens it";
 
 /// 整树投影：用于「动作前后」对比与持久化往返断言。
 function Projection({ testid }: { testid: string }) {
