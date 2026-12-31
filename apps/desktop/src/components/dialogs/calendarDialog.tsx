@@ -33,6 +33,7 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useSocialStatusOptional,
   useXState,
 } from "../state/socialStatus";
 import { Modal } from "../ui/Modal";
@@ -117,10 +118,11 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | undefined>(undefined);
 
+  const socialCtx = useSocialStatusOptional();
   const bluesky = useBlueskyState();
   const xState = useXState();
   const persona = data.personas.find((p) => p.id === personaId);
-  const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky, xState));
+  const connected = MOCK_DESTINATIONS.filter((p) => isPlatformLiveConnected(p.id, bluesky, xState, socialCtx?.accounts));
   const scheduleLocked = isScheduleRunLocked(existing?.scheduleRun);
   const scheduleBadge = existing && existing.status !== "published" ? formatScheduleRunBadge(existing.scheduleRun) : null;
 

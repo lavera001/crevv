@@ -31,8 +31,10 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useSocialStatusOptional,
   useXState,
   type BlueskyConnectionState,
+  type PlatformConnectionState,
   type XConnectionState,
 } from "../state/socialStatus";
 import { persistWorkbenchNow } from "../state/localSave";
@@ -85,8 +87,9 @@ function planChannelSummary(
   plan: Campaign,
   bluesky: BlueskyConnectionState,
   x: XConnectionState,
+  accounts?: Record<string, PlatformConnectionState>,
 ): { confirmed: number; total: number } {
-  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky, x)).length;
+  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky, x, accounts)).length;
   return { confirmed, total: (plan.platforms || []).length };
 }
 
@@ -304,6 +307,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
   // CV-58 营销标记热区（marksByDate / bridge_marketing_calendar_list / 地区多选）本卡不改。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const socialCtx = useSocialStatusOptional();
   const bluesky = useBlueskyState();
   const xState = useXState();
   const emptyFallback = createInitialWorkbenchData();
@@ -680,7 +684,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
             published: planSlots.filter((ev) => ev.status === "published").length,
             total: planSlots.length,
           };
-          const ch = planChannelSummary(plan, bluesky, xState);
+          const ch = planChannelSummary(plan, bluesky, xState, socialCtx?.accounts);
           return (
             <div className="cal-plan-row" key={plan.id} data-testid={`cal-plan-${plan.id}`}>
               <div className="od-stack" style={{ "--od-gap": "3px", minWidth: 0 } as React.CSSProperties}>

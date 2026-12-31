@@ -11,6 +11,7 @@ import {
 import {
   engineDisplayName,
   engineStatusDotKind,
+  resetCliModelsCacheForTests,
   resetCliTestStatesForTests,
   resetEnginesCacheForTests,
 } from "../src/lib/engines";
@@ -29,6 +30,7 @@ import { WorkbenchProvider } from "../src/components/state/WorkbenchProvider";
 afterEach(() => {
   cleanup();
   resetEnginesCacheForTests();
+  resetCliModelsCacheForTests();
   resetCliTestStatesForTests();
   setInvoke(async () => {
     throw new Error("bridge not configured");
@@ -257,7 +259,8 @@ describe("Local CLI UX", () => {
     const bodyText = document.body.textContent ?? "";
     expect(bodyText).not.toContain("/opt/custom/bin/pi");
     expect(bodyText).not.toContain("/local/bin");
-    expect(view.getByTestId("homeEnginePickerBtn").textContent).toContain("default");
+    expect(view.getByTestId("homeEnginePickerBtn").textContent).toContain("Auto");
+    expect(view.getByTestId("homeEnginePickerBtn").textContent?.toLowerCase()).not.toContain("default");
     expect(view.getByTestId("project-copilot-panel").textContent).toContain("Synced with Pi");
 
     // Project chat bubble author name must also show display name, never raw path.
@@ -372,5 +375,125 @@ describe("Local CLI UX", () => {
     );
     expect(view.getByTestId(`chat-msg-retry-${firstMsg.id}`)).toBeTruthy();
     expect(view.getByTestId(`chat-msg-settings-${firstMsg.id}`)).toBeTruthy();
+  });
+
+  it("polls live OpenCode models, shows searchable filter in Settings and Home, and supports Refresh", async () => {
+    const liveOpenCodeModels = Array.from({ length: 12 }, (_, i) => `opencode/model-${i + 1}`);
+    liveOpenCodeModels[0] = "opencode/big-pickle";
+    liveOpenCodeModels[1] = "ollama/qwen3:8b";
+    let modelCalls = 0;
+    const refreshFlags: boolean[] = [];
+
+    setInvoke(async (command, args) => {
+      if (command === "bridge_engine_cli_scan") {
+        return {
+          ok: true,
+          result: { scanned_at: "2026-12-31T10:00:00Z", clis: makeCliScanRows("opencode") },
+        };
+      }
+      if (command === "bridge_engine_list") {
+        return {
+          ok: true,
+          result: {
+            engines: [
+              {
+                kind: "cli",
+                engine_id: "cli-opencode",
+                cli_id: "opencode",
+                name: "OpenCode",
+                installed: true,
+                active: true,
+                supported: true,
+                builtin_models: ["openai/gpt-5"],
+              },
+            ],
+          },
+        };
+      }
+      if (command === "bridge_engine_cli_models") {
+        modelCalls += 1;
+        refreshFlags.push(Boolean((args?.params as { refresh?: boolean } | undefined)?.refresh));
+        if (modelCalls === 1) {
+          return {
+            ok: true,
+            result: {
+              cli_id: "opencode",
+              models: ["openai/gpt-5"],
+              source: "builtin",
+              cached: false,
+              refreshing: true,
+            },
+          };
+        }
+        return {
+          ok: true,
+          result: {
+            cli_id: "opencode",
+            models: liveOpenCodeModels,
+            source: "cli",
+            cached: true,
+            refreshing: false,
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    });
+
+    const settingsView = render(
+      <SampleWorkbenchProvider>
+        <SettingsView />
+      </SampleWorkbenchProvider>,
+    );
+    await flush();
+    // Wait for the single background poll (400ms interval).
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 480));
+    });
+    await flush();
+
+    expect(modelCalls).toBeGreaterThanOrEqual(2);
+    expect(settingsView.getByTestId("setCliCard-opencode").textContent).toContain("MODEL · Live (12)");
+    const select = settingsView.getByTestId("setCliModel-opencode") as HTMLSelectElement;
+    expect(select.options.length).toBe(13); // CLI default + 12 live models
+
+    const search = settingsView.getByTestId("setCliModelSearch-opencode") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(search, "pickle");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "CLI default",
+      "opencode/big-pickle",
+    ]);
+
+    await act(async () => {
+      settingsView.getByTestId("setCliModelRefresh-opencode").click();
+    });
+    await flush();
+    expect(refreshFlags).toContain(true);
+
+    cleanup();
+    const data = createSampleWorkbenchData();
+    data.homeEngineId = "cli-opencode";
+    const homeView = render(
+      <WorkbenchProvider initialData={data}>
+        <HomeView />
+      </WorkbenchProvider>,
+    );
+    await flush();
+    await act(async () => {
+      homeView.getByTestId("homeEnginePickerBtn").click();
+    });
+    await flush();
+    const homeSearch = homeView.getByTestId("homeModelSearch") as HTMLInputElement;
+    expect(homeView.getByTestId("homeEnginePopover").textContent).toContain("OpenCode models (12)");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(homeSearch, "qwen3");
+      homeSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(homeView.getByTestId("homeEnginePopover").textContent).toContain("ollama/qwen3:8b");
+    expect(homeView.getByTestId("homeEnginePopover").textContent).not.toContain("opencode/big-pickle");
   });
 });

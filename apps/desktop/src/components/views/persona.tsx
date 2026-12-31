@@ -18,7 +18,9 @@
  * settings.platformClis），platformHasAdapter 逐字照原型（L1851）。
  */
 
+import { useState } from "react";
 import { MOCK_DESTINATIONS, type Persona } from "../../bridge-contract.draft";
+import { filterMemoryForContext } from "../../lib/generationContext";
 import { createInitialWorkbenchData } from "../state/initial";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import {
@@ -390,12 +392,13 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
   const emptyFallback = createInitialWorkbenchData();
   const wb = (store ?? emptyFallback) as unknown as typeof emptyFallback;
   const act = (a: WorkbenchAction) => dispatch?.(a);
+  const [memDraft, setMemDraft] = useState("");
   const personas = store?.personas ?? [];
   const per = personas.find((p) => p.id === wb.activePersonaId) ?? personas[0] ?? null;
   if (!per) {
-    const blueskyConnected = isPlatformLiveConnected("bluesky", bluesky, x);
+    const blueskyConnected = isPlatformLiveConnected("bluesky", bluesky, x, socialCtx?.accounts);
     const blueskyUnreachable = bluesky.status === "unreachable";
-    const xConnected = isPlatformLiveConnected("x", bluesky, x);
+    const xConnected = isPlatformLiveConnected("x", bluesky, x, socialCtx?.accounts);
     return (
       <PageFrame id="persona" title="Persona" subtitle="Creator voices and the destination accounts each persona posts to">
         <PageStates
@@ -507,6 +510,26 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
     } as Record<string, string>
   )[per.complianceDefault ?? "cn-xhs"] ?? "RedNote / Xiaohongshu";
 
+  const sharedMemory = filterMemoryForContext(wb.settings.memoryEntries, {
+    personaId: per.id,
+    personaName: per.name,
+  });
+  const addSharedMemory = () => {
+    const text = memDraft.trim();
+    if (!text) return;
+    act({
+      type: "settings/addMemory",
+      memory: {
+        id: `mem-${Date.now()}`,
+        scope: per.name,
+        title: text.slice(0, 32),
+        text,
+        locked: true,
+      },
+    });
+    setMemDraft("");
+    act({ type: "ui/toast", text: `Saved shared memory for ${per.name}` });
+  };
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="persona-chips">
@@ -549,6 +572,53 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
               {compliance}
               {per.driftTopics?.length ? ` · Blocks: ${per.driftTopics.join(", ")}` : ""}
             </div>
+          </div>
+        </div>
+        <div className="od-stack" style={{ "--od-gap": "8px", borderTop: "1px solid var(--rule-light)", paddingTop: "10px" } as React.CSSProperties} data-testid="persona-shared-memory">
+          <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+            <span className="field-label" style={{ margin: 0 }}>Shared Memory (synced with dialog)</span>
+            <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>{sharedMemory.length} rule{sharedMemory.length === 1 ? "" : "s"}</span>
+          </div>
+          {sharedMemory.length ? (
+            <div className="od-cluster" style={{ flexWrap: "wrap", gap: "6px" }}>
+              {sharedMemory.map((m) => (
+                <span key={m.id} className="badge-pill badge-neutral" data-testid={`personaMemory-${m.id}`} style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                  <UiIcon name="lock" size={10} />
+                  <span>{m.title || m.text}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove memory ${m.title || m.text}`}
+                    data-testid={`personaMemoryRemove-${m.id}`}
+                    style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, color: "inherit", lineHeight: 1 }}
+                    onClick={() => act({ type: "settings/removeMemory", memoryId: m.id })}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: "12px", color: "var(--ink-muted)" }}>No memory rules yet. Rules added here or in dialog apply to both.</div>
+          )}
+          <div className="od-row" style={{ gap: "6px" }}>
+            <input
+              type="text"
+              className="input"
+              data-testid="personaMemoryInput"
+              placeholder={`Add a shared memory rule for ${per.name}...`}
+              value={memDraft}
+              onChange={(e) => setMemDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addSharedMemory();
+                }
+              }}
+              style={{ flex: 1, fontSize: "12px", padding: "5px 9px" }}
+            />
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="personaMemoryAddBtn" onClick={addSharedMemory}>
+              Add
+            </button>
           </div>
         </div>
       </div>

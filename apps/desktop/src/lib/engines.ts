@@ -2,7 +2,7 @@
 // Views subscribe here and Settings calls `notifyEnginesChanged()` on save/delete.
 
 import { useCallback, useEffect, useState } from "react";
-import { engineList, type EngineListRow } from "../bridge";
+import { engineCliModels, engineList, type EngineListRow } from "../bridge";
 
 type Listener = () => void;
 
@@ -153,9 +153,20 @@ export function engineDisplayName(
   return engine.engine_id?.trim() || fallback;
 }
 
-export function engineModelLabel(engine: Partial<EngineListRow> | null | undefined): string {
+export function engineModelLabel(
+  engine: Partial<EngineListRow> | null | undefined,
+  detectedModels?: string[],
+): string {
   const model = engine?.model?.trim();
-  return model && !model.toLowerCase().includes("cli default") ? model : "default";
+  const isDefault =
+    !model ||
+    model.toLowerCase().includes("cli default") ||
+    model.toLowerCase() === "default";
+  if (!isDefault) return model;
+  const firstDetected = detectedModels?.find(
+    (m) => m?.trim() && m.toLowerCase() !== "default",
+  );
+  return firstDetected ? `Auto (${firstDetected.trim()})` : "Auto";
 }
 
 export type CliConnectionTestState = {
@@ -215,6 +226,106 @@ export function engineStatusDotKind(
   if (test?.status === "failed") return "err";
   if (test?.status === "ok") return "ok";
   return "idle";
+}
+
+export type CliModelsState = {
+  models: string[];
+  source: "cli" | "builtin";
+  refreshing: boolean;
+};
+
+const cliModelsListeners = new Set<Listener>();
+let cliModelsCache: Record<string, CliModelsState> = {};
+
+function emitCliModels(): void {
+  cliModelsListeners.forEach((listener) => listener());
+}
+
+export function resetCliModelsCacheForTests(): void {
+  cliModelsCache = {};
+  emitCliModels();
+}
+
+const CLI_MODELS_POLL_MS = 400;
+const CLI_MODELS_MAX_POLLS = 30;
+
+export function useCliModels(opts: {
+  cliId?: string | null;
+  customPath?: string;
+  enabled: boolean;
+}): CliModelsState & { refresh: () => void } {
+  const cid = opts.cliId?.trim() || "";
+  const customPath = opts.customPath?.trim() || "";
+  const [state, setState] = useState<CliModelsState>(() =>
+    cid && cliModelsCache[cid]
+      ? cliModelsCache[cid]
+      : { models: [], source: "builtin", refreshing: false },
+  );
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (!cid) return;
+    setState(cliModelsCache[cid] ?? { models: [], source: "builtin", refreshing: false });
+    const onChange = () => {
+      if (cliModelsCache[cid]) setState(cliModelsCache[cid]);
+    };
+    cliModelsListeners.add(onChange);
+    return () => {
+      cliModelsListeners.delete(onChange);
+    };
+  }, [cid]);
+
+  useEffect(() => {
+    if (!opts.enabled || !cid) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
+    const poll = (forceRefresh: boolean) => {
+      void engineCliModels({
+        cli_id: cid,
+        ...(customPath ? { custom_path: customPath } : {}),
+        ...(forceRefresh ? { refresh: true } : {}),
+      })
+        .then((res) => {
+          if (cancelled || !res) return;
+          const next: CliModelsState = {
+            models: Array.isArray(res.models) ? res.models : [],
+            source: res.source === "cli" ? "cli" : "builtin",
+            refreshing: Boolean(res.refreshing),
+          };
+          cliModelsCache = { ...cliModelsCache, [cid]: next };
+          emitCliModels();
+          if (next.refreshing && attempts < CLI_MODELS_MAX_POLLS) {
+            attempts += 1;
+            timer = setTimeout(() => poll(false), CLI_MODELS_POLL_MS);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const prev = cliModelsCache[cid];
+          if (prev?.refreshing) {
+            cliModelsCache = {
+              ...cliModelsCache,
+              [cid]: { ...prev, refreshing: false },
+            };
+            emitCliModels();
+          }
+        });
+    };
+
+    poll(refreshTick > 0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [opts.enabled, cid, customPath, refreshTick]);
+
+  const refresh = useCallback(() => {
+    setRefreshTick((t) => t + 1);
+  }, []);
+
+  return { ...state, refresh };
 }
 
 export function useAvailableEngines(): {

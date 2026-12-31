@@ -402,7 +402,7 @@ export async function evaluateSchedulePreflight(
     return {
       outcome: "failed",
       reasonCode: "platform_unsupported",
-      reason: "Only Bluesky and X support live publishing right now.",
+      reason: "Live publishing is not yet available for this platform.",
     };
   }
 

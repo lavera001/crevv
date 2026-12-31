@@ -32,8 +32,10 @@ import {
   isPlatformLiveConnectable,
   isPlatformLiveConnected,
   useBlueskyState,
+  useSocialStatusOptional,
   useXState,
   type BlueskyConnectionState,
+  type PlatformConnectionState,
   type XConnectionState,
 } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
@@ -72,8 +74,9 @@ function planChannelState(
   pid: string,
   bluesky: BlueskyConnectionState,
   x: XConnectionState,
+  accounts?: Record<string, PlatformConnectionState>,
 ): { label: string; cls: string } {
-  if (isPlatformLiveConnected(pid, bluesky, x)) {
+  if (isPlatformLiveConnected(pid, bluesky, x, accounts)) {
     if (plan.dryRunAt) return { label: "Dry-run OK", cls: "badge-sky" };
     return { label: "Connected", cls: "badge-active" };
   }
@@ -82,7 +85,12 @@ function planChannelState(
     return { label: x.status === "unreachable" ? "Unreachable" : "Ready to connect", cls: "badge-neutral" };
   }
   if (isPlatformLiveConnectable(pid)) {
-    return { label: bluesky.status === "unreachable" ? "Unreachable" : "Ready to connect", cls: "badge-neutral" };
+    const acct = accounts?.[pid];
+    if (acct?.status === "expired") return { label: "Expired", cls: "badge-amber" };
+    if (acct?.status === "unreachable" || (pid === "bluesky" && bluesky.status === "unreachable")) {
+      return { label: "Unreachable", cls: "badge-neutral" };
+    }
+    return { label: "Ready to connect", cls: "badge-neutral" };
   }
   return { label: "Coming soon", cls: "badge-soon" };
 }
@@ -102,8 +110,13 @@ function planSlotCounts(plan: Campaign, events?: CalendarEvent[]) {
 }
 
 /// 原型 planChannelSummary()。
-function planChannelSummary(plan: Campaign, bluesky: BlueskyConnectionState, x: XConnectionState) {
-  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky, x)).length;
+function planChannelSummary(
+  plan: Campaign,
+  bluesky: BlueskyConnectionState,
+  x: XConnectionState,
+  accounts?: Record<string, PlatformConnectionState>,
+) {
+  const confirmed = (plan.platforms || []).filter((pid) => isPlatformLiveConnected(pid, bluesky, x, accounts)).length;
   return { confirmed, total: (plan.platforms || []).length };
 }
 
@@ -124,6 +137,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   // CV-50：有 Provider 读写 store；无 Provider 降级 MOCK，外观零漂移。
   const store = useWorkbenchDataOptional();
   const dispatch = useWorkbenchDispatchOptional();
+  const socialCtx = useSocialStatusOptional();
   const bluesky = useBlueskyState();
   const xState = useXState();
   const emptyFallback = createInitialWorkbenchData();
@@ -280,7 +294,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
 
   const total = planTotal(plan);
   const counts = planSlotCounts(plan, store?.calendar.events);
-  const ch = planChannelSummary(plan, bluesky, xState);
+  const ch = planChannelSummary(plan, bluesky, xState, socialCtx?.accounts);
   const statusBadge =
     plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
   const dates = planDateList(plan);
@@ -317,7 +331,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
     setPublishSlots(items);
   };
   const runsOnName = engineDisplayName(activeEngine, "No engine configured");
-  const personaConnectedCount = countLiveConnectedChannels(bluesky, xState);
+  const personaConnectedCount = countLiveConnectedChannels(bluesky, xState, socialCtx?.accounts);
   const assetChips = (plan.assetIds || []).map((id) => {
     const it = wb.library.find((x) => x.id === id);
     return it ? (
@@ -509,7 +523,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="plan-channel-grid">
               {(plan.platforms || []).map((pid) => {
-                const st = planChannelState(plan, pid, bluesky, xState);
+                const st = planChannelState(plan, pid, bluesky, xState, socialCtx?.accounts);
                 return (
                   <div className="od-row" key={pid} style={{ justifyContent: "space-between", gap: "8px", padding: "5px 8px", border: "1px solid var(--rule-light)", borderRadius: "8px" }}>
                     <div className="od-row" style={{ "--od-gap": "7px", minWidth: 0 } as React.CSSProperties}>
@@ -525,7 +539,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               })}
             </div>
             <div className="od-cluster" style={{ "--od-gap": "4px" } as React.CSSProperties}>
-              {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && isPlatformLiveConnected(p.id, bluesky, xState))
+              {MOCK_DESTINATIONS.filter((p) => !(plan.platforms || []).includes(p.id) && isPlatformLiveConnected(p.id, bluesky, xState, socialCtx?.accounts))
                 .slice(0, 6)
                 .map((p) => (
                   <button type="button" key={p.id} className="pill-btn pill-light pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} title={PLATFORM_NAME[p.id] ?? p.id} data-testid={`campAddChannel-${p.id}`} onClick={() => act({ type: "campaign/togglePlatform", planId: plan.id, platform: p.id })}>
@@ -534,7 +548,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                 ))}
               <button type="button" className="pill-btn pill-outline pill-sm" style={{ padding: "3px 8px", fontSize: "11px" }} data-testid="campConnectMoreBtn" onClick={() => go("persona")}>Connect more ›</button>
             </div>
-            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Other channels are coming soon. Only Bluesky and X support live connection right now.</span>
+            <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Connect additional supported channels from Persona. Channels without a shipped adapter are marked Coming soon.</span>
           </div>
         </div>
 

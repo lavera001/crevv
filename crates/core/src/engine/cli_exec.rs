@@ -5,12 +5,12 @@
 //! catalog entries fail explicitly with `<Name> is not supported for generation yet.`
 //! without guessing flags.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,12 @@ pub const CLI_GEN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Timeout for `engine.test_cli`. Kept strictly below the bridge UDS 60s read
 /// timeout so structured timeout errors surface cleanly to the UI.
 pub const CLI_TEST_TIMEOUT: Duration = Duration::from_secs(45);
-/// Timeout for refreshing a CLI's model list command.
+/// Timeout for refreshing a CLI's model list command in the background.
 pub const CLI_MODELS_TIMEOUT: Duration = Duration::from_secs(10);
+/// TTL for cached live CLI model lists before a background refresh is triggered.
+pub const CLI_MODELS_CACHE_TTL: Duration = Duration::from_secs(300);
+/// Shorter TTL after a failed or empty model refresh so broken CLIs do not thrash.
+const CLI_MODELS_FAILURE_TTL: Duration = Duration::from_secs(30);
 /// Short prompt sent by `engine.test_cli`.
 pub const CLI_TEST_PROMPT: &str = "Reply with exactly ok";
 
@@ -129,6 +133,8 @@ pub struct CliModelsParams {
     pub cli_id: String,
     #[serde(default, alias = "customPath")]
     pub custom_path: Option<String>,
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 /// Response payload for `engine.cli.models`.
@@ -137,6 +143,8 @@ pub struct CliModelsResult {
     pub cli_id: String,
     pub models: Vec<String>,
     pub source: &'static str,
+    pub cached: bool,
+    pub refreshing: bool,
 }
 
 /// Build an isolated empty working directory under the app data root so local
@@ -958,6 +966,16 @@ pub fn test_cli(root: &Path, params: &CliTestParams) -> Result<CliTestResult, En
     }
 }
 
+/// Arguments for verified CLIs that support live model listing.
+pub fn model_list_args(cli_id: &str) -> Option<Vec<String>> {
+    match cli_id {
+        "antigravity" => Some(vec!["models".to_string()]),
+        "opencode" => Some(vec!["models".to_string()]),
+        "pi" => Some(vec!["--list-models".to_string()]),
+        _ => None,
+    }
+}
+
 /// Parse model IDs printed by `agy models`, `opencode models`, or `pi --list-models`.
 pub fn parse_models_output(cli_id: &str, raw: &str) -> Vec<String> {
     let clean = strip_ansi(raw);
@@ -980,82 +998,205 @@ pub fn parse_models_output(cli_id: &str, raw: &str) -> Vec<String> {
             continue;
         }
         let id = match cli_id {
-            "antigravity" | "pi" => trimmed.split_whitespace().next().unwrap_or(""),
-            _ => trimmed.split_whitespace().next().unwrap_or(""),
+            // `pi --list-models` emits a table: `provider  model  context ...`.
+            "pi" => {
+                let mut cols = trimmed.split_whitespace();
+                match (cols.next(), cols.next()) {
+                    (Some(provider), Some(model)) => {
+                        if model.contains('/') {
+                            model.to_string()
+                        } else {
+                            format!("{provider}/{model}")
+                        }
+                    }
+                    (Some(only), None) => only.to_string(),
+                    _ => String::new(),
+                }
+            }
+            _ => trimmed.split_whitespace().next().unwrap_or("").to_string(),
         };
         if id.is_empty() || id.contains(' ') {
             continue;
         }
-        if seen.insert(id.to_string()) {
-            out.push(id.to_string());
+        if seen.insert(id.clone()) {
+            out.push(id);
         }
     }
     out
 }
 
-/// Refresh available models for a CLI, falling back to the built-in list on
-/// any failure or empty output.
+type CliModelsCacheKey = (String, Option<String>);
+
+#[derive(Debug, Clone)]
+struct CliModelsCacheEntry {
+    models: Vec<String>,
+    source: &'static str,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct CliModelsCache {
+    entries: Mutex<HashMap<CliModelsCacheKey, CliModelsCacheEntry>>,
+}
+
+fn global_models_cache() -> &'static Arc<CliModelsCache> {
+    static CACHE: OnceLock<Arc<CliModelsCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Arc::new(CliModelsCache::default()))
+}
+
+/// Non-blocking, TTL-cached model listing for `engine.cli.models`.
+/// Returns immediately with cached live models (or built-in fallback) and
+/// refreshes in a background thread when missing, expired, or requested.
 pub fn list_cli_models(root: &Path, params: &CliModelsParams) -> Result<CliModelsResult, EngineError> {
+    list_cli_models_with_cache(
+        root,
+        params,
+        global_models_cache(),
+        CLI_MODELS_CACHE_TTL,
+        CLI_MODELS_TIMEOUT,
+    )
+}
+
+fn list_cli_models_with_cache(
+    root: &Path,
+    params: &CliModelsParams,
+    cache: &Arc<CliModelsCache>,
+    ttl: Duration,
+    timeout: Duration,
+) -> Result<CliModelsResult, EngineError> {
     let cli_id = params.cli_id.trim();
     if cli_id.is_empty() {
         return Err(EngineError::InvalidParam("cli_id cannot be empty".into()));
     }
 
     let fallback: Vec<String> = builtin_models(cli_id).iter().map(|s| (*s).to_string()).collect();
-    let model_args: Vec<String> = match cli_id {
-        "antigravity" => vec!["models".to_string()],
-        "opencode" => vec!["models".to_string()],
-        "pi" => vec!["--list-models".to_string()],
-        _ => {
-            return Ok(CliModelsResult {
-                cli_id: cli_id.to_string(),
-                models: fallback,
-                source: "builtin",
-            });
-        }
-    };
-
-    let Ok((name, binary_path, _, _)) =
-        resolve_binary_for_cli(root, cli_id, params.custom_path.as_deref())
-    else {
+    let Some(model_args) = model_list_args(cli_id) else {
         return Ok(CliModelsResult {
             cli_id: cli_id.to_string(),
             models: fallback,
             source: "builtin",
+            cached: false,
+            refreshing: false,
         });
     };
 
-    let workdir = isolated_workdir(root).ok();
-    match run_raw_command(
-        &name,
-        &binary_path,
-        &model_args,
-        workdir.as_deref(),
-        CLI_MODELS_TIMEOUT,
-        &|| false,
-    ) {
-        Ok((status, stdout, _stderr, false, _)) if status.success() => {
-            let parsed = parse_models_output(cli_id, &stdout);
-            if parsed.is_empty() {
-                Ok(CliModelsResult {
-                    cli_id: cli_id.to_string(),
-                    models: fallback,
-                    source: "builtin",
-                })
-            } else {
-                Ok(CliModelsResult {
-                    cli_id: cli_id.to_string(),
-                    models: parsed,
-                    source: "cli",
-                })
-            }
-        }
-        _ => Ok(CliModelsResult {
-            cli_id: cli_id.to_string(),
-            models: fallback,
+    let clean_custom_path = params
+        .custom_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key: CliModelsCacheKey = (cli_id.to_string(), clean_custom_path.clone());
+
+    let (snapshot_models, snapshot_source, had_live_cache, should_spawn) = {
+        let mut map = cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(key.clone()).or_insert_with(|| CliModelsCacheEntry {
+            models: fallback.clone(),
             source: "builtin",
-        }),
+            fetched_at: None,
+            refreshing: false,
+            failed: false,
+        });
+
+        let fresh_limit = if entry.failed {
+            CLI_MODELS_FAILURE_TTL.min(ttl)
+        } else {
+            ttl
+        };
+        let is_fresh = entry
+            .fetched_at
+            .is_some_and(|t| t.elapsed() < fresh_limit);
+        let had_live = entry.source == "cli" && !entry.models.is_empty();
+
+        if !params.refresh && is_fresh && !entry.refreshing {
+            return Ok(CliModelsResult {
+                cli_id: cli_id.to_string(),
+                models: entry.models.clone(),
+                source: entry.source,
+                cached: true,
+                refreshing: false,
+            });
+        }
+
+        if entry.refreshing {
+            return Ok(CliModelsResult {
+                cli_id: cli_id.to_string(),
+                models: entry.models.clone(),
+                source: entry.source,
+                cached: had_live,
+                refreshing: true,
+            });
+        }
+
+        entry.refreshing = true;
+        (entry.models.clone(), entry.source, had_live, true)
+    };
+
+    if should_spawn {
+        let cache_bg = Arc::clone(cache);
+        let root_bg = root.to_path_buf();
+        let cli_id_bg = cli_id.to_string();
+        let custom_path_bg = clean_custom_path;
+        let fallback_bg = fallback;
+
+        std::thread::spawn(move || {
+            let parsed = resolve_binary_for_cli(&root_bg, &cli_id_bg, custom_path_bg.as_deref())
+                .ok()
+                .and_then(|(name, binary_path, _, _)| {
+                    let workdir = isolated_workdir(&root_bg).ok();
+                    match run_raw_command(
+                        &name,
+                        &binary_path,
+                        &model_args,
+                        workdir.as_deref(),
+                        timeout,
+                        &|| false,
+                    ) {
+                        Ok((status, stdout, _stderr, false, _)) if status.success() => {
+                            let models = parse_models_output(&cli_id_bg, &stdout);
+                            (!models.is_empty()).then_some(models)
+                        }
+                        _ => None,
+                    }
+                });
+
+            let mut map = cache_bg.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.entry(key).or_insert_with(|| CliModelsCacheEntry {
+                models: fallback_bg.clone(),
+                source: "builtin",
+                fetched_at: None,
+                refreshing: false,
+                failed: false,
+            });
+            match parsed {
+                Some(models) => {
+                    entry.models = models;
+                    entry.source = "cli";
+                    entry.failed = false;
+                }
+                None => {
+                    // Preserve stale live models on transient failure so users do not lose the list.
+                    if entry.source != "cli" || entry.models.is_empty() {
+                        entry.models = fallback_bg;
+                        entry.source = "builtin";
+                    }
+                    entry.failed = true;
+                }
+            }
+            entry.fetched_at = Some(Instant::now());
+            entry.refreshing = false;
+        });
     }
+
+    Ok(CliModelsResult {
+        cli_id: cli_id.to_string(),
+        models: snapshot_models,
+        source: snapshot_source,
+        cached: had_live_cache,
+        refreshing: true,
+    })
 }
 
 #[cfg(test)]
@@ -1275,6 +1416,123 @@ mod tests {
             parse_models_output("antigravity", agy_raw),
             vec!["gemini-helium-high", "gemini-4-hydrogen-low"]
         );
+
+        let opencode_raw = "\x1b[32mopencode/big-pickle\x1b[0m\nollama/qwen3:8b\nnvidia/qwen/qwen4-35b-a3b\nopencode/big-pickle\n";
+        assert_eq!(
+            parse_models_output("opencode", opencode_raw),
+            vec!["opencode/big-pickle", "ollama/qwen3:8b", "nvidia/qwen/qwen4-35b-a3b"]
+        );
+
+        let pi_raw = "provider  model     context  max-out  thinking  images\nollama    qwen3:8b  41.0K    16.4K    yes       no\nopenai    openai/gpt-5  128K  16K  yes  no\n";
+        assert_eq!(
+            parse_models_output("pi", pi_raw),
+            vec!["ollama/qwen3:8b", "openai/gpt-5"]
+        );
+    }
+
+    #[test]
+    fn list_cli_models_is_nonblocking_caches_with_ttl_and_refreshes_in_background() {
+        let tmp = tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let counter = tmp.path().join("calls.txt");
+        let fake_oc = write_exec(
+            &bin,
+            "opencode",
+            &format!(
+                "#!/bin/sh\necho x >> {}\nsleep 0.25\nprintf 'opencode/m1\\nopencode/m2\\nopencode/m3\\nopencode/m4\\n'\n",
+                counter.display()
+            ),
+        );
+        let cache = Arc::new(CliModelsCache::default());
+        let params = CliModelsParams {
+            cli_id: "opencode".into(),
+            custom_path: Some(fake_oc.display().to_string()),
+            refresh: false,
+        };
+
+        // First call returns immediately (<200ms) with built-in fallback and refreshing=true.
+        let started = Instant::now();
+        let first = list_cli_models_with_cache(
+            tmp.path(),
+            &params,
+            &cache,
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200), "must not block");
+        assert!(first.refreshing);
+        assert!(!first.cached);
+        assert_eq!(first.source, "builtin");
+
+        // Poll until background refresh completes.
+        let mut live = first;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(30));
+            live = list_cli_models_with_cache(
+                tmp.path(),
+                &params,
+                &cache,
+                Duration::from_secs(60),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            if !live.refreshing {
+                break;
+            }
+        }
+        assert!(!live.refreshing);
+        assert!(live.cached);
+        assert_eq!(live.source, "cli");
+        assert_eq!(
+            live.models,
+            vec!["opencode/m1", "opencode/m2", "opencode/m3", "opencode/m4"]
+        );
+
+        // Second call within TTL hits cache without re-spawning.
+        let hit = list_cli_models_with_cache(
+            tmp.path(),
+            &params,
+            &cache,
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(hit.cached && !hit.refreshing && hit.source == "cli");
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+
+        // Explicit refresh keeps stale live models immediately and triggers a background run.
+        let refreshed = list_cli_models_with_cache(
+            tmp.path(),
+            &CliModelsParams {
+                refresh: true,
+                ..params.clone()
+            },
+            &cache,
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(refreshed.refreshing);
+        assert!(refreshed.cached);
+        assert_eq!(refreshed.source, "cli");
+        assert_eq!(refreshed.models.len(), 4);
+
+        // Unsupported CLI does not spawn and reports builtin immediately.
+        let unsup = list_cli_models_with_cache(
+            tmp.path(),
+            &CliModelsParams {
+                cli_id: "claude".into(),
+                custom_path: None,
+                refresh: false,
+            },
+            &cache,
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(!unsup.refreshing && !unsup.cached && unsup.source == "builtin");
     }
 
     #[test]
