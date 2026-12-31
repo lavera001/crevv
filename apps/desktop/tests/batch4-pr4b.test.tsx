@@ -339,4 +339,224 @@ describe("Batch-4 PR-4b Podcast RSS desktop support", () => {
         ?.textContent,
     ).toContain("AI Disclosure: This episode includes AI-generated or synthetic audio.");
   });
+
+  it("shows preview label before export, validates season/episode, displays exported payload, and reports clipboard failures", async () => {
+    const exportedItemXml = [
+      "  <item>",
+      "    <title>Launch &amp; Learn</title>",
+      "    <guid isPermaLink=\"false\">apple-launch-1798689600</guid>",
+      "    <pubDate>Thu, 31 Dec 2026 04:00:00 GMT</pubDate>",
+      "    <enclosure url=\"https://cdn.example.com/ep1.mp3\" length=\"4096\" type=\"audio/mpeg\" />",
+      "    <itunes:explicit>false</itunes:explicit>",
+      "    <itunes:season>2</itunes:season>",
+      "    <itunes:episode>7</itunes:episode>",
+      "  </item>",
+    ].join("\n");
+    const exportedShowNotes =
+      "Episode show notes.\n\nAI Disclosure: This episode includes AI-generated or synthetic audio.";
+    let capturedPublishParams: Record<string, unknown> | null = null;
+
+    setInvoke(async (cmd, args) => {
+      if (cmd === "bridge_draft_read") {
+        return {
+          ok: true,
+          result: {
+            draft_id: "draft-1",
+            text: "Episode show notes.",
+            updated_at: "2026-12-31T00:00:00Z",
+            artifacts: [],
+          },
+        };
+      }
+      if (cmd === "bridge_publish_preflight") {
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            platform: "apple_podcasts",
+            graphemes: 20,
+            grapheme_limit: 4000,
+            bytes: 20,
+            byte_limit: 16000,
+            links: [],
+            checks: [
+              {
+                id: "podcast_rss_valid_xml",
+                ok: true,
+                level: "pass",
+                message: "Feed XML is well-formed.",
+              },
+            ],
+          },
+        };
+      }
+      if (cmd === "bridge_publish_post") {
+        capturedPublishParams = (args?.params ?? {}) as Record<string, unknown>;
+        return {
+          ok: true,
+          result: {
+            status: "published",
+            record_id: "pub-apple_podcasts-1",
+            platform: "apple_podcasts",
+            draft_id: "draft-1",
+            uri: "apple-launch-1798689600",
+            url: APPLE_PODCASTS_CONNECT_URL,
+            published_at: "2026-12-31T04:00:00Z",
+            podcast_export: {
+              feed_path: "exports/podcast/apple_podcasts/feed.xml",
+              item_xml: exportedItemXml,
+              show_notes: exportedShowNotes,
+              warnings: ["This audio enclosure URL is already used by an existing episode in your feed."],
+              ai_audio_reminder:
+                "Apple Podcasts Guideline 1.11 also requires disclosing synthetic voices or AI-generated audio inside the episode audio itself.",
+              official_url: APPLE_PODCASTS_CONNECT_URL,
+            },
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    });
+
+    const originalClipboard = navigator.clipboard;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      render(
+        <PublishConfirmModal
+          slots={[
+            {
+              slotId: "slot-1",
+              draftId: "draft-1",
+              draftUpdatedAt: "2026-12-31T00:00:00Z",
+              title: "Launch & Learn",
+              platforms: ["apple_podcasts"],
+              draftText: "Episode show notes.",
+            },
+          ]}
+          onClose={vi.fn()}
+        />,
+      );
+      await flush();
+
+      // Before export: preview label shown, copy button for incomplete XML not rendered.
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-preview-label-apple_podcasts']"),
+      ).toBeTruthy();
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-copy-xml-apple_podcasts']"),
+      ).toBeNull();
+
+      const seasonInput = document.body.querySelector(
+        "[data-testid='publish-apple-season']",
+      ) as HTMLInputElement;
+      const episodeInput = document.body.querySelector(
+        "[data-testid='publish-apple-episode']",
+      ) as HTMLInputElement;
+      expect(seasonInput).toBeTruthy();
+      expect(episodeInput).toBeTruthy();
+
+      const setInputValue = (el: HTMLInputElement, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set;
+        setter?.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+
+      // Invalid season shows clear English error and disables submit.
+      setInputValue(seasonInput, "0");
+      await flush();
+      expect(
+        document.body.querySelector("[data-testid='publish-apple-season-error']")?.textContent,
+      ).toContain("positive whole number");
+      const confirmBtn = document.body.querySelector(
+        "[data-testid='publishConfirmSubmit']",
+      ) as HTMLButtonElement;
+      expect(confirmBtn).toBeTruthy();
+      expect(confirmBtn.disabled).toBe(true);
+
+      // Valid season & episode clear the error and get sent on publish.
+      setInputValue(seasonInput, "2");
+      setInputValue(episodeInput, "7");
+      await flush();
+      expect(
+        document.body.querySelector("[data-testid='publish-apple-season-error']"),
+      ).toBeNull();
+      expect(confirmBtn.disabled).toBe(false);
+      click(confirmBtn);
+      await flush();
+
+      expect(capturedPublishParams).not.toBeNull();
+      expect(capturedPublishParams?.["podcast_season"]).toBe(2);
+      expect(capturedPublishParams?.["podcast_episode"]).toBe(7);
+
+      // Actual exported item XML, warnings, and in-audio reminder are displayed.
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-xml-preview-apple_podcasts']")
+          ?.textContent,
+      ).toBe(exportedItemXml);
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-warnings-apple_podcasts']")
+          ?.textContent,
+      ).toContain("already used by an existing episode");
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-ai-reminder-apple_podcasts']")
+          ?.textContent,
+      ).toContain("Guideline 1.11");
+
+      // Separate copy buttons copy exact backend item XML and formatted show notes.
+      const copyXmlBtn = document.body.querySelector(
+        "[data-testid='publish-podcast-copy-xml-apple_podcasts']",
+      ) as HTMLButtonElement;
+      const copyNotesBtn = document.body.querySelector(
+        "[data-testid='publish-podcast-copy-notes-apple_podcasts']",
+      ) as HTMLButtonElement;
+      expect(copyXmlBtn).toBeTruthy();
+      expect(copyNotesBtn).toBeTruthy();
+
+      click(copyXmlBtn);
+      await flush();
+      expect(writeText).toHaveBeenCalledWith(exportedItemXml);
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-copy-notice-apple_podcasts']")
+          ?.textContent,
+      ).toContain("copied");
+
+      click(copyNotesBtn);
+      await flush();
+      expect(writeText).toHaveBeenCalledWith(exportedShowNotes);
+
+      // Clipboard rejection reports failure instead of success.
+      writeText.mockRejectedValueOnce(new Error("denied"));
+      click(copyXmlBtn);
+      await flush();
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-copy-notice-apple_podcasts']")
+          ?.textContent,
+      ).toContain("Failed to copy");
+
+      // Unavailable clipboard reports failure instead of success.
+      Object.defineProperty(navigator, "clipboard", {
+        value: undefined,
+        configurable: true,
+      });
+      click(copyNotesBtn);
+      await flush();
+      expect(
+        document.body.querySelector("[data-testid='publish-podcast-copy-notice-apple_podcasts']")
+          ?.textContent,
+      ).toContain("Clipboard unavailable");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
 });

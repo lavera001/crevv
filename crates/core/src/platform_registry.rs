@@ -2746,7 +2746,7 @@ fn spotify_descriptor() -> PlatformDescriptor {
         strategy: StrategyCard {
             rewrite_guide: "Package episodes for Spotify mobile discovery: <=60-char front-loaded title, punchy 2-line show-notes hook, clickable 00:00 chapter timestamps, and a closing listener Q&A/poll prompt.".into(),
             hook_guide: "The first 120 characters of your episode description appear in Spotify's browse cards — state the core guest/topic and listener payoff immediately.".into(),
-            link_and_compliance_guide: "Follow Spotify RSS Delivery Spec v1.10: public HTTPS feed and audio enclosure, valid RSS 2.0 with xmlns:itunes, 1400–3000 px JPEG/PNG cover artwork, owner email for 8-digit RSS verification, and a unique GUID per episode.".into(),
+            link_and_compliance_guide: "Host audio as MP3 (>=128 kbps) or MP4 AAC-LC (max 12h) on a public HTTPS URL; always use a new media URL when replacing audio or cover art, and never impersonate real voices without consent.".into(),
             preflight_summary: "RSS 2.0 + iTunes XML validation, 4,000-char description limit, public HTTPS enclosure check, artwork 1400–3000 px check, and unique-GUID verification.".into(),
             recommended_formats: vec!["podcast_episode_rss".into(), "show_notes".into()],
             auto_adapt_prompt_hint: "Write Spotify podcast episode metadata: a <=60-char title, a 2-sentence hook, bulleted key takeaways, 00:00 chapter timestamps, and a listener poll question.".into(),
@@ -2808,9 +2808,9 @@ fn apple_podcasts_descriptor() -> PlatformDescriptor {
             tip_message: Some("Recommended to check: Apple Podcasts Guideline 1.11 requires disclosing synthetic voices or AI-generated audio in both episode metadata and audio. Plain-text AI script assistance does not require disclosure.".into()),
         },
         strategy: StrategyCard {
-            rewrite_guide: "Package episodes for Apple Podcasts search and library browsing: clean searchable title without episode-number prefix, structured HTML show notes with bulleted takeaways, official Apple category selection, and optional season/episode tags.".into(),
-            hook_guide: "Lead the first two sentences of show notes with the specific question answered or lesson delivered — Apple Podcasts displays this opening snippet directly on episode detail cards.".into(),
-            link_and_compliance_guide: "Serve a canonical HTTPS RSS 2.0 feed from an audio host supporting HTTP 206 byte-range requests, 1400–3000 px cover artwork, lowercase <itunes:explicit> boolean, and Apple Podcasts Guideline 1.11 disclosure in both metadata and audio when using synthetic voices.".into(),
+            rewrite_guide: "Keep episode titles clean and searchable without 'Ep. 12' prefixes (put numbers in <itunes:episode> and <itunes:season>); structure HTML show notes with <p>, <ul>, and timestamped highlights.".into(),
+            hook_guide: "Apple Podcasts ranks shows heavily on follower growth and episode completion — open with a tight 60-second audio hook and match the title to the exact listener search query.".into(),
+            link_and_compliance_guide: "Ensure artwork is 1400×1400–3000×3000 px RGB JPEG/PNG, audio hosting supports HTTP byte-range requests (206 Partial Content), and synthetic voices/AI audio are disclosed in both audio and metadata per Apple Guideline 1.11.".into(),
             preflight_summary: "Apple category taxonomy check, <itunes:explicit> boolean check, HTTP byte-range (206) probe, artwork spec check, and Guideline 1.11 AI-audio reminder.".into(),
             recommended_formats: vec!["podcast_episode_rss".into(), "apple_show_notes".into()],
             auto_adapt_prompt_hint: "Write Apple Podcasts episode metadata: a clean searchable title (no episode number prefix), structured HTML show notes with bulleted takeaways and resource links, and suggested Apple category.".into(),

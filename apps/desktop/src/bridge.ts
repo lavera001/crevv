@@ -953,6 +953,15 @@ export type PublishPreflightResult = {
   ai_disclosure_hint?: AiDisclosureHintWire;
 };
 
+export type PodcastExportWire = {
+  feed_path: string;
+  item_xml: string;
+  show_notes: string;
+  warnings: string[];
+  ai_audio_reminder?: string | null;
+  official_url?: string | null;
+};
+
 export type PublishPostResult = {
   status: "published" | "exported_to_studio";
   record_id: string;
@@ -967,6 +976,7 @@ export type PublishPostResult = {
   formatted_text?: string;
   manual_import_url?: string | null;
   media_paths?: string[];
+  podcast_export?: PodcastExportWire;
 };
 
 export type PublishHistoryRecordWire = {

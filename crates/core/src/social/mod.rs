@@ -369,6 +369,20 @@ pub struct SocialPublishRequest {
     pub genre: Option<String>,
     pub digest: Option<String>,
     pub content_source_url: Option<String>,
+    pub podcast_season: Option<u32>,
+    pub podcast_episode: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastExportPayload {
+    pub feed_path: String,
+    pub item_xml: String,
+    pub show_notes: String,
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_audio_reminder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

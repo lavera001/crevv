@@ -28,6 +28,39 @@ use crate::social::{
     SocialPublishRequest, SocialStatusInfo,
 };
 
+/// Format a Unix timestamp (seconds since 1970-01-01T00:00:00Z) as an
+/// RFC 822/2822 UTC date string, e.g. `"Thu, 31 Dec 2026 04:00:00 GMT"`.
+pub fn format_rfc822_utc(unix_secs: u64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // 1970-01-01 was a Thursday (index 4).
+    let wday = WEEKDAYS[((days + 4).rem_euclid(7)) as usize];
+
+    // Howard Hinnant's civil_from_days algorithm (Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = y + if m <= 2 { 1 } else { 0 };
+    let month = MONTHS[(m - 1) as usize];
+
+    format!("{wday}, {d:02} {month} {year:04} {hour:02}:{minute:02}:{second:02} GMT")
+}
+
 fn req_str(params: &Value, key: &str) -> Result<String, SocialAdapterError> {
     params
         .get(key)
@@ -396,10 +429,10 @@ pub fn export_podcast_episode(
         enclosure_length,
         enclosure_type,
         guid: guid.clone(),
-        pub_date_rfc2822: rfc3339_now(),
+        pub_date_rfc2822: format_rfc822_utc(now_secs),
         explicit,
-        season: None,
-        episode: None,
+        season: req.podcast_season,
+        episode: req.podcast_episode,
         duration: None,
         ai_disclosure_selected: req.ai_disclosure_selected,
         show_title_fallback: meta.extra.get("show_title").cloned().or(feed_info.show_title),
@@ -596,11 +629,14 @@ mod tests {
             },
             tmp.path(),
             &mut http,
-            1700000100,
+            1798689600, // Thu, 31 Dec 2026 04:00:00 GMT
         )
         .unwrap();
         assert!(exported.feed_path.ends_with("exports/podcast/spotify/feed.xml"));
         assert!(exported.item_xml.contains("length=\"5555\""));
+        assert!(exported.item_xml.contains("<pubDate>Thu, 31 Dec 2026 04:00:00 GMT</pubDate>"));
+        let spotify_feed_xml = std::fs::read_to_string(&exported.feed_path).unwrap();
+        assert!(spotify_feed_xml.contains("<pubDate>Thu, 31 Dec 2026 04:00:00 GMT</pubDate>"));
         assert_eq!(exported.official_url, SPOTIFY_CREATORS_SUBMIT_URL);
         assert!(exported.ai_audio_reminder.is_none());
     }
@@ -664,6 +700,48 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("206 Partial Content"));
 
+        let mut large_200_http = MockHttp {
+            handler: Box::new(|req| {
+                if req.method == "HEAD" {
+                    return Ok(SocialHttpResponseWithHeaders {
+                        status: 200,
+                        headers: vec![
+                            ("content-type".into(), "audio/mpeg".into()),
+                            ("accept-ranges".into(), "bytes".into()),
+                        ],
+                        body: String::new(),
+                    });
+                }
+                if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")) {
+                    assert_eq!(req.max_response_bytes, Some(1024));
+                    return Err(SocialHttpError {
+                        kind: crate::social::http::SocialHttpErrorKind::ResponseTooLarge,
+                        message: "Server response exceeded size limit.",
+                    });
+                }
+                Ok(SocialHttpResponseWithHeaders {
+                    status: 200,
+                    headers: vec![],
+                    body: VALID_FEED.into(),
+                })
+            }),
+        };
+
+        let large_err = export_podcast_episode(
+            "apple_podcasts",
+            &SocialPublishRequest {
+                title: Some("Large 200 Test".into()),
+                text: "Notes".into(),
+                media_url: Some("https://cdn.example.com/ep-large.mp3".into()),
+                ..Default::default()
+            },
+            tmp.path(),
+            &mut large_200_http,
+            1798689600,
+        )
+        .unwrap_err();
+        assert!(large_err.message.contains("does not support HTTP byte ranges"));
+
         let mut ok_range_http = MockHttp {
             handler: Box::new(|req| {
                 if req.method == "HEAD" {
@@ -699,13 +777,20 @@ mod tests {
                 media_url: Some("https://cdn.example.com/ep1.mp3".into()),
                 ai_media_kind: AiMediaKind::RealisticAudio,
                 ai_disclosure_selected: true,
+                podcast_season: Some(2),
+                podcast_episode: Some(7),
                 ..Default::default()
             },
             tmp.path(),
             &mut ok_range_http,
-            1700000100,
+            1798689600, // Thu, 31 Dec 2026 04:00:00 GMT
         )
         .unwrap();
+        assert!(exported.item_xml.contains("<pubDate>Thu, 31 Dec 2026 04:00:00 GMT</pubDate>"));
+        let apple_feed_xml = std::fs::read_to_string(&exported.feed_path).unwrap();
+        assert!(apple_feed_xml.contains("<pubDate>Thu, 31 Dec 2026 04:00:00 GMT</pubDate>"));
+        assert!(exported.item_xml.contains("<itunes:season>2</itunes:season>"));
+        assert!(exported.item_xml.contains("<itunes:episode>7</itunes:episode>"));
         assert!(exported.show_notes.contains("AI Disclosure: This episode includes AI-generated or synthetic audio."));
         assert!(exported.ai_audio_reminder.is_some());
         assert_eq!(exported.official_url, APPLE_PODCASTS_CONNECT_URL);
@@ -735,5 +820,12 @@ mod tests {
         );
         assert!(audio_pf.ai_disclosure_hint.should_nudge);
         assert!(!audio_pf.ai_disclosure_hint.supports_api_label);
+    }
+
+    #[test]
+    fn format_rfc822_utc_formats_known_timestamps() {
+        assert_eq!(format_rfc822_utc(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(format_rfc822_utc(1798689600), "Thu, 31 Dec 2026 04:00:00 GMT");
+        assert_eq!(format_rfc822_utc(1709164800), "Thu, 29 Feb 2024 00:00:00 GMT");
     }
 }

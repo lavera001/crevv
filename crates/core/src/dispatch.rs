@@ -4962,6 +4962,8 @@ impl Core {
                         .get("content_source_url")
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
+                    podcast_season: None,
+                    podcast_episode: None,
                 },
                 meta.as_ref(),
             );
@@ -5714,6 +5716,62 @@ impl Core {
                 .get("content_source_url")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
+            podcast_season: match map.get("podcast_season") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::Number(n)) => match n.as_u64().filter(|&v| v >= 1 && v <= u32::MAX as u64) {
+                    Some(v) => Some(v as u32),
+                    None => {
+                        return (
+                            error_with_data(
+                                id,
+                                -32602,
+                                "Season must be a positive whole number.",
+                                serde_json::json!({ "kind": "invalid_params" }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                },
+                Some(_) => {
+                    return (
+                        error_with_data(
+                            id,
+                            -32602,
+                            "Season must be a positive whole number.",
+                            serde_json::json!({ "kind": "invalid_params" }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            },
+            podcast_episode: match map.get("podcast_episode") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::Number(n)) => match n.as_u64().filter(|&v| v >= 1 && v <= u32::MAX as u64) {
+                    Some(v) => Some(v as u32),
+                    None => {
+                        return (
+                            error_with_data(
+                                id,
+                                -32602,
+                                "Episode must be a positive whole number.",
+                                serde_json::json!({ "kind": "invalid_params" }),
+                            ),
+                            AfterResponse::Continue,
+                        );
+                    }
+                },
+                Some(_) => {
+                    return (
+                        error_with_data(
+                            id,
+                            -32602,
+                            "Episode must be a positive whole number.",
+                            serde_json::json!({ "kind": "invalid_params" }),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            },
         };
         let preflight = crate::social::platforms::preflight_platform(platform, &req, Some(&meta));
         if !preflight.ok {
@@ -5891,15 +5949,47 @@ impl Core {
         let now_secs = (self.social.x_clock)();
         let mut http = crate::social::http::PinnedSocialHttpTransport;
         let mut relay = crate::social::nostr::TlsNostrRelayTransport;
-        let outcome = crate::social::platforms::publish_platform(
-            platform,
-            &req,
-            &root,
-            self.social.keyring.as_ref(),
-            &mut http,
-            &mut relay,
-            now_secs,
-        );
+        let mut podcast_export: Option<crate::social::PodcastExportPayload> = None;
+        let outcome = if crate::social::is_batch4_pr4b_platform(platform) {
+            match crate::social::batch4_pr4b::export_podcast_episode(
+                platform, &req, &root, &mut http, now_secs,
+            ) {
+                Ok(exported) => {
+                    let warnings = exported
+                        .findings
+                        .iter()
+                        .filter(|c| c.level == "warn")
+                        .map(|c| c.message.clone())
+                        .collect();
+                    let official_url = exported.official_url.clone();
+                    podcast_export = Some(crate::social::PodcastExportPayload {
+                        feed_path: exported.feed_path,
+                        item_xml: exported.item_xml,
+                        show_notes: exported.show_notes,
+                        warnings,
+                        ai_audio_reminder: exported.ai_audio_reminder,
+                        official_url: Some(official_url.clone()),
+                    });
+                    Ok(crate::social::SocialPublishOutcome {
+                        external_id: exported.guid,
+                        url: Some(official_url),
+                        handle: Some(meta.handle.clone()),
+                        publish_mode: "export".into(),
+                    })
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            crate::social::platforms::publish_platform(
+                platform,
+                &req,
+                &root,
+                self.social.keyring.as_ref(),
+                &mut http,
+                &mut relay,
+                now_secs,
+            )
+        };
         rec.updated_at = adapter_config::rfc3339_now();
         match outcome {
             Ok(out) => {
@@ -5912,7 +6002,12 @@ impl Core {
                 if let Err(err) = history.upsert(rec.clone()) {
                     return (Self::publish_history_error(id, err), AfterResponse::Continue);
                 }
-                (ok(id, Self::publish_success_json(&rec)), AfterResponse::Continue)
+                let mut payload = Self::publish_success_json(&rec);
+                if let Some(export) = podcast_export {
+                    payload["podcast_export"] =
+                        serde_json::to_value(export).unwrap_or(serde_json::Value::Null);
+                }
+                (ok(id, payload), AfterResponse::Continue)
             }
             Err(err) => {
                 rec.status = if err.uncertain_outcome {

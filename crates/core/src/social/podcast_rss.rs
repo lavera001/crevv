@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::social::http::{SocialHttpRequest, SocialHttpTransport};
+use crate::social::http::{SocialHttpErrorKind, SocialHttpRequest, SocialHttpTransport};
 use crate::social::{PreflightCheckItem, SocialAdapterError};
 
 /// Per-request response cap for podcast RSS feeds (5 MB).
@@ -380,6 +380,17 @@ pub fn check_xml_well_formed(xml: &str) -> Result<String, String> {
                 };
                 i += end + 2;
             } else if rest.starts_with("<!") {
+                let upper_prefix: String = rest
+                    .chars()
+                    .take(16)
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect();
+                if upper_prefix.starts_with("<!DOCTYPE") {
+                    return Err("XML DOCTYPE declarations are not allowed for security reasons.".into());
+                }
+                if upper_prefix.starts_with("<!ENTITY") {
+                    return Err("XML ENTITY declarations are not allowed for security reasons.".into());
+                }
                 let Some(end) = find_tag_end(rest) else {
                     return Err("Unclosed XML declaration.".into());
                 };
@@ -905,16 +916,32 @@ pub fn probe_audio_enclosure(
 
     let mut byte_range_ok = None;
     if platform == "apple_podcasts" {
-        let range_resp = http
-            .execute_with_headers(&SocialHttpRequest {
-                method: "GET".into(),
-                url: url.to_string(),
-                headers: vec![("Range".into(), "bytes=0-1".into())],
-                body: None,
-                form_encoded: false,
-                max_response_bytes: Some(1024),
-            })
-            .map_err(|e| SocialAdapterError::new("network", e.message))?;
+        let range_resp = match http.execute_with_headers(&SocialHttpRequest {
+            method: "GET".into(),
+            url: url.to_string(),
+            headers: vec![("Range".into(), "bytes=0-1".into())],
+            body: None,
+            form_encoded: false,
+            max_response_bytes: Some(1024),
+        }) {
+            Ok(resp) => resp,
+            Err(e) if e.kind == SocialHttpErrorKind::ResponseTooLarge => {
+                checks.push(PreflightCheckItem {
+                    id: "apple_byte_range_206".into(),
+                    ok: false,
+                    level: "block".into(),
+                    message: "Audio host does not support HTTP byte ranges (it ignored Range and returned a large response instead of 206 Partial Content).".into(),
+                    detail: None,
+                });
+                return Ok(EnclosureProbeResult {
+                    checks,
+                    content_type: ct,
+                    content_length: len,
+                    byte_range_ok: Some(false),
+                });
+            }
+            Err(e) => return Err(SocialAdapterError::new("network", e.message)),
+        };
         let ok = range_resp.status == 206 || accept_ranges_bytes;
         byte_range_ok = Some(ok);
         checks.push(PreflightCheckItem {
@@ -1192,6 +1219,22 @@ mod tests {
         let (_bad_info, bad_checks) =
             validate_podcast_feed_xml("spotify", "<rss version=\"2.0\"><channel></rss>");
         assert!(bad_checks.iter().any(|c| c.id == "podcast_rss_valid_xml" && c.level == "block"));
+
+        let doctype_xml = r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe "boom">]><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel></channel></rss>"#;
+        let (_dt_info, dt_checks) = validate_podcast_feed_xml("spotify", doctype_xml);
+        let dt_err = dt_checks
+            .iter()
+            .find(|c| c.id == "podcast_rss_valid_xml" && c.level == "block")
+            .unwrap();
+        assert!(dt_err.message.contains("DOCTYPE"));
+
+        let entity_xml = r#"<?xml version="1.0"?><!entity foo "bar"><rss version="2.0"><channel></channel></rss>"#;
+        let (_ent_info, ent_checks) = validate_podcast_feed_xml("apple_podcasts", entity_xml);
+        let ent_err = ent_checks
+            .iter()
+            .find(|c| c.id == "podcast_rss_valid_xml" && c.level == "block")
+            .unwrap();
+        assert!(ent_err.message.contains("ENTITY"));
     }
 
     #[test]
