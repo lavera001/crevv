@@ -15,8 +15,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   BridgeCallError,
+  ISOLATED_WEB_LOGIN_PLATFORMS,
   X_OAUTH2_CALLBACK_URL,
   openExternalUrl,
+  openIsolatedWebLogin,
   socialConnect,
   socialDisconnect,
   socialOAuth2Cancel,
@@ -185,6 +187,7 @@ export function Batch1ConnectSection({
       if (fields.instance_url) payload.instance_url = fields.instance_url.trim();
       if (fields.client_id) payload.client_id = fields.client_id.trim();
       if (fields.app_id) payload.app_id = fields.app_id.trim();
+      if (fields.client_key) payload.client_key = fields.client_key.trim();
       if (fields.client_secret) payload.client_secret = fields.client_secret.trim();
       if (fields.redirect_uri) payload.redirect_uri = fields.redirect_uri.trim();
       const res = await socialOAuth2Start(payload);
@@ -554,42 +557,79 @@ export function Batch1ConnectSection({
 
           {descriptor.capabilities.supports_manual_import &&
           activeMode?.id === "import_only" ? (
-            <div className="od-row" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="pill-btn pill-dark pill-sm"
-                data-testid={`social-enable-export-${descriptor.id}`}
-                disabled={busy}
-                onClick={() => void handleEnableStudioExport()}
-              >
-                {busy ? "Enabling…" : "Enable Creator Studio Export"}
-              </button>
-              <button
-                type="button"
-                className="pill-btn pill-light pill-sm"
-                data-testid={`social-open-studio-${descriptor.id}`}
-                onClick={() =>
-                  void safeOpenUrl(
-                    descriptor.capabilities.manual_import_url ?? activeMode.official_url,
-                  )
-                }
-              >
-                Open Creator Studio
-              </button>
-              <button
-                type="button"
-                className="pill-btn pill-light pill-sm"
-                onClick={async () => {
-                  const ok = await copyText(draftMarkdown ?? "");
-                  onToast(
-                    ok
-                      ? `Draft copied for ${descriptor.display_name}`
-                      : "Select and copy your draft manually",
-                  );
-                }}
-              >
-                Copy Draft
-              </button>
+            <div className="od-stack" style={{ "--od-gap": "8px" } as CSSProperties}>
+              <div className="od-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="pill-btn pill-dark pill-sm"
+                  data-testid={`social-enable-export-${descriptor.id}`}
+                  disabled={busy}
+                  onClick={() => void handleEnableStudioExport()}
+                >
+                  {busy ? "Enabling…" : "Enable Creator Studio Export"}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid={`social-open-studio-${descriptor.id}`}
+                  onClick={() =>
+                    void safeOpenUrl(
+                      descriptor.capabilities.manual_import_url ?? activeMode.official_url,
+                    )
+                  }
+                >
+                  Open Creator Studio
+                </button>
+                {ISOLATED_WEB_LOGIN_PLATFORMS.has(descriptor.id) ? (
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid={`social-isolated-login-${descriptor.id}`}
+                    onClick={async () => {
+                      try {
+                        const res = await openIsolatedWebLogin(
+                          descriptor.id,
+                          undefined,
+                          descriptor.capabilities.manual_import_url ?? activeMode.official_url,
+                        );
+                        onToast(
+                          res.notice
+                            ? res.notice
+                            : res.mode === "tauri_isolated"
+                              ? `Opened isolated web login for ${descriptor.display_name}`
+                              : `Opened ${descriptor.display_name} Creator Studio in your browser`,
+                        );
+                      } catch {
+                        setError("Could not open isolated web login.");
+                      }
+                    }}
+                  >
+                    Open isolated web login
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  onClick={async () => {
+                    const ok = await copyText(draftMarkdown ?? "");
+                    onToast(
+                      ok
+                        ? `Draft copied for ${descriptor.display_name}`
+                        : "Select and copy your draft manually",
+                    );
+                  }}
+                >
+                  Copy Draft
+                </button>
+              </div>
+              {ISOLATED_WEB_LOGIN_PLATFORMS.has(descriptor.id) ? (
+                <div
+                  style={{ fontSize: 11, color: colors.textFaint }}
+                  data-testid={`social-isolated-note-${descriptor.id}`}
+                >
+                  Optional: isolated web login opens an in-app window with its own session storage (never reads system browser cookies). You can also use your browser or official API modes anytime.
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
