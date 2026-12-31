@@ -43,6 +43,20 @@ export const DEFAULT_LIVE_PLATFORM_IDS: readonly string[] = [
   "telegram",
   "discord",
   "slack",
+  "linkedin",
+  "pinterest",
+  "dribbble",
+  "twitch",
+  "reddit",
+  "threads",
+  "instagram",
+  "facebook",
+  "youtube",
+  "tiktok",
+  "soundcloud",
+  "substack",
+  "whatsapp_business",
+  "vk",
 ];
 
 export const LIVE_CONNECTABLE_PLATFORMS = new Set<string>(DEFAULT_LIVE_PLATFORM_IDS);

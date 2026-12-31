@@ -13,7 +13,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   BridgeCallError,
+  SUBSTACK_NOTES_URL,
+  SUBSTACK_PUBLISH_URL,
   draftRead,
+  openExternalUrl,
   publishPost,
   publishPreflight,
   publishResolveUnknown,
@@ -132,6 +135,9 @@ type PlatformRuntime = {
   disableStitch: boolean;
   genre: string;
   tiktokCreatorInfo?: TikTokCreatorInfoWire | null;
+  whatsappRecipients: string;
+  whatsappOptInConfirmed: boolean;
+  substackCopyNotice: string;
   result: PublishPostResult | null;
   error: SlotErrorState | null;
 };
@@ -425,6 +431,9 @@ export function PublishConfirmModal({
           disableStitch: false,
           genre: "",
           tiktokCreatorInfo: null,
+          whatsappRecipients: "",
+          whatsappOptInConfirmed: false,
+          substackCopyNotice: "",
           result: null,
           error: null,
         };
@@ -517,6 +526,12 @@ export function PublishConfirmModal({
       }
       if (pid === "soundcloud") {
         return slotArtifacts.find((a) => a.form === "audio");
+      }
+      if (pid === "vk") {
+        return slotArtifacts.find((a) => a.form === "image" || a.form === "video");
+      }
+      if (pid === "whatsapp_business") {
+        return slotArtifacts.find((a) => a.form === "image" || a.form === "video" || a.form === "audio");
       }
       return undefined;
     },
@@ -708,6 +723,15 @@ export function PublishConfirmModal({
     if (pid === "threads" && getThreadsMediaPayload(rt).validationError) return false;
     // TikTok Direct Post Audit: explicit privacy_level selection required with NO default.
     if (pid === "tiktok" && !rt.privacyStatus.trim()) return false;
+    // WhatsApp Business: require explicit billing + opt-in confirmation and <= 50 recipients.
+    if (pid === "whatsapp_business") {
+      if (!rt.whatsappOptInConfirmed) return false;
+      const recipientCount = rt.whatsappRecipients
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean).length;
+      if (recipientCount > 50) return false;
+    }
     // Never auto-include uncertain outcomes for non-ATProto platforms in the generic submit/retry button.
     if (pid !== "bluesky" && rt.error?.kind === "unknown_outcome" && !opts?.allowUnknownRetry) {
       return false;
@@ -797,6 +821,9 @@ export function PublishConfirmModal({
           : {}),
         ...(pid === "soundcloud" && rt.genre.trim()
           ? { genre: rt.genre.trim() }
+          : {}),
+        ...(pid === "whatsapp_business" && rt.whatsappRecipients.trim()
+          ? { destination_url: rt.whatsappRecipients.trim() }
           : {}),
         ...mediaPayload,
         ...(localArt
@@ -1084,6 +1111,159 @@ export function PublishConfirmModal({
                 <span>Label as AI-generated on {platName} (optional)</span>
               </label>
             ) : null}
+            {pid === "whatsapp_business" ? (() => {
+              const waRecipients = rt.whatsappRecipients
+                .split(/[,;\n]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const sendModeLabel = rt.targetId.trim()
+                ? `Approved Template (${rt.targetId.split("|")[0]})`
+                : "24h Customer Session";
+              return (
+                <div
+                  className="od-stack"
+                  style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties}
+                  data-testid="publish-whatsapp-fields"
+                >
+                  <div
+                    data-testid="publish-whatsapp-billing-banner"
+                    style={{
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      border: "1px solid var(--amber, #9a6700)",
+                      fontSize: 11.5,
+                      color: "var(--amber, #9a6700)",
+                    }}
+                  >
+                    Meta bills per delivered template message (Marketing/Utility/Auth). Only message
+                    opted-in recipients. Public WhatsApp Channels have no official write API.
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }} data-testid="publish-whatsapp-mode">
+                    Send mode: <strong>{sendModeLabel}</strong> · Recipients:{" "}
+                    <strong>{waRecipients.length}</strong> / 50 max
+                  </div>
+                  <label htmlFor={`publish-wa-recipients-${slot.slotId}`}>
+                    Recipient phone numbers (E.164 digits, comma-separated)
+                  </label>
+                  <input
+                    id={`publish-wa-recipients-${slot.slotId}`}
+                    data-testid="publish-whatsapp-recipients"
+                    type="text"
+                    value={rt.whatsappRecipients}
+                    disabled={rt.publishing}
+                    placeholder="14155552671, 447700900123"
+                    onChange={(e) =>
+                      patchPlatform(slot.slotId, pid, { whatsappRecipients: e.target.value })
+                    }
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      fontSize: 12,
+                      borderRadius: 6,
+                      border: "1px solid var(--rule-soft)",
+                      background: "var(--ground-subtle)",
+                      color: "var(--ink-ui)",
+                    }}
+                  />
+                  {waRecipients.length > 50 ? (
+                    <div style={{ fontSize: 11.5, color: "var(--danger, #c62828)" }} data-testid="publish-whatsapp-cap-error">
+                      Hard cap exceeded: manual sends are limited to 50 recipients per action.
+                    </div>
+                  ) : null}
+                  <label
+                    className="od-row"
+                    data-testid="publish-whatsapp-optin-label"
+                    style={{ gap: 6, fontSize: 11.5, cursor: "pointer" }}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="publish-whatsapp-optin-checkbox"
+                      checked={rt.whatsappOptInConfirmed}
+                      disabled={rt.publishing}
+                      onChange={(e) =>
+                        patchPlatform(slot.slotId, pid, { whatsappOptInConfirmed: e.target.checked })
+                      }
+                    />
+                    <span>I confirm all recipients have opted in and Meta per-message charges apply</span>
+                  </label>
+                </div>
+              );
+            })() : null}
+            {pid === "substack" ? (() => {
+              const rawText = (rt.draftText || "").trim();
+              const noteTeaser =
+                rawText.length <= 360 ? rawText : `${rawText.slice(0, 357)}...`;
+              const copyValue = async (value: string, label: string) => {
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(value);
+                  }
+                  patchPlatform(slot.slotId, pid, { substackCopyNotice: `${label} copied` });
+                } catch {
+                  patchPlatform(slot.slotId, pid, {
+                    substackCopyNotice: `Select and copy ${label.toLowerCase()} manually`,
+                  });
+                }
+              };
+              const subAccount = socialCtx?.accounts?.substack?.accountId?.trim() ?? "";
+              const editorUrl =
+                subAccount && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subAccount)
+                  ? SUBSTACK_PUBLISH_URL.replace("://", `://${subAccount}.`)
+                  : SUBSTACK_PUBLISH_URL;
+              return (
+                <div
+                  className="od-stack"
+                  style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties}
+                  data-testid="publish-substack-assisted-export"
+                >
+                  <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+                    Assisted Export (zero cookie risk): copy your formatted newsletter or Note teaser,
+                    export locally with Confirm &amp; Publish, and paste into Substack.
+                  </div>
+                  <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid="publish-substack-copy-md"
+                      onClick={() => void copyValue(rawText, "Markdown")}
+                    >
+                      Copy Markdown
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid="publish-substack-copy-note"
+                      onClick={() => void copyValue(noteTeaser, "Note teaser")}
+                    >
+                      Copy Note teaser
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid="publish-substack-open-editor"
+                      onClick={() => void openExternalUrl(editorUrl).catch(() => {})}
+                    >
+                      Open Substack editor
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-light pill-sm"
+                      data-testid="publish-substack-open-notes"
+                      onClick={() =>
+                        void openExternalUrl(SUBSTACK_NOTES_URL).catch(() => {})
+                      }
+                    >
+                      Open Substack Notes
+                    </button>
+                  </div>
+                  {rt.substackCopyNotice ? (
+                    <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                      {rt.substackCopyNotice}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })() : null}
             {pid === "youtube" ? (
               <div className="od-stack" style={{ "--od-gap": "6px", fontSize: 12 } as CSSProperties} data-testid="publish-youtube-fields">
                 <label htmlFor={`publish-yt-title-${slot.slotId}`}>YouTube Title (max 100 chars)</label>

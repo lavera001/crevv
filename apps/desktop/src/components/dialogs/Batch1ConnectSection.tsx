@@ -509,7 +509,7 @@ export function Batch1ConnectSection({
             </div>
           ) : null}
 
-          {(descriptor.id === "medium" || descriptor.id === "reddit") &&
+          {descriptor.capabilities.supports_manual_import &&
           activeMode?.id === "import_only" ? (
             <div className="od-row" style={{ gap: 8 }}>
               <button
@@ -540,32 +540,38 @@ export function Batch1ConnectSection({
             </div>
           ) : (
             <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties}>
-              {activeMode?.fields.map((f) => {
-                if (f.advanced && descriptor.id === "nostr" && !showAdvanced) {
-                  return (
-                    <button
-                      key="toggle-adv"
-                      type="button"
-                      className="pill-btn pill-light pill-sm"
-                      style={{ alignSelf: "flex-start" }}
-                      onClick={() => setShowAdvanced(true)}
-                    >
-                      Reveal local nsec field (advanced)
-                    </button>
-                  );
-                }
+              {(() => {
+                const hasHiddenAdvanced =
+                  !showAdvanced && Boolean(activeMode?.fields.some((f) => f.advanced));
+                const visibleFields =
+                  activeMode?.fields.filter((f) => !f.advanced || showAdvanced) ?? [];
                 return (
-                  <DialogInput
-                    key={f.key}
-                    id={`social-${descriptor.id}-${f.key}`}
-                    label={f.label}
-                    type={f.secret ? "password" : "text"}
-                    value={fields[f.key] ?? ""}
-                    onChange={(val) => setField(f.key, val)}
-                    placeholder={f.placeholder}
-                  />
+                  <>
+                    {visibleFields.map((f) => (
+                      <DialogInput
+                        key={f.key}
+                        id={`social-${descriptor.id}-${f.key}`}
+                        label={f.label}
+                        type={f.secret ? "password" : "text"}
+                        value={fields[f.key] ?? ""}
+                        onChange={(val) => setField(f.key, val)}
+                        placeholder={f.placeholder}
+                      />
+                    ))}
+                    {hasHiddenAdvanced ? (
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`social-show-advanced-${descriptor.id}`}
+                        style={{ alignSelf: "flex-start" }}
+                        onClick={() => setShowAdvanced(true)}
+                      >
+                        Show advanced options
+                      </button>
+                    ) : null}
+                  </>
                 );
-              })}
+              })()}
             </div>
           )}
 

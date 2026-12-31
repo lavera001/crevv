@@ -190,6 +190,11 @@ pub fn connect_platform(
             platform, params, root, keyring, http, now_secs,
         );
     }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        return crate::social::batch4_pr4a::connect_pr4a(
+            platform, params, root, keyring, http, now_secs,
+        );
+    }
     let checked_at = rfc3339_now();
     match platform {
         "mastodon" => {
@@ -1076,6 +1081,9 @@ pub fn status_platform(
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::status_pr2c(platform, root, keyring, now_secs);
     }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        return crate::social::batch4_pr4a::status_pr4a(platform, root, keyring, now_secs);
+    }
     let checked_at = rfc3339_now();
     let Some(meta) = load_meta(root, platform)? else {
         return Ok(SocialStatusInfo::disconnected(platform, checked_at));
@@ -1177,6 +1185,10 @@ pub fn disconnect_platform(platform: &str, root: &Path, keyring: &dyn KeyringSto
         crate::social::batch2_pr2c::disconnect_pr2c(platform, root, keyring);
         return;
     }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        crate::social::batch4_pr4a::disconnect_pr4a(platform, root, keyring);
+        return;
+    }
     for slot in [
         "token",
         "bunker",
@@ -1209,6 +1221,9 @@ pub fn probe_permissions(
 ) -> Result<PermissionProbeResult, SocialAdapterError> {
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::probe_permissions_pr2c(platform, root, keyring, http);
+    }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        return crate::social::batch4_pr4a::probe_permissions_pr4a(platform, root, keyring, http);
     }
     let Some(meta) = load_meta(root, platform)? else {
         return Err(SocialAdapterError::new("not_connected", "Connect this platform first."));
@@ -1357,6 +1372,9 @@ pub fn preflight_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::preflight_pr2c(platform, req, meta);
+    }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        return crate::social::batch4_pr4a::preflight_pr4a(platform, req, meta);
     }
     let mut checks: Vec<PreflightCheckItem> = Vec::new();
     let desc = platform_descriptor(platform);
@@ -1708,6 +1726,11 @@ pub fn publish_platform(
     }
     if crate::social::is_batch2_pr2c_platform(platform) {
         return crate::social::batch2_pr2c::publish_pr2c(
+            platform, req, root, keyring, http, now_secs,
+        );
+    }
+    if crate::social::is_batch4_pr4a_platform(platform) {
+        return crate::social::batch4_pr4a::publish_pr4a(
             platform, req, root, keyring, http, now_secs,
         );
     }

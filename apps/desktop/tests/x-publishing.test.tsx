@@ -143,9 +143,9 @@ describe("PersonaView X card & Coming soon isolation", () => {
 
     expect(view.getByTestId("personaConnect-x").textContent).toBe("Connect");
     expect(view.getByTestId("personaConnect-bluesky").textContent).toBe("Connect");
-    expect(view.getByTestId("persona-group-1").children.length).toBe(15);
+    expect(view.getByTestId("persona-group-1").children.length).toBe(28);
     expect(view.getByTestId("persona-group-2").textContent).toContain("Coming soon");
-    expect(document.querySelector('[data-testid="personaConnect-instagram"]')).toBeNull();
+    expect(document.querySelector('[data-testid="personaConnect-xiaohongshu"]')).toBeNull();
   });
 
   it("shows Connected · OAuth 2.0 / OAuth 1.0a and Reconnect when expired", async () => {
@@ -570,7 +570,7 @@ describe("PublishConfirmModal X preflight, errors, unknown_outcome & multi-platf
 
     const view = renderApp(
       <PublishConfirmModal
-        platforms={["x", "instagram"]}
+        platforms={["x", "xiaohongshu"]}
         draftId="dx1"
         postTitle="X launch"
         previewText="Hello X https://example.com"
@@ -585,7 +585,7 @@ describe("PublishConfirmModal X preflight, errors, unknown_outcome & multi-platf
       "Media is not attached to X posts",
     );
     expect(view.getByTestId("publish-unsupported-__single__").textContent).toContain(
-      "Instagram: Live publishing not yet supported",
+      "xiaohongshu: Live publishing not yet supported",
     );
 
     const submit = view.getByTestId("publishConfirmSubmit") as HTMLButtonElement;
@@ -984,7 +984,7 @@ describe("All 7 publish entry points support X without hardcoded Bluesky rejecti
 
     const home = renderApp(<HomeView />, data);
     await flushEffects();
-    expect(home.getByTestId("home-step-destinations").textContent).toContain("26 more coming soon");
+    expect(home.getByTestId("home-step-destinations").textContent).toContain("13 more coming soon");
     cleanup();
 
     renderApp(<CalendarView />, data);

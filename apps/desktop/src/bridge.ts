@@ -639,6 +639,8 @@ export function pluginHostScriptRun(params: {
 export const BLUESKY_APP_PASSWORDS_URL = "https://bsky.app/settings/app-passwords";
 export const X_DEVELOPER_CONSOLE_URL = "https://developer.x.com/en/portal/dashboard";
 export const X_OAUTH2_CALLBACK_URL = "http://127.0.0.1:53682/callback";
+export const SUBSTACK_PUBLISH_URL = "https://substack.com/publish/post";
+export const SUBSTACK_NOTES_URL = "https://substack.com/notes";
 
 export type SocialConnectParams =
   | {

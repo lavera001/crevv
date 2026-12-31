@@ -13,11 +13,13 @@
 pub mod batch2_pr2a;
 pub mod batch2_pr2b;
 pub mod batch2_pr2c;
+pub mod batch4_pr4a;
 pub mod http;
 pub mod nostr;
 pub mod oauth2;
 pub mod platforms;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -61,12 +63,16 @@ pub const BATCH2_PR2B_PLATFORM_IDS: &[&str] = &["threads", "instagram", "faceboo
 /// Ordered list of batch-2 PR-2c video/audio platform IDs handled by `social::batch2_pr2c`.
 pub const BATCH2_PR2C_PLATFORM_IDS: &[&str] = &["youtube", "tiktok", "soundcloud"];
 
+/// Ordered list of batch-4 PR-4a platform IDs handled by `social::batch4_pr4a`.
+pub const BATCH4_PR4A_PLATFORM_IDS: &[&str] = &["vk", "whatsapp_business", "substack"];
+
 pub fn is_batch1_platform(platform: &str) -> bool {
     let p = platform.trim();
     BATCH1_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2A_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2B_PLATFORM_IDS.contains(&p)
         || BATCH2_PR2C_PLATFORM_IDS.contains(&p)
+        || BATCH4_PR4A_PLATFORM_IDS.contains(&p)
 }
 
 pub fn is_batch2_pr2a_platform(platform: &str) -> bool {
@@ -79,6 +85,10 @@ pub fn is_batch2_pr2b_platform(platform: &str) -> bool {
 
 pub fn is_batch2_pr2c_platform(platform: &str) -> bool {
     BATCH2_PR2C_PLATFORM_IDS.contains(&platform.trim())
+}
+
+pub fn is_batch4_pr4a_platform(platform: &str) -> bool {
+    BATCH4_PR4A_PLATFORM_IDS.contains(&platform.trim())
 }
 
 /// Keyring key namespace for batch-1 platforms (preserves existing Bluesky/X slots).
@@ -166,6 +176,9 @@ pub struct SocialAccountMeta {
     pub token_expires_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_tier: Option<String>,
+    /// Non-secret platform-specific metadata (e.g. group_id, phone_number_id, publication_subdomain).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
     pub updated_at: String,
 }
 

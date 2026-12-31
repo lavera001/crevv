@@ -5586,7 +5586,9 @@ impl Core {
                         .and_then(|n| n.to_str())
                         .map(str::to_string);
                 }
-                if crate::social::is_batch2_pr2c_platform(platform) {
+                if crate::social::is_batch2_pr2c_platform(platform)
+                    || matches!(platform, "vk" | "whatsapp_business")
+                {
                     // Pass raw decoded binary bytes directly without base64 round-trip.
                     media_raw_bytes = Some(raw);
                 } else {
