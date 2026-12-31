@@ -38,14 +38,16 @@ export const canvasCss = `
 .frame-title-input { width: 140px; padding: 3px 6px; font-size: 12px; }
 .canvas-hud-top {
   position: absolute; top: 12px; left: 12px; right: 12px; z-index: 22;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none; flex-wrap: wrap;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none;
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
 }
+.canvas-hud-top::-webkit-scrollbar { display: none; }
 .canvas-hud-top > .canvas-hud-pill:last-child { margin-left: auto; }
 .canvas-hud-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--rule-light); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
-  flex-wrap: wrap;
+  flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap;
 }
 .canvas-tool-rail {
   /* Sits in the middle of the left gutter: the top HUD owns the top row, so the
@@ -135,9 +137,15 @@ export const canvasCss = `
   box-shadow: var(--shadow-elevated), var(--glass-edge); white-space: nowrap;
 }
 .node-attached-composer {
-  position: absolute; z-index: 16; width: 392px; background: var(--surface-modal);
+  position: absolute; z-index: 16; width: 392px; max-width: calc(100vw - 48px); background: var(--surface-modal);
   border: 1.5px solid var(--hair-strong); border-radius: 18px; padding: 10px 12px;
   box-shadow: var(--shadow-elevated), var(--glass-edge); display: flex; flex-direction: column; gap: 8px; user-select: text;
+}
+.canvas-node-gen-preview {
+  font-size: 11px; color: var(--ink-subtle); line-height: 1.4;
+  padding: 5px 8px; border-radius: 8px; background: rgba(195, 254, 19, 0.06);
+  border: 1px dashed rgba(195, 254, 19, 0.28); max-height: 54px; overflow: hidden;
+  white-space: pre-wrap; word-break: break-word;
 }
 .node-preset-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .node-preset-pill {

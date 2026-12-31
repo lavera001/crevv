@@ -682,6 +682,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   // Node composer generation state.
   const [composerPrompt, setComposerPrompt] = useState("");
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
+  const [genTargetNodeId, setGenTargetNodeId] = useState<string>("");
   const [genStream, setGenStream] = useState("");
   const [genThinking, setGenThinking] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
@@ -984,6 +985,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     upstreamRefs?: UpstreamRefWire[],
   ): void {
     pendingNodeGenRef.current = { action, targetId, existingDraftId, oneLiner, form, mediaParams, upstreamRefs };
+    setGenTargetNodeId(targetId);
     genStreamRef.current = "";
     setGenStream("");
     setGenThinking("");
@@ -1035,6 +1037,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       onTerminal: (snap) => {
         const lockId = existingDraftId || snap.draftId;
         if (lockId) setDraftGenerating(lockId, false);
+        setGenTargetNodeId("");
         if (snap.phase === "succeeded") {
           setGenStream("");
           setGenThinking("");
@@ -1101,9 +1104,39 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     void session.start();
   }
 
+  function ensureNodeVisible(node: CanvasNode): void {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const sw = stage.clientWidth || 960;
+    const sh = stage.clientHeight || 620;
+    const vp = viewportRef.current;
+    const nw = Math.max(nodeWidth(node), 392);
+    const nh = nodeHeight(node, measured) + 220;
+    const sx = node.x * vp.zoom + vp.panX;
+    const sy = node.y * vp.zoom + vp.panY;
+    const ex = sx + nw * vp.zoom;
+    const ey = sy + nh * vp.zoom;
+    const pad = 48;
+    let nextPanX = vp.panX;
+    let nextPanY = vp.panY;
+    if (sx < pad) nextPanX += pad - sx;
+    else if (ex > sw - pad) nextPanX -= ex - (sw - pad);
+    if (sy < pad + 44) nextPanY += pad + 44 - sy;
+    else if (ey > sh - pad) nextPanY -= ey - (sh - pad);
+    if (nextPanX !== vp.panX || nextPanY !== vp.panY) {
+      commitViewport({ zoom: vp.zoom, panX: nextPanX, panY: nextPanY });
+    }
+  }
+
   function runNodeGeneration(action: "generate" | "refine"): void {
     if (!selNode || genInFlight) return;
-    if (!canSwitchNodeForm(selNode.kind)) return;
+    if (!canSwitchNodeForm(selNode.kind)) {
+      dispatch?.({
+        type: "ui/toast",
+        text: `${typeLabel(selNode.kind)} nodes are read-only context and cannot be generated or refined.`,
+      });
+      return;
+    }
 
     const form = effectiveNodeForm(selNode);
     const mediaConfigs = sharedData?.settings.mediaConfigs ?? {};
@@ -1191,6 +1224,11 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     const chosenEng = nodeEng ?? eng;
     if (!chosenEng || !chosenEng.engine_id) {
       setNoEngineNotice(true);
+      ensureNodeVisible(selNode);
+      dispatch?.({
+        type: "ui/toast",
+        text: "No writing engine configured. Open Settings to connect a Local CLI or API provider.",
+      });
       return;
     }
     setNoEngineNotice(false);
@@ -2668,11 +2706,21 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   <div className="od-cluster node-badges">
                     <span className={`badge-pill ${KIND_BADGE[n.kind] ?? "badge-neutral"}`}>{typeLabel(n.kind)}</span>
                     <span className="node-version">{n.version || "v1"}</span>
+                    {genInFlight && genTargetNodeId === n.id ? (
+                      <span className="badge-pill badge-sky" data-testid={`canvasNodeGenBadge-${n.id}`}>
+                        {thinkingStatusLabel(genPhase, Boolean(genThinking), Boolean(genStream))}
+                      </span>
+                    ) : null}
                   </div>
                   <button type="button" className="pill-btn pill-light pill-sm node-lock-btn" aria-label={n.locked ? "Locked" : "Lock"} data-testid={`canvasNodeLock-${n.id}`} onClick={() => toggleNodeLock(n.id)}><UiIcon name={n.locked ? "lock" : "unlock"} size={11} /></button>
                 </div>
                 <div className="canvas-node-title" data-testid={`canvas-node-title-${n.id}`}>{n.title}</div>
                 <NodeBody node={n} previewSrc={previewSrc} />
+                {genInFlight && genTargetNodeId === n.id && (genStream || genThinking) ? (
+                  <div className="canvas-node-gen-preview" data-testid={`canvasNodeGenPreview-${n.id}`}>
+                    {genStream ? genStream.slice(-180) : genThinking.slice(-140)}
+                  </div>
+                ) : null}
                 {n.locks.length ? (
                   <div className="od-cluster node-locks">
                     {n.locks.map((l, idx) => <span key={`${l}-${idx}`} className="badge-pill badge-neutral node-lock-pill">{l}</span>)}
@@ -2682,10 +2730,22 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             );
           })}
 
-          {selNode && meta ? (
+          {selNode && meta ? (() => {
+            const nodeCanGenerate = canSwitchNodeForm(selNode.kind);
+            const nodeHasContent = Boolean(selNode.body?.trim() || selNode.artifacts?.length);
+            const floatAction = nodeHasContent ? "refine" : "generate";
+            return (
             <>
               <div className="node-float-toolbar" data-node-float-ui="1" style={{ left: px(selNode.x), top: px(Math.max(-52, selNode.y - 46)) }}>
-                <button type="button" className="pill-btn pill-dark pill-sm float-act" data-testid="canvasFloatAct" onClick={() => runNodeGeneration("generate")}><UiIcon name="sparkles" size={11} /> {meta.act}</button>
+                <button
+                  type="button"
+                  className="pill-btn pill-dark pill-sm float-act"
+                  data-testid="canvasFloatAct"
+                  title={nodeCanGenerate ? (floatAction === "refine" ? "Refine this node with AI" : "Generate content for this node") : `${typeLabel(selNode.kind)} nodes are read-only context`}
+                  onClick={() => runNodeGeneration(floatAction)}
+                >
+                  <UiIcon name="sparkles" size={11} /> {nodeHasContent ? "Refine" : meta.act}
+                </button>
                 <button type="button" className="pill-btn pill-sky pill-sm float-pill" data-testid="canvasFloatChain" onClick={() => chainNext()}>Chain ›</button>
                 <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasNodeFork" data-canvas-fork onClick={() => forkNode()}>Fork</button>
                 <button type="button" className="pill-btn pill-light pill-sm float-pill" data-testid="canvasFloatLock" onClick={() => toggleNodeLock(selNode.id)}>{selNode.locked ? "Locked" : "Lock"}</button>
@@ -2904,14 +2964,33 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                     </DarkSelect>
                   </div>
                   <div className="od-cluster composer-actions-right">
-                    <button type="button" className="pill-btn pill-outline pill-sm composer-small" data-testid="canvasNodeGenerate" data-node-quick-act="generate" onClick={() => runNodeGeneration("generate")}>Generate</button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-outline pill-sm composer-small"
+                      data-testid="canvasNodeGenerate"
+                      data-node-quick-act="generate"
+                      title={nodeCanGenerate ? "Generate new content" : `${typeLabel(selNode.kind)} nodes are read-only context`}
+                      onClick={() => runNodeGeneration("generate")}
+                    >
+                      Generate
+                    </button>
                     <button type="button" className="pill-btn pill-sky pill-sm composer-small" data-testid="canvasNodeForkComposer" data-canvas-fork onClick={() => forkNode()}>Fork</button>
-                    <button type="button" className="pill-btn pill-dark pill-sm composer-run" data-testid="canvasNodeRefine" data-node-quick-act="refine" onClick={() => runNodeGeneration("refine")}>Refine</button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-dark pill-sm composer-run"
+                      data-testid="canvasNodeRefine"
+                      data-node-quick-act="refine"
+                      title={nodeCanGenerate ? "Refine existing content" : `${typeLabel(selNode.kind)} nodes are read-only context`}
+                      onClick={() => runNodeGeneration("refine")}
+                    >
+                      Refine
+                    </button>
                   </div>
                 </div>
               </div>
             </>
-          ) : null}
+            );
+          })() : null}
         </div>
 
         {nodes.length === 0 ? (
