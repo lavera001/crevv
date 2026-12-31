@@ -43,7 +43,7 @@ describe("social platform batch 1", () => {
       "discord",
       "slack",
     ];
-    expect(DEFAULT_LIVE_PLATFORM_IDS.length).toBe(15);
+    expect(DEFAULT_LIVE_PLATFORM_IDS.length).toBe(29);
     for (const id of expected) {
       expect(isPlatformLiveConnectable(id)).toBe(true);
     }

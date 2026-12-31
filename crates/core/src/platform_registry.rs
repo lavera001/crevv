@@ -11,12 +11,13 @@ use crate::external_url::{
     DISCORD_WEBHOOK_GUIDE_URL, DRIBBBLE_APPS_URL, FARCASTER_NEYNAR_URL, HASHNODE_TOKENS_URL,
     KUAISHOU_CREATOR_URL, KUAISHOU_OPEN_URL, LINKEDIN_APPS_URL, MEDIUM_IMPORT_URL, META_APPS_URL,
     NOSTR_GUIDE_URL, PINTEREST_APPS_URL, REDDIT_APPS_URL, REDDIT_BUILDER_POLICY_URL,
-    SLACK_APPS_URL, SOUNDCLOUD_APPS_URL, TELEGRAM_BOTFATHER_URL, TIKTOK_DEVELOPERS_URL,
-    TUMBLR_APPS_URL, TWITCH_APPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
-    X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
+    SLACK_APPS_URL, SOUNDCLOUD_APPS_URL, SUBSTACK_PUBLISH_URL, TELEGRAM_BOTFATHER_URL,
+    TIKTOK_DEVELOPERS_URL, TUMBLR_APPS_URL, TWITCH_APPS_URL, VK_ACCESS_TOKEN_GUIDE_URL,
+    VK_ADMIN_GROUPS_URL, WECHATMP_PORTAL_URL, WEIBO_OPEN_URL, WEIBO_WEB_URL,
+    WHATSAPP_BUSINESS_SYSTEM_USERS_URL, X_DEVELOPER_CONSOLE_URL, YOUTUBE_CONSOLE_URL,
 };
 
-/// Ordered list of all 29 platforms supported by the registry.
+/// Ordered list of all 32 platforms supported by the registry.
 pub const ALL_PLATFORM_IDS: &[&str] = &[
     "bluesky",
     "x",
@@ -47,6 +48,9 @@ pub const ALL_PLATFORM_IDS: &[&str] = &[
     "wechatmp",
     "weibo",
     "kuaishou",
+    "substack",
+    "whatsapp_business",
+    "vk",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +357,9 @@ pub fn all_platform_descriptors() -> Vec<PlatformDescriptor> {
         wechatmp_descriptor(),
         weibo_descriptor(),
         kuaishou_descriptor(),
+        substack_descriptor(),
+        whatsapp_business_descriptor(),
+        vk_descriptor(),
     ]
 }
 
@@ -2484,15 +2491,220 @@ fn kuaishou_descriptor() -> PlatformDescriptor {
     }
 }
 
+fn substack_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "substack".into(),
+        display_name: "Substack".into(),
+        category: "blog".into(),
+        batch: 4,
+        notice: Some("Substack does not offer an official publishing API. Prepare clean newsletter HTML/Markdown and Note teasers, copy or export them locally, and open your Substack editor or Notes composer directly.".into()),
+        auth_modes: vec![AuthModeDescriptor {
+            id: "assisted_export".into(),
+            label: "Assisted Export (Zero Cookie Risk)".into(),
+            recommended: true,
+            url_kind: UrlKind::Static,
+            official_url: SUBSTACK_PUBLISH_URL.into(),
+            requires_instance_host: false,
+            hint: Some("Enter your Substack publication subdomain (e.g. mynewsletter) to build direct editor links and optionally verify connectivity via your public RSS feed.".into()),
+            warning: None,
+            fields: vec![
+                field("publication_subdomain", "Publication subdomain", false, true, "mynewsletter", Some("Single-label subdomain only; builds https://<subdomain>.substack.com/publish/post."), false),
+                field("rss_feed_url", "RSS feed URL (optional)", false, false, "https://mynewsletter.substack.com/feed", Some("Optional read-only RSS probe URL to verify publication title and recent posts."), true),
+            ],
+        }],
+        capabilities: PlatformCapabilities {
+            max_length: 100_000,
+            length_unit: LengthUnit::Chars,
+            max_tags: Some(5),
+            supports_title: true,
+            requires_title: true,
+            supports_tags: true,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: true,
+            default_publish_mode: "draft".into(),
+            content_format: ContentFormat::Markdown,
+            supports_manual_import: true,
+            manual_import_url: Some(SUBSTACK_PUBLISH_URL.into()),
+            supports_permission_probe: true,
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Newsletter long-form (1,200-2,500 words) with clear subheadings, scannable pull-quotes, and a single mid-post or closing subscribe CTA; pair every issue with 1-2 short conversational Substack Notes (150-400 chars).".into(),
+            hook_guide: "Treat the post title as an email subject line (<= 60 chars) and the subtitle as inbox preview text (<= 110 chars) — open rates drive Substack recommendation velocity.".into(),
+            link_and_compliance_guide: "In Substack Notes, lead with a standalone insight rather than a bare external link; keep affiliate or sponsorship disclosures explicit at the top of the issue.".into(),
+            preflight_summary: "Subject-line length check (<= 60 chars), subtitle/preview check, clean HTML/Markdown validation, and companion Note teaser check.".into(),
+            recommended_formats: vec!["newsletter_issue".into(), "substack_note".into()],
+            auto_adapt_prompt_hint: "Format as a Substack newsletter issue with a punchy <=60-char email subject title, <=110-char subtitle, clear H2 sections, one subscribe CTA, plus a standalone 200-char Substack Note teaser.".into(),
+            preflight_rules: vec!["substack_subject_60".into(), "substack_subtitle_110".into(), "substack_publication_subdomain_valid".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Optional read-only RSS metadata probe only.".into(),
+            fields: vec!["recent_post_links".into()],
+            honest_note: "Substack does not provide a public analytics API; view email open rates, subscriber conversions, and Note restacks in your Substack Dashboard.".into(),
+        },
+    }
+}
+
+fn whatsapp_business_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "whatsapp_business".into(),
+        display_name: "WhatsApp Business".into(),
+        category: "channel".into(),
+        batch: 4,
+        notice: Some("Connects to the official Meta WhatsApp Business Cloud API v22.0 (per-message template billing applies since July 2025). Public WhatsApp Channels do not have an official write API.".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "system_user_token".into(),
+                label: "System User Permanent Token".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: WHATSAPP_BUSINESS_SYSTEM_USERS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Create a System User in Meta Business Settings, assign your WhatsApp Business Account with whatsapp_business_messaging and whatsapp_business_management, and generate a permanent token.".into()),
+                warning: Some("Meta bills per delivered template message (Marketing/Utility/Auth). Only message opted-in recipients to protect your WABA quality rating.".into()),
+                fields: vec![
+                    field("access_token", "System User access token", true, true, "EAA...", Some("Stored strictly in your OS Keychain."), false),
+                    field("phone_number_id", "Phone Number ID", false, true, "123456789012345", Some("Numeric Phone Number ID from Meta Developer Portal."), false),
+                    field("waba_id", "WABA ID (optional)", false, false, "987654321098765", Some("Optional WhatsApp Business Account ID to list approved templates."), false),
+                    field("default_recipient", "Default test recipient (E.164)", false, false, "14155552671", Some("Optional default E.164 phone number (digits only, no +)."), true),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "temporary_test_token".into(),
+                label: "Temporary Test Token (24h)".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: META_APPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Quickstart testing via Meta App Dashboard -> WhatsApp -> API Setup.".into()),
+                warning: Some("Temporary test tokens expire after 24 hours and can only message pre-registered test numbers.".into()),
+                fields: vec![
+                    field("access_token", "Temporary access token", true, true, "EAA...", Some("Stored strictly in your OS Keychain."), false),
+                    field("phone_number_id", "Phone Number ID", false, true, "123456789012345", None, false),
+                    field("waba_id", "WABA ID (optional)", false, false, "987654321098765", None, false),
+                    field("default_recipient", "Default test recipient (E.164)", false, false, "14155552671", Some("Optional default E.164 phone number (digits only, no +)."), true),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 1024,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: true,
+            target_label: Some("Approved Template".into()),
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_permission_probe: true,
+            requires_client_review_for_public: true,
+            accepted_media_kinds: vec!["image".into(), "video".into(), "audio".into(), "document".into()],
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Keep WhatsApp Business updates under 1,024 chars (template body limit), lead with the concrete utility or offer, and avoid ALL-CAPS or spam phrasing that degrades your WABA quality rating.".into(),
+            hook_guide: "Put the recipient's core benefit in the first 90 characters so lock-screen notifications earn opens instead of blocks or reports.".into(),
+            link_and_compliance_guide: "Proactive sends outside the 24-hour customer window require a pre-approved Meta template and prior user opt-in; include a clear opt-out instruction (e.g., Reply STOP) on marketing templates.".into(),
+            preflight_summary: "Template/1,024-char limit, E.164 recipient validation, <=50 recipient batch cap, media size check (5 MB image / 16 MB video), and Meta per-message billing notice.".into(),
+            recommended_formats: vec!["approved_template".into(), "session_update".into()],
+            auto_adapt_prompt_hint: "Rewrite as a concise, opt-in-friendly WhatsApp Business message under 600 chars with a clear opening value line, one clean link or CTA, and zero spam triggers.".into(),
+            preflight_rules: vec!["whatsapp_body_1024".into(), "whatsapp_e164_recipients".into(), "whatsapp_batch_cap_50".into(), "whatsapp_media_size_limit".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::None,
+            summary: "Returns Meta message acceptance ID only.".into(),
+            fields: vec!["message_id".into()],
+            honest_note: "WhatsApp Cloud API returns messages[0].id on acceptance; delivery and read receipts require an HTTPS webhook server.".into(),
+        },
+    }
+}
+
+fn vk_descriptor() -> PlatformDescriptor {
+    PlatformDescriptor {
+        id: "vk".into(),
+        display_name: "VK".into(),
+        category: "social".into(),
+        batch: 4,
+        notice: Some("Use a VK API User Token (vk1.a.*) for full text, photo, and video publishing, or a Community Token for text/link posts to a community wall. VK ID OAuth tokens (vk2.a.*) are rejected by VK's wall.post API (error 1051).".into()),
+        auth_modes: vec![
+            AuthModeDescriptor {
+                id: "user_token".into(),
+                label: "VK API User Token (vk1.a.*)".into(),
+                recommended: true,
+                url_kind: UrlKind::Static,
+                official_url: VK_ACCESS_TOKEN_GUIDE_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Provide a VK API User Access Token (vk1.a.*) with wall, photos, video, and groups permissions. Leave Community Group ID empty for your personal wall, or enter a positive numeric group ID to post as your community.".into()),
+                warning: Some("Do NOT paste a VK ID OAuth 2.1 token (vk2.a.*) — VK's wall.post API rejects vk2.a.* tokens with error 1051.".into()),
+                fields: vec![
+                    field("access_token", "VK API User Token", true, true, "vk1.a...", Some("Stored strictly in your OS Keychain."), false),
+                    field("group_id", "Community Group ID (optional)", false, false, "123456789", Some("Positive numeric digits only; leave empty for personal wall."), false),
+                ],
+            },
+            AuthModeDescriptor {
+                id: "community_token".into(),
+                label: "Community Token (Text / Link Only)".into(),
+                recommended: false,
+                url_kind: UrlKind::Static,
+                official_url: VK_ADMIN_GROUPS_URL.into(),
+                requires_instance_host: false,
+                hint: Some("Open your community -> Manage -> API usage -> Access tokens -> Create token with wall permissions.".into()),
+                warning: Some("VK Community Tokens support text and link posts only; VK blocks photos.getWallUploadServer with error 27 under community auth. Switch to User Token to attach local photos or videos.".into()),
+                fields: vec![
+                    field("access_token", "Community Access Token", true, true, "vk1.a...", Some("Stored strictly in your OS Keychain."), false),
+                    field("group_id", "Community Group ID", false, true, "123456789", Some("Positive numeric digits only."), false),
+                ],
+            },
+        ],
+        capabilities: PlatformCapabilities {
+            max_length: 15_895,
+            length_unit: LengthUnit::Chars,
+            supports_title: false,
+            requires_title: false,
+            supports_tags: false,
+            supports_target_selector: false,
+            target_label: None,
+            supports_draft_mode: false,
+            default_publish_mode: "publish".into(),
+            content_format: ContentFormat::Plain,
+            supports_permission_probe: true,
+            accepted_media_kinds: vec!["image".into(), "video".into()],
+            ..Default::default()
+        },
+        ai_disclosure: no_platform_ai_rule(),
+        strategy: StrategyCard {
+            rewrite_guide: "Lead with a strong 2-3 line hook (~220 chars) before VK's 'Show more' fold; pair long-form value posts (up to 15,895 chars) with native photo carousels or VK Video rather than bare external links.".into(),
+            hook_guide: "Ask a specific community question or state a bold takeaway in lines 1-2 to drive comments and reposts, which heavily weight VK's Smart Feed.".into(),
+            link_and_compliance_guide: "VK's Smart Feed throttles posts whose primary focus is an external link; attach native media and place secondary links at the end or in the first comment. Follow applicable advertising disclosure rules for sponsored posts.".into(),
+            preflight_summary: "15,895-char cap, 10-attachment limit, vk2.a.* token rejection, positive group_id validation, and community-token media upload guard (error 27 prevention).".into(),
+            recommended_formats: vec!["wall_post_with_media".into(), "community_update".into()],
+            auto_adapt_prompt_hint: "Write a VK wall post with a 220-char hook above the fold, structured paragraphs, 3-5 focused hashtags at the bottom, and a closing discussion question.".into(),
+            preflight_rules: vec!["vk_char_15895".into(), "vk_media_max_10".into(), "vk_reject_vk2_token".into(), "vk_community_token_no_media".into()],
+        },
+        metrics_capability: MetricsCapability {
+            mode: MetricsMode::Partial,
+            summary: "Fetches likes, reposts, comments, and views via wall.getById when connected with a User Token.".into(),
+            fields: vec!["likes".into(), "reposts".into(), "comments".into(), "views".into()],
+            honest_note: "Full demographic reach requires VK Community Stats.".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn registry_contains_all_29_platforms_with_distinct_strategies() {
+    fn registry_contains_all_32_platforms_with_distinct_strategies() {
         let all = all_platform_descriptors();
-        assert_eq!(all.len(), 29);
+        assert_eq!(all.len(), ALL_PLATFORM_IDS.len());
+        assert_eq!(all.len(), 32);
 
         let ids: HashSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         for expected in ALL_PLATFORM_IDS {
@@ -2502,11 +2714,11 @@ mod tests {
         // Every platform must have a unique rewrite guide and preflight rule set.
         let rewrite_guides: HashSet<&str> =
             all.iter().map(|p| p.strategy.rewrite_guide.as_str()).collect();
-        assert_eq!(rewrite_guides.len(), 29, "rewrite guides must be distinct");
+        assert_eq!(rewrite_guides.len(), all.len(), "rewrite guides must be distinct");
 
         let preflight_sets: HashSet<Vec<String>> =
             all.iter().map(|p| p.strategy.preflight_rules.clone()).collect();
-        assert_eq!(preflight_sets.len(), 29, "preflight rules must be distinct");
+        assert_eq!(preflight_sets.len(), all.len(), "preflight rules must be distinct");
     }
 
     #[test]
@@ -2556,6 +2768,9 @@ mod tests {
             "twitch",
             "reddit",
             "soundcloud",
+            "substack",
+            "whatsapp_business",
+            "vk",
         ] {
             let hint = evaluate_ai_disclosure_hint(community, AiMediaKind::RealisticImage, true);
             assert!(

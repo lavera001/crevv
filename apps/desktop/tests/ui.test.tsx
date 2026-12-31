@@ -174,6 +174,8 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
       "https://bsky.app/settings/app-passwords",
       "https://developer.x.com/en/portal/dashboard",
       "http://127.0.0.1:53682/callback",
+      "https://substack.com/publish/post",
+      "https://substack.com/notes",
     ]);
     const files = import.meta.glob("../src/**/*.{ts,tsx}", {
       eager: true,

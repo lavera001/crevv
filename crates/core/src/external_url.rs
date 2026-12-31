@@ -65,6 +65,13 @@ pub const META_APPS_URL: &str = "https://developers.facebook.com/apps";
 pub const YOUTUBE_CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 pub const TIKTOK_DEVELOPERS_URL: &str = "https://developers.tiktok.com/";
 pub const SOUNDCLOUD_APPS_URL: &str = "https://soundcloud.com/you/apps";
+pub const SUBSTACK_PUBLISH_URL: &str = "https://substack.com/publish/post";
+pub const SUBSTACK_NOTES_URL: &str = "https://substack.com/notes";
+pub const WHATSAPP_BUSINESS_SYSTEM_USERS_URL: &str =
+    "https://business.facebook.com/settings/system-users";
+pub const VK_ACCESS_TOKEN_GUIDE_URL: &str =
+    "https://dev.vk.com/en/api/access-token/getting-started";
+pub const VK_ADMIN_GROUPS_URL: &str = "https://vk.com/groups?tab=admin";
 pub const WECHATMP_PORTAL_URL: &str = "https://mp.weixin.qq.com/";
 pub const WEIBO_OPEN_URL: &str = "https://open.weibo.com/";
 pub const WEIBO_WEB_URL: &str = "https://weibo.com/";
@@ -94,6 +101,11 @@ const STATIC_ALLOWLIST: &[&str] = &[
     YOUTUBE_CONSOLE_URL,
     TIKTOK_DEVELOPERS_URL,
     SOUNDCLOUD_APPS_URL,
+    SUBSTACK_PUBLISH_URL,
+    SUBSTACK_NOTES_URL,
+    WHATSAPP_BUSINESS_SYSTEM_USERS_URL,
+    VK_ACCESS_TOKEN_GUIDE_URL,
+    VK_ADMIN_GROUPS_URL,
     WECHATMP_PORTAL_URL,
     WEIBO_OPEN_URL,
     WEIBO_WEB_URL,
@@ -482,8 +494,33 @@ pub fn validate_external_url(raw: &str) -> Result<String, ExternalUrlRejected> {
         }
         return Err(ExternalUrlRejected);
     }
+    // Substack publication editor (host-suffix-scoped, single-label subdomain only):
+    // https://{subdomain}.substack.com/publish/post
+    if raw_path == "publish/post" && raw_fragment.is_none() {
+        let lower_host = raw_host.to_ascii_lowercase();
+        if let Some(sub) = lower_host.strip_suffix(".substack.com") {
+            if is_valid_substack_subdomain(sub) {
+                return Ok(raw.to_string());
+            }
+        }
+        return Err(ExternalUrlRejected);
+    }
 
     Err(ExternalUrlRejected)
+}
+
+/// Validates a single-label Substack publication subdomain.
+/// Matches `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
+pub fn is_valid_substack_subdomain(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 63 {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes.iter().all(|&b| is_alnum(b) || b == b'-')
 }
 
 fn is_clean_base_path_prefix(prefix: &str) -> bool {
@@ -986,6 +1023,55 @@ mod tests {
                 validate_external_url(url),
                 Err(ExternalUrlRejected),
                 "should reject PR-2c url {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_and_rejects_batch4_pr4a_urls() {
+        for static_url in [
+            SUBSTACK_PUBLISH_URL,
+            SUBSTACK_NOTES_URL,
+            WHATSAPP_BUSINESS_SYSTEM_USERS_URL,
+            VK_ACCESS_TOKEN_GUIDE_URL,
+            VK_ADMIN_GROUPS_URL,
+            META_APPS_URL,
+        ] {
+            assert_eq!(validate_external_url(static_url).unwrap(), static_url);
+        }
+
+        // Valid single-label Substack publication editor URLs.
+        for ok in [
+            "https://mynewsletter.substack.com/publish/post",
+            "https://a.substack.com/publish/post",
+            "https://tech-notes-2026.substack.com/publish/post",
+            "https://mynewsletter.substack.com:443/publish/post",
+        ] {
+            assert_eq!(validate_external_url(ok).unwrap(), ok, "should allow {ok}");
+        }
+
+        // Reject spoofed, multi-label, non-HTTPS, query, userinfo, port, and arbitrary host /publish/post URLs.
+        for bad in [
+            "http://mynewsletter.substack.com/publish/post",
+            "https://substack.com.evil.com/publish/post",
+            "https://a.b.substack.com/publish/post",
+            "https://example.com/publish/post",
+            "https://-bad.substack.com/publish/post",
+            "https://bad-.substack.com/publish/post",
+            "https://mynewsletter.substack.com/publish/post?x=1",
+            "https://mynewsletter.substack.com/publish/post#frag",
+            "https://mynewsletter.substack.com:8443/publish/post",
+            "https://user:pass@mynewsletter.substack.com/publish/post",
+            "https://127.0.0.1/publish/post",
+            "https://sub.substack.com/other",
+            "https://substack.com/publish/post?draft=1",
+            "http://vk.com/groups?tab=admin",
+            "https://business.facebook.com/settings/system-users?x=1",
+        ] {
+            assert_eq!(
+                validate_external_url(bad),
+                Err(ExternalUrlRejected),
+                "should reject PR-4a url {bad}"
             );
         }
     }

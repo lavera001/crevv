@@ -5651,6 +5651,7 @@ impl Core {
                 }
                 if crate::social::is_batch2_pr2c_platform(platform)
                     || crate::social::is_batch3_pr3a_platform(platform)
+                    || matches!(platform, "vk" | "whatsapp_business")
                 {
                     // Pass raw decoded binary bytes directly without base64 round-trip.
                     media_raw_bytes = Some(raw);
