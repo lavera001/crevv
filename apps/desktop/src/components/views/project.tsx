@@ -33,6 +33,13 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
+import {
+  buildGenerationContext,
+  filterMemoryForContext,
+  stripCharCountAnnotations,
+  thinkingStatusLabel,
+} from "../../lib/generationContext";
+import { useProjectGeneration } from "../../lib/activeGeneration";
 import { engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
@@ -106,12 +113,15 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const [copilotDraft, setCopilotDraft] = useState("");
   const [copilotPhase, setCopilotPhase] = useState<DraftPhase>("idle");
   const [copilotStream, setCopilotStream] = useState("");
+  const [copilotThinking, setCopilotThinking] = useState("");
   const [copilotError, setCopilotError] = useState<string | null>(null);
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
   const copilotSessionRef = useRef<DraftSessionController | null>(null);
   const copilotStreamRef = useRef("");
+  const copilotThinkingRef = useRef("");
   const pendingPromptRef = useRef("");
+  const homeGen = useProjectGeneration(prj?.id);
   const projectStudio = (prj
     ? (wb.studioByProject?.[prj.id] ?? (prj.id === wb.activeProjectId ? wb.studio : undefined))
     : undefined) as StudioMediaState | undefined;
@@ -151,7 +161,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const liveBody = boundDraftId && syncedDraft.record ? syncedDraft.record.text : s.body;
   const liveTitle = projectStudio?.customTitle
     || (boundDraftId && syncedDraft.record ? defaultTitleFromText(syncedDraft.record.text, s.title || prj.name) : s.title);
-  const memRules = wb.settings.memoryEntries ?? [];
+  const memRules = filterMemoryForContext(wb.settings.memoryEntries, {
+    personaId: per?.id,
+    personaName: per?.name,
+    projectId: prj.id,
+  });
   const activePic = s.pictureGallery[0];
   const lockedNodesCount = board?.nodes?.filter((n) => n.locked || n.kind === "memory").length ?? 0;
   const preflightBadge = s.lastChecks
@@ -179,17 +193,24 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     if (!prj) return;
     pendingPromptRef.current = instruction;
     copilotStreamRef.current = "";
+    copilotThinkingRef.current = "";
     setCopilotStream("");
+    setCopilotThinking("");
     setCopilotError(null);
     const existingDraftId = boundDraftId;
-    const oneLiner = existingDraftId && liveBody.trim()
-      ? `Current draft:\n${liveBody}\n\nInstruction: ${instruction}`
-      : instruction;
+    const contextBlock = buildGenerationContext({
+      persona: per,
+      memoryEntries: wb.settings.memoryEntries,
+      projectId: prj.id,
+      projectBrief: prj.brief,
+      messages: thread?.messages,
+      currentDraft: existingDraftId && liveBody.trim() ? liveBody : undefined,
+    });
     const session = createDraftSession({
       engine,
       engineId,
-      oneLiner,
-      persona: per?.name,
+      oneLiner: instruction,
+      persona: contextBlock,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setCopilotPhase(p);
@@ -197,7 +218,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
       },
       onFrame: (frame) => {
-        if (typeof frame.text === "string" && frame.text.length) {
+        if (frame.kind === "thinking" && typeof frame.text === "string" && frame.text.length) {
+          copilotThinkingRef.current += frame.text;
+          setCopilotThinking(copilotThinkingRef.current);
+        }
+        if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
           copilotStreamRef.current += frame.text;
           setCopilotStream(copilotStreamRef.current);
         }
@@ -209,9 +234,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         const lockId = existingDraftId || snap.draftId;
         if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
-          const nextText = snap.text || copilotStreamRef.current;
+          const nextText = stripCharCountAnnotations(snap.text || copilotStreamRef.current);
           copilotStreamRef.current = "";
+          copilotThinkingRef.current = "";
           setCopilotStream("");
+          setCopilotThinking("");
           if (sourceMsgId) {
             act({
               type: "chat/updateMessage",
@@ -585,10 +612,43 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             </button>
           </div>
         ) : null}
-        {(copilotInFlight || copilotStream || copilotError) ? (
-          <div className="od-cluster" data-testid="prjCopilotStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", gap: "8px" }}>
-            {copilotInFlight ? <span data-testid="prjCopilotPhase">{copilotPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
-            {copilotStream ? <span data-testid="prjCopilotStream">{copilotStream.slice(-120)}</span> : null}
+        {(copilotInFlight || copilotStream || copilotThinking || copilotError || homeGen) ? (
+          <div className="od-cluster" data-testid="prjCopilotStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", gap: "8px", flexWrap: "wrap" }}>
+            {copilotInFlight ? (
+              <span data-testid="prjCopilotPhase">
+                {thinkingStatusLabel(copilotPhase, Boolean(copilotThinking), Boolean(copilotStream))}
+              </span>
+            ) : homeGen && (homeGen.phase === "queued" || homeGen.phase === "waiting" || homeGen.phase === "streaming") ? (
+              <span data-testid="prjCopilotPhase">
+                {thinkingStatusLabel(homeGen.phase, Boolean(homeGen.thinkingText), Boolean(homeGen.streamText))}
+                {homeGen.engineLabel ? ` (${homeGen.engineLabel})` : ""}
+                {homeGen.progressHint && homeGen.progressHint !== "Generating" ? ` · ${homeGen.progressHint}` : ""}
+              </span>
+            ) : null}
+            {(copilotThinking && !copilotStream) ? (
+              <span data-testid="prjCopilotThinking" style={{ fontStyle: "italic", color: "var(--ink-subtle)" }}>
+                {copilotThinking.slice(-160)}
+              </span>
+            ) : (homeGen?.thinkingText && !homeGen.streamText) ? (
+              <span data-testid="prjCopilotThinking" style={{ fontStyle: "italic", color: "var(--ink-subtle)" }}>
+                {homeGen.thinkingText.slice(-160)}
+              </span>
+            ) : null}
+            {copilotStream ? (
+              <span data-testid="prjCopilotStream">{copilotStream.slice(-120)}</span>
+            ) : homeGen?.streamText ? (
+              <span data-testid="prjCopilotStream">{homeGen.streamText.slice(-120)}</span>
+            ) : null}
+            {homeGen?.cancel && !copilotInFlight && (homeGen.phase === "queued" || homeGen.phase === "waiting" || homeGen.phase === "streaming") ? (
+              <button
+                type="button"
+                className="pill-btn pill-light pill-sm"
+                data-testid="prjHomeGenStopBtn"
+                onClick={() => homeGen.cancel?.()}
+              >
+                Stop
+              </button>
+            ) : null}
             {copilotError ? <span data-testid="prjCopilotError">{copilotError}</span> : null}
           </div>
         ) : null}

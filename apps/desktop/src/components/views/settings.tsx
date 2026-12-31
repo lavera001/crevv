@@ -42,6 +42,7 @@ import {
   engineDisplayName,
   notifyEnginesChanged,
   setCliTestState,
+  useCliModels,
   useCliTestStates,
 } from "../../lib/engines";
 import { clearDraftSyncCache } from "../../lib/draftSync";
@@ -80,7 +81,6 @@ import {
   backupExport,
   backupImport,
   backupReset,
-  engineCliModels,
   engineCliScan,
   engineConfigDelete,
   engineConfigSave,
@@ -440,7 +440,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [cliScanError, setCliScanError] = useState<string | null>(null);
   const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
   const [customArgsDrafts, setCustomArgsDrafts] = useState<Record<string, string>>({});
-  const [cliModelsById, setCliModelsById] = useState<Record<string, string[]>>({});
+  const [cliModelSearchById, setCliModelSearchById] = useState<Record<string, string>>({});
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState<Record<string, boolean>>({});
   const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
   const cliTestStates = useCliTestStates();
@@ -935,27 +935,14 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     savedCliRows[0] ??
     null;
 
-  // Refresh dynamic model list when expanding a supported CLI card.
-  useEffect(() => {
-    if (section !== "models" || providerTab !== "local-cli") return;
-    if (!activeCliRow || !activeCliRow.supported) return;
-    const cid = activeCliRow.cli_id;
-    let cancelled = false;
-    void engineCliModels({
-      cli_id: cid,
-      ...(customPaths[cid]?.trim() ? { custom_path: customPaths[cid].trim() } : {}),
-    })
-      .then((res) => {
-        if (cancelled || !Array.isArray(res?.models) || !res.models.length) return;
-        setCliModelsById((prev) => ({ ...prev, [cid]: res.models }));
-      })
-      .catch(() => {
-        // Keep built-in fallback list on refresh failure.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [section, providerTab, activeCliRow?.cli_id, activeCliRow?.supported]);
+  const activeCliModels = useCliModels({
+    cliId: activeCliRow?.supported ? activeCliRow.cli_id : null,
+    customPath: activeCliRow ? customPaths[activeCliRow.cli_id] : undefined,
+    enabled:
+      section === "models" &&
+      providerTab === "local-cli" &&
+      Boolean(activeCliRow?.supported),
+  });
 
   const removeCliRow = async (cli: CliScanRow) => {
     const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
@@ -1037,14 +1024,33 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 ? rawModel
                 : "";
             const currentModelLabel = rawModel ? rawModel : "CLI default";
+            const liveModels = active ? activeCliModels.models : [];
+            const modelSource = active ? activeCliModels.source : "builtin";
+            const modelsRefreshing = active ? activeCliModels.refreshing : false;
             const mergedModels = Array.from(
               new Set([
                 "CLI default",
-                ...(cliModelsById[cli.cli_id] ?? []),
-                ...(cli.builtin_models ?? []),
+                ...liveModels,
+                ...(modelSource === "cli" ? [] : (cli.builtin_models ?? [])),
                 ...(cli.model?.trim() ? [cli.model.trim()] : []),
               ]),
             );
+            const modelQuery = (cliModelSearchById[cli.cli_id] ?? "").trim().toLowerCase();
+            const filteredModels = modelQuery
+              ? mergedModels.filter(
+                  (m) =>
+                    m === "CLI default" ||
+                    m === currentModelLabel ||
+                    m.toLowerCase().includes(modelQuery),
+                )
+              : mergedModels;
+            const modelCount = modelSource === "cli" ? liveModels.length : 0;
+            const modelLabel =
+              modelSource === "cli"
+                ? `MODEL · Live (${modelCount})`
+                : modelsRefreshing
+                  ? "MODEL · Refreshing…"
+                  : "MODEL · Built-in list";
             const testState = cliTestStates[cli.cli_id] ?? { status: "untested" };
             const advOpen = Boolean(cliAdvancedOpen[cli.cli_id]);
             if (!active) {
@@ -1114,8 +1120,35 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     {cli.name} test failed: {testState.error ?? "Unknown error"}
                   </div>
                 ) : null}
-                <div style={{ marginTop: "12px", maxWidth: "360px" }}>
-                  <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`}>MODEL · Built-in list</label>
+                <div style={{ marginTop: "12px", maxWidth: "420px" }}>
+                  <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
+                    <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`} style={{ marginBottom: 0 }}>{modelLabel}</label>
+                    {cli.supported ? (
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`setCliModelRefresh-${cli.cli_id}`}
+                        disabled={modelsRefreshing}
+                        onClick={() => activeCliModels.refresh()}
+                      >
+                        <UiIcon name="refresh" size={11} /> {modelsRefreshing ? "Loading…" : "Refresh"}
+                      </button>
+                    ) : null}
+                  </div>
+                  {mergedModels.length > 6 || modelQuery ? (
+                    <input
+                      type="search"
+                      className="input"
+                      data-testid={`setCliModelSearch-${cli.cli_id}`}
+                      aria-label={`Search ${cli.name} models`}
+                      placeholder={`Filter ${mergedModels.length - 1} models…`}
+                      value={cliModelSearchById[cli.cli_id] ?? ""}
+                      onChange={(e) =>
+                        setCliModelSearchById((prev) => ({ ...prev, [cli.cli_id]: e.target.value }))
+                      }
+                      style={{ marginBottom: "6px", fontSize: "12px", padding: "6px 10px" }}
+                    />
+                  ) : null}
                   <DarkSelect
                     className="select"
                     id={`cliModel-${cli.cli_id}`}
@@ -1124,7 +1157,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     data-testid={`setCliModel-${cli.cli_id}`}
                     onChange={(e) => { void saveCliModel(cli, e.target.value); }}
                   >
-                    {mergedModels.map((m) => <option value={m} key={m}>{m}</option>)}
+                    {filteredModels.map((m) => <option value={m} key={m}>{m}</option>)}
                   </DarkSelect>
                 </div>
                 <button
@@ -1276,7 +1309,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div>
               <strong style={{ fontSize: "13px" }}>Platform CLIs</strong>
-              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Platform integrations for single destinations. Only Bluesky and X support live connection right now.</div>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>Platform integrations for single destinations. Connect any supported channel from Persona.</div>
             </div>
           </div>
           {(platformRows.length ? platformRows : (s.platformClis || []).map((pc) => ({
@@ -1320,7 +1353,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               </div>
             );
           })}
-          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Only Bluesky and X support live connection right now. Other channels are coming soon.</div>
+          <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Manage connected channels and credentials from Persona. Channels without a shipped adapter are marked Coming soon.</div>
         </div>
 
         <div className="card-subtle od-stack" style={{ "--od-gap": "6px", marginTop: "14px" } as CSSProperties}>

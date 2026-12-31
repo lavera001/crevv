@@ -42,6 +42,11 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
+import {
+  buildGenerationContext,
+  stripCharCountAnnotations,
+  thinkingStatusLabel,
+} from "../../lib/generationContext";
 import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
@@ -678,6 +683,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const [composerPrompt, setComposerPrompt] = useState("");
   const [genPhase, setGenPhase] = useState<DraftPhase>("idle");
   const [genStream, setGenStream] = useState("");
+  const [genThinking, setGenThinking] = useState("");
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockTarget, setUnlockTarget] = useState<{ id: string; kind: "engine" | "media" } | null>(null);
   const [nodeDraftConflict, setNodeDraftConflict] = useState(false);
@@ -980,10 +986,26 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     pendingNodeGenRef.current = { action, targetId, existingDraftId, oneLiner, form, mediaParams, upstreamRefs };
     genStreamRef.current = "";
     setGenStream("");
+    setGenThinking("");
+    let thinkingAcc = "";
+    const activePersona = sharedData?.personas?.find((p) => p.id === sharedData.activePersonaId) ?? sharedData?.personas?.[0];
+    const activeProject = sharedData?.projects?.find((p) => p.id === sharedData.activeProjectId);
+    const targetNodeForCtx = nodesRef.current.find((n) => n.id === targetId);
+    const contextBlock =
+      form === "text"
+        ? buildGenerationContext({
+            persona: activePersona,
+            memoryEntries: sharedData?.settings?.memoryEntries,
+            projectId: sharedData?.activeProjectId,
+            projectBrief: activeProject?.brief,
+            currentDraft: action === "refine" && targetNodeForCtx?.body?.trim() ? targetNodeForCtx.body : undefined,
+          })
+        : undefined;
     const session = createDraftSession({
       engine,
       engineId,
       oneLiner,
+      ...(contextBlock ? { persona: contextBlock } : {}),
       form,
       sourceNodeId: targetId,
       mediaParams,
@@ -995,6 +1017,10 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
       },
       onFrame: (frame) => {
+        if (frame.kind === "thinking" && typeof frame.text === "string" && frame.text.length) {
+          thinkingAcc += frame.text;
+          setGenThinking(thinkingAcc);
+        }
         if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
           genStreamRef.current += frame.text;
           setGenStream(genStreamRef.current);
@@ -1011,6 +1037,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
           setGenStream("");
+          setGenThinking("");
           genStreamRef.current = "";
           if (isMediaForm(form)) {
             const arts = snap.artifacts ?? [];
@@ -1027,7 +1054,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             dispatch?.({ type: "ui/toast", text: `${action === "refine" ? "Refined" : "Generated"} ${formLabel(form)} artifact` });
             return;
           }
-          const nextText = snap.text || "";
+          const nextText = stripCharCountAnnotations(snap.text || "");
           const targetNode = nodesRef.current.find((n) => n.id === targetId);
           const nextTitle = action === "generate"
             ? defaultTitleFromText(nextText, targetNode?.title ?? "Draft")
@@ -2785,10 +2812,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
                   </div>
                 ) : null}
                 <div className="od-row" data-testid="canvasGenStatus" style={{ fontSize: "11px", color: "var(--ink-muted)", minHeight: "14px" }}>
+                  {genThinking && !genStream ? (
+                    <span data-testid="canvasGenThinking" style={{ fontStyle: "italic", color: "var(--ink-subtle)" }}>
+                      {genThinking.slice(-140)}
+                    </span>
+                  ) : null}
                   {genStream ? <span data-testid="canvasGenStream">{genStream.slice(-120)}</span> : null}
                   {genInFlight ? (
                     <>
-                      <span data-testid="canvasGenPhase">{genPhase === "queued" ? "Queued..." : "Generating..."}</span>
+                      <span data-testid="canvasGenPhase">{thinkingStatusLabel(genPhase, Boolean(genThinking), Boolean(genStream))}</span>
                       <button
                         type="button"
                         className="pill-btn pill-outline pill-sm composer-small"

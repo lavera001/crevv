@@ -24,6 +24,11 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
+import {
+  buildGenerationContext,
+  stripCharCountAnnotations,
+  thinkingStatusLabel,
+} from "../../lib/generationContext";
 import { apiKeyStatusLabel, ENGINE_MODE_HINT, engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   createSyncedDraft,
@@ -192,6 +197,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const streamRef = useRef("");
   const [draftPhase, setDraftPhase] = useState<DraftPhase>("idle");
   const [streamText, setStreamText] = useState("");
+  const [thinkingText, setThinkingText] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
   const [noEngineNotice, setNoEngineNotice] = useState(false);
   const [unlockEngineId, setUnlockEngineId] = useState<string | null>(null);
@@ -273,10 +279,10 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       ? "Pinned to this format. Switch back to Auto to follow your posts again."
       : "Matches this project's usual format.";
 
-  // Destination summary: Bluesky and X are live-connectable; all others are Coming soon.
-  const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky, xState));
+  // Destination summary driven by live social registry.
+  const connectedChannels = MOCK_DESTINATIONS.filter((d) => isPlatformLiveConnected(d.id, bluesky, xState, socialCtx?.accounts));
   const destinationChoices = MOCK_DESTINATIONS.filter(
-    (d) => isPlatformLiveConnectable(d.id) || isPlatformLiveConnected(d.id, bluesky, xState) || s.selectedPlatforms.includes(d.id),
+    (d) => isPlatformLiveConnectable(d.id) || isPlatformLiveConnected(d.id, bluesky, xState, socialCtx?.accounts) || s.selectedPlatforms.includes(d.id),
   );
   const selected = s.selectedPlatforms;
   const soon = MOCK_DESTINATIONS.filter((d) => !isPlatformLiveConnectable(d.id));
@@ -550,14 +556,21 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     setDraftError(null);
     streamRef.current = "";
     setStreamText("");
-    const oneLiner = existingDraftId && s.body.trim()
-      ? `Current draft:\n${s.body}\n\nInstruction: ${prompt}`
-      : prompt;
+    setThinkingText("");
+    let thinkingAcc = "";
+    const activeProject = wb.projects?.find((p) => p.id === wb.activeProjectId);
+    const contextBlock = buildGenerationContext({
+      persona: per,
+      memoryEntries: wb.settings.memoryEntries,
+      projectId: wb.activeProjectId,
+      projectBrief: activeProject?.brief,
+      currentDraft: existingDraftId && s.body.trim() ? s.body : undefined,
+    });
     const session = createDraftSession({
       engine,
       engineId,
-      oneLiner,
-      ...(per?.name ? { persona: per.name } : {}),
+      oneLiner: prompt,
+      ...(contextBlock ? { persona: contextBlock } : {}),
       pollIntervalMs: 120,
       onPhase: (phase, snap) => {
         setDraftPhase(phase);
@@ -565,8 +578,12 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, phase === "queued" || phase === "waiting" || phase === "streaming");
       },
       onFrame: (frame) => {
+        if (frame.kind === "thinking" && typeof frame.text === "string" && frame.text.length) {
+          thinkingAcc += frame.text;
+          setThinkingText(thinkingAcc);
+        }
         // 本地 ref 累积；local state 只用于可见流式回显，不 dispatch reducer。
-        if (typeof frame.text === "string" && frame.text.length) {
+        if (frame.kind === "token" && typeof frame.text === "string" && frame.text.length) {
           streamRef.current += frame.text;
           setStreamText(streamRef.current);
         }
@@ -583,10 +600,11 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         if (lockId) setDraftGenerating(lockId, false);
         if (snap.phase === "succeeded") {
           act({ type: "history/checkpoint", label: "Generate draft" });
-          const nextBody = snap.text || prompt;
+          const nextBody = stripCharCountAnnotations(snap.text || prompt);
           const nextTitle = s.customTitle || defaultTitleFromText(nextBody, prompt);
           streamRef.current = "";
           setStreamText("");
+          setThinkingText("");
           localDirtyRef.current = false;
           if (existingDraftId) {
             void overwriteSyncedDraft(existingDraftId, nextBody)
@@ -923,6 +941,11 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 </div>
               ) : null}
               <div className="od-row" data-testid="studioDraftStatus" style={{ fontSize: "11.5px", color: "var(--ink-muted)", minHeight: "16px", gap: "8px", flexWrap: "wrap" }}>
+                {thinkingText && !streamText ? (
+                  <span data-testid="studioDraftThinking" style={{ fontStyle: "italic", color: "var(--ink-subtle)" }}>
+                    {thinkingText.slice(-160)}
+                  </span>
+                ) : null}
                 {streamText ? <span data-testid="studioDraftStream">{streamText.slice(-120)}</span> : null}
                 {draftError ? <span data-testid="studioDraftError">{draftError}</span> : null}
                 {draftError && draftError !== "Enter a topic first" ? (
@@ -943,7 +966,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     Open Settings
                   </button>
                 ) : null}
-                {inFlight ? <span data-testid="studioDraftPhase">{draftPhase === "queued" ? "Queued..." : "Generating..."}</span> : null}
+                {inFlight ? <span data-testid="studioDraftPhase">{thinkingStatusLabel(draftPhase, Boolean(thinkingText), Boolean(streamText))}</span> : null}
               </div>
             </div>
             <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>

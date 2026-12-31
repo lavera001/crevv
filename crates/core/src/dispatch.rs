@@ -2468,6 +2468,22 @@ impl Core {
             }
         };
         let terminal: TerminalSlot = Arc::new(Mutex::new(None));
+        fn persona_label_for_storage(persona: Option<&str>) -> Option<String> {
+            let raw = persona?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            if let Some(rest) = raw.strip_prefix("Persona:") {
+                let name = rest.lines().next().unwrap_or("").trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+            if raw.contains('\n') {
+                return None;
+            }
+            Some(raw.to_string())
+        }
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -2487,7 +2503,11 @@ impl Core {
                     one_liner: params.one_liner.clone(),
                     engine: params.engine.clone(),
                     engine_id: effective_engine_id.clone(),
-                    persona: if form.is_media() { None } else { params.persona.clone() },
+                    persona: if form.is_media() {
+                        None
+                    } else {
+                        persona_label_for_storage(params.persona.as_deref())
+                    },
                     status: DraftStatus::Running,
                     text: if form.is_media() { params.one_liner.clone() } else { String::new() },
                     created_at: now_rfc.clone(),

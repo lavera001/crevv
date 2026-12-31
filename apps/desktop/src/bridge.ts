@@ -440,6 +440,8 @@ export type CliModelsResult = {
   cli_id: string;
   models: string[];
   source: "cli" | "builtin";
+  cached?: boolean;
+  refreshing?: boolean;
 };
 
 export type CliScanResult = {
@@ -463,6 +465,7 @@ export function engineCliScan(params?: {
 export function engineCliModels(params: {
   cli_id: string;
   custom_path?: string;
+  refresh?: boolean;
 }): Promise<CliModelsResult> {
   return callBridge(
     "bridge_engine_cli_models",
