@@ -33,7 +33,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineDisplayName, engineKindLabel, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   defaultTitleFromText,
   getSyncedDraft,
@@ -557,7 +557,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
                     className="pill-btn pill-light pill-sm"
                     data-testid={`copilot-msg-settings-${m.id}`}
                     onClick={() => {
-                      act({ type: "settings/setSection", section: "models", providerTab: "local-cli" });
+                      act({ type: "settings/setSection", section: "models", providerTab: eng?.kind === "api" ? "api-providers" : "local-cli" });
                       go("settings");
                     }}
                   >
@@ -621,6 +621,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         onUnlocked={() => {
           const targetId = unlockEngineId;
           setUnlockEngineId(null);
+          notifyEnginesChanged();
           if (targetId && pendingPromptRef.current) {
             startCopilotGeneration(pendingPromptRef.current, "api", targetId);
           }

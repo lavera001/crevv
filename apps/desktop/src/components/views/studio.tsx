@@ -24,7 +24,7 @@ import {
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
-import { engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { apiKeyStatusLabel, ENGINE_MODE_HINT, engineDisplayName, engineKindLabel, notifyEnginesChanged, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import {
   createSyncedDraft,
   defaultTitleFromText,
@@ -870,11 +870,14 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                         {engineKindLabel(row)} · {engineDisplayName(row)}
                         {row.kind === "cli"
                           ? row.installed === false ? " — CLI not detected" : ""
-                          : row.key_configured ? "" : " — No key configured"}
+                          : ` — ${apiKeyStatusLabel(row)}`}
                       </option>
                     )) : <option value="">No engine configured</option>}
                   </DarkSelect>
                 </div>
+              </div>
+              <div className="field-hint" data-testid="studioEngineModeHint" style={{ margin: 0 }}>
+                Current engine: {eng ? `${engineKindLabel(eng)} · ${engineDisplayName(eng)}` : "None"}. {ENGINE_MODE_HINT}
               </div>
               <div className="od-row" style={{ flexWrap: "wrap", gap: "8px" }}>
                 <input
@@ -1793,6 +1796,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
         onUnlocked={() => {
           const targetId = unlockEngineId;
           setUnlockEngineId(null);
+          notifyEnginesChanged();
           const pending = pendingGenRef.current;
           if (targetId && pending) {
             startStudioGeneration(pending.prompt, "api", targetId, pending.targetDraftId);

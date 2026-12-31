@@ -615,6 +615,9 @@ pub struct EngineListEntry {
     /// api only: whether a secret file exists (never the key itself).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_configured: Option<bool>,
+    /// api only: whether a configured secret is currently locked in core memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_locked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// CLI only: canonical catalog id when resolved.
@@ -720,6 +723,7 @@ pub fn engine_list(
                     installed: Some(installed),
                     path,
                     key_configured: None,
+                    key_locked: None,
                     model: engine.model.clone(),
                     cli_id: cid,
                     active: Some(active_cli_id.as_deref() == Some(engine.engine_id.as_str())),
@@ -739,6 +743,7 @@ pub fn engine_list(
                     installed: None,
                     path: None,
                     key_configured: Some(secret::has_key(key_root, &engine.engine_id)),
+                    key_locked: None,
                     model: engine.model.clone(),
                     cli_id: None,
                     active: None,

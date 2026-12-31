@@ -3053,10 +3053,17 @@ impl Core {
         let root = self.config_root();
         let key_root = self.key_root();
         match engine_list(&root, &key_root) {
-            Ok(engines) => (
-                ok(request.id, serde_json::json!({ "engines": engines })),
-                AfterResponse::Continue,
-            ),
+            Ok(mut engines) => {
+                for entry in &mut engines {
+                    if entry.kind == "api" && entry.key_configured == Some(true) {
+                        entry.key_locked = Some(!self.unlocked_keys.contains_key(&entry.engine_id));
+                    }
+                }
+                (
+                    ok(request.id, serde_json::json!({ "engines": engines })),
+                    AfterResponse::Continue,
+                )
+            }
             Err(err) => (
                 engine_error_response(request.id, "engine.list", err),
                 AfterResponse::Continue,
@@ -13809,6 +13816,25 @@ printf 'cli:%s\n' "$prompt"
         assert_eq!(err.code, -32001);
         assert_eq!(err.data.unwrap()["kind"], "secret_missing");
 
+        // engine.list reports key_locked=true before unlock without leaking secrets.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            31,
+            "engine.list",
+            serde_json::json!({}),
+        ));
+        let list_before = resp.result.expect("engine.list before unlock");
+        let list_before_str = serde_json::to_string(&list_before).unwrap();
+        assert!(!list_before_str.contains(key_canary));
+        assert!(!list_before_str.contains(passphrase_canary));
+        let row_before = list_before["engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["engine_id"] == "byok-test")
+            .expect("byok-test in engine.list");
+        assert_eq!(row_before["key_configured"], true);
+        assert_eq!(row_before["key_locked"], true);
+
         // draft.generate while locked reports secret_locked.
         let (resp, _) = restarted.dispatch(&cv70_request(
             4,
@@ -13852,6 +13878,25 @@ printf 'cli:%s\n' "$prompt"
             restarted.unlocked_keys.get("byok-test").map(Vec::as_slice),
             Some(key_canary.as_bytes())
         );
+
+        // engine.list reports key_locked=false after unlock without leaking secrets.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            61,
+            "engine.list",
+            serde_json::json!({}),
+        ));
+        let list_after = resp.result.expect("engine.list after unlock");
+        let list_after_str = serde_json::to_string(&list_after).unwrap();
+        assert!(!list_after_str.contains(key_canary));
+        assert!(!list_after_str.contains(passphrase_canary));
+        let row_after = list_after["engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["engine_id"] == "byok-test")
+            .expect("byok-test in engine.list");
+        assert_eq!(row_after["key_configured"], true);
+        assert_eq!(row_after["key_locked"], false);
 
         // Empty params rejected.
         let (resp, _) = restarted.dispatch(&cv70_request(
