@@ -10,6 +10,7 @@ import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
 import { useAvailableEngines } from "../../lib/engines";
 import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch, useWorkbenchUi } from "../state/WorkbenchProvider";
+import { navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogRow, type DialogProps } from "./bits";
@@ -111,7 +112,7 @@ export function WorkflowDialog({ onClose, payload }: DialogProps) {
           Create Closed-Loop Workflow
         </button>
       </div>
-      <button type="button" data-testid="workflow-nav" hidden onClick={() => dispatch({ type: "nav/set", nav: "workflows" })} />
+      <button type="button" data-testid="workflow-nav" hidden onClick={() => navigateWithStore(dispatch, "workflows")} />
       {/* 数据来源：当前 store 有 {data.workflows.length} 条 workflow。 */}
       <span hidden data-testid="workflow-count">{data.workflows.length}</span>
     </Modal>

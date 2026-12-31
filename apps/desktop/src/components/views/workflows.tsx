@@ -890,6 +890,64 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     <UiIcon name="eye" size={13} /> Dry Run
                   </button>
                   <button type="button" className="popover-option" role="menuitem" id="wfOpenInStudioBtn" data-testid="wfOpenStudioBtn" onClick={() => { closeMoreMenu(); go("studio"); }}><UiIcon name="sparkles" size={13} /> Open in Studio</button>
+                  <button
+                    type="button"
+                    className="popover-option"
+                    role="menuitem"
+                    data-testid="wfAddToCampaignBtn"
+                    onClick={() => {
+                      closeMoreMenu();
+                      const planId = `plan-${Date.now()}`;
+                      const todayIso = store?.calendar.todayIso || new Date().toISOString().slice(0, 10);
+                      act({
+                        type: "campaign/create",
+                        campaign: {
+                          id: planId,
+                          name: `${wf.name} Campaign`,
+                          kind: "batch",
+                          startDate: todayIso,
+                          days: 7,
+                          perDay: 2,
+                          platforms: [...(wf.platforms || [])],
+                          personaId: store?.activePersonaId || "",
+                          autoApprove: wf.autoApprove,
+                          status: "draft",
+                          assetIds: [],
+                          source: wf.name,
+                          preparedAt: "",
+                          dryRunAt: "",
+                          expanded: false,
+                          lastAction: "Created from Workflow",
+                        },
+                      });
+                      act({ type: "ui/toast", text: `Added "${wf.name}" to Campaigns` });
+                      go("campaigns");
+                    }}
+                  >
+                    <UiIcon name="calendar" size={13} /> Add to Campaign
+                  </button>
+                  <button
+                    type="button"
+                    className="popover-option"
+                    role="menuitem"
+                    data-testid="wfScheduleOnCalendarBtn"
+                    onClick={() => {
+                      closeMoreMenu();
+                      act({
+                        type: "ui/openDialog",
+                        id: "calendarDialog",
+                        payload: {
+                          title: wf.name,
+                          body: `Scheduled from workflow "${wf.name}" (${wf.steps.length} step${wf.steps.length === 1 ? "" : "s"}).`,
+                          platforms: [...(wf.platforms || [])],
+                          workflowId: wf.id,
+                          ...(wf.sourceBoardId ? { sourceBoardId: wf.sourceBoardId } : {}),
+                        },
+                      });
+                    }}
+                  >
+                    <UiIcon name="calendar" size={13} /> Schedule on Calendar
+                  </button>
                   <div className="wf-more-sep"></div>
                   <button
                     type="button"

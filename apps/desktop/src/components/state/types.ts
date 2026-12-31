@@ -149,9 +149,11 @@ export interface CalendarScheduleRunLogEntry {
   eventDeleted?: boolean;
 }
 
-/** CalendarEvent extended with optional core draftId binding and scheduled execution state. */
+/** CalendarEvent extended with optional core draftId binding, cross-module links, and scheduled execution state. */
 export type CalendarEventWithDraft = import("../../bridge-contract.draft").CalendarEvent & {
   draftId?: string;
+  sourceBoardId?: string;
+  workflowId?: string;
   scheduleRun?: CalendarScheduleRunState;
 };
 

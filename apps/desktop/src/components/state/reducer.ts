@@ -2304,11 +2304,43 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, activePlanId: action.planId } };
     }
     case "campaign/delete": {
+      const target = store.data.plans.find((p) => p.id === action.planId);
+      if (!target) return store;
+      const matchingEvents = store.data.calendar.events.filter((ev) => ev.planId === action.planId);
+      if (matchingEvents.some((ev) => isScheduleRunLocked(ev.scheduleRun))) {
+        return withBlockedScheduleToast(store);
+      }
       const next = store.data.plans.filter((p) => p.id !== action.planId);
-      if (next.length === store.data.plans.length) return store;
+      const removedEventIds = new Set(matchingEvents.map((ev) => ev.id));
+      const events = removedEventIds.size
+        ? store.data.calendar.events.filter((ev) => ev.planId !== action.planId)
+        : store.data.calendar.events;
+      const scheduleRuns = markScheduleRunsDeleted(store.data.calendar.scheduleRuns, removedEventIds);
+      const workflows = removedEventIds.size
+        ? store.data.workflows.map((wf) =>
+            wf.lastRunReceipt && removedEventIds.has(wf.lastRunReceipt.eventId)
+              ? { ...wf, lastRunReceipt: undefined }
+              : wf,
+          )
+        : store.data.workflows;
+      const deletedCount = removedEventIds.size;
+      const toastText = deletedCount > 0
+        ? `Deleted campaign "${target.name}" and ${deletedCount} calendar slot${deletedCount === 1 ? "" : "s"}`
+        : `Deleted campaign "${target.name}"`;
       return {
         ...store,
-        data: { ...store.data, plans: next, activePlanId: next[0]?.id ?? "" },
+        data: {
+          ...store.data,
+          plans: next,
+          activePlanId: next[0]?.id ?? "",
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+          workflows,
+        },
+        ui: { ...store.ui, toast: { id: (store.ui.toast?.id ?? 0) + 1, text: toastText } },
         dirty: true,
       };
     }

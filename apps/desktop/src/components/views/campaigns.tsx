@@ -22,6 +22,7 @@ import {
   MOCK_DESTINATIONS,
 } from "../../bridge-contract.draft";
 import { engineDisplayName, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
+import { buildPlanSlotEvents, planDateList, planTimes } from "../../lib/planSlots";
 import { createInitialWorkbenchData } from "../state/initial";
 import { draftList, type DraftRecordWire } from "../../bridge";
 import { layout, spacing } from "../../tokens";
@@ -61,30 +62,9 @@ function SkeletonCampaigns() {
     </div>
   );
 }
-function addDaysIso(iso: string, days: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + days);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-}
-
-/// 原型 PLAN_TIMES（L2836）。
-const PLAN_TIMES = ["09:00", "11:30", "14:00", "16:30", "19:00", "21:00"];
-
 /// 原型 planTotal()：perDay × days。
 function planTotal(plan: Campaign): number {
   return Math.max(0, Number(plan.perDay) || 0) * Math.max(0, Number(plan.days) || 0);
-}
-
-/// 原型 planTimes()。
-function planTimes(plan: Campaign): string[] {
-  return PLAN_TIMES.slice(0, Math.max(1, Math.min(PLAN_TIMES.length, Number(plan.perDay) || 1)));
-}
-
-/// 原型 planDateList()。
-function planDateList(plan: Campaign): string[] {
-  const days = Math.max(1, Number(plan.days) || 1);
-  return Array.from({ length: days }, (_, i) => addDaysIso(plan.startDate, i));
 }
 
 function planChannelState(
@@ -571,20 +551,116 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
             </span>
           </div>
           <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planDryRunBtn" data-testid="campDryRunBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Dry run (demo only — no schedule written)" })}>Dry run</button>
-            <button type="button" className="pill-btn pill-light pill-sm" id="planPrepareBtn" data-testid="campPrepareBtn" data-demo="true" onClick={() => act({ type: "ui/toast", text: "Prepare schedule (demo only — no drafts written)" })}><UiIcon name="calendar" size={12} /> Prepare schedule</button>
-            <button type="button" className="pill-btn pill-sky pill-sm" id="planSaveWorkflowBtn" data-testid="campSaveWorkflowBtn" onClick={() => {
-              const baseId = `wf-plan-${plan.id}`;
-              const exists = (wb.workflows ?? []).some((w) => w.id === baseId);
-              const wfId = exists ? `${baseId}-${Date.now()}` : baseId;
-              const wf: import("../../bridge-contract.draft").Workflow = {
-                id: wfId, name: plan.name, schedule: `${plan.perDay}/day × ${plan.days}d`,
-                platforms: [...(plan.platforms || [])], autoApprove: plan.autoApprove, paused: false,
-                steps: [], lastRun: "Never", frozenRules: [], sourceBoardId: "", awaitingApproval: false,
-              } as import("../../bridge-contract.draft").Workflow;
-              act({ type: "workflow/create", workflow: wf });
-              go("workflows");
-            }}><UiIcon name="workflow" size={12} /> Save as Workflow</button>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              id="planDryRunBtn"
+              data-testid="campDryRunBtn"
+              onClick={() =>
+                act({
+                  type: "ui/toast",
+                  text: `Dry run preview: ${total} slot(s) across ${plan.days} day(s) — nothing written to Calendar`,
+                })
+              }
+            >
+              Dry run (no writes)
+            </button>
+            <button
+              type="button"
+              className="pill-btn pill-light pill-sm"
+              id="planPrepareBtn"
+              data-testid="campPrepareBtn"
+              onClick={() => {
+                if (total <= 0) {
+                  act({ type: "ui/toast", text: "Set at least 1 day and 1 slot per day before preparing schedule" });
+                  return;
+                }
+                const events = buildPlanSlotEvents(plan, `${Date.now()}-${Math.floor(Math.random() * 1e6)}`);
+                act({
+                  type: "calendar/writePlanSlots",
+                  planId: plan.id,
+                  status: "draft",
+                  events,
+                  preparedAt: "Prepared just now",
+                });
+                act({ type: "ui/toast", text: `Added ${events.length} draft slot(s) to Calendar` });
+              }}
+            >
+              <UiIcon name="calendar" size={12} /> Prepare schedule
+            </button>
+            <button
+              type="button"
+              className="pill-btn pill-sky pill-sm"
+              id="planSaveWorkflowBtn"
+              data-testid="campSaveWorkflowBtn"
+              disabled={total <= 0}
+              title={total <= 0 ? "Add at least one scheduled slot before saving as a workflow" : "Save campaign cadence as a runnable workflow"}
+              onClick={() => {
+                if (total <= 0) {
+                  act({ type: "ui/toast", text: "Cannot save empty campaign as workflow" });
+                  return;
+                }
+                const baseId = `wf-plan-${plan.id}`;
+                const exists = (wb.workflows ?? []).some((w) => w.id === baseId);
+                const wfId = exists ? `${baseId}-${Date.now()}` : baseId;
+                const steps: import("../../bridge-contract.draft").WorkflowStep[] = [
+                  {
+                    id: `cs-${Date.now()}-1`,
+                    kind: "collect",
+                    title: "Collect campaign brief",
+                    tool: "Local step",
+                    provider: "",
+                    detail: plan.source ? `Source: ${plan.source}` : `${plan.days} days · ${plan.perDay}/day (${total} slots)`,
+                    enabled: true,
+                  },
+                  {
+                    id: `cs-${Date.now()}-2`,
+                    kind: "craft",
+                    title: `Draft ${plan.name}`,
+                    tool: "Draft engine",
+                    provider: activeEngine?.engine_id ?? "",
+                    detail: `Prepare copy for ${total} slot(s) starting ${plan.startDate}`,
+                    enabled: true,
+                  },
+                  {
+                    id: `cs-${Date.now()}-3`,
+                    kind: "publish",
+                    title: "Distribute",
+                    tool: "Pending confirmation",
+                    provider: "",
+                    detail: "Creates a pending confirmation before publishing",
+                    enabled: true,
+                  },
+                  {
+                    id: `cs-${Date.now()}-4`,
+                    kind: "evolve",
+                    title: "Record run summary",
+                    tool: "Local step",
+                    provider: "",
+                    detail: "Record draft reference and publish status",
+                    enabled: true,
+                  },
+                ];
+                const wf: import("../../bridge-contract.draft").Workflow = {
+                  id: wfId,
+                  name: plan.name,
+                  schedule: `${plan.perDay}/day × ${plan.days}d`,
+                  platforms: [...(plan.platforms || [])],
+                  autoApprove: plan.autoApprove,
+                  paused: false,
+                  steps,
+                  lastRun: "Never",
+                  frozenRules: plan.source ? [plan.source] : [],
+                  sourceBoardId: "",
+                  awaitingApproval: false,
+                } as import("../../bridge-contract.draft").Workflow;
+                act({ type: "workflow/create", workflow: wf });
+                act({ type: "ui/toast", text: `Connected to Workflow: "${plan.name}"` });
+                go("workflows");
+              }}
+            >
+              <UiIcon name="workflow" size={12} /> Save as Workflow
+            </button>
             <button type="button" className="pill-btn pill-dark pill-sm" id="planPublishBtn" data-testid="campPublishBtn" onClick={openCampaignPublish}><UiIcon name="bolt" size={12} /> Confirm &amp; Publish</button>
           </div>
           <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>

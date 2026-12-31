@@ -222,8 +222,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
   const engDotKind = engineStatusDotKind(eng, cliTestStates);
   const [popover, setPopover] = useState<Popover>(null);
 
-  const wsThreads = (wb.chatThreads ?? []).filter((t) => !t.workspaceId || t.workspaceId === wb.activeWorkspaceId);
-  const visibleThreads = wsThreads.length ? wsThreads : wb.chatThreads ?? [];
+  const projectThreadIds = new Set(wb.projects.map((p) => p.threadId).filter(Boolean));
+  const visibleThreads = (wb.chatThreads ?? []).filter(
+    (t) => (!t.workspaceId || t.workspaceId === wb.activeWorkspaceId) && !projectThreadIds.has(t.id),
+  );
   const activeThreadId = store ? (wb.activeThreadId ?? "") : (visibleThreads[0]?.id ?? "");
   // MOCK 容器不含 homeComposerIntent；无 Provider 时回退原型默认 quick，外观零漂移。
   const intent = wb.homeComposerIntent ?? "quick";
@@ -391,6 +393,13 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       return { prjId, newThreadId };
     };
     const { prjId, newThreadId } = createProjectAndOpen();
+    if (intent === "project") {
+      // Reset any local draft streaming feedback so Home stays clean.
+      setGenStream("");
+      setGenFinal(null);
+      setGenError(null);
+      setGenPhase("idle");
+    }
     // Infer target form from input text locally (never requires a manual selector).
     const resolvedForm: DraftForm = resolveAutoForm(text, []);
     // Media generation uses the media provider config; text uses writing engines.
@@ -537,6 +546,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         } else if (snap.phase === "failed") {
           const message = snap.error ?? "Generation failed. Retry or check engine settings.";
           if (msgId) act({ type: "chat/updateMessage", messageId: msgId, patch: { genStatus: "failed", genError: message } });
+          if (target?.projectId) {
+            act({ type: "ui/toast", text: `Could not generate: ${message}` });
+          }
           setGenError(message);
         }
       },

@@ -373,21 +373,23 @@ describe("CV-76 T7 活动（G01–G08）", () => {
     expect(ui.state().plans[0].autoApprove).toBe(before);
   });
 
-  it("AC-76-G08-1 演示按钮保持 data-demo，Confirm & Publish 不再是演示按钮", async () => {
+  it("AC-76-G08-1 Dry run does not write; Prepare schedule writes draft slots", async () => {
     const ui = mount("campaigns");
-    const before = ui.state().plans[0].status;
-    for (const id of ["campDryRunBtn", "campPrepareBtn"]) {
-      const btn = ui.getByTestId(id);
-      expect(btn.getAttribute("data-demo")).toBe("true");
-      await click(btn);
-      expect(ui.state().toast).toMatch(/demo/i);
-    }
+    const dryBtn = ui.getByTestId("campDryRunBtn");
+    await click(dryBtn);
+    expect(ui.state().toast).toMatch(/nothing written/i);
+    expect(ui.state().dirty).toBe(false);
+
+    const prepBtn = ui.getByTestId("campPrepareBtn");
+    expect(prepBtn.getAttribute("data-demo")).toBeNull();
+    await click(prepBtn);
+    expect(ui.state().toast).toMatch(/draft slot/i);
+    expect(ui.state().dirty).toBe(true);
+
     const pubBtn = ui.getByTestId("campPublishBtn");
     expect(pubBtn.getAttribute("data-demo")).toBeNull();
     await click(pubBtn);
     expect(ui.state().toast).not.toMatch(/demo/i);
-    expect(ui.state().plans[0].status).toBe(before);
-    expect(ui.state().dirty).toBe(false);
   });
   it("AC-76-G08-2 D-1 A 不适用真实发布：往返后 status 未变", async () => {
     const ui = mount("campaigns");

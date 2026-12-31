@@ -29,6 +29,7 @@ import {
   useSocialStatusOptional,
   useXState,
   type BlueskyConnectionState,
+  type PlatformConnectionState,
   type XConnectionState,
 } from "../state/socialStatus";
 import type { WorkbenchAction } from "../state/actions";
@@ -40,25 +41,29 @@ const ERROR = "Failed to load personas: retry or restart the core";
 const GROUPS = ["Connected", "", "Coming soon · Global", "Coming soon · Chinese"];
 const GROUP_SUBS = ["publishing here already", "you bring the credential", "no adapter shipped yet", "no adapter shipped yet"];
 
-/// Single destination card: Bluesky and X show real connection state (Connected / Expired /
-/// Unreachable / Connect). All other platforms are Coming soon with no actions.
+/// Single destination card: all live-connectable platforms show real connection state
+/// (Connected / Expired / Unreachable / Connect / Manage). Unshipped platforms stay Coming soon.
 function DestCard({
   per,
   pid,
   bluesky,
   x,
+  accounts,
   act,
 }: {
   per: Persona;
   pid: string;
   bluesky: BlueskyConnectionState;
   x: XConnectionState;
+  accounts?: Record<string, PlatformConnectionState>;
   act: (a: WorkbenchAction) => void;
 }) {
   const acc = per.accounts?.[pid] ?? { connected: false, handle: "", followers: "" };
   const isBluesky = pid === "bluesky";
   const isX = pid === "x";
-  const isLive = isPlatformLiveConnected(pid, bluesky, x);
+  const liveConn = accounts?.[pid];
+  const isLive = isPlatformLiveConnected(pid, bluesky, x, accounts);
+  const displayName = PLATFORM_NAME[pid] ?? pid;
 
   let badgeCls: string | null = "badge-soon";
   let badgeText: string | null = "Coming soon";
@@ -206,6 +211,86 @@ function DestCard({
         Connect
       </button>
     );
+  } else if (isLive) {
+    badgeCls = "badge-active";
+    badgeText = "Connected";
+    sub = liveConn?.handle || acc.handle || "connected";
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-light pill-sm"
+        data-testid={`personaManage-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id, manage: true },
+          })
+        }
+      >
+        Manage
+      </button>
+    );
+  } else if (isPlatformLiveConnectable(pid) && liveConn?.status === "expired") {
+    badgeCls = "badge-amber";
+    badgeText = "Expired";
+    sub = liveConn.handle ? `${liveConn.handle} · authorization expired` : `Authorization expired — reconnect ${displayName}`;
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-dark pill-sm"
+        data-testid={`personaConnect-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id },
+          })
+        }
+      >
+        Reconnect
+      </button>
+    );
+  } else if (isPlatformLiveConnectable(pid) && liveConn?.status === "unreachable") {
+    badgeCls = "badge-neutral";
+    badgeText = "Unreachable";
+    sub = liveConn.handle ? `${liveConn.handle} · could not verify` : `Could not reach ${displayName}`;
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-dark pill-sm"
+        data-testid={`personaConnect-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id },
+          })
+        }
+      >
+        Reconnect
+      </button>
+    );
+  } else if (isPlatformLiveConnectable(pid)) {
+    badgeCls = null;
+    badgeText = null;
+    sub = `Connect your ${displayName} account`;
+    action = (
+      <button
+        type="button"
+        className="pill-btn pill-dark pill-sm"
+        data-testid={`personaConnect-${pid}`}
+        onClick={() =>
+          act({
+            type: "ui/openDialog",
+            id: "socialAuthDialog",
+            payload: { platformId: pid, personaId: per.id },
+          })
+        }
+      >
+        Connect
+      </button>
+    );
   }
   return (
     <div className="card od-row" style={{ justifyContent: "space-between", gap: "12px" }}>
@@ -232,6 +317,7 @@ function DestSection({
   per,
   bluesky,
   x,
+  accounts,
   testid,
   act,
 }: {
@@ -241,6 +327,7 @@ function DestSection({
   per: Persona;
   bluesky: BlueskyConnectionState;
   x: XConnectionState;
+  accounts?: Record<string, PlatformConnectionState>;
   testid: string;
   act: (a: WorkbenchAction) => void;
 }) {
@@ -260,7 +347,7 @@ function DestSection({
       </div>
       <div className="accounts-grid" data-testid={testid}>
         {list.map((pid) => (
-          <DestCard key={pid} per={per} pid={pid} bluesky={bluesky} x={x} act={act} />
+          <DestCard key={pid} per={per} pid={pid} bluesky={bluesky} x={x} accounts={accounts} act={act} />
         ))}
       </div>
     </>
@@ -467,7 +554,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
       </div>
       <div className="od-stack" style={{ "--od-gap": "10px" } as React.CSSProperties}>
         {sections.map((s, i) => (
-          <DestSection key={GROUPS[i] || `group-${i}`} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} bluesky={bluesky} x={x} testid={s.testid} act={act} />
+          <DestSection key={GROUPS[i] || `group-${i}`} label={GROUPS[i]} sub={GROUP_SUBS[i]} list={s.list} per={per} bluesky={bluesky} x={x} accounts={socialCtx?.accounts} testid={s.testid} act={act} />
         ))}
       </div>
     </div>

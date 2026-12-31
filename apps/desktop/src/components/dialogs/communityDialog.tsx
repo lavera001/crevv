@@ -9,6 +9,7 @@ import type { Workflow, WorkflowStep } from "../../bridge-contract.draft";
 import { useAvailableEngines } from "../../lib/engines";
 import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
+import { navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogRow, type DialogProps } from "./bits";
@@ -51,8 +52,8 @@ export function CommunityDialog({ onClose, payload }: DialogProps) {
   const remix = () => {
     dispatch({ type: "community/remix", communityId: template.id });
     dispatch({ type: "ui/toast", text: `Remixed "${template.title}"` });
-    dispatch({ type: "nav/set", nav: "studio" });
     onClose();
+    navigateWithStore(dispatch, "studio");
   };
 
   const fork = () => {
@@ -84,8 +85,8 @@ export function CommunityDialog({ onClose, payload }: DialogProps) {
     };
     dispatch({ type: "workflow/create", workflow });
     dispatch({ type: "ui/toast", text: `Forked "${template.title}"` });
-    dispatch({ type: "nav/set", nav: "workflows" });
     onClose();
+    navigateWithStore(dispatch, "workflows");
   };
 
   return (

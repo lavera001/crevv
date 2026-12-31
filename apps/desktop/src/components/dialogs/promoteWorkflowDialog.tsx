@@ -15,6 +15,7 @@ import {
 import { findFirstRunnableEngine } from "../../lib/workflowRunner";
 import { useWorkbenchData, useWorkbenchDispatch } from "../state/WorkbenchProvider";
 import type { CanvasNodeWithDraft, WorkflowStepWithMedia, WorkflowWithRun } from "../state/types";
+import { navigateWithStore } from "../navigate";
 import { Modal } from "../ui/Modal";
 import { DIALOG_TITLES } from "./ids";
 import { DialogInput, DialogRow, type DialogProps } from "./bits";
@@ -47,11 +48,15 @@ export function compileCanvasPreview(
   return { frozenLocks, dynamicSlots, autoGate, ignoredWireCount };
 }
 
-export function PromoteWorkflowDialog({ onClose }: DialogProps) {
+export function PromoteWorkflowDialog({ onClose, payload }: DialogProps) {
   const data = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
   const { engines } = useAvailableEngines();
-  const board = data.canvas.boards.find((b) => b.id === data.canvas.activeBoardId) ?? data.canvas.boards[0];
+  const requestedBoardId = typeof payload?.boardId === "string" ? payload.boardId : undefined;
+  const board =
+    (requestedBoardId ? data.canvas.boards.find((b) => b.id === requestedBoardId) : undefined) ??
+    data.canvas.boards.find((b) => b.id === data.canvas.activeBoardId) ??
+    data.canvas.boards[0];
   const selectedIds = board?.selectedNodeIds ?? [];
   const [name, setName] = useState(board ? `${board.name.replace(" Board", "")} · Closed Loop` : "");
 
@@ -144,9 +149,9 @@ export function PromoteWorkflowDialog({ onClose }: DialogProps) {
       steps,
     };
     dispatch({ type: "workflow/promoteCanvas", workflow, sourceBoardId: board.id, scope });
-    dispatch({ type: "nav/set", nav: "workflows" });
     dispatch({ type: "ui/toast", text: `Promoted "${finalName}" to Workflows` });
     onClose();
+    navigateWithStore(dispatch, "workflows");
   };
 
   return (

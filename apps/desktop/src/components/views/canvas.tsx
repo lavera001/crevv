@@ -75,7 +75,6 @@ import {
 import { PageStates } from "../ui/PageStates";
 import { SecretUnlockModal } from "../ui/SecretUnlockModal";
 import { DarkSelect } from "../ui/DarkSelect";
-import { DialogTrigger } from "../dialogs/Trigger";
 import { RailGrip, UiIcon, type UiIconName } from "../icons";
 import { navigateTo } from "../navigate";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
@@ -3250,7 +3249,76 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
             <div className="od-stack side-stack">
               <div className="card-subtle"><div className="field-label">Canvas → Closed-Loop Workflow</div><p className="section-sub">Freeze refined nodes and promote them into a 3-layer Workflow: <strong>1. Memory Bible</strong> → <strong>2. Dynamic Input Slots</strong> → <strong>3. Auto-Gate &amp; Loop</strong>.</p></div>
               <div className="card-subtle od-stack summary-card"><strong className="summary-title">Board Summary</strong><div className="summary-line">{nodes.length} nodes · {wires.length} wires · {nodes.filter((n) => n.locked).length} locked</div></div>
-              <DialogTrigger id="promoteWorkflowDialog" testid="canvasPromoteBtn" className="pill-btn pill-dark promote-btn"><UiIcon name="workflow" size={14} /> Lock &amp; Promote to Workflow</DialogTrigger>
+              <button
+                type="button"
+                data-testid="canvasPromoteBtn"
+                className="pill-btn pill-dark promote-btn"
+                onClick={() => dispatch?.({ type: "ui/openDialog", id: "promoteWorkflowDialog", payload: board ? { boardId: board.id } : undefined })}
+              >
+                <UiIcon name="workflow" size={14} /> Lock &amp; Promote to Workflow
+              </button>
+              {board ? (
+                <div className="od-cluster" style={{ flexWrap: "wrap", gap: "6px" }}>
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="canvasAddToCampaignBtn"
+                    onClick={() => {
+                      const planId = `plan-${Date.now()}`;
+                      const todayIso = sharedData?.calendar.todayIso || new Date().toISOString().slice(0, 10);
+                      const assetIds = nodes
+                        .map((n) => (n as CanvasNodeWithDraft & { assetId?: string }).assetId)
+                        .filter((id): id is string => typeof id === "string" && id.length > 0);
+                      dispatch?.({
+                        type: "campaign/create",
+                        campaign: {
+                          id: planId,
+                          name: `${board.name.replace(" Board", "")} Campaign`,
+                          kind: "batch",
+                          startDate: todayIso,
+                          days: 7,
+                          perDay: 2,
+                          platforms: [...(sharedData?.studio.selectedPlatforms || [])],
+                          personaId: sharedData?.activePersonaId || "",
+                          autoApprove: false,
+                          status: "draft",
+                          assetIds,
+                          source: board.name,
+                          preparedAt: "",
+                          dryRunAt: "",
+                          expanded: false,
+                          lastAction: "Created from Canvas",
+                        },
+                      });
+                      dispatch?.({ type: "ui/toast", text: `Added "${board.name}" to Campaigns` });
+                      dispatch?.({ type: "nav/set", nav: "campaigns" });
+                      navigateTo("campaigns");
+                    }}
+                  >
+                    <UiIcon name="calendar" size={12} /> Add to Campaign
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn pill-outline pill-sm"
+                    data-testid="canvasScheduleOnCalendarBtn"
+                    onClick={() => {
+                      const summary = nodes.map((n) => n.title).slice(0, 5).join(", ");
+                      dispatch?.({
+                        type: "ui/openDialog",
+                        id: "calendarDialog",
+                        payload: {
+                          title: board.name.replace(" Board", ""),
+                          body: summary ? `Canvas nodes: ${summary}` : `Scheduled from ${board.name}`,
+                          platforms: [...(sharedData?.studio.selectedPlatforms || [])],
+                          sourceBoardId: board.id,
+                        },
+                      });
+                    }}
+                  >
+                    <UiIcon name="calendar" size={12} /> Schedule on Calendar
+                  </button>
+                </div>
+              ) : null}
             </div>
           )}
         </aside>

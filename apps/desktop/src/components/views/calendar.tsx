@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { MOCK_DESTINATIONS, getLocalTodayParts, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
+import { MOCK_DESTINATIONS, type Campaign, type CalendarEvent } from "../../bridge-contract.draft";
 import { createInitialWorkbenchData, createInitialWorkbenchUi } from "../state/initial";
 import {
   MARKETING_CALENDAR_DEFAULT_SELECTION,
@@ -62,33 +62,14 @@ import { PublishConfirmModal, type PublishErrorInfo, type PublishSlotItem } from
 import { DarkSelect } from "../ui/DarkSelect";
 import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
-import { navigateTo } from "../navigate";
+import { navigateTo, navigateWithStore } from "../navigate";
+import { buildPlanSlotEvents, planDateList } from "../../lib/planSlots";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Failed to load calendar data: make sure crevv-core is running";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/// 原型 planTimes()：计划发布时间槽（perDay 个，均匀分布）。
-function planTimes(plan: Campaign): string[] {
-  const n = Math.max(1, Number(plan.perDay) || 1);
-  return Array.from({ length: n }, (_, i) => {
-    const hour = 9 + Math.round((i * 11) / Math.max(1, n - 1 || 1));
-    return `${String(Math.min(23, hour)).padStart(2, "0")}:00`;
-  });
-}
-
-/// 原型 planDateList()：startDate 起逐日 ISO 列表。
-function planDateList(plan: Campaign): string[] {
-  const days = Math.max(1, Number(plan.days) || 1);
-  const [y, m, d] = (plan.startDate || getLocalTodayParts().todayIso).split("-").map(Number);
-  return Array.from({ length: days }, (_, i) => {
-    const dt = new Date(y, m - 1, d);
-    dt.setDate(dt.getDate() + i);
-    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-  });
-}
 
 /// 原型 planTotal() / planSpanLabel() / planChannelSummary()。
 const planTotal = (plan: Campaign) => Math.max(0, Number(plan.perDay) || 0) * Math.max(0, Number(plan.days) || 0);
@@ -580,22 +561,7 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
 
   /// Write draft slots for a plan. Never fabricates "published" status without a real publish.
   const writePlanSlots = (plan: Campaign, status: "draft") => {
-    const times = planTimes(plan);
-    const events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }> = [];
-    planDateList(plan).forEach((iso, di) => {
-      times.forEach((time, ti) => {
-        events.push({
-          id: `ev-${plan.id}-${di}-${ti}-${stamp()}`,
-          date: iso,
-          time,
-          title: `${plan.name} · ${String(di + 1).padStart(2, "0")}.${ti + 1}`,
-          body: `Batch slot from “${plan.name}” — ${plan.perDay}/day for ${plan.days} days.`,
-          personaId: plan.personaId,
-          platforms: [...(plan.platforms || [])],
-          assetIds: [...(plan.assetIds || [])],
-        });
-      });
-    });
+    const events = buildPlanSlotEvents(plan, stamp());
     act({ type: "calendar/writePlanSlots", planId: plan.id, status, events, preparedAt: "Prepared just now" });
   };
 
@@ -1027,6 +993,62 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                         {run.reason}
                       </span>
                     ) : null}
+                    {(ev.workflowId || ev.sourceBoardId || ev.planId || ev.projectId) ? (
+                      <div className="od-cluster" style={{ gap: "6px", flexWrap: "wrap" }}>
+                        {ev.workflowId ? (
+                          <button
+                            type="button"
+                            className="badge-pill badge-sky"
+                            data-testid={`cal-agenda-link-wf-${ev.id}`}
+                            onClick={() => {
+                              act({ type: "workflow/setActive", workflowId: ev.workflowId! });
+                              navigateWithStore(dispatch, "workflows");
+                            }}
+                          >
+                            Workflow ›
+                          </button>
+                        ) : null}
+                        {ev.sourceBoardId ? (
+                          <button
+                            type="button"
+                            className="badge-pill badge-neutral"
+                            data-testid={`cal-agenda-link-canvas-${ev.id}`}
+                            onClick={() => {
+                              act({ type: "canvas/setActiveBoard", boardId: ev.sourceBoardId! });
+                              navigateWithStore(dispatch, "canvas");
+                            }}
+                          >
+                            Canvas ›
+                          </button>
+                        ) : null}
+                        {ev.planId ? (
+                          <button
+                            type="button"
+                            className="badge-pill badge-neutral"
+                            data-testid={`cal-agenda-link-campaign-${ev.id}`}
+                            onClick={() => {
+                              act({ type: "campaign/setActive", planId: ev.planId! });
+                              navigateWithStore(dispatch, "campaigns");
+                            }}
+                          >
+                            Campaign ›
+                          </button>
+                        ) : null}
+                        {ev.projectId ? (
+                          <button
+                            type="button"
+                            className="badge-pill badge-neutral"
+                            data-testid={`cal-agenda-link-project-${ev.id}`}
+                            onClick={() => {
+                              act({ type: "project/switch", projectId: ev.projectId, nav: "project" });
+                              navigateTo("project");
+                            }}
+                          >
+                            Project ›
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="od-cluster" style={{ flexWrap: "wrap" }}>
                     {ev.status === "published" ? null : locked ? (
@@ -1054,6 +1076,15 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                     <button type="button" className="pill-btn pill-sky pill-sm" data-testid={`cal-agenda-studio-${ev.id}`} onClick={() => onStudio(ev)}>Open in Studio</button>
                     <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-duplicate-${ev.id}`} onClick={() => onCopy(ev)}>Duplicate</button>
                     <button type="button" className="pill-btn pill-light pill-sm" data-testid={`cal-agenda-edit-${ev.id}`} onClick={() => onOpenEvent(ev)}>Edit</button>
+                    <button
+                      type="button"
+                      className="pill-btn pill-danger pill-sm"
+                      data-testid={`cal-agenda-delete-${ev.id}`}
+                      aria-label={`Delete ${ev.title}`}
+                      onClick={() => act({ type: "calendar/deleteEvent", eventId: ev.id })}
+                    >
+                      Delete
+                    </button>
                   </div>
                 </div>
               );

@@ -505,10 +505,16 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   /// CV-75 L15（D-9 选项 A）：+Canvas —— 落在 active board（原型 140+offset / 120+offset），
   /// 写回后切页（INV-75-07）。
   const sendToCanvas = (item: LibraryAsset) => {
-    const board = wb.canvas.boards[0];
-    if (board) {
-      act({ type: "canvas/addNodeFromAsset", boardId: board.id, assetId: item.id, nodeId: `node-${Date.now()}`, x: 140, y: 120 });
+    const board =
+      wb.canvas.boards.find((b) => b.id === wb.canvas.activeBoardId) ??
+      wb.canvas.boards[0];
+    if (!board) {
+      act({ type: "ui/toast", text: "Could not connect: no canvas board found" });
+      return;
     }
+    act({ type: "canvas/addNodeFromAsset", boardId: board.id, assetId: item.id, nodeId: `node-${Date.now()}`, x: 140, y: 120 });
+    act({ type: "canvas/setActiveBoard", boardId: board.id });
+    act({ type: "ui/toast", text: `Added to "${board.name}"` });
     act({ type: "nav/set", nav: "canvas" });
     navigateTo("canvas");
   };
@@ -530,17 +536,23 @@ export function LibraryView({ state = "populated" }: { state?: ViewState }) {
   /// CV-75 L09（D-7 选项 A）：批量条四动作（原型 :8766-8810）。
   const selectedIds = wb.librarySelectedIds ?? [];
   const bulkToCanvas = () => {
-    const board = wb.canvas.boards[0];
+    const board =
+      wb.canvas.boards.find((b) => b.id === wb.canvas.activeBoardId) ??
+      wb.canvas.boards[0];
     const ids = [...selectedIds];
-    if (board) {
-      ids.forEach((id, idx) => {
-        act({
-          type: "canvas/addNodeFromAsset", boardId: board.id, assetId: id,
-          nodeId: `node-bulk-${Date.now()}-${idx}`,
-          x: 120 + (idx % 3) * 300, y: 120 + Math.floor(idx / 3) * 240,
-        });
-      });
+    if (!board) {
+      act({ type: "ui/toast", text: "Could not connect: no canvas board found" });
+      return;
     }
+    ids.forEach((id, idx) => {
+      act({
+        type: "canvas/addNodeFromAsset", boardId: board.id, assetId: id,
+        nodeId: `node-bulk-${Date.now()}-${idx}`,
+        x: 120 + (idx % 3) * 300, y: 120 + Math.floor(idx / 3) * 240,
+      });
+    });
+    act({ type: "canvas/setActiveBoard", boardId: board.id });
+    act({ type: "ui/toast", text: `Added ${ids.length} item(s) to "${board.name}"` });
     act({ type: "library/clearSelection" });
     act({ type: "nav/set", nav: "canvas" });
     navigateTo("canvas");
