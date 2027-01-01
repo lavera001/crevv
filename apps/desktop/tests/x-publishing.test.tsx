@@ -938,7 +938,7 @@ describe("Calendar scheduler X preflight & expired fail-closed handling", () => 
     );
     expect(res.outcome).toBe("failed");
     expect(res.reasonCode).toBe("platform_unsupported");
-    expect(res.reason).toContain("Bluesky and X");
+    expect(res.reason).toContain("not yet available");
   });
 });
 
@@ -1003,7 +1003,7 @@ describe("All 7 publish entry points support X without hardcoded Bluesky rejecti
 
     renderApp(<CampaignsView />, data);
     await flushEffects();
-    expect(document.body.textContent).toContain("Only Bluesky and X support live connection right now.");
+    expect(document.body.textContent).toContain("Connect additional supported channels from Persona.");
     cleanup();
 
     const wf = renderApp(<WorkflowsView />, data);

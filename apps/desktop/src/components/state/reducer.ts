@@ -484,7 +484,6 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             : d.studioByProject;
           nextData.studio = d.studioByProject[nextPrj.id] ?? d.studio;
           nextData.activeProjectId = nextPrj.id;
-          nextData.activeWorkspaceId = nextPrj.workspaceId;
           if (nextPrj.boardId) nextData.canvas = { ...d.canvas, activeBoardId: nextPrj.boardId };
           if (nextPrj.threadId) nextData.activeThreadId = nextPrj.threadId;
         } else {

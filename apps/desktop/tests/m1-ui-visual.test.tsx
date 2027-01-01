@@ -2,7 +2,7 @@
 // Covers what the visual port added: SVG wires, the inspector following node
 // selection, topbar/sidebar chrome and the contract hooks that moved.
 // m1-ui-visual-b2 — studio / library / calendar 默认态移植断言（见文件尾 describe）。
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { cleanup, click, render } from "./render-utils";
 import { App } from "../src/App";
@@ -21,7 +21,8 @@ import { addDaysLocalIso, getLocalTodayParts } from "../src/bridge-contract.draf
 import { currentInvoke, setInvoke } from "../src/bridge";
 import { resetEnginesCacheForTests } from "../src/lib/engines";
 
-afterEach(() => {
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(2026, 11, 16, 10, 0, 0)); });
+afterEach(() => { vi.useRealTimers();
   cleanup();
 });
 

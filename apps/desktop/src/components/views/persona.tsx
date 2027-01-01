@@ -543,6 +543,7 @@ export function PersonaView({ state = "populated" }: { state?: ViewState }) {
               data-testid={`personaChip-${p.id}`}
               onClick={() => {
                 if (p.id === per.id) {
+                  act({ type: "persona/setActive", personaId: p.id });
                   act({ type: "nav/set", nav: "home" });
                   navigateTo("home");
                   act({ type: "ui/toast", text: `Entered ${p.name}'s space` });

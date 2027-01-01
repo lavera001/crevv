@@ -26,3 +26,20 @@ describe("home blank on return", () => {
     expect(next.data.homeComposerDraft).toBe("");
   });
 });
+describe("UI random-click UX order", () => {
+  it("seeded random nav clicks, return Home always blank", () => {
+    const navs = ["persona","home","project","studio","canvas","workflows","campaigns","calendar"] as const;
+    let seed = 42; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    let state = { data: createInitialWorkbenchData(), ui: createInitialWorkbenchUi(), dirty: false } as never;
+    for (let i = 0; i < 200; i++) {
+      const nav = navs[Math.floor(rnd() * navs.length)];
+      state = workbenchReducer(state, { type: "nav/set", nav } as never) as never;
+      if (nav === "home") {
+        expect((state as {data:{activeThreadId:string}}).data.activeThreadId).toBe("");
+        expect((state as {data:{homeComposerDraft:string}}).data.homeComposerDraft).toBe("");
+      }
+    }
+    state = workbenchReducer(state, { type: "nav/set", nav: "home" } as never) as never;
+    expect((state as {data:{activeNav:string}}).data.activeNav).toBe("home");
+  });
+});
