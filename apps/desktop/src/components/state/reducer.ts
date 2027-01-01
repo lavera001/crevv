@@ -44,6 +44,15 @@ type LibraryAssetT = WorkbenchStore["data"]["library"][number];
 type CanvasNodeT = NonNullable<WorkbenchStore["data"]["canvas"]["boards"][number]["nodes"]>[number];
 type StudioPictureFrameT = WorkbenchStore["data"]["studio"]["pictureGallery"][number];
 type CalendarEventT = WorkbenchStore["data"]["calendar"]["events"][number];
+
+function ensureDistributeEvolve<T extends { steps: Array<{ id: string; kind: string; title: string; detail?: string; provider?: string; tool?: string; enabled?: boolean }> }>(wf: T): T {
+  const kinds = new Set(wf.steps.filter((st) => st.enabled !== false).map((st) => st.kind)); wf = { ...wf, steps: wf.steps.map((st) => ["approval","publish","evolve"].includes(st.kind) && st.enabled === false ? { ...st, enabled: true } : st) };
+  const add: T["steps"] = [];
+  if (!kinds.has("approval")) add.push({ id: "step-04a-approval", kind: "approval", title: "04a User approval", detail: "You approve before Distribute", provider: "you", enabled: true });
+  if (!kinds.has("publish")) add.push({ id: "step-04-distribute", kind: "publish", title: "04 Distribute", detail: "Creates a pending confirmation before publishing", provider: "", tool: "Platform confirmation", enabled: true });
+  if (!kinds.has("evolve")) add.push({ id: "step-05-evolve", kind: "evolve", title: "05 Evolve", detail: "Collect feedback and improve later posts", provider: "", enabled: true });
+  return add.length ? { ...wf, steps: [...wf.steps, ...add] } : wf;
+}
 type WorkflowStepT = WorkbenchStore["data"]["workflows"][number]["steps"][number];
 type CommunityTemplateT = WorkbenchStore["data"]["community"][number];
 /// CV-50：provider 草稿字段不在冻结的 SettingsState 契约内，用局部形状 cast 读写。
@@ -988,6 +997,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       }
       const prev = store.data.calendar.events.find((x) => x.id === ev.id);
       const exists = Boolean(prev);
+      if (ev.draftId && ev.planId && store.data.calendar.events.some((x) => x.id !== ev.id && x.planId === ev.planId && x.draftId === ev.draftId)) {
+        warnInvalid("calendar/upsertEvent: duplicate draftId in plan");
+        return store;
+      }
       let scheduleRuns = store.data.calendar.scheduleRuns;
       let nextEv: CalendarEventWithDraft = ev;
       if (prev?.scheduleRun) {
@@ -1476,7 +1489,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         ...store,
         data: {
           ...store.data,
-          workflows: [wf, ...store.data.workflows.filter((x) => x.id !== wf.id)],
+          workflows: [ensureDistributeEvolve(wf), ...store.data.workflows.filter((x) => x.id !== wf.id)],
           activeWorkflowId: wf.id,
           workflowRunStep: 0,
         },
@@ -1498,7 +1511,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         ...store,
         data: {
           ...store.data,
-          workflows: [wf, ...store.data.workflows],
+          workflows: [ensureDistributeEvolve(wf), ...store.data.workflows],
           activeWorkflowId: wf.id,
         },
         dirty: true,
@@ -2202,6 +2215,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "calendar/bindDraft": {
       const target = store.data.calendar.events.find((e) => e.id === action.eventId);
       if (!target) return store;
+      if (action.draftId && target.planId && store.data.calendar.events.some((e) => e.id !== action.eventId && e.planId === target.planId && e.draftId === action.draftId)) {
+        return { ...store, ui: { ...store.ui, toast: { id: (store.ui.toast?.id ?? 0) + 1, text: "That draft is already bound to another slot in this plan" } } };
+      }
+
       if ((target.draftId ?? "") === (action.draftId ?? "")) return store;
       if (isScheduleRunLocked(target.scheduleRun)) {
         return withBlockedScheduleToast(store);
@@ -2232,7 +2249,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         warnInvalid(`calendar/copyEvent: duplicate id "${action.newId}"`);
         return store;
       }
-      const { scheduleRun: _stripped, ...copyBase } = src;
+      const { scheduleRun: _stripped, draftId: _draft, ...copyBase } = src as typeof src & { draftId?: string };
       return {
         ...store,
         data: { ...store.data, calendar: { ...store.data.calendar, events: [...store.data.calendar.events, { ...copyBase, id: action.newId }] } },
@@ -2242,6 +2259,11 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     case "calendar/writePlanSlots": {
       if (!store.data.plans.some((p) => p.id === action.planId)) {
         warnInvalid(`calendar/writePlanSlots: unknown planId "${action.planId}"`);
+        return store;
+      }
+      const draftIds = action.events.map((e) => e.draftId).filter(Boolean);
+      if (new Set(draftIds).size !== draftIds.length) {
+        warnInvalid("calendar/writePlanSlots: duplicate draftId in plan slots");
         return store;
       }
       const ids = new Set(action.events.map((e) => e.id));
@@ -2275,9 +2297,10 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         bundleSummary: `Plan slot · ${e.title}`,
         projectId: store.data.activeProjectId,
         assetIds: e.assetIds,
+        ...((e.draftId || replaced.find((old) => old.date === e.date && old.time === e.time)?.draftId) ? { draftId: e.draftId || replaced.find((old) => old.date === e.date && old.time === e.time)?.draftId } : {}),
       }));
       const events = made.concat(store.data.calendar.events.filter((ev) => ev.planId !== action.planId));
-      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, preparedAt: action.preparedAt } : p));
+      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, preparedAt: action.preparedAt, status: p.status === "published" ? "published" : "prepared" } : p));
       return {
         ...store,
         data: {
@@ -2380,7 +2403,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     // Workflows
     case "workflow/setActive": {
       if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
-      return { ...store, data: { ...store.data, activeWorkflowId: action.workflowId } };
+      const workflows = store.data.workflows.map((w) => w.id === action.workflowId ? ensureDistributeEvolve(w) : w);
+      return { ...store, data: { ...store.data, workflows, activeWorkflowId: action.workflowId } };
     }
     case "workflow/delete": {
       if (!store.data.workflows.some((w) => w.id === action.workflowId)) return store;
@@ -2411,6 +2435,9 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, workflows }, dirty: true };
     }
     case "workflow/removeStep": {
+      const owner = store.data.workflows.find((w) => w.id === action.workflowId);
+      const step = owner?.steps.find((st) => st.id === action.stepId);
+      if (step && ["approval", "publish", "evolve"].includes(step.kind)) return store;
       const workflows = store.data.workflows.map((w) =>
         w.id === action.workflowId ? { ...w, steps: w.steps.filter((s) => s.id !== action.stepId) } : w,
       );

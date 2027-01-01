@@ -407,7 +407,7 @@ describe("CV-76 T7 工作流（W01–W13）", () => {
     const s = ui.state();
     expect(s.activeWorkflowId).toBe("wf-2");
     expect(ui.getByTestId("wfChip-wf-2").getAttribute("aria-pressed")).toBe("true");
-    expect(s.workflows.find((w: any) => w.id === "wf-2").steps.map((x: any) => x.id)).toEqual(["wst-1", "wst-2", "wst-3", "wst-4", "wst-5"]);
+    expect(s.workflows.find((w: any) => w.id === "wf-2").steps.map((x: any) => x.id)).toEqual(["wst-1", "wst-2", "wst-3", "wst-4", "wst-5", "step-05-evolve"]);
     expect(allByPrefix("wfStepDetail-wst-").length).toBeGreaterThan(0);
     expect(q("wfRestoreGateInlineBtn")).toBeNull();
   });

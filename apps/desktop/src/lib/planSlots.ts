@@ -9,6 +9,7 @@ export interface GeneratedPlanSlot {
   personaId: string;
   platforms: string[];
   assetIds: string[];
+  draftId?: string;
 }
 
 export function planTimes(plan: Campaign): string[] {
@@ -29,7 +30,7 @@ export function planDateList(plan: Campaign): string[] {
   });
 }
 
-export function buildPlanSlotEvents(plan: Campaign, stamp: string): GeneratedPlanSlot[] {
+export function buildPlanSlotEvents(plan: Campaign, stamp: string, draftIds: string[] = []): GeneratedPlanSlot[] {
   const times = planTimes(plan);
   const events: GeneratedPlanSlot[] = [];
   planDateList(plan).forEach((iso, di) => {
@@ -43,6 +44,7 @@ export function buildPlanSlotEvents(plan: Campaign, stamp: string): GeneratedPla
         personaId: plan.personaId,
         platforms: [...(plan.platforms || [])],
         assetIds: [...(plan.assetIds || [])],
+        ...(draftIds[events.length] ? { draftId: draftIds[events.length] } : {}),
       });
     });
   });
