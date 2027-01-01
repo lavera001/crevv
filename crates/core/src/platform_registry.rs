@@ -234,6 +234,19 @@ pub struct StrategyCard {
     pub recommended_formats: Vec<String>,
     pub auto_adapt_prompt_hint: String,
     pub preflight_rules: Vec<String>,
+    /// How this platform distributes content: recommendation | chronological |
+    /// search | community | subscription | messaging. Honest label, no weights.
+    #[serde(default)]
+    pub distribution_model: String,
+    /// Ordered plain-language signals this platform rewards most.
+    #[serde(default)]
+    pub primary_signals: Vec<String>,
+    /// What Crevv does for those signals (hook, share reason, completion).
+    #[serde(default)]
+    pub signal_guide: String,
+    /// Per-reach metric to watch after publishing and what to change if low.
+    #[serde(default)]
+    pub evolve_focus: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +456,10 @@ fn bluesky_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["short_post".into(), "thread".into()],
             auto_adapt_prompt_hint: "Condense to under 300 graphemes with a direct conversational opening and clean line breaks.".into(),
             preflight_rules: vec!["grapheme_limit_300".into(), "bsky_link_facets".into(), "hashtag_limit_3".into()],
+            distribution_model: "chronological".into(),
+            primary_signals: vec!["replies".into(), "reposts".into(), "likes".into()],
+            signal_guide: "No recommendation feed to game: post for the people already here, invite replies, and make replies, reposts, likes easy.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -521,6 +538,10 @@ fn x_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["short_post".into(), "punchy_thread".into()],
             auto_adapt_prompt_hint: "Rewrite for X's weighted 280-char limit with a sharp hook and at most 2 hashtags.".into(),
             preflight_rules: vec!["weighted_280".into(), "x_cost_estimate".into(), "hashtag_limit_2".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["replies".into(), "dwell time".into(), "reposts".into(), "likes".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so replies, dwell time, reposts can grow.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -597,6 +618,10 @@ fn mastodon_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["toot".into(), "cw_summary".into()],
             auto_adapt_prompt_hint: "Format for Mastodon's conversational tone under the instance character limit with CamelCase hashtags.".into(),
             preflight_rules: vec!["mastodon_dynamic_char_limit".into(), "mastodon_camelcase_hashtags".into(), "mastodon_cw_support".into()],
+            distribution_model: "chronological".into(),
+            primary_signals: vec!["replies".into(), "boosts".into(), "favourites".into()],
+            signal_guide: "No recommendation feed to game: post for the people already here, invite replies, and make replies, boosts, favourites easy.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::ApiAvailable,
@@ -673,6 +698,10 @@ fn nostr_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["kind1_note".into()],
             auto_adapt_prompt_hint: "Keep it crisp and factual for a chronological Nostr Kind 1 feed with the takeaway in the first two lines.".into(),
             preflight_rules: vec!["nostr_event_size".into(), "nostr_wss_relay_validation".into(), "nostr_secret_scan".into()],
+            distribution_model: "chronological".into(),
+            primary_signals: vec!["replies".into(), "reposts".into(), "reactions".into()],
+            signal_guide: "No recommendation feed to game: post for the people already here, invite replies, and make replies, reposts, reactions easy.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -736,6 +765,10 @@ fn lemmy_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["forum_post".into(), "link_with_summary".into()],
             auto_adapt_prompt_hint: "Rewrite as an informative Lemmy forum post with a factual title, brief summary, and discussion question.".into(),
             preflight_rules: vec!["lemmy_community_required".into(), "lemmy_title_required".into(), "lemmy_bare_link_warn".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["upvotes".into(), "comments".into(), "community fit".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for upvotes, comments, community fit.".into(),
+            evolve_focus: "Watch upvotes per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::ApiAvailable,
@@ -798,6 +831,10 @@ fn farcaster_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["cast".into()],
             auto_adapt_prompt_hint: "Compress into a tight Farcaster cast strictly under 320 UTF-8 bytes with a clear builder takeaway.".into(),
             preflight_rules: vec!["farcaster_utf8_320_bytes".into(), "farcaster_embed_url_check".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["replies".into(), "recasts".into(), "likes".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for replies, recasts, likes.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -859,6 +896,10 @@ fn wordpress_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["article_html".into(), "tutorial".into()],
             auto_adapt_prompt_hint: "Structure as a WordPress article using h2/h3 subheadings, concise paragraphs, and an SEO title under 65 chars.".into(),
             preflight_rules: vec!["wp_title_required".into(), "wp_h1_duplicate_warn".into(), "html_sanitization_check".into(), "draft_publish_mode".into()],
+            distribution_model: "search".into(),
+            primary_signals: vec!["search intent".into(), "reading completion".into(), "shares".into()],
+            signal_guide: "Match the words people search for, answer the intent early, and structure for search intent, reading completion, shares.".into(),
+            evolve_focus: "Watch search intent per reach after publishing; if it is low, next time match search words in the title and opening.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -919,6 +960,10 @@ fn ghost_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["newsletter".into(), "essay".into()],
             auto_adapt_prompt_hint: "Shape as a Ghost publication post with a clean headline, strong lede, and clear section rhythm.".into(),
             preflight_rules: vec!["ghost_title_required".into(), "ghost_h1_duplicate_warn".into(), "html_sanitization_check".into(), "draft_publish_mode".into()],
+            distribution_model: "subscription".into(),
+            primary_signals: vec!["email opens".into(), "clicks".into(), "replies".into(), "paid conversion".into()],
+            signal_guide: "Serve subscribers first: a subject or title worth opening, then depth that earns email opens, clicks, replies.".into(),
+            evolve_focus: "Watch email opens per reach after publishing; if it is low, next time make the subject line specific.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -979,6 +1024,10 @@ fn devto_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["technical_guide".into(), "tutorial_markdown".into()],
             auto_adapt_prompt_hint: "Format as a Dev.to technical Markdown article with problem/outcome intro, code fences, and up to 4 lowercase alphanumeric tags.".into(),
             preflight_rules: vec!["devto_title_required".into(), "devto_tags_max_4_alnum".into(), "markdown_fence_balance".into(), "draft_publish_mode".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["reactions".into(), "comments".into(), "reading time".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for reactions, comments, reading time.".into(),
+            evolve_focus: "Watch reactions per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::ApiAvailable,
@@ -1038,6 +1087,10 @@ fn hashnode_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["dev_blog_markdown".into()],
             auto_adapt_prompt_hint: "Structure as a Hashnode technical article with clean TOC headings and a problem-focused title.".into(),
             preflight_rules: vec!["hashnode_title_required".into(), "hashnode_publication_required".into(), "draft_publish_mode".into()],
+            distribution_model: "search".into(),
+            primary_signals: vec!["search intent".into(), "reactions".into(), "comments".into()],
+            signal_guide: "Match the words people search for, answer the intent early, and structure for search intent, reactions, comments.".into(),
+            evolve_focus: "Watch search intent per reach after publishing; if it is low, next time match search words in the title and opening.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1118,6 +1171,10 @@ fn medium_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["essay".into(), "case_study".into()],
             auto_adapt_prompt_hint: "Shape as a Medium narrative essay with a magazine headline, airy paragraphs, and clear subheadings.".into(),
             preflight_rules: vec!["medium_legacy_or_import".into(), "medium_title_required".into(), "medium_tags_max_5".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["reading time".into(), "claps".into(), "responses".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so reading time, claps, responses can grow.".into(),
+            evolve_focus: "Watch reading time per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -1179,6 +1236,10 @@ fn tumblr_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["npf_text".into(), "essay_short".into()],
             auto_adapt_prompt_hint: "Write in an expressive Tumblr NPF style with readable short blocks and natural-phrase tags.".into(),
             preflight_rules: vec!["tumblr_npf_1mb".into(), "tumblr_blog_required".into(), "tumblr_tag_sanitize".into(), "draft_publish_mode".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["reblogs".into(), "likes".into(), "tag discovery".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so reblogs, likes, tag discovery can grow.".into(),
+            evolve_focus: "Watch reblogs per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1239,6 +1300,10 @@ fn telegram_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["channel_broadcast".into()],
             auto_adapt_prompt_hint: "Format as a scannable Telegram channel update under 4,096 chars with a bold first line and concise bullets.".into(),
             preflight_rules: vec!["telegram_char_4096".into(), "telegram_markdownv2_escape".into(), "telegram_chat_id_format".into()],
+            distribution_model: "messaging".into(),
+            primary_signals: vec!["views".into(), "forwards".into(), "reactions".into()],
+            signal_guide: "Direct channel, no public algorithm: be useful in one glance and make views, forwards, reactions effortless.".into(),
+            evolve_focus: "Watch views per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -1315,6 +1380,10 @@ fn discord_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["announcement".into(), "changelog".into()],
             auto_adapt_prompt_hint: "Format for Discord under 2,000 chars with bold title, crisp bullets, and no @everyone/@here mentions.".into(),
             preflight_rules: vec!["discord_char_2000".into(), "discord_webhook_host_check".into(), "discord_everyone_warn".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["replies".into(), "reactions".into(), "thread activity".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for replies, reactions, thread activity.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -1390,6 +1459,10 @@ fn slack_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["workspace_update".into()],
             auto_adapt_prompt_hint: "Format in Slack mrkdwn (*single asterisks* for bold, <url|label> links) with status-first bullets.".into(),
             preflight_rules: vec!["slack_mrkdwn_bold_warn".into(), "slack_channel_mention_warn".into(), "slack_length_check".into()],
+            distribution_model: "messaging".into(),
+            primary_signals: vec!["replies".into(), "reactions".into(), "saves".into()],
+            signal_guide: "Direct channel, no public algorithm: be useful in one glance and make replies, reactions, saves effortless.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -1459,6 +1532,10 @@ fn linkedin_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Text insight post".into(), "PDF document carousel".into(), "Single chart/image + story".into()],
             auto_adapt_prompt_hint: "Rewrite as a sharp first-person LinkedIn practitioner post under 3,000 chars with a strong hook in the first 210 chars.".into(),
             preflight_rules: vec!["linkedin_commentary_3000".into(), "linkedin_fold_210".into(), "linkedin_version_header".into(), "linkedin_org_scope".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["comments".into(), "dwell time".into(), "reposts".into(), "saves".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so comments, dwell time, reposts can grow.".into(),
+            evolve_focus: "Watch comments per reach after publishing; if it is low, next time invite a concrete reply.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1535,6 +1612,10 @@ fn pinterest_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["2:3 vertical infographic".into(), "How-to step graphic".into(), "Inspiration photo + destination link".into()],
             auto_adapt_prompt_hint: "Write an SEO-rich Pinterest title (<= 100 chars), description (<= 800 chars), and concise alt text (<= 500 chars).".into(),
             preflight_rules: vec!["pinterest_image_required".into(), "pinterest_board_required".into(), "pinterest_title_100".into(), "pinterest_desc_800".into(), "pinterest_alt_500".into(), "pinterest_sandbox_warn".into()],
+            distribution_model: "search".into(),
+            primary_signals: vec!["saves".into(), "outbound clicks".into(), "search keywords".into()],
+            signal_guide: "Match the words people search for, answer the intent early, and structure for saves, outbound clicks, search keywords.".into(),
+            evolve_focus: "Watch saves per reach after publishing; if it is low, next time add a save-worthy checklist or reference.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1606,6 +1687,10 @@ fn dribbble_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["UI shot (800x600 PNG/JPG)".into(), "Micro-interaction GIF (800x600, <= 8 MB)".into()],
             auto_adapt_prompt_hint: "Write a concise Dribbble shot title (<= 64 chars), brief process description, and up to 12 precise design tags.".into(),
             preflight_rules: vec!["dribbble_image_required".into(), "dribbble_dimensions_4_3".into(), "dribbble_max_8mb".into(), "dribbble_title_64".into(), "dribbble_tags_12".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["likes".into(), "comments".into(), "saves".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for likes, comments, saves.".into(),
+            evolve_focus: "Watch likes per reach after publishing; if it is low, next time make the payoff land harder.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1675,6 +1760,10 @@ fn twitch_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Live chat announcement (<= 500 chars)".into(), "Clip trigger from active stream/VOD".into()],
             auto_adapt_prompt_hint: "Condense into a punchy Twitch chat announcement under 500 chars leading with the time or action.".into(),
             preflight_rules: vec!["twitch_announcement_500".into(), "twitch_broadcaster_verified".into(), "twitch_no_vod_upload".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["watch time".into(), "chat activity".into(), "follows".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so watch time, chat activity, follows can grow.".into(),
+            evolve_focus: "Watch watch time per reach after publishing; if it is low, next time earn the next second earlier.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1743,6 +1832,10 @@ fn reddit_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Detailed text discussion (self post)".into(), "Data/case breakdown".into(), "Direct link with context comment".into()],
             auto_adapt_prompt_hint: "Rewrite as a peer-to-peer Reddit post in Markdown with a factual non-clickbait title and no promotional fluff.".into(),
             preflight_rules: vec!["reddit_title_required".into(), "reddit_subreddit_required".into(), "reddit_legacy_api_notice".into(), "reddit_subreddit_rules".into()],
+            distribution_model: "community".into(),
+            primary_signals: vec!["upvotes".into(), "comments".into(), "subreddit fit".into()],
+            signal_guide: "Fit the community first: contribute before promoting, and design for upvotes, comments, subreddit fit.".into(),
+            evolve_focus: "Watch upvotes per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -1805,6 +1898,10 @@ fn threads_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Single punchy take (<= 500 chars)".into(), "Reply chain".into(), "Image + short question".into()],
             auto_adapt_prompt_hint: "Condense into a conversational Threads take under 500 chars leading with the opinion and ending with a one-sentence question.".into(),
             preflight_rules: vec!["threads_text_500".into(), "threads_public_media_url".into(), "threads_carousel_ai_parent_only".into(), "threads_publishing_limit_250".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["replies".into(), "reposts".into(), "likes".into(), "watch time".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so replies, reposts, likes can grow.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1868,6 +1965,10 @@ fn instagram_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["9:16 Reel".into(), "4:5 educational carousel".into(), "Single high-contrast photo".into()],
             auto_adapt_prompt_hint: "Write an Instagram caption under 2,200 chars with searchable keywords in the first 125 chars and 3-5 niche hashtags.".into(),
             preflight_rules: vec!["instagram_media_required".into(), "instagram_caption_2200".into(), "instagram_public_image_url".into(), "instagram_publishing_limit_dynamic".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["sends per reach".into(), "watch time".into(), "likes per reach".into(), "saves".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so sends per reach, watch time, likes per reach can grow.".into(),
+            evolve_focus: "Watch sends per reach per reach after publishing; if it is low, next time give one specific person a reason to send it.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1931,6 +2032,10 @@ fn facebook_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Native photo + story".into(), "Short native video".into(), "Community discussion prompt".into()],
             auto_adapt_prompt_hint: "Write a warm, scannable Facebook Page post in 2-3 line paragraphs opening with a relatable scenario or question.".into(),
             preflight_rules: vec!["facebook_body_63206".into(), "facebook_page_target_required".into(), "facebook_buc_usage_monitor".into(), "facebook_v27_ai_label_post_update".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["shares".into(), "comments".into(), "watch time".into(), "reactions".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so shares, comments, watch time can grow.".into(),
+            evolve_focus: "Watch shares per reach after publishing; if it is low, next time sharpen the share reason.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -1995,6 +2100,10 @@ fn youtube_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["16:9 long-form video".into(), "9:16 YouTube Short".into(), "Chaptered tutorial".into()],
             auto_adapt_prompt_hint: "Write a sharp YouTube title under 100 chars and a description under 5,000 UTF-8 bytes with the hook in the first 2 lines, chapter placeholders, and focused tags.".into(),
             preflight_rules: vec!["youtube_video_required".into(), "youtube_title_100".into(), "youtube_description_5000_bytes".into(), "youtube_tags_500_chars".into(), "youtube_privacy_required".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["click-through".into(), "watch time".into(), "likes".into(), "shares".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so click-through, watch time, likes can grow.".into(),
+            evolve_focus: "Watch click-through per reach after publishing; if it is low, next time make the title and first frame promise clearer.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -2060,6 +2169,10 @@ fn tiktok_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["9:16 short video (15-60s)".into(), "Multi-slide Photo Mode carousel".into()],
             auto_adapt_prompt_hint: "Write a punchy TikTok caption under 2,200 UTF-16 units with search keywords and 3-5 targeted hashtags.".into(),
             preflight_rules: vec!["tiktok_media_required".into(), "tiktok_caption_2200_utf16".into(), "tiktok_explicit_privacy_required".into(), "tiktok_creator_info_required".into(), "tiktok_warn_self_only_unaudited".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["completion and rewatch".into(), "shares".into(), "comments".into(), "likes".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so completion and rewatch, shares, comments can grow.".into(),
+            evolve_focus: "Watch completion and rewatch per reach after publishing; if it is low, next time tighten the opening and add a rewatch payoff.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -2120,6 +2233,10 @@ fn soundcloud_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Original audio track (WAV/FLAC/MP3)".into(), "Podcast/voice episode".into(), "Demo/remix with rights proof".into()],
             auto_adapt_prompt_hint: "Write a SoundCloud track title under 255 chars and a description under 4,000 chars with credits, genre, and mood tags.".into(),
             preflight_rules: vec!["soundcloud_audio_required".into(), "soundcloud_file_4gb_limit".into(), "soundcloud_title_255".into(), "soundcloud_description_4000".into(), "soundcloud_genre_tags_recommended".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["plays".into(), "completion".into(), "reposts".into(), "likes".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so plays, completion, reposts can grow.".into(),
+            evolve_focus: "Watch plays per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -2246,6 +2363,10 @@ fn wechatmp_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Long-form HTML essay (news)".into(), "Image-text post (newspic)".into(), "Tutorial with summary box".into()],
             auto_adapt_prompt_hint: "Format as a WeChat Official Account article with a crisp title (<= 64 chars), 120-char digest, short 3-5 line mobile paragraphs, and clean subheadings.".into(),
             preflight_rules: vec!["wechatmp_title_64".into(), "wechatmp_digest_120".into(), "wechatmp_cover_image_for_draft".into(), "wechatmp_inline_html".into(), "wechatmp_ip_whitelist".into()],
+            distribution_model: "subscription".into(),
+            primary_signals: vec!["forwards".into(), "reading completion".into(), "likes".into(), "saves".into()],
+            signal_guide: "Serve subscribers first: a subject or title worth opening, then depth that earns forwards, reading completion, likes.".into(),
+            evolve_focus: "Watch forwards per reach after publishing; if it is low, next time sharpen the forward reason.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -2379,6 +2500,10 @@ fn weibo_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Short opinion post".into(), "3- or 9-image thread card".into(), "Topic-anchored update".into()],
             auto_adapt_prompt_hint: "Write a punchy Weibo post that hooks in the first 2 lines (under 140 chars if using API share.json), with up to 2 #Topic# tags and an engaging question.".into(),
             preflight_rules: vec!["weibo_140_char_fold".into(), "weibo_safe_domain_url".into(), "weibo_max_3_tags".into(), "weibo_image_check".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["reposts".into(), "comments".into(), "likes".into(), "topic fit".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so reposts, comments, likes can grow.".into(),
+            evolve_focus: "Watch reposts per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -2503,6 +2628,10 @@ fn kuaishou_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Vertical short video (MP4/MOV)".into(), "Authentic behind-the-scenes clip".into(), "Everyday utility demo".into()],
             auto_adapt_prompt_hint: "Write a direct, conversational Kuaishou caption under 500 chars with up to 5 #hashtags and zero off-platform contact prompts.".into(),
             preflight_rules: vec!["kuaishou_video_required".into(), "kuaishou_caption_500".into(), "kuaishou_max_5_tags".into(), "kuaishou_ai_label_reminder".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["completion".into(), "comments".into(), "likes".into(), "follows".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so completion, comments, likes can grow.".into(),
+            evolve_focus: "Watch completion per reach after publishing; if it is low, next time tighten the opening and cut dead seconds.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -2627,6 +2756,10 @@ fn bilibili_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["16:9 deep-dive video".into(), "Tutorial with chapter timestamps".into(), "Documentary / breakdown essay".into()],
             auto_adapt_prompt_hint: "Write an <= 80-char Bilibili title, an information-dense description under 2,000 chars with 00:00 chapter timestamps, and 3-10 precise tags.".into(),
             preflight_rules: vec!["bilibili_video_required".into(), "bilibili_title_80".into(), "bilibili_description_2000".into(), "bilibili_max_10_tags".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["completion".into(), "comments".into(), "favorites".into(), "likes".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so completion, comments, favorites can grow.".into(),
+            evolve_focus: "Watch completion per reach after publishing; if it is low, next time tighten the opening and cut dead seconds.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -2751,6 +2884,10 @@ fn douyin_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Vertical 9:16 short video".into(), "Swipeable image carousel".into(), "Search-friendly explainer clip".into()],
             auto_adapt_prompt_hint: "Write a punchy Douyin caption (50-150 chars preferred, max 1,000 chars), optional <= 30-char title, and 1-5 topic #hashtags with zero off-platform redirects.".into(),
             preflight_rules: vec!["douyin_media_required".into(), "douyin_title_30".into(), "douyin_caption_1000".into(), "douyin_max_5_tags".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["completion and rewatch".into(), "shares".into(), "comments".into(), "likes".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so completion and rewatch, shares, comments can grow.".into(),
+            evolve_focus: "Watch completion and rewatch per reach after publishing; if it is low, next time tighten the opening and add a rewatch payoff.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -2819,6 +2956,10 @@ fn toutiao_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Inverted-pyramid article".into(), "3-image horizontal feed post".into(), "Micro-post update".into()],
             auto_adapt_prompt_hint: "Write a mobile-friendly Toutiao Markdown article with a 5-30 char outcome-driven title, concrete examples, <= 5 tags, and zero external redirect links.".into(),
             preflight_rules: vec!["toutiao_title_5_30".into(), "toutiao_length_30000".into(), "toutiao_max_5_tags".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["click-through".into(), "reading completion".into(), "comments".into(), "shares".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so click-through, reading completion, comments can grow.".into(),
+            evolve_focus: "Watch click-through per reach after publishing; if it is low, next time make the title and first frame promise clearer.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -2887,6 +3028,10 @@ fn rednote_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["3:4 image carousel".into(), "Vertical tutorial note".into(), "Checklist guide".into()],
             auto_adapt_prompt_hint: "Write a first-person RedNote note with an <= 20-char search-keyword title, airy bullet points under 1,000 chars, 5-10 relevant # tags, and zero external URLs or contact solicitation.".into(),
             preflight_rules: vec!["rednote_title_20".into(), "rednote_length_1000".into(), "rednote_max_10_tags".into(), "rednote_media_required".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["saves".into(), "likes".into(), "comments".into(), "search keywords".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so saves, likes, comments can grow.".into(),
+            evolve_focus: "Watch saves per reach after publishing; if it is low, next time add a save-worthy checklist or reference.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -2955,6 +3100,10 @@ fn wechat_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Short social video".into(), "Moments-ready vertical clip".into(), "Linked OA teaser".into()],
             auto_adapt_prompt_hint: "Write a concise WeChat Channels caption under 1,000 chars with a 6-16 char short title for Moments preview cards, <= 5 # tags, and no raw external URLs.".into(),
             preflight_rules: vec!["wechat_short_title_6_16".into(), "wechat_caption_1000".into(), "wechat_max_5_tags".into(), "wechat_media_required".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["completion".into(), "forwards to friends".into(), "likes".into(), "comments".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so completion, forwards to friends, likes can grow.".into(),
+            evolve_focus: "Watch completion per reach after publishing; if it is low, next time tighten the opening and cut dead seconds.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3023,6 +3172,10 @@ fn zhihu_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Deep-dive column article".into(), "Data-backed breakdown".into(), "Methodology guide".into()],
             auto_adapt_prompt_hint: "Write a structured Zhihu Markdown column article with a <= 100-char How/Why/Breakdown title, crisp TL;DR opening, evidence-backed sections, 3-5 topic tags, and zero hard-sell external redirects.".into(),
             preflight_rules: vec!["zhihu_title_100".into(), "zhihu_length_50000".into(), "zhihu_max_5_tags".into()],
+            distribution_model: "search".into(),
+            primary_signals: vec!["upvotes".into(), "comments".into(), "favorites".into(), "search intent".into()],
+            signal_guide: "Match the words people search for, answer the intent early, and structure for upvotes, comments, favorites.".into(),
+            evolve_focus: "Watch upvotes per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3091,6 +3244,10 @@ fn ximalaya_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["Audio episode with show notes".into(), "Series deep dive".into(), "Timestamped recap".into()],
             auto_adapt_prompt_hint: "Write Ximalaya episode metadata with an <= 40-char episode number + benefit title, show notes under 5,000 chars with timestamped segments, <= 5 tags, and zero off-platform contact links.".into(),
             preflight_rules: vec!["ximalaya_title_40".into(), "ximalaya_notes_5000".into(), "ximalaya_max_5_tags".into(), "ximalaya_audio_required".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["plays".into(), "completion".into(), "subscriptions".into(), "comments".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so plays, completion, subscriptions can grow.".into(),
+            evolve_focus: "Watch plays per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3148,6 +3305,10 @@ fn substack_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["newsletter_issue".into(), "substack_note".into()],
             auto_adapt_prompt_hint: "Format as a Substack newsletter issue with a punchy <=60-char email subject title, <=110-char subtitle, clear H2 sections, one subscribe CTA, plus a standalone 200-char Substack Note teaser.".into(),
             preflight_rules: vec!["substack_subject_60".into(), "substack_subtitle_110".into(), "substack_publication_subdomain_valid".into()],
+            distribution_model: "subscription".into(),
+            primary_signals: vec!["email opens".into(), "clicks".into(), "paid conversion".into(), "restacks".into()],
+            signal_guide: "Serve subscribers first: a subject or title worth opening, then depth that earns email opens, clicks, paid conversion.".into(),
+            evolve_focus: "Watch email opens per reach after publishing; if it is low, next time make the subject line specific.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3224,6 +3385,10 @@ fn whatsapp_business_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["approved_template".into(), "session_update".into()],
             auto_adapt_prompt_hint: "Rewrite as a concise, opt-in-friendly WhatsApp Business message under 600 chars with a clear opening value line, one clean link or CTA, and zero spam triggers.".into(),
             preflight_rules: vec!["whatsapp_body_1024".into(), "whatsapp_e164_recipients".into(), "whatsapp_batch_cap_50".into(), "whatsapp_media_size_limit".into()],
+            distribution_model: "messaging".into(),
+            primary_signals: vec!["replies".into(), "read rate".into(), "clicks".into()],
+            signal_guide: "Direct channel, no public algorithm: be useful in one glance and make replies, read rate, clicks effortless.".into(),
+            evolve_focus: "Watch replies per reach after publishing; if it is low, next time end with a real question.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3295,6 +3460,10 @@ fn vk_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["wall_post_with_media".into(), "community_update".into()],
             auto_adapt_prompt_hint: "Write a VK wall post with a 220-char hook above the fold, structured paragraphs, 3-5 focused hashtags at the bottom, and a closing discussion question.".into(),
             preflight_rules: vec!["vk_char_15895".into(), "vk_media_max_10".into(), "vk_reject_vk2_token".into(), "vk_community_token_no_media".into()],
+            distribution_model: "recommendation".into(),
+            primary_signals: vec!["shares".into(), "comments".into(), "likes".into(), "views".into()],
+            signal_guide: "Open with a clear hook, give viewers a specific reason to pass it on, and earn the next second so shares, comments, likes can grow.".into(),
+            evolve_focus: "Watch shares per reach after publishing; if it is low, next time sharpen the share reason.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::Partial,
@@ -3355,6 +3524,10 @@ fn spotify_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["podcast_episode_rss".into(), "show_notes".into()],
             auto_adapt_prompt_hint: "Write Spotify podcast episode metadata: a <=60-char title, a 2-sentence hook, bulleted key takeaways, 00:00 chapter timestamps, and a listener poll question.".into(),
             preflight_rules: vec!["podcast_rss_valid_xml".into(), "spotify_desc_4000".into(), "podcast_enclosure_https".into(), "podcast_guid_unique".into()],
+            distribution_model: "subscription".into(),
+            primary_signals: vec!["plays".into(), "completion".into(), "follows".into(), "saves".into()],
+            signal_guide: "Serve subscribers first: a subject or title worth opening, then depth that earns plays, completion, follows.".into(),
+            evolve_focus: "Watch plays per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3419,6 +3592,10 @@ fn apple_podcasts_descriptor() -> PlatformDescriptor {
             recommended_formats: vec!["podcast_episode_rss".into(), "apple_show_notes".into()],
             auto_adapt_prompt_hint: "Write Apple Podcasts episode metadata: a clean searchable title (no episode number prefix), structured HTML show notes with bulleted takeaways and resource links, and suggested Apple category.".into(),
             preflight_rules: vec!["podcast_rss_valid_xml".into(), "apple_category_taxonomy".into(), "apple_byte_range_206".into(), "apple_explicit_boolean".into()],
+            distribution_model: "subscription".into(),
+            primary_signals: vec!["plays".into(), "completion".into(), "follows".into(), "ratings".into()],
+            signal_guide: "Serve subscribers first: a subject or title worth opening, then depth that earns plays, completion, follows.".into(),
+            evolve_focus: "Watch plays per reach after publishing; if it is low, next time strengthen the opening hook.".into(),
         },
         metrics_capability: MetricsCapability {
             mode: MetricsMode::None,
@@ -3560,6 +3737,28 @@ mod tests {
                 Some(expected_field)
             );
         }
+    }
+
+    #[test]
+    fn cv139_every_platform_has_honest_signal_strategy() {
+        let all = all_platform_descriptors();
+        assert_eq!(all.len(), 41);
+        let models = ["recommendation", "chronological", "search", "community", "subscription", "messaging"];
+        for p in &all {
+            assert!(models.contains(&p.strategy.distribution_model.as_str()), "{} model", p.id);
+            assert!(!p.strategy.primary_signals.is_empty(), "{} signals", p.id);
+            assert!(!p.strategy.signal_guide.is_empty(), "{} guide", p.id);
+            assert!(p.strategy.evolve_focus.contains("per reach"), "{} evolve", p.id);
+        }
+        // Chronological/search exceptions must not be dressed as recommendation.
+        for id in ["bluesky", "mastodon", "nostr"] {
+            assert_eq!(platform_descriptor(id).unwrap().strategy.distribution_model, "chronological", "{id}");
+        }
+        for id in ["pinterest", "zhihu", "wordpress"] {
+            assert_eq!(platform_descriptor(id).unwrap().strategy.distribution_model, "search", "{id}");
+        }
+        let ig = platform_descriptor("instagram").unwrap();
+        assert_eq!(ig.strategy.primary_signals[0], "sends per reach");
     }
 
     #[test]

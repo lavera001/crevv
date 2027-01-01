@@ -16,6 +16,7 @@ import {
 } from "../../bridge-contract.draft";
 import { draftRead, type EngineListRow, type PublishHistoryRecordWire } from "../../bridge";
 import { engineDisplayName, useAvailableEngines } from "../../lib/engines";
+import { parseDisplayCount, perReachFeedback } from "../../lib/evolvePerReach";
 import {
   applyPublishErrorToRun,
   applyPublishSuccessToRun,
@@ -826,6 +827,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px" }}>{an.reads} · {an.saves} saves</span>
               </div>
               <div style={{ fontSize: "12px", color: "var(--ink-ui)" }}>{an.insight}</div>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`wfPerReach-${an.id}`}>
+                {perReachFeedback({ reach: parseDisplayCount(an.reads), saves: parseDisplayCount(an.saves) }).suggestion}
+              </div>
               <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 {an.applied ? (
                   <div className="od-cluster" style={{ "--od-gap": "6px", fontSize: "11.5px", color: "var(--ink-muted)" } as React.CSSProperties}>

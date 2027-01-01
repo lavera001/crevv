@@ -19,6 +19,7 @@ import { createInitialWorkbenchData } from "../state/initial";
 import { engineSetActive, publishHistory, type PublishHistoryRecordWire } from "../../bridge";
 import { normalizeLanguageCode } from "../../lib/language";
 import { ThinkingPanelMeta } from "../ThinkingPanel";
+import { PlatformSignalCards } from "../platformSignalCard";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   createDraftSession,
@@ -1723,6 +1724,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                 <UiIcon name="sparkles" size={11} /> Auto-Adapt Copy
               </button>
             </div>
+            {/* CV-139: per-platform signal strategy, UI-only, never into copy. */}
+            <PlatformSignalCards descriptors={selected.map((id) => socialCtx?.getDescriptor(id)).filter((d): d is NonNullable<typeof d> => Boolean(d))} />
 
             {/* CV-74 任务15 / O-6=A：目的地覆盖文案编辑（写回 platformOverrides，可见）。 */}
             {selected.length ? (

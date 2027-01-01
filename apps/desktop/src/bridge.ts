@@ -1053,6 +1053,10 @@ export type PlatformStrategyCardWire = {
   recommended_formats: string[];
   auto_adapt_prompt_hint: string;
   preflight_rules: string[];
+  distribution_model?: string;
+  primary_signals?: string[];
+  signal_guide?: string;
+  evolve_focus?: string;
 };
 
 export type PlatformMetricsCapabilityWire = {
