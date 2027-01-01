@@ -15,6 +15,7 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
+import { cliLoginCommand } from "../../lib/cliLogin";
 import { LANGUAGE_OPTIONS, normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import { createDefaultSettings } from "../state/initial";
@@ -1134,19 +1135,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     errLower.includes("sign in") ||
                     errLower.includes("credential");
                   if (!needsAuth) return null;
-                  // CV-131: verified login commands only; never guess.
-                  const loginCmdMap: Record<string, string> = {
-                    claude: "claude auth login",
-                    codex: "codex login --device-auth",
-                    "cursor-agent": "cursor-agent login",
-                    copilot: "copilot login",
-                    kimi: "kimi login",
-                    grok: "grok login --device-code",
-                    opencode: "opencode auth login",
-                    antigravity: "agy auth login",
-                    pi: "pi auth login",
-                  };
-                  const cmd = loginCmdMap[cli.cli_id.toLowerCase()];
+                  const cmd = cliLoginCommand(cli.cli_id);
                   return (
                     <div
                       className="cli-test-banner err"
@@ -1163,7 +1152,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                           data-testid={`setCliCopyLogin-${cli.cli_id}`}
                           onClick={() => {
                             if (cmd) void navigator.clipboard?.writeText(cmd);
-                            act({ type: "ui/toast", text: `Copied: ${cmd}` });
+                            act({ type: "ui/toast", text: cmd ? `Copied: ${cmd}` : "No login command to copy" });
                           }}
                         >
                           Copy command
