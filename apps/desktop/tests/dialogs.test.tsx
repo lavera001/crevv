@@ -40,7 +40,7 @@ async function openAndAssert(id: DialogId, title: string) {
 
 const CASES: Array<[DialogId, string]> = [
   ["cmdkDialog", "Command Palette"],
-  ["workspaceDialog", "Spaces & Projects"],
+  ["workspaceDialog", "Persona & Projects"],
   ["inviteDialog", "Invite Collaborators"],
   ["accountDialog", "Account, Plan & Quotas"],
   ["notifyDialog", "Notifications"],

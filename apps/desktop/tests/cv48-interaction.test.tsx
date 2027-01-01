@@ -56,7 +56,7 @@ async function openFlyout(getByTestId: (id: string) => HTMLElement) {
 }
 
 describe("CV-48 side-bottom four entries (F01–F04)", () => {
-  it("F01 sidebarSpaceBtn opens Spaces & Projects", async () => {
+  it("F01 sidebarSpaceBtn opens Persona & Projects", async () => {
     const { getByTestId } = await renderShell();
     await click(getByTestId("sidebarSpaceBtn"));
     expect(getByTestId("dialog-workspaceDialog")).toBeTruthy();
@@ -165,8 +165,8 @@ describe("CV-48 account flyout actions (F09–F12)", () => {
   });
 });
 
-describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
-  it("F13 switching Space moves the active workspace and its first project", async () => {
+describe("CV-48 Persona & Projects dialog (F13–F18)", () => {
+  it("F13 switching Persona moves the active workspace and its first project", async () => {
     const { getByTestId } = await renderShell();
     await click(getByTestId("sidebarSpaceBtn"));
     await click(getByTestId("workspace-switch-ws-editorial"));
@@ -175,13 +175,13 @@ describe("CV-48 Spaces & Projects dialog (F13–F18)", () => {
     expect(getByTestId("nav-project").textContent).toContain("Harbor Noir Ch.4");
   });
 
-  it("F14 Create New Space adds the space, activates it and toasts", async () => {
+  it("F14 Create New Persona adds the persona, activates it and toasts", async () => {
     const { getByTestId } = await renderShell();
     await click(getByTestId("sidebarSpaceBtn"));
     await setInputValue(getByTestId("newWsNameInput") as HTMLInputElement, "Film Production Team");
     await click(getByTestId("createWorkspaceBtn"));
     expect(getByTestId("dialog-workspaceDialog")).toBeTruthy();
-    expect(getByTestId("workbench-toast").textContent).toBe('Created space "Film Production Team"');
+    expect(getByTestId("workbench-toast").textContent).toBe('Created persona "Film Production Team"');
     expect(getByTestId("sidebarSpaceBtn").textContent).toContain("Film Production Team");
     const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-switch-workspace]"));
     const created = rows.find((r) => r.textContent?.includes("Film Production Team"))!;

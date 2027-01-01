@@ -60,7 +60,7 @@ function SignalProbe() {
 }
 
 describe("UXUI improvements", () => {
-  it("places active Persona pill directly under the crevv brand bar and syncs activeNav", async () => {
+  it("places active Persona pill in bottom-left workspace stack and syncs activeNav", async () => {
     const navs: string[] = [];
     const view = render(
       <SampleWorkbenchProvider>
@@ -70,13 +70,13 @@ describe("UXUI improvements", () => {
     );
     await act(async () => { await Promise.resolve(); });
 
-    const brandBar = document.querySelector(".brand-bar");
+    const sidebarTop = document.querySelector(".sidebar-top");
+    const bottomStack = document.querySelector(".sidebar-bottom-stack");
     const personaBadge = view.getByTestId("sidebarPersonaBadge");
-    const cmdk = view.getByTestId("openCmdkBtn");
-    expect(brandBar).toBeTruthy();
-    // personaBadge must appear after brandBar and before cmdk trigger
-    expect(brandBar!.compareDocumentPosition(personaBadge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(personaBadge.compareDocumentPosition(cmdk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sidebarTop).toBeTruthy();
+    expect(bottomStack).toBeTruthy();
+    expect(sidebarTop!.contains(personaBadge)).toBe(false);
+    expect(bottomStack!.contains(personaBadge)).toBe(true);
 
     await act(async () => { personaBadge.click(); });
     expect(navs).toContain("persona");

@@ -29,7 +29,7 @@ export type DialogId = (typeof DIALOG_IDS)[number];
 
 export const DIALOG_TITLES: Record<DialogId, string> = {
   cmdkDialog: "Command Palette",
-  workspaceDialog: "Spaces & Projects",
+  workspaceDialog: "Persona & Projects",
   inviteDialog: "Invite Collaborators",
   accountDialog: "Account, Plan & Quotas",
   notifyDialog: "Notifications",
