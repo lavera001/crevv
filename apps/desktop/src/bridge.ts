@@ -55,6 +55,10 @@ export type CrevvMethod =
   | "draft.delete"
   | "engine.list"
   | "engine.cli.scan"
+  | "engine.cli.install.start"
+  | "engine.cli.install.poll"
+  | "engine.cli.install.cancel"
+  | "engine.cli.install.current"
   | "engine.cli.models"
   | "engine.test_cli"
   | "engine.cli.login.start"
@@ -182,6 +186,10 @@ export function errorHint(code: number | undefined, message?: string, method?: C
       if (
         method === "engine.test_cli" ||
         method === "engine.set_active" ||
+        method === "engine.cli.install.start" ||
+        method === "engine.cli.install.poll" ||
+        method === "engine.cli.install.cancel" ||
+        method === "engine.cli.install.current" ||
         method === "engine.cli.models" ||
         method === "engine.config.save"
       ) {
@@ -433,7 +441,16 @@ export type CliScanRow = {
   destination?: string;
   status: "installed" | "not_found" | "found_not_launchable" | "error";
   path: string | null;
-  source: "custom" | "path" | "standard" | null;
+  source: "custom" | "login_shell" | "process" | "path" | "standard" | null;
+  install_capability?: "auto_npm" | "manual_only";
+  npm_package?: string;
+  binary_name?: string;
+  min_node?: string;
+  source_url?: string;
+  manual_command?: string;
+  install_prefix?: string | null;
+  custom_path_warning?: string;
+  generation_supported?: boolean;
   saved: boolean;
   key_configured?: boolean;
   cli_key_env?: string | null;
@@ -499,19 +516,93 @@ export type CliModelsResult = {
 
 export type CliScanResult = {
   scanned_at: string;
+  scan_id?: number;
   clis: CliScanRow[];
+  node_version?: string;
+  npm_version?: string;
+  install_platform_supported?: boolean;
+};
+
+export type CliInstallStartResult = {
+  ok: boolean;
+  install_id?: string;
+  cli_id: string;
+  phase?: string;
+  error_kind?: string;
+  message?: string;
+  source_url?: string;
+  running_cli_id?: string;
+  warning?: string;
+};
+
+export type CliInstallPollResult = {
+  ok: boolean;
+  install_id: string;
+  cli_id: string;
+  phase: "checking_prereq" | "installing" | "verifying" | "done" | "failed" | "cancelled";
+  elapsed_ms: number;
+  log_tail: string;
+  error_kind?: string;
+  message?: string;
+  version?: string;
+  path?: string;
+  expected_binary?: string;
+  searched_dirs?: string;
 };
 
 /// Read-only machine CLI scan across the canonical core catalog.
 export function engineCliScan(params?: {
   custom_paths?: Record<string, string>;
   include_version?: boolean;
+  force?: boolean;
 }): Promise<CliScanResult> {
   return callBridge(
     "bridge_engine_cli_scan",
     { params: params ?? {} },
     "engine.cli.scan",
   ) as Promise<CliScanResult>;
+}
+
+/// CV-140 click-to-install. UI sends only cli_id; core owns the
+/// InstallSpec allowlist (package/argv/source never come from UI).
+export function engineCliInstallStart(params: {
+  cli_id: string;
+}): Promise<CliInstallStartResult> {
+  return callBridge(
+    "bridge_engine_cli_install_start",
+    { params },
+    "engine.cli.install.start",
+  ) as Promise<CliInstallStartResult>;
+}
+
+export function engineCliInstallPoll(params: {
+  install_id: string;
+}): Promise<CliInstallPollResult> {
+  return callBridge(
+    "bridge_engine_cli_install_poll",
+    { params },
+    "engine.cli.install.poll",
+  ) as Promise<CliInstallPollResult>;
+}
+
+export function engineCliInstallCancel(params: {
+  install_id: string;
+}): Promise<CliInstallPollResult> {
+  return callBridge(
+    "bridge_engine_cli_install_cancel",
+    { params },
+    "engine.cli.install.cancel",
+  ) as Promise<CliInstallPollResult>;
+}
+
+export function engineCliInstallCurrent(): Promise<{
+  install: CliInstallPollResult | null;
+}> {
+  return callBridge(
+    "bridge_engine_cli_install_current",
+    { params: {} },
+    "engine.cli.install.current",
+  ) as Promise<{ install: CliInstallPollResult | null }>;
 }
 
 /// Refresh available model IDs for a local CLI, falling back to built-in models.
@@ -767,6 +858,7 @@ export function pluginHostScriptRun(params: {
 // Credentials are forwarded once in memory only: this module never stores,
 // logs, or echoes them.
 
+export const NODEJS_DOWNLOAD_URL = "https://nodejs.org";
 export const BLUESKY_APP_PASSWORDS_URL = "https://bsky.app/settings/app-passwords";
 export const X_DEVELOPER_CONSOLE_URL = "https://developer.x.com/en/portal/dashboard";
 export const X_OAUTH2_CALLBACK_URL = "http://127.0.0.1:53682/callback";

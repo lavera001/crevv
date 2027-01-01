@@ -1,11 +1,19 @@
-//! Canonical CLI catalog and read-only machine scan (`engine.cli.scan`).
+//! Canonical CLI catalog, unified discovery and machine scan
+//! (`engine.cli.scan`). CV-140.
 //!
 //! Responsibilities:
-//! - Single source of truth for all 28 supported CLI entries (25 agent + 3 platform).
-//! - Read-only binary discovery in order: custom path -> process PATH -> standard dirs.
-//! - Concurrent, shell-free `<binary> --version` probe with a 3-second per-CLI timeout.
+//! - Single source of truth for all 28 catalog entries (25 agent + 3
+//!   platform), including each entry's structured `InstallSpec`.
+//! - ONE discovery PATH definition, `discovery_path_dirs()`: valid
+//!   custom dir -> interactive login-shell PATH -> process PATH ->
+//!   standard dirs (single table in `crevv_ipc::standard_toolchain_dirs`).
+//!   Scan, `engine.list`, CLI exec, login spawn and install
+//!   prereq/verify all consume it; no second literal list survives.
+//! - Concurrent `<binary> --version` probe; a probe timeout or failure
+//!   is `found_not_launchable` (broken), never Installed.
 //!
-//! Never downloads, installs, logs in, writes files, or spawns a shell.
+//! Scan itself never downloads, installs or logs in. Installing is
+//! `cli_install`'s job, driven only by the InstallSpec allowlist here.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -124,6 +132,64 @@ pub enum CliGroup {
     Platform,
 }
 
+/// CV-140 install capability. `AutoNpm` requires a verified official
+/// npm package (plan-stage registry check recorded in the PR);
+/// everything else is honest `ManualOnly` — Crevv never pipe-to-shell
+/// installs and never guesses a package name from a display name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallMethod {
+    AutoNpm,
+    ManualOnly,
+}
+
+/// Structured install spec, core-only. The UI sends only `cli_id`;
+/// package/argv/source always come from here (spec D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallSpec {
+    pub method: InstallMethod,
+    pub npm_package: Option<&'static str>,
+    pub binary_name: &'static str,
+    pub min_node: Option<&'static str>,
+    /// Official docs/install page. Empty when not verified in this
+    /// card — the UI then shows no source link rather than a guessed
+    /// URL. AutoNpm entries always carry a verified source.
+    pub source_url: &'static str,
+    /// Display/copy only for manual installs; never executed by core.
+    pub manual_command: Option<&'static str>,
+}
+
+const fn auto_npm(
+    npm_package: &'static str,
+    binary_name: &'static str,
+    min_node: &'static str,
+    source_url: &'static str,
+) -> InstallSpec {
+    InstallSpec {
+        method: InstallMethod::AutoNpm,
+        npm_package: Some(npm_package),
+        binary_name,
+        min_node: Some(min_node),
+        source_url,
+        manual_command: None,
+    }
+}
+
+const fn manual_only(
+    binary_name: &'static str,
+    source_url: &'static str,
+    manual_command: Option<&'static str>,
+) -> InstallSpec {
+    InstallSpec {
+        method: InstallMethod::ManualOnly,
+        npm_package: None,
+        binary_name,
+        min_node: None,
+        source_url,
+        manual_command,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliCatalogEntry {
     pub cli_id: &'static str,
@@ -133,6 +199,7 @@ pub struct CliCatalogEntry {
     pub org: &'static str,
     pub install_hint: &'static str,
     pub destination: Option<&'static str>,
+    pub install: InstallSpec,
 }
 
 /// Canonical 28-entry catalog (25 agent CLIs + 3 platform CLIs).
@@ -146,6 +213,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Google Antigravity",
         install_hint: "Install Antigravity CLI from your provider docs",
         destination: None,
+        install: manual_only("agy", "", None),
     },
     CliCatalogEntry {
         cli_id: "claude",
@@ -155,6 +223,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Anthropic official CLI",
         install_hint: "npm install -g @anthropic-ai/claude-code",
         destination: None,
+        install: auto_npm("@anthropic-ai/claude-code", "claude", "18", "https://github.com/anthropics/claude-code"),
     },
     CliCatalogEntry {
         cli_id: "codex",
@@ -164,6 +233,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "OpenAI official CLI",
         install_hint: "npm install -g @openai/codex",
         destination: None,
+        install: auto_npm("@openai/codex", "codex", "18", "https://github.com/openai/codex"),
     },
     CliCatalogEntry {
         cli_id: "devin",
@@ -173,6 +243,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Cognition terminal CLI",
         install_hint: "Install Devin for Terminal from Cognition docs",
         destination: None,
+        install: manual_only("devin", "", None),
     },
     CliCatalogEntry {
         cli_id: "opencode",
@@ -182,6 +253,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Open-source agent CLI",
         install_hint: "npm install -g opencode-ai",
         destination: None,
+        install: auto_npm("opencode-ai", "opencode", "18", "https://opencode.ai/docs"),
     },
     CliCatalogEntry {
         cli_id: "hermes",
@@ -191,6 +263,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "ACP agent CLI",
         install_hint: "Install Hermes CLI from its repository",
         destination: None,
+        install: manual_only("hermes", "", None),
     },
     CliCatalogEntry {
         cli_id: "trae",
@@ -200,6 +273,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Trae",
         install_hint: "Install Trae CLI from Trae docs",
         destination: None,
+        install: manual_only("traecli", "", None),
     },
     CliCatalogEntry {
         cli_id: "grok",
@@ -209,6 +283,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "xAI coding CLI",
         install_hint: "Install Grok Build CLI from xAI docs",
         destination: None,
+        install: manual_only("grok", "", None),
     },
     CliCatalogEntry {
         cli_id: "kimi",
@@ -218,6 +293,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Moonshot Kimi CLI",
         install_hint: "Install Kimi CLI from Moonshot docs",
         destination: None,
+        install: manual_only("kimi", "", None),
     },
     CliCatalogEntry {
         cli_id: "cursor-agent",
@@ -227,6 +303,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Cursor command line",
         install_hint: "Install Cursor Agent CLI from Cursor docs",
         destination: None,
+        install: manual_only("cursor-agent", "https://cursor.com/docs/cli", None),
     },
     CliCatalogEntry {
         cli_id: "qwen",
@@ -236,6 +313,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Qwen coding CLI",
         install_hint: "npm install -g @qwen-code/qwen-code",
         destination: None,
+        install: auto_npm("@qwen-code/qwen-code", "qwen", "22", "https://github.com/QwenLM/qwen-code"),
     },
     CliCatalogEntry {
         cli_id: "qodercli",
@@ -245,6 +323,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Alibaba coding CLI",
         install_hint: "Install Qoder CLI from Qoder docs",
         destination: None,
+        install: manual_only("qodercli", "", None),
     },
     CliCatalogEntry {
         cli_id: "copilot",
@@ -254,6 +333,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "GitHub coding CLI",
         install_hint: "npm install -g @github/copilot",
         destination: None,
+        install: manual_only("copilot", "https://docs.github.com/en/copilot", Some("npm install -g @github/copilot")),
     },
     CliCatalogEntry {
         cli_id: "pi",
@@ -263,6 +343,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Inflection chat CLI",
         install_hint: "Install Pi CLI from its release page",
         destination: None,
+        install: manual_only("pi", "", None),
     },
     CliCatalogEntry {
         cli_id: "kiro-cli",
@@ -272,6 +353,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Kiro agent CLI",
         install_hint: "Install Kiro CLI from Kiro docs",
         destination: None,
+        install: manual_only("kiro-cli", "", None),
     },
     CliCatalogEntry {
         cli_id: "kilo",
@@ -281,6 +363,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Kilo Code CLI",
         install_hint: "Install Kilo CLI from Kilo docs",
         destination: None,
+        install: manual_only("kilo", "", None),
     },
     CliCatalogEntry {
         cli_id: "vibe-acp",
@@ -290,6 +373,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Mistral open-source CLI",
         install_hint: "Install Mistral Vibe CLI from Mistral docs",
         destination: None,
+        install: manual_only("vibe-acp", "", None),
     },
     CliCatalogEntry {
         cli_id: "deepseek",
@@ -299,6 +383,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "DeepSeek terminal UI",
         install_hint: "Install DeepSeek TUI from its release page",
         destination: None,
+        install: manual_only("deepseek", "", None),
     },
     CliCatalogEntry {
         cli_id: "aider",
@@ -308,6 +393,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Aider",
         install_hint: "pip install aider-chat",
         destination: None,
+        install: manual_only("aider", "https://aider.chat", Some("pip install aider-chat")),
     },
     CliCatalogEntry {
         cli_id: "reasonix",
@@ -317,6 +403,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "DeepSeek native coding CLI",
         install_hint: "Install DeepSeek Reasonix CLI from its release page",
         destination: None,
+        install: manual_only("reasonix", "", None),
     },
     CliCatalogEntry {
         cli_id: "amp",
@@ -326,6 +413,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Amp",
         install_hint: "Install Amp CLI from its docs",
         destination: None,
+        install: manual_only("amp", "", None),
     },
     CliCatalogEntry {
         cli_id: "dsh",
@@ -335,6 +423,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "DeepSeek harness",
         install_hint: "Install DeepSeek Harness from its release page",
         destination: None,
+        install: manual_only("dsh", "", None),
     },
     CliCatalogEntry {
         cli_id: "codebuddy",
@@ -344,6 +433,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Codebuddy",
         install_hint: "Install Codebuddy Code CLI from its docs",
         destination: None,
+        install: manual_only("codebuddy", "", None),
     },
     CliCatalogEntry {
         cli_id: "mimo",
@@ -353,6 +443,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Xiaomi MiMo",
         install_hint: "Install MiMo Code CLI from its docs",
         destination: None,
+        install: manual_only("mimo", "", None),
     },
     CliCatalogEntry {
         cli_id: "atomcode",
@@ -362,6 +453,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "AtomCode",
         install_hint: "Install AtomCode CLI from its docs",
         destination: None,
+        install: manual_only("atomcode", "", None),
     },
     // Platform CLIs (3)
     CliCatalogEntry {
@@ -372,6 +464,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "Douyin",
         install_hint: "Install douyin-open-cli with your own Douyin account",
         destination: Some("douyin"),
+        install: manual_only("douyin-open-cli", "", None),
     },
     CliCatalogEntry {
         cli_id: "x-adapter-slot",
@@ -381,6 +474,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "X",
         install_hint: "Point this slot at the X CLI you install",
         destination: Some("x"),
+        install: manual_only("", "", None),
     },
     CliCatalogEntry {
         cli_id: "youtube-adapter-slot",
@@ -390,6 +484,7 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
         org: "YouTube",
         install_hint: "Point this slot at the YouTube CLI you install",
         destination: Some("youtube"),
+        install: manual_only("", "", None),
     },
 ];
 
@@ -513,20 +608,39 @@ pub enum CliScanStatus {
     Error,
 }
 
+/// Discovery tier a resolved binary came from (spec section 4).
+/// `Path` is kept as a legacy alias value for process PATH rows from
+/// older cores; new scans emit `process` / `login_shell`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliSource {
     Custom,
+    LoginShell,
+    Process,
     Path,
     Standard,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct CliScanParams {
     #[serde(default)]
     pub custom_paths: HashMap<String, String>,
     #[serde(default = "default_include_version")]
     pub include_version: bool,
+    /// Manual Rescan / post-install: bypass login-shell PATH and
+    /// prereq caches (spec sections 4.1, 5).
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl Default for CliScanParams {
+    fn default() -> Self {
+        Self {
+            custom_paths: HashMap::new(),
+            include_version: true,
+            force: false,
+        }
+    }
 }
 
 fn default_include_version() -> bool {
@@ -570,47 +684,463 @@ pub struct CliScanRow {
     pub login_supported: bool,
     pub login_command: Option<String>,
     pub login_next_step: Option<String>,
+    /// CV-140 install capability from the core InstallSpec allowlist.
+    pub install_capability: InstallMethod,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npm_package: Option<String>,
+    pub binary_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_node: Option<String>,
+    pub source_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_command: Option<String>,
+    /// Expanded install prefix (`<home>/.local`) for the inline
+    /// confirm; core-computed, never UI-supplied.
+    pub install_prefix: Option<String>,
+    /// Stale custom path warning; scan fell back to discovery tiers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_path_warning: Option<String>,
+    /// Alias of `supported`, named as the spec names it. Listing a
+    /// CLI never implies generation support.
+    pub generation_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CliScanResult {
     pub scanned_at: String,
+    /// Monotonic id; UI applies only the newest result (spec 5).
+    pub scan_id: u64,
     pub clis: Vec<CliScanRow>,
+    /// Detected node/npm versions for the install confirm (live
+    /// probe via discovery dirs, cached 60s). None = not found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npm_version: Option<String>,
+    /// Click-to-install is macOS-first (spec D1).
+    pub install_platform_supported: bool,
 }
 
-/// Public entry point for `engine.cli.scan`.
+// ---------------------------------------------------------------------
+// CV-140 unified discovery: the ONLY PATH definition.
+// ---------------------------------------------------------------------
+
+static SCAN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SCAN_LOCK: Mutex<()> = Mutex::new(());
+
+fn next_scan_id() -> u64 {
+    SCAN_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Inputs for discovery, injectable for fixture tests (no env mutation).
+#[derive(Debug, Clone)]
+pub struct DiscoveryInputs {
+    pub home: Option<PathBuf>,
+    pub user: Option<String>,
+    pub shell: Option<String>,
+    pub process_path: Vec<PathBuf>,
+    /// Pre-captured login-shell dirs; None = capture (cached) when a
+    /// shell is set, or skip the tier when no shell is set.
+    pub login_dirs: Option<Vec<PathBuf>>,
+    pub force_login_refresh: bool,
+}
+
+impl DiscoveryInputs {
+    pub fn from_env(force_login_refresh: bool) -> Self {
+        Self {
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            user: std::env::var("USER").ok(),
+            shell: std::env::var("SHELL").ok(),
+            process_path: std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).collect())
+                .unwrap_or_default(),
+            login_dirs: None,
+            force_login_refresh,
+        }
+    }
+}
+
+/// Tiered discovery dirs in precedence order (spec section 4):
+/// valid custom dir, interactive login-shell PATH, process PATH,
+/// standard dirs. Deduped across tiers, order preserved.
+pub fn discovery_tiers_with(
+    custom: Option<&Path>,
+    inputs: &DiscoveryInputs,
+) -> Vec<(CliSource, Vec<PathBuf>)> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut tier = |dirs: Vec<PathBuf>| -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for d in dirs {
+            if d.as_os_str().is_empty() || seen.contains(&d) {
+                continue;
+            }
+            seen.push(d.clone());
+            out.push(d);
+        }
+        out
+    };
+    let custom_dirs = match custom {
+        Some(c) if c.is_dir() => vec![c.to_path_buf()],
+        Some(c) => c
+            .parent()
+            .map(|parent| vec![parent.to_path_buf()])
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let login_dirs = match &inputs.login_dirs {
+        Some(dirs) => dirs.clone(),
+        None => match (&inputs.shell, &inputs.home) {
+            (Some(shell), Some(home)) => {
+                login_shell_path_dirs_cached(shell, home, inputs.force_login_refresh)
+            }
+            _ => Vec::new(),
+        },
+    };
+    let standard_dirs = match &inputs.home {
+        Some(home) => crevv_ipc::standard_toolchain_dirs(home, inputs.user.as_deref()),
+        None => Vec::new(),
+    };
+    vec![
+        (CliSource::Custom, tier(custom_dirs)),
+        (CliSource::LoginShell, tier(login_dirs)),
+        (CliSource::Process, tier(inputs.process_path.clone())),
+        (CliSource::Standard, tier(standard_dirs)),
+    ]
+}
+
+/// The single discovery PATH (spec G1). Consumers: scan,
+/// `engine.list`, CLI exec spawn PATH, CV-131 login spawn (serial
+/// rebase wiring), install prereq probe and post-install verify.
+pub fn discovery_path_dirs(custom: Option<&Path>) -> Vec<PathBuf> {
+    discovery_tiers_with(custom, &DiscoveryInputs::from_env(false))
+        .into_iter()
+        .flat_map(|(_, dirs)| dirs)
+        .collect()
+}
+
+pub fn discovery_path_dirs_with(
+    custom: Option<&Path>,
+    inputs: &DiscoveryInputs,
+) -> Vec<PathBuf> {
+    discovery_tiers_with(custom, inputs)
+        .into_iter()
+        .flat_map(|(_, dirs)| dirs)
+        .collect()
+}
+
+/// Resolve `binary` through discovery dirs in precedence order.
+/// First existing candidate wins (a broken earlier copy shadows a
+/// working later one, exactly as a shell would see it); the caller
+/// decides Installed vs broken via executable/probe checks.
+pub fn resolve_in_dirs(dirs: &[PathBuf], binary: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        for candidate in candidate_paths(dir, binary) {
+            if std::fs::symlink_metadata(&candidate).is_ok() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Validate a user-configured custom path (spec 13.2, every scan):
+/// symlink_metadata, follow symlink, regular file, owner-executable.
+/// A directory value means `<dir>/<binary>` for each catalog command.
+/// Err = stale: caller warns and falls back, never blocks rescan.
+pub fn validate_custom_path(
+    custom: &Path,
+    commands: &[&str],
+) -> Result<PathBuf, String> {
+    let meta = std::fs::symlink_metadata(custom)
+        .map_err(|_| format!("custom path missing: {}", custom.display()))?;
+    if meta.is_dir() {
+        for cmd in commands {
+            let candidate = custom.join(cmd);
+            if matches!(inspect_candidate(&candidate), CandidateCheck::Executable) {
+                return Ok(candidate);
+            }
+        }
+        return Err(format!(
+            "custom path missing: {} (no executable {} inside)",
+            custom.display(),
+            commands.join("/")
+        ));
+    }
+    match inspect_candidate(custom) {
+        CandidateCheck::Executable => Ok(custom.to_path_buf()),
+        CandidateCheck::Missing => {
+            Err(format!("custom path missing: {}", custom.display()))
+        }
+        CandidateCheck::NotLaunchable(reason) | CandidateCheck::Error(reason) => Err(
+            format!("custom path missing: {} ({reason})", custom.display()),
+        ),
+    }
+}
+
+// --- interactive login-shell PATH capture (spec 4.1) ---
+
+struct LoginShellCache {
+    shell: String,
+    home: PathBuf,
+    dirs: Vec<PathBuf>,
+    captured_at: Instant,
+    ok: bool,
+}
+
+static LOGIN_SHELL_CACHE: Mutex<Option<LoginShellCache>> = Mutex::new(None);
+
+/// Drop the cached login-shell PATH (manual Rescan, install done).
+pub fn invalidate_login_shell_cache() {
+    if let Ok(mut guard) = LOGIN_SHELL_CACHE.lock() {
+        *guard = None;
+    }
+    invalidate_prereq_cache();
+}
+
+fn login_shell_path_dirs_cached(shell: &str, home: &Path, force: bool) -> Vec<PathBuf> {
+    if !force {
+        if let Ok(guard) = LOGIN_SHELL_CACHE.lock() {
+            if let Some(cache) = guard.as_ref() {
+                let ttl = if cache.ok {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_secs(10)
+                };
+                if cache.shell == shell
+                    && cache.home == home
+                    && cache.captured_at.elapsed() < ttl
+                {
+                    return cache.dirs.clone();
+                }
+            }
+        }
+    }
+    let (dirs, ok) = capture_login_shell_path(shell, home, Duration::from_secs(3));
+    if let Ok(mut guard) = LOGIN_SHELL_CACHE.lock() {
+        *guard = Some(LoginShellCache {
+            shell: shell.to_string(),
+            home: home.to_path_buf(),
+            dirs: dirs.clone(),
+            captured_at: Instant::now(),
+            ok,
+        });
+    }
+    dirs
+}
+
+/// Capture PATH from an interactive login shell so `.zshrc` additions
+/// are visible (the old `-lc` probe missed them). Allowlist zsh/bash/
+/// fish; sentinel-wrapped constant script; own process group; hard
+/// timeout with group kill; stdin null; stdout capped; minimal env
+/// with provider keys scrubbed. Unknown shell -> (empty, false).
+pub fn capture_login_shell_path(
+    shell: &str,
+    home: &Path,
+    timeout: Duration,
+) -> (Vec<PathBuf>, bool) {
+    #[cfg(unix)]
+    {
+        let base = Path::new(shell)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let script = match base.as_str() {
+            "zsh" | "bash" => {
+                "printf '__CREVV_PATH_BEGIN__%s__CREVV_PATH_END__' \"$PATH\""
+            }
+            "fish" => {
+                "printf '__CREVV_PATH_BEGIN__%s__CREVV_PATH_END__' (string join ':' $PATH)"
+            }
+            _ => return (Vec::new(), false),
+        };
+        let mut cmd = Command::new(shell);
+        cmd.args(["-ilc", script])
+            .env_clear()
+            .env("HOME", home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for key in ["USER", "SHELL", "LANG", "TERM"] {
+            if let Ok(value) = std::env::var(key) {
+                cmd.env(key, value);
+            }
+        }
+        scrub_provider_key_env(&mut cmd);
+        process_tree::configure_command(&mut cmd);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => return (Vec::new(), false),
+        };
+        let mut tree = process_tree::ProcessTreeGuard::new(&child);
+        let mut stdout_reader = child.stdout.take().map(PipeReader::spawn);
+        let deadline = Instant::now() + timeout;
+        loop {
+            match tree.poll_exit(&mut child) {
+                Ok(process_tree::ExitState::Running) => {
+                    if Instant::now() >= deadline {
+                        tree.kill_tree();
+                        let _ = child.kill();
+                        let _ = tree.reap(&mut child);
+                        return (Vec::new(), false);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(_) => {
+                    let _ = wait_for_pipes(
+                        &mut stdout_reader,
+                        &mut None,
+                        Instant::now() + POST_EXIT_DRAIN_TIMEOUT,
+                    );
+                    let _ = tree.reap(&mut child);
+                    break;
+                }
+                Err(_) => {
+                    tree.kill_tree();
+                    let _ = child.kill();
+                    let _ = tree.reap(&mut child);
+                    return (Vec::new(), false);
+                }
+            }
+        }
+        let out = stdout_reader.map(|r| r.text()).unwrap_or_default();
+        match parse_sentinel_path(&out) {
+            Some(dirs) => (dirs, true),
+            None => (Vec::new(), false),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (shell, home, timeout);
+        (Vec::new(), false)
+    }
+}
+
+/// Parse only between sentinels; rc banners outside are ignored.
+pub fn parse_sentinel_path(out: &str) -> Option<Vec<PathBuf>> {
+    let inner = out
+        .split("__CREVV_PATH_BEGIN__")
+        .nth(1)?
+        .split("__CREVV_PATH_END__")
+        .next()?;
+    Some(
+        std::env::split_paths(inner)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
+    )
+}
+
+/// Backwards-compatible wrapper (cached interactive capture).
+pub fn login_shell_path_dirs() -> Vec<PathBuf> {
+    let inputs = DiscoveryInputs::from_env(false);
+    match (&inputs.shell, &inputs.home) {
+        (Some(shell), Some(home)) => login_shell_path_dirs_cached(shell, home, false),
+        _ => Vec::new(),
+    }
+}
+
+// --- node/npm prereq summary for the install confirm ---
+
+struct PrereqCache {
+    node: Option<String>,
+    npm: Option<String>,
+    captured_at: Instant,
+}
+
+static PREREQ_CACHE: Mutex<Option<PrereqCache>> = Mutex::new(None);
+
+fn invalidate_prereq_cache() {
+    if let Ok(mut guard) = PREREQ_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+/// Probe node/npm versions via discovery dirs (cached 60s).
+pub fn probe_node_npm_versions(force: bool) -> (Option<String>, Option<String>) {
+    if !force {
+        if let Ok(guard) = PREREQ_CACHE.lock() {
+            if let Some(cache) = guard.as_ref() {
+                if cache.captured_at.elapsed() < Duration::from_secs(60) {
+                    return (cache.node.clone(), cache.npm.clone());
+                }
+            }
+        }
+    }
+    let dirs = discovery_path_dirs(None);
+    let probe = |name: &str| -> Option<String> {
+        let path = resolve_in_dirs(&dirs, name)?;
+        if !matches!(inspect_candidate(&path), CandidateCheck::Executable) {
+            return None;
+        }
+        match probe_version(&path, Duration::from_secs(3)) {
+            ProbeResult::Ok(version) => version,
+            _ => None,
+        }
+    };
+    let node = probe("node");
+    let npm = probe("npm");
+    if let Ok(mut guard) = PREREQ_CACHE.lock() {
+        *guard = Some(PrereqCache {
+            node: node.clone(),
+            npm: npm.clone(),
+            captured_at: Instant::now(),
+        });
+    }
+    (node, npm)
+}
+
+/// Public entry point for `engine.cli.scan`. Single-flight: scans
+/// serialize on SCAN_LOCK so concurrent triggers never spawn parallel
+/// login shells or probe storms; each result carries a monotonic
+/// scan_id and the UI drops stale ones.
 pub fn scan_clis(
     root: &Path,
     key_root: &KeyRoot,
     params: &CliScanParams,
 ) -> Result<CliScanResult, EngineError> {
-    let mut path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    // GUI apps inherit a minimal PATH; the user's login shell knows where
-    // their CLIs really live. Merge it (deduped, order preserved).
-    for dir in login_shell_path_dirs() {
-        if !path_dirs.contains(&dir) { path_dirs.push(dir); }
+    let _guard = SCAN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if params.force {
+        invalidate_login_shell_cache();
     }
-    let standard_dirs = default_standard_dirs();
-    scan_clis_with(
+    let inputs = DiscoveryInputs::from_env(params.force);
+    let tiers = discovery_tiers_with(None, &inputs);
+    let (node_version, npm_version) = probe_node_npm_versions(params.force);
+    let mut result = scan_clis_with_tiers(
         root,
         params,
         CLI_CATALOG,
-        &path_dirs,
-        &standard_dirs,
+        &tiers,
         DEFAULT_VERSION_TIMEOUT,
         Some(key_root),
-    )
+    )?;
+    result.node_version = node_version;
+    result.npm_version = npm_version;
+    Ok(result)
 }
 
-/// Configurable scan helper for deterministic tests (no global env mutation).
+/// Configurable scan helper for deterministic tests (no global env
+/// mutation). `path_dirs` is the process-PATH tier here.
+#[cfg(test)]
 pub(crate) fn scan_clis_with(
     root: &Path,
     params: &CliScanParams,
     catalog: &[CliCatalogEntry],
     path_dirs: &[PathBuf],
     standard_dirs: &[PathBuf],
+    timeout: Duration,
+    key_root: Option<&KeyRoot>,
+) -> Result<CliScanResult, EngineError> {
+    let tiers = vec![
+        (CliSource::Process, path_dirs.to_vec()),
+        (CliSource::Standard, standard_dirs.to_vec()),
+    ];
+    scan_clis_with_tiers(root, params, catalog, &tiers, timeout, key_root)
+}
+
+pub(crate) fn scan_clis_with_tiers(
+    root: &Path,
+    params: &CliScanParams,
+    catalog: &[CliCatalogEntry],
+    tiers: &[(CliSource, Vec<PathBuf>)],
     timeout: Duration,
     key_root: Option<&KeyRoot>,
 ) -> Result<CliScanResult, EngineError> {
@@ -650,6 +1180,7 @@ pub(crate) fn scan_clis_with(
         custom_args: Vec<String>,
         cli_key_env: Option<String>,
         cli_key_mask: Option<String>,
+        custom_path_warning: Option<String>,
     }
 
     let resolved: Vec<Resolved> = catalog
@@ -694,66 +1225,33 @@ pub(crate) fn scan_clis_with(
                 .map(|s| s.as_str())
                 .or_else(|| saved_cmd.as_deref().filter(|c| Path::new(c).is_absolute()));
 
+            // CV-140 stale custom fallback: a missing/non-executable
+            // custom path warns and discovery tiers still scan; it
+            // never pins the row to a dead path or blocks Rescan.
+            let mut custom_path_warning: Option<String> = None;
             if let Some(custom_str) = custom_override {
-                let candidate = PathBuf::from(custom_str);
-                return match inspect_candidate(&candidate) {
-                    CandidateCheck::Executable => Resolved {
-                        status: CliScanStatus::Installed,
-                        path: Some(candidate.display().to_string()),
-                        source: Some(CliSource::Custom),
-                        saved,
-                        engine_id,
-                        reason: None,
-                        probe_path: Some(candidate),
-                        active,
-                        model,
-                        custom_args,
-                        cli_key_env,
-                        cli_key_mask,
-                    },
-                    CandidateCheck::NotLaunchable(reason) => Resolved {
-                        status: CliScanStatus::FoundNotLaunchable,
-                        path: Some(candidate.display().to_string()),
-                        source: Some(CliSource::Custom),
-                        saved,
-                        engine_id,
-                        reason: Some(reason),
-                        probe_path: None,
-                        active,
-                        model,
-                        custom_args,
-                        cli_key_env,
-                        cli_key_mask,
-                    },
-                    CandidateCheck::Missing => Resolved {
-                        status: CliScanStatus::NotFound,
-                        path: Some(candidate.display().to_string()),
-                        source: Some(CliSource::Custom),
-                        saved,
-                        engine_id,
-                        reason: Some("Custom path does not exist".to_string()),
-                        probe_path: None,
-                        active,
-                        model,
-                        custom_args,
-                        cli_key_env,
-                        cli_key_mask,
-                    },
-                    CandidateCheck::Error(reason) => Resolved {
-                        status: CliScanStatus::Error,
-                        path: Some(candidate.display().to_string()),
-                        source: Some(CliSource::Custom),
-                        saved,
-                        engine_id,
-                        reason: Some(reason),
-                        probe_path: None,
-                        active,
-                        model,
-                        custom_args,
-                        cli_key_env,
-                        cli_key_mask,
-                    },
-                };
+                match validate_custom_path(Path::new(custom_str), entry.commands) {
+                    Ok(candidate) => {
+                        return Resolved {
+                            status: CliScanStatus::Installed,
+                            path: Some(candidate.display().to_string()),
+                            source: Some(CliSource::Custom),
+                            saved,
+                            engine_id,
+                            reason: None,
+                            probe_path: Some(candidate),
+                            active,
+                            model,
+                            custom_args,
+                            cli_key_env,
+                            cli_key_mask,
+                            custom_path_warning: None,
+                        };
+                    }
+                    Err(warning) => {
+                        custom_path_warning = Some(warning);
+                    }
+                }
             }
 
             if entry.commands.is_empty() {
@@ -770,15 +1268,13 @@ pub(crate) fn scan_clis_with(
                     custom_args,
                     cli_key_env,
                     cli_key_mask,
+                    custom_path_warning,
                 };
             }
 
             let mut first_problem: Option<(CliScanStatus, PathBuf, CliSource, String)> = None;
 
-            for (source, dirs) in [
-                (CliSource::Path, path_dirs),
-                (CliSource::Standard, standard_dirs),
-            ] {
+            for (source, dirs) in tiers {
                 for dir in dirs {
                     // Check directory readability without failing the whole scan.
                     if let Err(err) = std::fs::read_dir(dir) {
@@ -801,7 +1297,7 @@ pub(crate) fn scan_clis_with(
                                     return Resolved {
                                         status: CliScanStatus::Installed,
                                         path: Some(candidate.display().to_string()),
-                                        source: Some(source),
+                                        source: Some(source.clone()),
                                         saved,
                                         engine_id,
                                         reason: None,
@@ -811,17 +1307,30 @@ pub(crate) fn scan_clis_with(
                                         custom_args,
                                         cli_key_env,
                                         cli_key_mask,
+                                        custom_path_warning,
                                     };
                                 }
+                                // First existing candidate wins: a
+                                // broken copy earlier in precedence
+                                // shadows later ones, as a shell
+                                // would see it. Row is broken, with
+                                // Rescan/Reinstall affordances.
                                 CandidateCheck::NotLaunchable(reason) => {
-                                    if first_problem.is_none() {
-                                        first_problem = Some((
-                                            CliScanStatus::FoundNotLaunchable,
-                                            candidate,
-                                            source.clone(),
-                                            reason,
-                                        ));
-                                    }
+                                    return Resolved {
+                                        status: CliScanStatus::FoundNotLaunchable,
+                                        path: Some(candidate.display().to_string()),
+                                        source: Some(source.clone()),
+                                        saved,
+                                        engine_id,
+                                        reason: Some(reason),
+                                        probe_path: None,
+                                        active,
+                                        model,
+                                        custom_args,
+                                        cli_key_env,
+                                        cli_key_mask,
+                                        custom_path_warning,
+                                    };
                                 }
                                 CandidateCheck::Error(reason) => {
                                     if first_problem.is_none() {
@@ -854,6 +1363,7 @@ pub(crate) fn scan_clis_with(
                     custom_args,
                     cli_key_env,
                     cli_key_mask,
+                    custom_path_warning,
                 }
             } else {
                 Resolved {
@@ -869,6 +1379,7 @@ pub(crate) fn scan_clis_with(
                     custom_args,
                     cli_key_env,
                     cli_key_mask,
+                    custom_path_warning,
                 }
             }
         })
@@ -916,9 +1427,12 @@ pub(crate) fn scan_clis_with(
                         version = ver;
                     }
                     ProbeResult::TimedOut => {
-                        status = CliScanStatus::Installed;
+                        // Spec 4.3: probe timeout is broken, never
+                        // Installed. (Pre-CV-140 this counted as
+                        // Installed with unknown version.)
+                        status = CliScanStatus::FoundNotLaunchable;
                         version = None;
-                        reason = Some("Version probe timed out (version unknown)".to_string());
+                        reason = Some("Version probe timed out".to_string());
                     }
                     ProbeResult::Failed(msg) => {
                         status = CliScanStatus::FoundNotLaunchable;
@@ -966,13 +1480,27 @@ pub(crate) fn scan_clis_with(
                 login_supported,
                 login_command,
                 login_next_step,
+                install_capability: entry.install.method,
+                npm_package: entry.install.npm_package.map(|p| p.to_string()),
+                binary_name: entry.install.binary_name.to_string(),
+                min_node: entry.install.min_node.map(|m| m.to_string()),
+                source_url: entry.install.source_url.to_string(),
+                manual_command: entry.install.manual_command.map(|c| c.to_string()),
+                install_prefix: std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".local").display().to_string()),
+                custom_path_warning: res.custom_path_warning,
+                generation_supported: is_cli_supported(entry.cli_id),
             }
         })
         .collect();
 
     Ok(CliScanResult {
         scanned_at: rfc3339_now(),
+        scan_id: next_scan_id(),
         clis,
+        node_version: None,
+        npm_version: None,
+        install_platform_supported: cfg!(target_os = "macos"),
     })
 }
 
@@ -1119,6 +1647,7 @@ pub(crate) mod process_tree {
     use std::process::{Child, Command, ExitStatus};
 
     const SIGKILL: i32 = 9;
+    const SIGTERM: i32 = 15;
     const EINTR: i32 = 4;
     pub(crate) const ETXTBSY: i32 = 26;
 
@@ -1173,6 +1702,21 @@ pub(crate) mod process_tree {
                 if pid > 1 {
                     unsafe {
                         let _ = kill(-pid, SIGKILL);
+                    }
+                }
+            }
+        }
+
+        /// SIGTERM the whole process group (install cancel grace
+        /// period before SIGKILL via kill_tree).
+        pub(crate) fn terminate_tree(&mut self) {
+            if self.reaped {
+                return;
+            }
+            if let Ok(pid) = i32::try_from(self.pid) {
+                if pid > 1 {
+                    unsafe {
+                        let _ = kill(-pid, SIGTERM);
                     }
                 }
             }
@@ -1374,6 +1918,10 @@ pub(crate) mod process_tree {
             }
         }
 
+        pub(crate) fn terminate_tree(&mut self) {
+            self.kill_tree();
+        }
+
         pub(crate) fn poll_exit(&mut self, child: &mut Child) -> std::io::Result<ExitState> {
             match child.try_wait()? {
                 Some(status) => Ok(ExitState::Reaped(status)),
@@ -1402,13 +1950,31 @@ pub(crate) mod process_tree {
     }
 }
 
+/// PATH env for a spawned CLI: its own directory first (sibling node
+/// etc.), then the unified discovery dirs. No second PATH list.
+pub fn discovery_env_path(binary_path: Option<&Path>) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = binary_path.and_then(|p| p.parent()) {
+        if parent.is_dir() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    for dir in discovery_path_dirs(None) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs)
+        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
 fn spawn_probe_command(path: &Path) -> std::io::Result<Child> {
     let mut attempt = 0;
     loop {
         let mut cmd = Command::new(path);
         scrub_provider_key_env(&mut cmd);
         cmd.arg("--version")
-            .env("PATH", crate::engine::cli_exec::augmented_path(Some(path)))
+            .env("PATH", discovery_env_path(Some(path)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1550,71 +2116,35 @@ fn candidate_paths(dir: &Path, command: &str) -> Vec<PathBuf> {
     }
 }
 
-/// Login-shell PATH dirs (unix): `$SHELL -lc 'printf %s "$PATH"'`, bounded.
-/// GUI launches inherit /usr/bin:/bin only, missing user installs.
-pub fn login_shell_path_dirs() -> Vec<PathBuf> {
-    #[cfg(unix)]
-    {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut shell_cmd = Command::new(&shell);
-        scrub_provider_key_env(&mut shell_cmd);
-        let mut child = match shell_cmd
-            .args(["-lc", "printf \"__CREVV_PATH__%s__END__\" \"$PATH\""])
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-            Ok(c) => c, Err(_) => return Vec::new(),
-        };
-        let mut stdout = child.stdout.take();
-        let reader = std::thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(so) = stdout.as_mut() {
-                let _ = so.take(64 * 1024).read_to_string(&mut buf);
-            }
-            buf
-        });
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                _ => { let _ = child.kill(); return Vec::new(); }
-            }
-        }
-        let out = reader.join().unwrap_or_default();
-        let inner = out.split("__CREVV_PATH__").nth(1).and_then(|t| t.split("__END__").next()).unwrap_or("");
-        return std::env::split_paths(inner).collect();
-    }
-    #[cfg(not(unix))]
-    Vec::new()
-}
-
+/// Standard tier dirs from the single ipc table (CV-140). Kept as a
+/// named wrapper for existing callers/tests; the table itself lives
+/// only in `crevv_ipc::standard_toolchain_dirs`.
 pub fn home_tool_dirs(home: &Path) -> Vec<PathBuf> {
-    crevv_ipc::well_known_toolchain_bins(home)
+    crevv_ipc::standard_toolchain_dirs(home, std::env::var("USER").ok().as_deref())
 }
 
 pub fn default_standard_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        dirs.push(PathBuf::from("/opt/homebrew/bin"));
-        dirs.push(PathBuf::from("/usr/local/bin"));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            dirs.extend(home_tool_dirs(&home));
-        }
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(home) => home_tool_dirs(&home),
+        None => Vec::new(),
     }
-    #[cfg(target_os = "linux")]
-    {
-        dirs.push(PathBuf::from("/usr/local/bin"));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            dirs.extend(home_tool_dirs(&home));
-        }
+}
+
+/// Probe one binary's `--version` (used by scan and install verify).
+pub(crate) fn probe_binary_version(
+    path: &Path,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    match probe_version(path, timeout) {
+        ProbeResult::Ok(v) => Ok(v),
+        ProbeResult::TimedOut => Err("Version probe timed out".to_string()),
+        ProbeResult::Failed(msg) => Err(msg),
     }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-            dirs.push(appdata.join("npm"));
-        }
-    }
-    dirs
+}
+
+/// Executable check shared with install verify.
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    matches!(inspect_candidate(path), CandidateCheck::Executable)
 }
 
 #[cfg(test)]
@@ -1715,6 +2245,7 @@ mod tests {
             org: "test",
             install_hint: "hint",
             destination: None,
+            install: manual_only("hint", "", None),
         }
     }
 
@@ -1769,6 +2300,7 @@ mod tests {
         let params = CliScanParams {
             custom_paths: HashMap::new(),
             include_version: true,
+            force: false,
         };
 
         // Generous timeout for fast scripts so parallel test load never misclassifies them.
@@ -1804,7 +2336,7 @@ mod tests {
             "ok row: {:?}",
             by_id["ok"]
         );
-        assert_eq!(by_id["ok"].source, Some(CliSource::Path));
+        assert_eq!(by_id["ok"].source, Some(CliSource::Process));
 
         assert_eq!(
             by_id["bad"].status,
@@ -1852,7 +2384,8 @@ mod tests {
         )
         .unwrap();
         let slow_row = &slow_res.clis[0];
-        assert_eq!(slow_row.status, CliScanStatus::Installed);
+        // CV-140 spec 4.3: probe timeout is broken, never Installed.
+        assert_eq!(slow_row.status, CliScanStatus::FoundNotLaunchable);
         assert_eq!(slow_row.version, None);
         assert!(slow_row
             .reason
@@ -1896,6 +2429,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: HashMap::new(),
                 include_version: true,
+                force: false,
             },
             &catalog,
             &[bin],
@@ -1906,7 +2440,7 @@ mod tests {
         .unwrap();
 
         let row = &res.clis[0];
-        assert_eq!(row.status, CliScanStatus::Installed, "row: {row:?}");
+        assert_eq!(row.status, CliScanStatus::FoundNotLaunchable, "row: {row:?}");
         assert_eq!(row.version, None, "row: {row:?}");
         assert!(
             row.reason.as_deref().unwrap_or("").contains("timed out"),
@@ -1944,6 +2478,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: HashMap::new(),
                 include_version: true,
+                force: false,
             },
             &catalog,
             &[bin],
@@ -1981,6 +2516,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: custom_paths.clone(),
                 include_version: false,
+                force: false,
             },
             &catalog,
             &[],
@@ -2005,6 +2541,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: bad_paths,
                 include_version: true,
+                force: false,
             },
             &catalog,
             &[],
@@ -2046,6 +2583,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: HashMap::new(),
                 include_version: true,
+                force: false,
             },
             &catalog,
             &[bin],
@@ -2077,6 +2615,7 @@ mod tests {
             &CliScanParams {
                 custom_paths: HashMap::new(),
                 include_version: true,
+                force: false,
             },
             &catalog,
             &[bad_dir.clone(), good_dir],
@@ -2108,4 +2647,329 @@ mod tests {
             assert!(dirs.contains(&home.join(d)), "missing {d}: {dirs:?}");
         }
     }
+    // --- CV-140 discovery / scan completeness ---
+
+    fn entry_with_install(
+        cli_id: &'static str,
+        commands: &'static [&'static str],
+        install: InstallSpec,
+    ) -> CliCatalogEntry {
+        CliCatalogEntry {
+            cli_id,
+            name: cli_id,
+            commands,
+            group: CliGroup::Agent,
+            org: "test",
+            install_hint: "hint",
+            destination: None,
+            install,
+        }
+    }
+
+    #[test]
+    fn catalog_integrity_auto_npm_allowlist_exact() {
+        let auto: Vec<_> = CLI_CATALOG
+            .iter()
+            .filter(|e| e.install.method == InstallMethod::AutoNpm)
+            .map(|e| (e.cli_id, e.install.npm_package.unwrap(), e.install.binary_name))
+            .collect();
+        assert_eq!(
+            auto,
+            vec![
+                ("claude", "@anthropic-ai/claude-code", "claude"),
+                ("codex", "@openai/codex", "codex"),
+                ("opencode", "opencode-ai", "opencode"),
+                ("qwen", "@qwen-code/qwen-code", "qwen"),
+            ],
+            "first batch is exactly these four; no silent package switch"
+        );
+        for e in CLI_CATALOG {
+            if e.install.method == InstallMethod::AutoNpm {
+                assert!(!e.install.source_url.is_empty(), "{} source", e.cli_id);
+                assert!(e.install.min_node.is_some(), "{} min_node", e.cli_id);
+                assert!(e.commands.contains(&e.install.binary_name));
+            }
+        }
+        for manual in ["copilot", "pi", "kimi", "grok", "cursor-agent", "antigravity"] {
+            assert_eq!(
+                lookup_cli(manual).unwrap().install.method,
+                InstallMethod::ManualOnly,
+                "{manual} stays manual_only in CV-140"
+            );
+        }
+        let supported = CLI_CATALOG
+            .iter()
+            .filter(|e| is_cli_supported(e.cli_id))
+            .count();
+        assert_eq!(supported, 10, "generation-supported count unchanged");
+    }
+
+    #[test]
+    fn discovery_precedence_dedup_and_standard_matrix() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        // Plant standard-tier dirs across the spec 4.2 matrix.
+        for rel in [
+            ".local/bin", "bin", "go/bin", ".cargo/bin", ".bun/bin",
+            ".yarn/bin", ".proto/shims", ".pyenv/shims", ".nodenv/shims",
+            ".opencode/bin", ".nix-profile/bin",
+            ".nvm/versions/node/v20.0.0/bin",
+            ".nvm/versions/node/v22.5.0/bin",
+            ".nvm/versions/node/v18.0.0/bin",
+        ] {
+            std::fs::create_dir_all(home.join(rel)).unwrap();
+        }
+        let login_dir = tmp.path().join("loginbin");
+        let process_dir = tmp.path().join("processbin");
+        std::fs::create_dir_all(&login_dir).unwrap();
+        std::fs::create_dir_all(&process_dir).unwrap();
+        let inputs = DiscoveryInputs {
+            home: Some(home.clone()),
+            user: Some("tester".into()),
+            shell: None,
+            process_path: vec![process_dir.clone(), login_dir.clone()],
+            login_dirs: Some(vec![login_dir.clone()]),
+            force_login_refresh: false,
+        };
+        let tiers = discovery_tiers_with(None, &inputs);
+        assert_eq!(tiers[1].0, CliSource::LoginShell);
+        assert_eq!(tiers[1].1, vec![login_dir.clone()]);
+        // Process tier dedupes the login dir (login wins precedence).
+        assert_eq!(tiers[2].1, vec![process_dir.clone()]);
+        let standard = &tiers[3].1;
+        for rel in [
+            ".local/bin", "bin", "go/bin", ".cargo/bin", ".bun/bin",
+            ".yarn/bin", ".proto/shims", ".pyenv/shims", ".nodenv/shims",
+            ".opencode/bin", ".nix-profile/bin",
+        ] {
+            assert!(standard.contains(&home.join(rel)), "missing {rel}: {standard:?}");
+        }
+        // nvm newest first.
+        let nvm: Vec<_> = standard
+            .iter()
+            .filter(|d| d.to_string_lossy().contains(".nvm"))
+            .collect();
+        assert_eq!(nvm.len(), 3);
+        assert!(nvm[0].to_string_lossy().contains("v22.5.0"), "{nvm:?}");
+        assert!(nvm[1].to_string_lossy().contains("v20.0.0"), "{nvm:?}");
+        assert!(nvm[2].to_string_lossy().contains("v18.0.0"), "{nvm:?}");
+        // ~/.local/bin precedes ~/bin precedes go/bin (spec order).
+        let pos = |rel: &str| standard.iter().position(|d| *d == home.join(rel)).unwrap();
+        assert!(pos(".local/bin") < pos("bin"));
+        assert!(pos("bin") < pos("go/bin"));
+    }
+
+    #[test]
+    fn scan_matrix_tiers_and_broken_shadowing() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("cfg");
+        let login = tmp.path().join("login");
+        let process = tmp.path().join("process");
+        let standard = tmp.path().join("standard");
+        for d in [&login, &process, &standard] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Same binary in all tiers: login-shell tier wins.
+        write_script(&login, "tool", "#!/bin/sh\necho 'tool login 1.0'\n", true);
+        write_script(&process, "tool", "#!/bin/sh\necho 'tool process 2.0'\n", true);
+        write_script(&standard, "tool", "#!/bin/sh\necho 'tool standard 3.0'\n", true);
+        // Broken earlier copy shadows working later copy.
+        write_script(&process, "shadowed", "#!/bin/sh\necho 'x'\n", false);
+        write_script(&standard, "shadowed", "#!/bin/sh\necho 'shadowed 1.0'\n", true);
+        let catalog = [
+            one_entry("tool", &["tool"]),
+            one_entry("shadowed", &["shadowed"]),
+        ];
+        let tiers = vec![
+            (CliSource::LoginShell, vec![login]),
+            (CliSource::Process, vec![process]),
+            (CliSource::Standard, vec![standard]),
+        ];
+        let res = scan_clis_with_tiers(
+            &root,
+            &CliScanParams::default(),
+            &catalog,
+            &tiers,
+            Duration::from_secs(5),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.clis[0].status, CliScanStatus::Installed);
+        assert_eq!(res.clis[0].source, Some(CliSource::LoginShell));
+        assert_eq!(res.clis[0].version.as_deref(), Some("tool login 1.0"));
+        assert_eq!(res.clis[1].status, CliScanStatus::FoundNotLaunchable);
+        assert!(res.scan_id > 0);
+    }
+
+    #[test]
+    fn stale_custom_falls_back_with_warning() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("cfg");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_script(&bin, "tool", "#!/bin/sh\necho 'tool 7.0'\n", true);
+        let catalog = [one_entry("tool", &["tool"])];
+        let mut custom_paths = HashMap::new();
+        custom_paths.insert(
+            "tool".to_string(),
+            tmp.path().join("gone/tool").display().to_string(),
+        );
+        let res = scan_clis_with(
+            &root,
+            &CliScanParams {
+                custom_paths,
+                include_version: true,
+                force: false,
+            },
+            &catalog,
+            std::slice::from_ref(&bin),
+            &[],
+            Duration::from_secs(5),
+            None,
+        )
+        .unwrap();
+        let row = &res.clis[0];
+        assert_eq!(row.status, CliScanStatus::Installed, "row: {row:?}");
+        assert_eq!(row.version.as_deref(), Some("tool 7.0"));
+        assert!(
+            row.custom_path_warning
+                .as_deref()
+                .unwrap_or("")
+                .contains("custom path missing"),
+            "row: {row:?}"
+        );
+        // Directory custom value resolves <dir>/<binary>.
+        let mut custom_paths = HashMap::new();
+        custom_paths.insert("tool".to_string(), bin.display().to_string());
+        let res = scan_clis_with(
+            &root,
+            &CliScanParams {
+                custom_paths,
+                include_version: true,
+                force: false,
+            },
+            &catalog,
+            &[],
+            &[],
+            Duration::from_secs(5),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.clis[0].source, Some(CliSource::Custom));
+        assert_eq!(res.clis[0].status, CliScanStatus::Installed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_shell_capture_sentinel_noisy_and_hanging() {
+        // Sentinel parsing ignores rc banners.
+        let parsed = parse_sentinel_path(
+            "banner junk\n__CREVV_PATH_BEGIN__/a/bin:/b/bin__CREVV_PATH_END__trailing",
+        )
+        .unwrap();
+        assert_eq!(parsed, vec![PathBuf::from("/a/bin"), PathBuf::from("/b/bin")]);
+        assert!(parse_sentinel_path("no sentinels").is_none());
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Fake interactive shell: prints banner, then sentinel PATH
+        // (simulating a .zshrc-only entry). Must be invoked -ilc.
+        let fake = write_script(
+            tmp.path(),
+            "zsh",
+            "#!/bin/sh\necho \"args:$*\" >> \"$HOME/shell-args.txt\"\necho 'welcome banner'\nprintf '__CREVV_PATH_BEGIN__%s/zshrc-only/bin:/usr/bin__CREVV_PATH_END__' \"$HOME\"\n",
+            true,
+        );
+        let (dirs, ok) = capture_login_shell_path(
+            fake.to_str().unwrap(),
+            &home,
+            Duration::from_secs(5),
+        );
+        assert!(ok);
+        assert_eq!(dirs[0], home.join("zshrc-only/bin"));
+        let args = std::fs::read_to_string(home.join("shell-args.txt")).unwrap();
+        assert!(args.contains("-ilc"), "interactive login shell required: {args}");
+
+        // Hanging rc: timeout, group killed, scan still completes.
+        let hang = write_script(
+            tmp.path(),
+            "bash",
+            "#!/bin/sh\nsleep 31418 &\nwait\n",
+            true,
+        );
+        let started = Instant::now();
+        let (dirs, ok) = capture_login_shell_path(
+            hang.to_str().unwrap(),
+            &home,
+            Duration::from_millis(400),
+        );
+        assert!(!ok && dirs.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Unsupported shell falls back honestly.
+        let (dirs, ok) = capture_login_shell_path(
+            "/bin/tcsh",
+            &home,
+            Duration::from_secs(1),
+        );
+        assert!(!ok && dirs.is_empty());
+    }
+
+    #[test]
+    fn scan_row_carries_install_spec_and_labels() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("cfg");
+        let catalog = [
+            entry_with_install(
+                "claude",
+                &["claude"],
+                auto_npm("@anthropic-ai/claude-code", "claude", "18", "https://example.invalid/docs"),
+            ),
+            entry_with_install("pi", &["pi"], manual_only("pi", "", None)),
+        ];
+        let res = scan_clis_with(
+            &root,
+            &CliScanParams::default(),
+            &catalog,
+            &[],
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.clis[0].install_capability, InstallMethod::AutoNpm);
+        assert_eq!(
+            res.clis[0].npm_package.as_deref(),
+            Some("@anthropic-ai/claude-code")
+        );
+        assert_eq!(res.clis[1].install_capability, InstallMethod::ManualOnly);
+        // pi is generation-supported in the real catalog; the row
+        // label derives from cli_id, not from listing.
+        assert!(res.clis[1].generation_supported);
+    }
+
+    #[test]
+    fn no_second_path_list_in_scan_exec_install_paths() {
+        // Spec 13.1 grep check: the only literal install-dir table is
+        // crevv_ipc::standard_toolchain_dirs, consumed via
+        // discovery_path_dirs. Production code of the consumer files
+        // must not re-declare homebrew/nvm/local-bin style lists.
+        for (name, src) in [
+            ("cli_exec.rs", include_str!("cli_exec.rs")),
+            ("cli_install.rs", include_str!("cli_install.rs")),
+            ("cli_login.rs", include_str!("cli_login.rs")),
+            ("mod.rs", include_str!("mod.rs")),
+            ("dispatch.rs", include_str!("../dispatch.rs")),
+        ] {
+            let production = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for needle in ["/opt/homebrew", ".nvm/versions", ".pyenv", "well_known_toolchain"] {
+                assert!(
+                    !production.contains(needle),
+                    "{name} re-declares a PATH list ({needle}); use discovery_path_dirs"
+                );
+            }
+        }
+    }
+
 }

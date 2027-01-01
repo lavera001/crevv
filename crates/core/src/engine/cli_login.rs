@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::cli_catalog::{login_shell_path_dirs, lookup_cli};
+use crate::engine::cli_catalog::{discovery_path_dirs, lookup_cli};
 use crate::engine::cli_exec::{resolve_binary_for_cli, strip_ansi};
 use crate::engine::EngineError;
 
@@ -229,25 +229,14 @@ fn next_session_id() -> String {
     )
 }
 
-/// PATH for the login child: login-shell dirs first so `env node` shebangs
-/// resolve under a GUI launch, then the inherited PATH. No Crevv keys added.
+/// PATH for the login child: the ONE CV-140 discovery PATH
+/// (discovery_path_dirs: custom, interactive login-shell, process,
+/// standard dirs) so sign-in resolves exactly what scan/exec/install
+/// resolve, and env-node shebangs work under a GUI launch. No Crevv
+/// keys added. Not cached here: discovery already caches the
+/// login-shell capture, and a fresh install must be visible.
 fn child_path_env() -> std::ffi::OsString {
-    // Login-shell PATH lookup spawns a shell; cache it for the process.
-    static CACHED: OnceLock<std::ffi::OsString> = OnceLock::new();
-    if let Some(cached) = CACHED.get() {
-        return cached.clone();
-    }
-    let mut dirs = login_shell_path_dirs();
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    let joined = std::env::join_paths(dirs).unwrap_or_default();
-    let _ = CACHED.set(joined.clone());
-    joined
+    std::env::join_paths(discovery_path_dirs(None)).unwrap_or_default()
 }
 
 fn spawn_reader<R: Read + Send + 'static>(

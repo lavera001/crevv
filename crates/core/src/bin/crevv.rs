@@ -214,6 +214,7 @@ fn run_scan(ctx: &Ctx) -> Result<Vec<CliScanRow>, ()> {
     let params = CliScanParams {
         custom_paths: HashMap::new(),
         include_version: true,
+        force: false,
     };
     let key_root = ctx
         .data_dir
@@ -270,6 +271,8 @@ fn cmd_scan(ctx: &Ctx) -> i32 {
                     "path": r.path,
                     "version": r.version,
                     "supported": r.supported,
+                    "generation_supported": r.generation_supported,
+                    "install_capability": r.install_capability,
                     "active": r.active,
                     "model": r.model,
                 })

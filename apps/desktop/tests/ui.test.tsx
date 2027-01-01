@@ -171,6 +171,7 @@ describe("v10 visual tokens (AC-DSK-4)", () => {
 
   it("loads no external http(s) resources from src/**", async () => {
     const allowedConstants = new Set([
+      "https://nodejs.org",
       "https://bsky.app/settings/app-passwords",
       "https://developer.x.com/en/portal/dashboard",
       "http://127.0.0.1:53682/callback",

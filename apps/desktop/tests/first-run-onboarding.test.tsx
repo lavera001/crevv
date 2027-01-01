@@ -525,7 +525,8 @@ describe("Engine status, Studio empty prompt, and bridge error hints", () => {
       </WorkbenchProvider>,
     );
     await flush();
-    expect(view.getByTestId("setCliInstall-claude").textContent).toBe("Copy install command");
+    // CV-140: no auto-install capability in fixture -> honest manual panel entry.
+    expect(view.getByTestId("setCliInstall-claude").textContent).toBe("Install manually");
     expect(view.getByTestId("setProviderTabLocal").textContent).toBe("Local CLI (0)");
 
     await click(view.getByTestId("setProviderTabApi"));

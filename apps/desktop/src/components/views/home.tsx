@@ -50,7 +50,8 @@ import {
   patchActiveGeneration,
   setActiveGeneration,
 } from "../../lib/activeGeneration";
-import { engineConfigSave, engineSetActive, type EngineListRow } from "../../bridge";
+import { engineCliScan, engineConfigSave, engineSetActive, type EngineListRow } from "../../bridge";
+import { cliScanGuard } from "../../lib/cliScan";
 import {
   apiKeyStatusLabel,
   ENGINE_MODE_HINT,
@@ -239,6 +240,24 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
     eng?.kind === "cli"
       ? eng.cli_id || (eng.engine_id.startsWith("cli-") ? eng.engine_id.slice(4) : eng.engine_id)
       : null;
+  // CV-140 auto-scan: app start (Home mount, background) and Home
+  // engine picker open. Guard joins in-flight scans; engine.list
+  // refresh follows so picker installed state is live-probed truth.
+  useEffect(() => {
+    cliScanGuard
+      .run(() => engineCliScan({}))
+      .then(() => notifyEnginesChanged())
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (popover !== "engine") return;
+    cliScanGuard
+      .run(() => engineCliScan({}))
+      .then(() => notifyEnginesChanged())
+      .catch(() => {});
+  }, [popover]);
+
   const homeCliModels = useCliModels({
     cliId: engCliId,
     enabled: popover === "engine" && Boolean(engCliId) && eng?.supported !== false,
@@ -1862,7 +1881,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                                 {engineKindLabel(e)}{explicitModel ? ` · ${explicitModel}` : ""}
                               </span>
                             </div>
-                            <span className="engine-option-desc">{selected ? "Active" : e.installed === false ? "CLI not detected" : "Local CLI"}</span>
+                            <span className="engine-option-desc">{e.supported === false ? "Discovery only — generation not supported yet" : selected ? "Active" : e.installed === false ? "CLI not detected" : "Local CLI"}</span>
                           </button>
                         );
                       })}

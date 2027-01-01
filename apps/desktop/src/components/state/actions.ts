@@ -267,7 +267,7 @@ export type WorkbenchAction =
   | { type: "settings/setProvider"; providerId: string; patch: Record<string, string> }
   // Settings E05–E14（复用以上 action；E06/E07/E08/E11/E14 为本批新增）。
   | { type: "settings/setSection"; section: string; providerTab?: string }
-  | { type: "settings/cliAction"; cliId: string; action: "rescan" | "test" | "use" | "uninstall" | "install" | "copy" | "run"; value?: string }
+  | { type: "settings/cliAction"; cliId: string; action: "run"; value?: string }
   | { type: "settings/setCliModel"; cliId: string; model: string }
   | { type: "settings/setCliSearch"; text: string }
   | { type: "settings/togglePlatformCli"; cliId: string }
