@@ -181,6 +181,10 @@ fn is_narration_preamble(line: &str) -> bool {
         "i've created",
         "below is",
         "the following is",
+        "let me draft",
+        "let me count",
+        "let me write",
+        "let me check",
     ];
     if PREFIXES.iter().any(|p| lower.starts_with(p)) {
         // Narration announces the copy; require an announcing shape so a
@@ -203,8 +207,29 @@ fn is_title_line(line: &str) -> bool {
         let hashes = t.chars().take_while(|c| *c == '#').count();
         return hashes <= 6 && t[hashes..].starts_with(' ') && t.len() > hashes + 1;
     }
-    let lower = t.to_ascii_lowercase();
-    lower.starts_with("title:") || lower.starts_with("标题：") || lower.starts_with("标题:")
+    let lower = t.trim_matches('*').trim().to_ascii_lowercase();
+    if lower.starts_with("title:") || lower.starts_with("标题：") || lower.starts_with("标题:") {
+        return true;
+    }
+    // Day N header without markdown: "Day 1", "Day 1 — Launch", "Day 1: ..."
+    if let Some(rest) = lower.strip_prefix("day") {
+        let rest = rest.trim_start();
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    // Platform-post header: "Bluesky post", "X post: ...", "Mastodon draft"
+    for plat in ["bluesky", "x", "twitter", "mastodon", "linkedin", "threads", "instagram", "facebook"] {
+        if lower == format!("{plat} post")
+            || lower == format!("{plat} draft")
+            || lower.starts_with(&format!("{plat} post:"))
+            || lower.starts_with(&format!("{plat} post —"))
+            || lower.starts_with(&format!("{plat} post -"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// A trailing count annotation line, e.g. `*(283 / 300 characters)*`,
@@ -212,13 +237,16 @@ fn is_title_line(line: &str) -> bool {
 fn is_count_annotation(line: &str) -> bool {
     let t = line
         .trim()
-        .trim_matches(|c| matches!(c, '*' | '_' | '-' | '—'))
+        .trim_matches(|c| matches!(c, '*' | '_' | '-' | '—' | '✓' | '✔'))
+        .trim()
+        .trim_matches('*')
         .trim();
     if t.is_empty() {
         return false;
     }
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("character count")
+        || lower.starts_with("char count")
         || lower.starts_with("word count")
         || lower.starts_with("chars:")
         || t.starts_with("字数")
@@ -291,26 +319,55 @@ pub fn clean_generated_output(raw: &str) -> String {
     let unwrapped = unwrap_fence(&no_ansi);
     let mut lines: Vec<&str> = unwrapped.lines().collect();
 
-    // Leading narration preamble lines (possibly several), then blank lines.
+    // Draft-label extraction: monologue "Let me draft...\n\nDraft 1:\n\"...\"\n\nLet me count..."
+    // keeps only the labelled paragraph. Only when meta text precedes it.
+    {
+        let label_at = lines.iter().position(|l| {
+            let t = l.trim().trim_matches('*').trim().to_ascii_lowercase();
+            t.starts_with("draft")
+                && t.ends_with(':')
+                && t[5..t.len() - 1].trim().chars().all(|c| c.is_ascii_digit())
+                && t[5..t.len() - 1].trim().len() <= 2
+        });
+        if let Some(i) = label_at {
+            let meta_before = lines[..i]
+                .iter()
+                .any(|l| is_narration_preamble(l) || is_title_line(l) || is_count_annotation(l));
+            if meta_before {
+                let mut para: Vec<&str> = Vec::new();
+                for l in &lines[i + 1..] {
+                    if l.trim().is_empty() {
+                        if para.is_empty() { continue; }
+                        break;
+                    }
+                    para.push(l);
+                }
+                if !para.is_empty() {
+                    let joined = para.join("\n");
+                    let unq = joined.trim().trim_matches('"').trim().to_string();
+                    return clean_generated_output(&unq);
+                }
+            }
+        }
+    }
+    // Leading meta lines (narration / title / Day header / count / rule),
+    // iteratively, only when a body follows (lone heading/copy kept).
     loop {
         while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
             lines.remove(0);
         }
+        let has_body = lines.len() > 1 && lines[1..].iter().any(|l| !l.trim().is_empty());
         match lines.first() {
-            Some(first) if lines.len() > 1 && is_narration_preamble(first) => {
+            Some(first)
+                if has_body
+                    && (is_narration_preamble(first)
+                        || is_title_line(first)
+                        || is_count_annotation(first)
+                        || matches!(first.trim(), "---" | "***" | "___")) =>
+            {
                 lines.remove(0);
             }
             _ => break,
-        }
-    }
-    // Leading title/heading line when a body follows (lone heading kept).
-    while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
-        lines.remove(0);
-    }
-    if lines.len() > 1 {
-        let has_body = lines[1..].iter().any(|l| !l.trim().is_empty());
-        if has_body && is_title_line(lines[0]) {
-            lines.remove(0);
         }
     }
 
@@ -413,6 +470,34 @@ mod tests {
         assert_eq!(clean_generated_output(opener), opener);
         let code_post = "Use it like this:\n\n```rust\nfn main() {}\n```\n\nThat is all.";
         assert_eq!(clean_generated_output(code_post), code_post);
+    }
+
+    #[test]
+    fn day_header_and_leading_count_stripped() {
+        assert_eq!(
+            clean_generated_output("Day 1 — Launch post\n\n(283/300)\n\nBody copy here."),
+            "Body copy here."
+        );
+        assert_eq!(
+            clean_generated_output("# Bluesky Post\n\n**Character count:** 248/300 \u{2713}\n\n---\n\nBody text here."),
+            "Body text here."
+        );
+        assert_eq!(
+            clean_generated_output("**Day 1**\n\nBody copy here."),
+            "Body copy here."
+        );
+    }
+
+    #[test]
+    fn draft_monologue_extracted_and_idempotent() {
+        let raw = "Let me draft this and count characters.\n\nDraft 1:\n\"Switching tools kills my momentum. #buildinpublic What breaks your flow?\"\n\nLet me count characters.\n\n243 chars \u{2014} under 260. Good.";
+        let out = clean_generated_output(raw);
+        assert!(out.starts_with("Switching tools"), "{out}");
+        assert!(!out.contains("Let me") && !out.contains("243"), "{out}");
+        for sample in [raw, "# Day 1\n\n(283/300)\n\nBody.", "Clean copy."] {
+            let once = clean_generated_output(sample);
+            assert_eq!(clean_generated_output(&once), once, "not idempotent: {sample:?}");
+        }
     }
 
     #[test]
