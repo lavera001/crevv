@@ -311,15 +311,14 @@ fn wait_for_core(socket: &std::path::Path) -> Result<(), BridgeError> {
 /// Forward one shell method to the resident core.
 fn forward(method: &str, params: serde_json::Value) -> BridgeResponse {
     let socket = bridge_socket_path();
-    match BridgeClient::connect(&socket) {
-        Ok(mut client) => match client.call(method, params) {
-            Ok(response) => BridgeResponse::from_response(&response),
-            // Request may have been sent; never auto-retry non-idempotent work.
-            Err(error) => BridgeResponse::from_error(&error),
-        },
-        Err(_) if method != "shutdown" => {
-            // Never sent: core died / shared core killed by another window.
-            // Respawn (takeover, single-flight) and send once.
+    let first = BridgeClient::connect(&socket)
+        .and_then(|mut client| client.call(method, params.clone()));
+    match first {
+        Ok(response) => BridgeResponse::from_response(&response),
+        // Unreachable = connect failed inside call(), request never sent:
+        // respawn (takeover, single-flight) and send once. Any other error
+        // may mean the request was sent; never auto-retry those.
+        Err(BridgeError::Unreachable { .. }) if method != "shutdown" => {
             match ensure_core_responding() {
                 Ok(_) => match BridgeClient::connect(&socket)
                     .and_then(|mut client| client.call(method, params)) {
