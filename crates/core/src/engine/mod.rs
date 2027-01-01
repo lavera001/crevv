@@ -715,6 +715,9 @@ pub struct EngineListEntry {
     /// CV-129 CLI only: default env var for a newly set per-CLI key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_key_env: Option<String>,
+    /// CV-129: explicit credential mode the core will use for this engine:
+    /// "cli_login" | "cli_api_key" | "byok_api".
+    pub auth_mode: &'static str,
 }
 
 /// Probe whether a CLI command exists on this machine via `PATH` search +
@@ -806,6 +809,11 @@ pub fn engine_list(
                     installed: Some(installed),
                     path,
                     key_configured: Some(has_cli_key(key_root, &engine.engine_id)),
+                    auth_mode: if has_cli_key(key_root, &engine.engine_id) {
+                        "cli_api_key"
+                    } else {
+                        "cli_login"
+                    },
                     key_locked: None,
                     model: engine.model.clone(),
                     cli_id: cid.clone(),
@@ -843,6 +851,7 @@ pub fn engine_list(
                     cli_key_env: None,
                     cli_key_mask: None,
                     suggested_key_env: None,
+                    auth_mode: "byok_api",
                 });
             }
         }
@@ -1350,6 +1359,7 @@ mod tests {
         // Own-login mode first: no key configured.
         let rows = engine_list(tmp.path(), &keys).unwrap();
         assert_eq!(rows[0].key_configured, Some(false));
+        assert_eq!(rows[0].auth_mode, "cli_login");
         assert_eq!(rows[0].suggested_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
 
         let resp = engine_secret_set(
@@ -1373,6 +1383,7 @@ mod tests {
 
         let rows = engine_list(tmp.path(), &keys).unwrap();
         assert_eq!(rows[0].key_configured, Some(true));
+        assert_eq!(rows[0].auth_mode, "cli_api_key");
         assert_eq!(rows[0].cli_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
         assert!(rows[0].cli_key_mask.as_deref().unwrap().starts_with("••••"));
         let listed = serde_json::to_string(&rows).unwrap();
@@ -1404,7 +1415,7 @@ mod tests {
                 engine_id: "cli-claude".into(),
                 key: CANARY.into(),
                 passphrase: PASSPHRASE.into(),
-                env_name: Some("bad-name".into()),
+                env_name: Some("PATH".into()),
             },
         )
         .unwrap_err();

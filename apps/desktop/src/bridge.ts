@@ -375,6 +375,7 @@ export type EngineListRow = {
   key_locked?: boolean;
   cli_key_env?: string;
   cli_key_mask?: string;
+  auth_mode?: string;
   suggested_key_env?: string;
   model?: string;
   cli_id?: string;
@@ -432,6 +433,7 @@ export type CliScanRow = {
   key_configured?: boolean;
   cli_key_env?: string | null;
   cli_key_mask?: string | null;
+  auth_mode?: string;
   suggested_key_env?: string;
   engine_id: string | null;
   reason: string | null;

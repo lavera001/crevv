@@ -88,7 +88,24 @@ pub fn suggested_key_env(cli_id: &str) -> &'static str {
 }
 
 /// CV-129: an explicit per-CLI key env name must be a plain env identifier.
+/// Process-control env vars a per-CLI key must never overwrite (CV-129 INV-5).
+pub const KEY_ENV_DENYLIST: &[&str] = &[
+    "PATH", "HOME", "SHELL", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR",
+    "NODE_OPTIONS", "PYTHONPATH", "PYTHONHOME", "RUBYOPT", "PERL5OPT",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+];
+
 pub fn validate_key_env_name(name: &str) -> Result<(), String> {
+    if KEY_ENV_DENYLIST.contains(&name)
+        || name.starts_with("LC_")
+        || name.starts_with("LD_")
+        || name.starts_with("DYLD_")
+    {
+        return Err(format!(
+            "Invalid key env name `{name}`: process-control variables cannot carry a key"
+        ));
+    }
     let mut chars = name.chars();
     match chars.next() {
         Some(c) if c.is_ascii_uppercase() || c == '_' => {}
@@ -547,6 +564,8 @@ pub struct CliScanRow {
     pub cli_key_mask: Option<String>,
     /// Env var a newly set per-CLI key would use by default for this CLI.
     pub suggested_key_env: String,
+    /// CV-129: "cli_api_key" when a per-CLI key is configured, else "cli_login".
+    pub auth_mode: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -937,6 +956,7 @@ pub(crate) fn scan_clis_with(
                 cli_key_env: res.cli_key_env,
                 cli_key_mask: res.cli_key_mask,
                 suggested_key_env: suggested_key_env(entry.cli_id).to_string(),
+                auth_mode: if key_configured { "cli_api_key" } else { "cli_login" },
             }
         })
         .collect();
