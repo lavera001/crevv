@@ -3,9 +3,35 @@
 // draft.generate and surfaces core's memory_notes ack in the snapshot.
 // (Core-side proof that note text reaches the prompt lives in
 // crates/core dispatch tests + crates/store project_files tests.)
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { act, useEffect, useState } from "react";
+import { cleanup, render } from "./render-utils";
+import { SampleWorkbenchProvider, createSampleWorkbenchData } from "./sample-fixture";
+import { useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
+import { ProjectView } from "../src/components/views/project";
 import { createDraftSession, type DraftTransport } from "../src/lib/draftSession";
 import { buildGenerationContext } from "../src/lib/generationContext";
+
+afterEach(() => cleanup());
+
+function Seed({
+  children,
+  mutate,
+}: {
+  children: React.ReactNode;
+  mutate?: (d: ReturnType<typeof createSampleWorkbenchData>) => void;
+}) {
+  const dispatch = useWorkbenchDispatch();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    const d = createSampleWorkbenchData();
+    mutate?.(d);
+    dispatch({ type: "persist/hydrate", data: d });
+    setReady(true);
+  }, [dispatch, ready, mutate]);
+  return ready ? <>{children}</> : null;
+}
 
 function harness(memoryNotes: number) {
   const calls: Array<Record<string, unknown>> = [];
@@ -120,6 +146,33 @@ describe("CV-134 layered memory forwarding", () => {
     expect(calls[0]).not.toHaveProperty("project_id");
     expect(calls[0]).not.toHaveProperty("memory_enabled");
     session.dispose();
+  });
+
+  it("Project badge states memory notes load into generation, and off state", async () => {
+    const view = render(
+      <SampleWorkbenchProvider>
+        <Seed>
+          <ProjectView />
+        </Seed>
+      </SampleWorkbenchProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(view.getByTestId("prjSecondBrainNote").textContent).toContain(
+      "load into every generation",
+    );
+    cleanup();
+
+    const off = render(
+      <SampleWorkbenchProvider>
+        <Seed mutate={(d) => { d.settings.memoryEnabled = false; }}>
+          <ProjectView />
+        </Seed>
+      </SampleWorkbenchProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(off.getByTestId("prjSecondBrainNote").textContent).toContain(
+      "Memory is off in Settings",
+    );
   });
 
   it("context without memory entries carries no Shared Memory section", () => {

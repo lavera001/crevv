@@ -674,4 +674,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn layered_memory_skips_symlinks() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-layered-memory-symlink-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let persona_mem = tmp.join("personas/maya/memory");
+        std::fs::create_dir_all(&persona_mem).unwrap();
+        let outside = tmp.join("outside.md");
+        std::fs::write(&outside, "OUTSIDE-CANARY").unwrap();
+        std::os::unix::fs::symlink(&outside, persona_mem.join("linked.md")).unwrap();
+        std::fs::write(persona_mem.join("real.md"), "REAL-CANARY").unwrap();
+        let notes = read_layered_memory(&tmp, Some("maya"), None);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "REAL-CANARY");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn layered_memory_note_count_and_total_caps() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-layered-memory-caps-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let persona_mem = tmp.join("personas/maya/memory");
+        std::fs::create_dir_all(&persona_mem).unwrap();
+        for i in 0..20 {
+            std::fs::write(persona_mem.join(format!("n{i:02}.md")), "note").unwrap();
+        }
+        let notes = read_layered_memory(&tmp, Some("maya"), None);
+        assert_eq!(notes.len(), MAX_MEMORY_NOTES);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&persona_mem).unwrap();
+        for i in 0..3 {
+            std::fs::write(persona_mem.join(format!("big{i}.md")), "y".repeat(6000)).unwrap();
+        }
+        let notes = read_layered_memory(&tmp, Some("maya"), None);
+        let total: usize = notes.iter().map(|n| n.text.chars().count()).sum();
+        assert_eq!(total, MAX_MEMORY_TOTAL_CHARS);
+        assert_eq!(notes.len(), 2);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 }
