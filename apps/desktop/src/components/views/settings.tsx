@@ -1050,7 +1050,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 ? `MODEL · Live (${modelCount})`
                 : modelsRefreshing
                   ? "MODEL · Refreshing…"
-                  : "MODEL · Built-in list";
+                  : (cli.builtin_models?.length ?? 0) > 0
+                    ? "MODEL · Built-in list"
+                    : "MODEL · CLI default";
             const testState = cliTestStates[cli.cli_id] ?? { status: "untested" };
             const advOpen = Boolean(cliAdvancedOpen[cli.cli_id]);
             if (!active) {

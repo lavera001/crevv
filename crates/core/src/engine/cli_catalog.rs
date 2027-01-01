@@ -163,10 +163,10 @@ pub const CLI_CATALOG: &[CliCatalogEntry] = &[
     CliCatalogEntry {
         cli_id: "copilot",
         name: "GitHub Copilot CLI",
-        commands: &["copilot", "gh-copilot"],
+        commands: &["copilot"],
         group: CliGroup::Agent,
         org: "GitHub coding CLI",
-        install_hint: "gh extension install github/gh-copilot",
+        install_hint: "npm install -g @github/copilot",
         destination: None,
     },
     CliCatalogEntry {
