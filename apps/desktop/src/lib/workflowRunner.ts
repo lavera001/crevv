@@ -124,7 +124,7 @@ export function sanitizeWorkflowText(value: unknown, maxLen = MAX_WORKFLOW_TEXT_
 export function isEngineRunnable(engine: EngineListRow | null | undefined): boolean {
   if (!engine) return false;
   if (engine.kind === "cli") return engine.installed === true;
-  if (engine.kind === "api") return engine.key_configured === true;
+  if (engine.kind === "api") return engine.keyless === true || engine.key_configured === true;
   return false;
 }
 
@@ -695,7 +695,7 @@ async function runCraftStep(params: {
     if (engineRow.kind === "cli" && engineRow.installed !== true) {
       return { ok: false, error: "Selected writing engine is unavailable. Choose another engine." };
     }
-    if (engineRow.kind === "api" && engineRow.key_configured !== true) {
+    if (engineRow.kind === "api" && engineRow.keyless !== true && engineRow.key_configured !== true) {
       return { ok: false, error: "Configure an API key in Settings" };
     }
     engineKind = engineRow.kind === "api" ? "api" : "cli";

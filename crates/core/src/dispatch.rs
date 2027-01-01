@@ -1031,6 +1031,7 @@ impl Core {
             "engine.cli.install.cancel" => self.engine_cli_install_cancel(request),
             "engine.cli.install.current" => self.engine_cli_install_current(request),
             "engine.cli.models" => self.engine_cli_models(request),
+            "engine.ollama_local.probe" => self.engine_ollama_local_probe(request),
             "engine.test_cli" => self.engine_test_cli(request),
             "engine.cli.login.start" => self.engine_cli_login_start(request),
             "engine.cli.login.poll" => self.engine_cli_login_poll(request),
@@ -2414,6 +2415,48 @@ impl Core {
             }
             let (j, s) = match entry.kind {
                 EngineKind::Api => {
+                    // CV-141 keyless local route: a loopback endpoint runs
+                    // with no key at all. A stored/unlocked BYOK key for
+                    // this engine id is never read or sent, and a locked
+                    // secret file does not block local generation. Remote
+                    // endpoints fall through to the key path unchanged.
+                    if entry
+                        .base_url
+                        .as_deref()
+                        .is_some_and(crate::engine::ollama_local::is_keyless_loopback_endpoint)
+                    {
+                        let model = entry.model.clone().unwrap_or_default();
+                        if model.trim().is_empty() {
+                            return (
+                                error_with_data(
+                                    request.id,
+                                    -32000,
+                                    "Pick a local Ollama model in Settings before generating",
+                                    serde_json::json!({
+                                        "kind": "model_missing",
+                                        "engine_id": entry.engine_id,
+                                    }),
+                                ),
+                                AfterResponse::Continue,
+                            );
+                        }
+                        (
+                            DraftJob::Api(EngineConfig::Api {
+                                base_url: entry.base_url.clone().unwrap_or_default(),
+                                model,
+                                key: Vec::new(),
+                                allow_private: entry.allow_private,
+                            }),
+                            // Redaction only: if a key happens to be
+                            // unlocked for this engine id, keep scrubbing
+                            // it from streamed output even though it is
+                            // never sent to the loopback endpoint.
+                            self.unlocked_keys
+                                .get(&entry.engine_id)
+                                .map(|k| String::from_utf8_lossy(k).to_string())
+                                .unwrap_or_default(),
+                        )
+                    } else {
                     let key = match self.unlocked_keys.get(&entry.engine_id) {
                         Some(key) => key.clone(),
                         None => {
@@ -2456,6 +2499,7 @@ impl Core {
                         }),
                         secret,
                     )
+                    }
                 }
                 EngineKind::Cli => {
                     let resolved = resolve_cli_for_entry(
@@ -3198,7 +3242,7 @@ impl Core {
         match engine_list(&root, &key_root) {
             Ok(mut engines) => {
                 for entry in &mut engines {
-                    if entry.kind == "api" && entry.key_configured == Some(true) {
+                    if entry.kind == "api" && entry.key_configured == Some(true) && !entry.keyless {
                         entry.key_locked = Some(!self.unlocked_keys.contains_key(&entry.engine_id));
                     }
                     if entry.kind == "cli" && entry.key_configured == Some(true) {
@@ -3219,6 +3263,46 @@ impl Core {
                 AfterResponse::Continue,
             ),
         }
+    }
+
+    /// `engine.ollama_local.probe` (CV-141): probe a local Ollama for its
+    /// real installed models. Loopback-only by construction in
+    /// `probe_local_ollama`; a non-loopback base is refused with
+    /// `invalid_endpoint` and no network call.
+    fn engine_ollama_local_probe(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(default, alias = "baseUrl", alias = "baseURL")]
+            base_url: Option<String>,
+        }
+        let params: Params = if request.params.is_null() {
+            Params { base_url: None }
+        } else {
+            match serde_json::from_value(request.params.clone()) {
+                Ok(p) => p,
+                Err(err) => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            format!("Invalid engine.ollama_local.probe params: {err}"),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            }
+        };
+        let probe = crate::engine::ollama_local::probe_local_ollama(
+            params.base_url.as_deref(),
+            crate::engine::ollama_local::OLLAMA_PROBE_TIMEOUT,
+        );
+        (
+            ok(request.id, serde_json::to_value(probe).unwrap_or_default()),
+            AfterResponse::Continue,
+        )
     }
 
     /// `media.provider.list`: list configured media providers (zero plaintext keys).
@@ -14634,6 +14718,128 @@ printf 'cli:%s\n' "$prompt"
             serde_json::json!({ "engine_id": "", "passphrase": "" }),
         ));
         assert_eq!(resp.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn cv141_keyless_local_ollama_generation_and_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(tmp.path().to_path_buf());
+        let save = |core: &mut Core, id: u64, engine_id: &str, base_url: &str, model: &str| {
+            let (resp, _) = core.dispatch(&cv70_request(
+                id,
+                "engine.config.save",
+                serde_json::json!({
+                    "kind": "api",
+                    "engine_id": engine_id,
+                    "base_url": base_url,
+                    "model": model
+                }),
+            ));
+            assert!(resp.error.is_none(), "save {engine_id}: {:?}", resp.error);
+        };
+        // Port 9 (discard) is loopback but nothing listens: generation ack
+        // must still be accepted keyless; the worker settles async.
+        save(&mut core, 1, "ollama-local", "http://127.0.0.1:9/v1", "qwen3:8b");
+        save(&mut core, 2, "byok-remote", "https://api.example.com/v1", "gpt-test");
+        save(&mut core, 3, "ollama-nomodel", "http://127.0.0.1:9/v1", "");
+
+        // engine.list labels the local row honestly.
+        let (resp, _) = core.dispatch(&cv70_request(4, "engine.list", serde_json::json!({})));
+        let list = resp.result.expect("engine.list");
+        let rows = list["engines"].as_array().unwrap();
+        let local = rows.iter().find(|e| e["engine_id"] == "ollama-local").unwrap();
+        assert_eq!(local["name"], "Ollama (Local)");
+        assert_eq!(local["keyless"], true);
+        assert_eq!(local["auth_mode"], "local_keyless");
+        assert_eq!(local["model"], "qwen3:8b");
+        let remote = rows.iter().find(|e| e["engine_id"] == "byok-remote").unwrap();
+        assert_eq!(remote["keyless"], false);
+        assert_eq!(remote["auth_mode"], "byok_api");
+
+        // Keyless generation with no secret at all: accepted, no
+        // secret_missing / secret_locked.
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api",
+                "engine_id": "ollama-local",
+                "one_liner": "hello local",
+                "request_id": 14101
+            }),
+        ));
+        assert!(resp.error.is_none(), "keyless generate: {:?}", resp.error);
+
+        // Remote api with no secret: secret_missing preserved.
+        let (resp, _) = core.dispatch(&cv70_request(
+            6,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api",
+                "engine_id": "byok-remote",
+                "one_liner": "hello remote",
+                "request_id": 14102
+            }),
+        ));
+        let err = resp.error.expect("remote keyless must be refused");
+        assert_eq!(err.data.unwrap()["kind"], "secret_missing");
+
+        // Local engine without a model: honest model_missing.
+        let (resp, _) = core.dispatch(&cv70_request(
+            7,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api",
+                "engine_id": "ollama-nomodel",
+                "one_liner": "hello",
+                "request_id": 14103
+            }),
+        ));
+        let err = resp.error.expect("model_missing expected");
+        assert_eq!(err.data.unwrap()["kind"], "model_missing");
+
+        // A locked secret file for the local engine does not block
+        // keyless generation after a restart.
+        let (resp, _) = core.dispatch(&cv70_request(
+            8,
+            "engine.secret.set",
+            serde_json::json!({
+                "engine_id": "ollama-local",
+                "key": "sk-should-never-be-sent-locally",
+                "passphrase": "local-passphrase"
+            }),
+        ));
+        assert!(resp.error.is_none(), "secret.set: {:?}", resp.error);
+        let mut restarted = Core::from_env_values(None, None, None, None, None, None, None);
+        restarted.config_dir = Some(tmp.path().to_path_buf());
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            9,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "api",
+                "engine_id": "ollama-local",
+                "one_liner": "hello again local",
+                "request_id": 14104
+            }),
+        ));
+        assert!(resp.error.is_none(), "locked secret must not block local: {:?}", resp.error);
+
+        // Probe RPC: non-loopback refused, loopback dead port honest.
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            10,
+            "engine.ollama_local.probe",
+            serde_json::json!({ "base_url": "https://api.ollama.com/v1" }),
+        ));
+        assert_eq!(resp.result.unwrap()["status"], "invalid_endpoint");
+        let (resp, _) = restarted.dispatch(&cv70_request(
+            11,
+            "engine.ollama_local.probe",
+            serde_json::json!({ "base_url": "http://127.0.0.1:9/v1" }),
+        ));
+        let probe = resp.result.unwrap();
+        assert_eq!(probe["status"], "not_running");
+        assert_eq!(probe["models"].as_array().unwrap().len(), 0);
     }
 
     #[test]

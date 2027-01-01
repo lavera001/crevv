@@ -60,6 +60,7 @@ export type CrevvMethod =
   | "engine.cli.install.cancel"
   | "engine.cli.install.current"
   | "engine.cli.models"
+  | "engine.ollama_local.probe"
   | "engine.test_cli"
   | "engine.cli.login.start"
   | "engine.cli.login.poll"
@@ -390,6 +391,9 @@ export type EngineListRow = {
   cli_key_mask?: string;
   auth_mode?: string;
   suggested_key_env?: string;
+  /// CV-141: loopback api engine that runs with no API key.
+  keyless?: boolean;
+  base_url?: string;
   model?: string;
   cli_id?: string;
   active?: boolean;
@@ -616,6 +620,25 @@ export function engineCliModels(params: {
     { params },
     "engine.cli.models",
   ) as Promise<CliModelsResult>;
+}
+
+export type OllamaLocalProbeResult = {
+  status: "running" | "no_models" | "not_running" | "unexpected_response" | "invalid_endpoint";
+  base_url: string;
+  models: string[];
+  embedding_only_count: number;
+  guidance: string;
+};
+
+/// CV-141: probe a local Ollama for its real installed models.
+export function engineOllamaLocalProbe(params?: {
+  base_url?: string;
+}): Promise<OllamaLocalProbeResult> {
+  return callBridge(
+    "bridge_engine_ollama_local_probe",
+    { params: params ?? {} },
+    "engine.ollama_local.probe",
+  ) as Promise<OllamaLocalProbeResult>;
 }
 
 /// Run a real short connection test against a local CLI.

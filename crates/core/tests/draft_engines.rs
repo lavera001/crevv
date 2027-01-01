@@ -175,12 +175,14 @@ fn api_engine_streams_sse_frames_to_completion() {
     assert_eq!(text, "你好，世界");
     assert_eq!(frames.last().unwrap().finish.as_deref(), Some("stop"));
     assert_eq!(server.hits.load(Ordering::SeqCst), 1);
-    // The request carried the model and prompt; the key travels in the
-    // Authorization header to the validated origin.
+    // The request carried the model and prompt. CV-141: this mock is a
+    // loopback endpoint, so the key is never sent to it — no
+    // Authorization header and no canary on the wire.
     let req = &server.requests.lock().unwrap()[0];
     assert!(req.contains("test-model"));
     assert!(req.contains("写一封邮件"));
-    assert!(req.contains(&format!("Bearer {CANARY}")));
+    assert!(!req.contains(CANARY));
+    assert!(!req.to_ascii_lowercase().contains("authorization"));
 }
 
 /// ---- B4 canary zero-echo: error surfaces never carry the key ----
@@ -368,4 +370,88 @@ fn cli_placeholder_frame_is_progress_with_text() {
     let frame = crevv_core::draft::engine::cli_placeholder_frame();
     assert_eq!(frame.kind, FrameKind::Progress);
     assert_eq!(frame.text.as_deref(), Some("Generating"));
+}
+
+/// ---- CV-141 keyless local Ollama route ----
+
+#[test]
+fn keyless_loopback_generation_posts_chat_completions_without_authorization() {
+    let server = MockServer::start(|_req, stream| {
+        let body = sse_response(&[chunk("local hello"), finish_event("stop"), "data: [DONE]\n\n".to_string()]);
+        let _ = stream.write_all(&body);
+    });
+    let mut sink = RecordingSink::new();
+    let config = EngineConfig::Api {
+        base_url: server.url().to_string(),
+        model: "qwen3:8b".into(),
+        key: Vec::new(),
+        allow_private: false,
+    };
+    run_generation(&config, "write a post", &mut sink).expect("keyless local generation succeeds");
+    assert_eq!(sink.text(), "local hello");
+    let req = &server.requests.lock().unwrap()[0];
+    assert!(req.starts_with("POST /v1/chat/completions"), "request line: {}", req.lines().next().unwrap_or(""));
+    assert!(!req.to_ascii_lowercase().contains("authorization"), "no Authorization header may be sent keyless: {req}");
+    assert!(req.contains("qwen3:8b"));
+}
+
+#[test]
+fn stored_key_is_never_sent_to_loopback() {
+    let server = MockServer::start(|_req, stream| {
+        let body = sse_response(&[chunk("ok"), finish_event("stop"), "data: [DONE]\n\n".to_string()]);
+        let _ = stream.write_all(&body);
+    });
+    let mut sink = RecordingSink::new();
+    let config = EngineConfig::Api {
+        base_url: server.url().to_string(),
+        model: "qwen3:8b".into(),
+        key: CANARY.as_bytes().to_vec(),
+        allow_private: false,
+    };
+    run_generation(&config, "prompt", &mut sink).expect("loopback generation succeeds");
+    let req = &server.requests.lock().unwrap()[0];
+    assert!(!req.contains(CANARY), "BYOK key must never reach a loopback endpoint");
+    assert!(!req.to_ascii_lowercase().contains("authorization"));
+}
+
+#[test]
+fn keyless_remote_generation_refused_before_dial() {
+    let mut sink = RecordingSink::new();
+    for base in [
+        "https://api.ollama.com/v1",
+        "https://api.example.com/v1",
+        "http://192.168.1.9:11434/v1",
+        "http://127.0.0.2:11434/v1",
+    ] {
+        let config = EngineConfig::Api {
+            base_url: base.to_string(),
+            model: "m".into(),
+            key: Vec::new(),
+            allow_private: true,
+        };
+        let err = run_generation(&config, "prompt", &mut sink).unwrap_err();
+        assert!(
+            matches!(err, DraftError::EngineCold(ref msg) if msg.contains("key is not set")),
+            "{base} keyless must be refused, got: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn keyless_loopback_redirect_refused_and_never_replayed() {
+    let server = MockServer::start(|_req, stream| {
+        let _ = stream.write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+    let mut sink = RecordingSink::new();
+    let config = EngineConfig::Api {
+        base_url: server.url().to_string(),
+        model: "qwen3:8b".into(),
+        key: Vec::new(),
+        allow_private: false,
+    };
+    let err = run_generation(&config, "prompt", &mut sink).unwrap_err();
+    assert!(matches!(err, DraftError::Peer(ref msg) if msg.contains("redirect")));
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }

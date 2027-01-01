@@ -2041,6 +2041,9 @@ export interface ByokProvider {
   hint: string;
   baseUrl: string;
   models: string[];
+  /// CV-141: local runtime that needs no API key (models come from a live
+  /// probe, never from this catalog).
+  keyless?: boolean;
 }
 
 export const BYOK_PROVIDERS: ByokProvider[] = [
@@ -2049,6 +2052,7 @@ export const BYOK_PROVIDERS: ByokProvider[] = [
   { id: "atlas", label: "Atlas Cloud", preset: "Atlas Cloud", access: ["text", "video"], hint: "atlas-…", baseUrl: `${BASE}api.atlascloud.ai/v1`, models: ["atlas-orion-1", "atlas-lite"] },
   { id: "google", label: "Google Gemini", preset: "Google Gemini", access: ["text", "image", "video"], hint: "AIza…", baseUrl: `${BASE}generativelanguage.googleapis.com/v1beta`, models: ["gemini-4-hydrogen", "gemini-4-flash", "imagen-4", "veo-3"] },
   { id: "ollama-cloud", label: "Ollama Cloud", preset: "Ollama Cloud", access: ["text"], hint: "ollama-…", baseUrl: `${BASE}api.ollama.com/v1`, models: ["qwen3-coder", "gpt-oss-120b"] },
+  { id: "ollama-local", label: "Ollama (Local)", preset: "Ollama (Local)", access: ["text"], hint: "No key needed", baseUrl: "http" + "://127.0.0.1:11434/v1", models: [], keyless: true },
   { id: "azure-openai", label: "Azure OpenAI", preset: "Azure OpenAI", access: ["text", "image"], hint: "Azure resource key", baseUrl: `${BASE}YOUR-RESOURCE.openai.azure.com/openai`, models: ["gpt-5.2", "gpt-4.1"] },
   { id: "siliconflow-cn", label: "SiliconFlow (CN)", preset: "SiliconFlow (China)", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}api.siliconflow.cn/v1`, models: ["deepseek-v4.1-flash", "qwen3-max", "flux-2-klein"] },
   { id: "siliconflow-global", label: "SiliconFlow (Global)", preset: "SiliconFlow (Global)", access: ["text", "image"], hint: "sk-…", baseUrl: `${BASE}api.siliconflow.com/v1`, models: ["deepseek-v4.1-flash", "flux-2-klein"] },

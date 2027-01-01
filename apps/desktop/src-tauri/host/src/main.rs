@@ -121,6 +121,7 @@ fn main() {
             commands::bridge_engine_cli_install_cancel,
             commands::bridge_engine_cli_install_current,
             commands::bridge_engine_cli_models,
+            commands::bridge_engine_ollama_local_probe,
             commands::bridge_engine_test_cli,
             commands::bridge_engine_cli_login_start,
             commands::bridge_engine_cli_login_poll,
