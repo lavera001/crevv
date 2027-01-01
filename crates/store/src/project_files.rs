@@ -183,6 +183,7 @@ impl ProjectFileStore {
         std::fs::create_dir_all(self.project_dir.join(ProjectAssetKind::Source.subdir()))?;
         std::fs::create_dir_all(self.project_dir.join(ProjectAssetKind::Draft.subdir()))?;
         std::fs::create_dir_all(self.project_dir.join(ProjectAssetKind::Media.subdir()))?;
+        std::fs::create_dir_all(self.project_dir.join(MEMORY_DIR))?;
         Ok(())
     }
 
@@ -277,6 +278,85 @@ impl ProjectFileStore {
         Ok(removed)
     }
 }
+
+/// Bounds for layered second-brain memory injected into generation.
+pub const MEMORY_MAX_FILES: usize = 12;
+pub const MEMORY_MAX_CHARS_PER_FILE: usize = 2000;
+pub const MEMORY_MAX_TOTAL_CHARS: usize = 6000;
+
+/// Layered memory loaded from disk: prompt block plus provenance sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayeredMemory {
+    pub block: Option<String>,
+    pub sources: Vec<String>,
+}
+
+struct MemoryFile { locked: bool, project_layer: bool, name: String, rel: String, text: String }
+
+fn read_memory_dir(dir: &Path, rel_prefix: &str, project_layer: bool, out: &mut Vec<MemoryFile>) {
+    let Ok(canon_dir) = dir.canonicalize() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".md") || lower.ends_with(".txt")) { continue; }
+        let Ok(canon) = entry.path().canonicalize() else { continue };
+        if !canon.starts_with(&canon_dir) || !canon.is_file() { continue; }
+        let Ok(raw) = std::fs::read(&canon) else { continue };
+        let Ok(text) = String::from_utf8(raw) else { continue };
+        let text = text.trim().to_string();
+        if text.is_empty() { continue; }
+        out.push(MemoryFile { locked: lower.starts_with("locked-"), project_layer, rel: format!("{rel_prefix}/{name}"), name, text });
+    }
+}
+
+/// Best-effort creation of the layered memory folders named by the UI.
+/// Invalid ids are ignored; errors are swallowed (never block generation).
+pub fn ensure_layered_memory_dirs(root: &Path, persona_id: Option<&str>, project_id: Option<&str>) {
+    let Some(persona_id) = persona_id.map(str::trim).filter(|s| validate_segment(s)) else { return };
+    let persona_dir = root.join(PERSONAS_DIR).join(persona_id);
+    let _ = std::fs::create_dir_all(persona_dir.join(MEMORY_DIR));
+    if let Some(project_id) = project_id.map(str::trim).filter(|s| validate_segment(s)) {
+        let _ = std::fs::create_dir_all(persona_dir.join(PROJECTS_DIR).join(project_id).join(MEMORY_DIR));
+    }
+}
+
+/// Load Persona + Project layered second-brain memory for generation.
+/// Single production reader of the layered folders: only
+/// `personas/<persona_id>/memory/*.{md,txt}` and (when named)
+/// `personas/<persona_id>/projects/<project_id>/memory/*.{md,txt}` are opened,
+/// so another Persona's memory cannot leak by construction. Invalid ids and
+/// missing folders yield empty memory (generation falls back unchanged).
+/// Priority: `locked-` first, project before persona within tier, filename.
+pub fn load_layered_memory(root: &Path, persona_id: Option<&str>, project_id: Option<&str>) -> LayeredMemory {
+    let Some(persona_id) = persona_id.map(str::trim).filter(|s| validate_segment(s)) else {
+        return LayeredMemory::default();
+    };
+    let persona_dir = root.join(PERSONAS_DIR).join(persona_id);
+    let mut files = Vec::new();
+    read_memory_dir(&persona_dir.join(MEMORY_DIR), &format!("{PERSONAS_DIR}/{persona_id}/{MEMORY_DIR}"), false, &mut files);
+    if let Some(project_id) = project_id.map(str::trim).filter(|s| validate_segment(s)) {
+        let dir = persona_dir.join(PROJECTS_DIR).join(project_id).join(MEMORY_DIR);
+        let rel = format!("{PERSONAS_DIR}/{persona_id}/{PROJECTS_DIR}/{project_id}/{MEMORY_DIR}");
+        read_memory_dir(&dir, &rel, true, &mut files);
+    }
+    files.sort_by(|a, b| b.locked.cmp(&a.locked).then(b.project_layer.cmp(&a.project_layer)).then(a.name.cmp(&b.name)));
+    files.truncate(MEMORY_MAX_FILES);
+    if files.is_empty() { return LayeredMemory::default(); }
+    let mut lines = vec!["Second-Brain Memory (layered files):".to_string()];
+    let mut sources = Vec::new();
+    let mut budget = MEMORY_MAX_TOTAL_CHARS;
+    for f in files {
+        if budget == 0 { break; }
+        let take = f.text.chars().take(MEMORY_MAX_CHARS_PER_FILE.min(budget)).collect::<String>();
+        budget -= take.chars().count();
+        let lock = if f.locked { "[Locked] " } else { "" };
+        lines.push(format!("- {lock}[memory: {}] {}", f.rel, take.replace('\n', " ")));
+        sources.push(f.rel);
+    }
+    LayeredMemory { block: Some(lines.join("\n")), sources }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -444,5 +524,51 @@ mod tests {
             ProjectFileStore::list_projects_for_persona(&tmp, ""),
             Err(ProjectFileError::InvalidPersonaId(_))
         ));
+    }
+
+    #[test]
+    fn layered_memory_reads_persona_and_project_with_locked_priority_and_isolation() {
+        let tmp = std::env::temp_dir().join(format!("crevv-cv134-mem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let write = |rel: &str, body: &str| { let p = tmp.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, body).unwrap(); };
+        write("personas/maya/memory/voice.md", "MAYA_VOICE warm plain");
+        write("personas/maya/memory/locked-brand.md", "MAYA_LOCKED never hype");
+        write("personas/maya/projects/launch/memory/notes.md", "LAUNCH_NOTE ship friday");
+        write("personas/maya/projects/other/memory/notes.md", "OTHER_PROJECT secret");
+        write("personas/alex/memory/secret.md", "ALEX_SECRET leak");
+        write("personas/maya/memory/photo.png", "PNG_NOT_MEMORY");
+        let mem = load_layered_memory(&tmp, Some("maya"), Some("launch"));
+        let block = mem.block.expect("block");
+        assert!(block.contains("MAYA_LOCKED"), "{block}");
+        assert!(block.contains("MAYA_VOICE"), "{block}");
+        assert!(block.contains("LAUNCH_NOTE"), "{block}");
+        assert!(block.contains("[memory: personas/maya/memory/locked-brand.md]"), "{block}");
+        assert!(!block.contains("ALEX_SECRET"), "isolation: {block}");
+        assert!(!block.contains("OTHER_PROJECT"), "project isolation: {block}");
+        assert!(!block.contains("PNG_NOT_MEMORY"), "{block}");
+        assert!(block.find("MAYA_LOCKED").unwrap() < block.find("LAUNCH_NOTE").unwrap());
+        assert_eq!(mem.sources.len(), 3);
+        assert_eq!(load_layered_memory(&tmp, None, Some("launch")), LayeredMemory::default());
+        assert_eq!(load_layered_memory(&tmp, Some("../alex"), None), LayeredMemory::default());
+        assert_eq!(load_layered_memory(&tmp, Some("nobody"), None), LayeredMemory::default());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn layered_memory_is_bounded_and_skips_symlink_escape() {
+        let tmp = std::env::temp_dir().join(format!("crevv-cv134-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("personas/maya/memory");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.md"), "x".repeat(50_000)).unwrap();
+        let outside = tmp.join("outside.md");
+        std::fs::write(&outside, "OUTSIDE_SECRET").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("escape.md")).unwrap();
+        let mem = load_layered_memory(&tmp, Some("maya"), None);
+        let block = mem.block.expect("block");
+        assert!(!block.contains("OUTSIDE_SECRET"), "{block}");
+        assert!(block.chars().count() <= MEMORY_MAX_TOTAL_CHARS + 200, "{}", block.chars().count());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

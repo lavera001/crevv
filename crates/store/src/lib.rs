@@ -21,7 +21,8 @@ pub mod workbench;
 pub mod x_pricing;
 
 pub use project_files::{
-    ProjectAssetEntry, ProjectAssetKind, ProjectFileError, ProjectFileStore, ProjectManifest,
+    ensure_layered_memory_dirs, load_layered_memory, LayeredMemory, ProjectAssetEntry, ProjectAssetKind, ProjectFileError,
+    ProjectFileStore, ProjectManifest,
     MEMORY_DIR, PERSONAS_DIR, PROJECTS_DIR, PROJECT_MANIFEST_FILE,
 };
 

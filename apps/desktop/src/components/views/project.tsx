@@ -204,7 +204,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     const existingDraftId = boundDraftId;
     const contextBlock = buildGenerationContext({
       persona: per,
-      memoryEntries: wb.settings.memoryEntries,
+      memoryEntries: wb.settings.memoryEnabled === false ? [] : wb.settings.memoryEntries,
       projectId: prj.id,
       projectBrief: prj.brief,
       messages: thread?.messages,
@@ -215,6 +215,9 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner: instruction,
       persona: contextBlock,
+      personaId: per?.id,
+      projectId: prj.id,
+      memoryEnabled: wb.settings.memoryEnabled !== false,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setCopilotPhase(p);
@@ -448,6 +451,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
           <div className="od-cluster" data-testid="prjMemoryLocks">
             <span className="badge-pill badge-neutral" data-testid="prjSecondBrainPath" style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px" }}>
               {secondBrainProjectPath(prj.id, per?.id)}
+            </span>
+            <span className="prj-card-sub" data-testid="prjSecondBrainNote">
+              {wb.settings.memoryEnabled === false
+                ? "Memory is off in Settings — notes here are not loaded into generation."
+                : "Persona + Project memory notes (.md/.txt) in these folders load into generation."}
             </span>
             <span className="prj-locks-label">Active Memory Locks:</span>
             {memRules.length === 0 ? (

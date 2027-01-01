@@ -997,7 +997,7 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       form === "text"
         ? buildGenerationContext({
             persona: activePersona,
-            memoryEntries: sharedData?.settings?.memoryEntries,
+            memoryEntries: sharedData?.settings?.memoryEnabled === false ? [] : sharedData?.settings?.memoryEntries,
             projectId: sharedData?.activeProjectId,
             projectBrief: activeProject?.brief,
             currentDraft: action === "refine" && targetNodeForCtx?.body?.trim() ? targetNodeForCtx.body : undefined,
@@ -1008,6 +1008,9 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner,
       ...(contextBlock ? { persona: contextBlock } : {}),
+      personaId: activePersona?.id,
+      projectId: sharedData?.activeProjectId,
+      memoryEnabled: sharedData?.settings?.memoryEnabled !== false,
       form,
       sourceNodeId: targetId,
       mediaParams,
