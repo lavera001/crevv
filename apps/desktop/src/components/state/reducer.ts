@@ -2599,30 +2599,20 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         },
       };
     case "settings/cliAction": {
-      const installedClis = (store.data.settings.installedClis ?? []).map((c) => {
-        if (c.id !== action.cliId) return c;
-        if (action.action === "use") return { ...c, status: "Active" };
-        if (action.action === "test") return { ...c, status: c.status || "Tested" };
-        if (action.action === "rescan") return c;
-        if (action.action === "uninstall") return { ...c, status: "Removed" };
-        if (action.action === "run") return { ...c, status: action.value || "Ran" };
-        return c;
-      });
-      const installed =
-        action.action === "install"
-          ? [...installedClis, { id: action.cliId, name: action.cliId, badge: "", ver: "", model: "CLI default", status: "Installed", cmd: "" }]
-          : installedClis.filter((c) => c.status !== "Removed");
-      const settings = {
-        ...store.data.settings,
-        installedClis: installed,
-        activeCliId: action.action === "use" ? action.cliId : store.data.settings.activeCliId,
-        rescanMessage:
-          action.action === "rescan" ? "Rescanned"
-          : action.action === "run" ? `ran: ${action.value ?? ""}`
-          : action.action === "copy" ? "Copied install command"
-          : store.data.settings.rescanMessage,
+      // CV-140: the dead fake install reducer is removed. Install /
+      // rescan / use state comes only from core scan + install poll;
+      // this action now only echoes the labelled preview console.
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          settings: {
+            ...store.data.settings,
+            rescanMessage: `ran: ${action.value ?? ""}`,
+          },
+        },
+        dirty: true,
       };
-      return { ...store, data: { ...store.data, settings }, dirty: true };
     }
     case "settings/setCliModel": {
       const installedClis = (store.data.settings.installedClis ?? []).map((c) =>

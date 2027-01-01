@@ -29,7 +29,7 @@ pub use crevv_core::external_url::{
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 37] = [
+pub const BRIDGE_METHODS: [&str; 41] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -50,6 +50,10 @@ pub const BRIDGE_METHODS: [&str; 37] = [
     "draft.delete",
     "engine.list",
     "engine.cli.scan",
+    "engine.cli.install.start",
+    "engine.cli.install.poll",
+    "engine.cli.install.cancel",
+    "engine.cli.install.current",
     "engine.cli.models",
     "engine.test_cli",
     "engine.cli.login.start",
@@ -452,6 +456,24 @@ pub fn engine_cli_scan(params: serde_json::Value) -> BridgeResponse {
     forward("engine.cli.scan", params)
 }
 
+/// CV-140 click-to-install forwards (params verbatim; core enforces
+/// cli_id-only and the InstallSpec allowlist).
+pub fn engine_cli_install_start(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.install.start", params)
+}
+
+pub fn engine_cli_install_poll(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.install.poll", params)
+}
+
+pub fn engine_cli_install_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.install.cancel", params)
+}
+
+pub fn engine_cli_install_current(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.install.current", params)
+}
+
 /// Refresh available model IDs for a local CLI, falling back to its built-in list.
 pub fn engine_cli_models(params: serde_json::Value) -> BridgeResponse {
     forward("engine.cli.models", params)
@@ -626,7 +648,7 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
 }
 
 // --- Media provider, secret, artifact & host-script forwards --------------
-// Kept outside the fixed 37-method BRIDGE_METHODS contract (same as workbench.*
+// Kept outside the fixed 41-method BRIDGE_METHODS contract (same as workbench.*
 // / social.* / backup.*).
 
 pub fn media_provider_list() -> BridgeResponse {
@@ -818,7 +840,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 37);
+        assert_eq!(BRIDGE_METHODS.len(), 41);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -842,6 +864,10 @@ mod tests {
                 "draft.delete",
                 "engine.list",
                 "engine.cli.scan",
+                "engine.cli.install.start",
+                "engine.cli.install.poll",
+                "engine.cli.install.cancel",
+                "engine.cli.install.current",
                 "engine.cli.models",
                 "engine.test_cli",
                 "engine.cli.login.start",
@@ -979,6 +1005,10 @@ mod tests {
             "bridge_draft_delete",
             "bridge_engine_list",
             "bridge_engine_cli_scan",
+            "bridge_engine_cli_install_start",
+            "bridge_engine_cli_install_poll",
+            "bridge_engine_cli_install_cancel",
+            "bridge_engine_cli_install_current",
             "bridge_engine_cli_models",
             "bridge_engine_test_cli",
             "bridge_engine_cli_login_start",
@@ -1018,6 +1048,10 @@ mod tests {
             "draft_delete",
             "engine_list",
             "engine_cli_scan",
+            "engine_cli_install_start",
+            "engine_cli_install_poll",
+            "engine_cli_install_cancel",
+            "engine_cli_install_current",
             "engine_cli_models",
             "engine_test_cli",
             "engine_cli_login_start",

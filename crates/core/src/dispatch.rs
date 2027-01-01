@@ -31,6 +31,10 @@ use crate::draft::{
 use crate::engine::cli_catalog::{
     friendly_cli_name, resolve_cli_for_entry, scan_clis, CliScanParams,
 };
+use crate::engine::cli_install::{
+    cancel_current_install, install_cancel, install_current, install_poll, install_start,
+    InstallPollParams, InstallStartParams,
+};
 use crate::engine::cli_exec::{
     isolated_workdir, list_cli_models, run_cli_oneshot, test_cli, CliExecRequest, CliModelsParams,
     CliTestParams, CLI_GEN_TIMEOUT,
@@ -975,7 +979,12 @@ impl Core {
                 AfterResponse::Continue,
             ),
             "shutdown" => (
-                ok(request.id, serde_json::json!({ "ok": true })),
+                {
+                    // CV-140: app quit kills any install process
+                    // group; next launch rescans and shows truth.
+                    cancel_current_install();
+                    ok(request.id, serde_json::json!({ "ok": true }))
+                },
                 AfterResponse::Shutdown,
             ),
             "adapter.status" => (
@@ -1017,6 +1026,10 @@ impl Core {
             "draft.delete" => self.draft_delete(request),
             "engine.list" => self.engine_list(request),
             "engine.cli.scan" => self.engine_cli_scan(request),
+            "engine.cli.install.start" => self.engine_cli_install_start(request),
+            "engine.cli.install.poll" => self.engine_cli_install_poll(request),
+            "engine.cli.install.cancel" => self.engine_cli_install_cancel(request),
+            "engine.cli.install.current" => self.engine_cli_install_current(request),
             "engine.cli.models" => self.engine_cli_models(request),
             "engine.test_cli" => self.engine_test_cli(request),
             "engine.cli.login.start" => self.engine_cli_login_start(request),
@@ -3527,6 +3540,104 @@ impl Core {
                 AfterResponse::Continue,
             ),
         }
+    }
+
+    /// CV-140 `engine.cli.install.start`: UI sends only `cli_id`
+    /// (deny_unknown_fields rejects command/package/argv/url). Domain
+    /// failures travel in the result body with `error_kind` taxonomy.
+    fn engine_cli_install_start(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let params: InstallStartParams =
+            match serde_json::from_value(request.params.clone()) {
+                Ok(params) => params,
+                Err(err) => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            format!("Invalid engine.cli.install.start params: {err}"),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            };
+        let result = install_start(&params);
+        (
+            ok(
+                request.id,
+                serde_json::to_value(result).unwrap_or_default(),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    fn engine_cli_install_poll(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let params: InstallPollParams =
+            match serde_json::from_value(request.params.clone()) {
+                Ok(params) => params,
+                Err(err) => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            format!("Invalid engine.cli.install.poll params: {err}"),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            };
+        (
+            ok(
+                request.id,
+                serde_json::to_value(install_poll(&params)).unwrap_or_default(),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    fn engine_cli_install_cancel(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        let params: InstallPollParams =
+            match serde_json::from_value(request.params.clone()) {
+                Ok(params) => params,
+                Err(err) => {
+                    return (
+                        error(
+                            request.id,
+                            -32602,
+                            format!("Invalid engine.cli.install.cancel params: {err}"),
+                        ),
+                        AfterResponse::Continue,
+                    );
+                }
+            };
+        (
+            ok(
+                request.id,
+                serde_json::to_value(install_cancel(&params)).unwrap_or_default(),
+            ),
+            AfterResponse::Continue,
+        )
+    }
+
+    fn engine_cli_install_current(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        (
+            ok(
+                request.id,
+                serde_json::to_value(install_current()).unwrap_or_default(),
+            ),
+            AfterResponse::Continue,
+        )
     }
 
     /// `engine.cli.models`: refresh available models for a CLI, falling back
@@ -9635,6 +9746,10 @@ mod tests {
 
     #[test]
     fn shutdown_is_the_only_stop_signal() {
+        // Shutdown cancels the global install; serialize vs install tests.
+        let _install_guard = crate::engine::cli_install::INSTALL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let mut core = Core::new();
         let (pong, keep) = core.dispatch(&JsonRpcRequest::ping(1));
         assert_eq!(keep, AfterResponse::Continue);
@@ -13415,6 +13530,10 @@ printf 'cli:%s\n' "$prompt"
 
     #[test]
     fn uds_cross_connection_cancel_and_ping_work_during_generation_for_both_engines() {
+        // Shutdown cancels the global install; serialize vs install tests.
+        let _install_guard = crate::engine::cli_install::INSTALL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
@@ -14267,6 +14386,56 @@ printf 'cli:%s\n' "$prompt"
             serde_json::json!({}),
         ));
         assert_eq!(resp.error.unwrap().code, -32602);
+    }
+
+    #[test]
+    fn engine_cli_install_dispatch_contract() {
+        // Shutdown cancels the global install; serialize vs install tests.
+        let _install_guard = crate::engine::cli_install::INSTALL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut core = Core::from_env_values(None, None, None, None, None, None, None);
+        core.config_dir = Some(tmp.path().to_path_buf());
+        // UI-supplied command/package/argv rejected.
+        for bad in [
+            serde_json::json!({ "cli_id": "claude", "command": "evil" }),
+            serde_json::json!({ "cli_id": "claude", "package": "evil" }),
+            serde_json::json!({ "cli_id": "claude", "argv": ["install"] }),
+        ] {
+            let (resp, _) =
+                core.dispatch(&cv70_request(1, "engine.cli.install.start", bad));
+            assert_eq!(resp.error.unwrap().code, -32602);
+        }
+        // Unknown + manual_only are structured domain results, no spawn.
+        let (resp, _) = core.dispatch(&cv70_request(
+            2,
+            "engine.cli.install.start",
+            serde_json::json!({ "cli_id": "nope" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error_kind"], "unknown_cli");
+        let (resp, _) = core.dispatch(&cv70_request(
+            3,
+            "engine.cli.install.start",
+            serde_json::json!({ "cli_id": "copilot" }),
+        ));
+        let res = resp.result.unwrap();
+        assert_eq!(res["error_kind"], "manual_only");
+        // Poll unknown id + current are honest.
+        let (resp, _) = core.dispatch(&cv70_request(
+            4,
+            "engine.cli.install.poll",
+            serde_json::json!({ "install_id": "install-999999" }),
+        ));
+        assert_eq!(resp.result.unwrap()["error_kind"], "unknown_install");
+        let (resp, _) = core.dispatch(&cv70_request(
+            5,
+            "engine.cli.install.current",
+            serde_json::json!({}),
+        ));
+        assert!(resp.result.is_some());
     }
 
     #[test]

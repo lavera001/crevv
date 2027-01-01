@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::cli_catalog::{
-    builtin_models, is_cli_supported, lookup_cli, process_tree, resolve_cli_for_entry,
-    scrub_provider_key_env, CliGroup, CliScanParams, CliScanStatus, scan_clis,
+    builtin_models, discovery_env_path, is_cli_supported, lookup_cli, process_tree,
+    resolve_cli_for_entry, scrub_provider_key_env, validate_custom_path, CliGroup,
+    CliScanParams, CliScanStatus, scan_clis,
 };
 use crate::engine::{load_engine_config, EngineError, EngineKind};
 
@@ -178,91 +179,11 @@ pub fn isolated_workdir(root: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Build an augmented `PATH` preserving the current environment first, then
-/// adding the binary's directory, `~/.local/bin`, Node toolchain dirs, and
-/// common macOS/Linux package-manager bins so GUI launches can locate Node.js.
+/// PATH for a spawned CLI: binary's own dir first, then the unified
+/// CV-140 discovery dirs. Thin wrapper — the PATH definition lives
+/// only in `cli_catalog::discovery_path_dirs` (no second list here).
 pub fn augmented_path(binary_path: Option<&Path>) -> OsString {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut push = |p: PathBuf, require_exists: bool| {
-        if p.as_os_str().is_empty() {
-            return;
-        }
-        if require_exists && !p.is_dir() {
-            return;
-        }
-        if seen.insert(p.clone()) {
-            dirs.push(p);
-        }
-    };
-
-    if let Some(current) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&current) {
-            push(dir, false);
-        }
-    }
-
-    if let Some(parent) = binary_path.and_then(|p| p.parent()) {
-        push(parent.to_path_buf(), true);
-    }
-
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        push(home.join(".local/bin"), true);
-        push(home.join(".local/share/crevv-toolchain/pi-node/bin"), true);
-
-        let toolchain_dir = home.join(".local/share/crevv-toolchain");
-        if let Ok(entries) = std::fs::read_dir(&toolchain_dir) {
-            let mut node_bins: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.starts_with("node-") {
-                        let bin = e.path().join("bin");
-                        bin.is_dir().then_some(bin)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            node_bins.sort_by(|a, b| b.cmp(a));
-            for bin in node_bins {
-                push(bin, false);
-            }
-        }
-
-        push(home.join(".volta/bin"), true);
-        push(home.join(".fnm/aliases/default/bin"), true);
-        push(home.join(".asdf/shims"), true);
-        push(home.join(".nodenv/shims"), true);
-        push(home.join(".bun/bin"), true);
-        push(home.join(".npm-global/bin"), true);
-
-        let nvm_dir = home.join(".nvm/versions/node");
-        if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
-            let mut nvm_bins: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path().join("bin"))
-                .filter(|p| p.is_dir())
-                .collect();
-            nvm_bins.sort_by(|a, b| b.cmp(a));
-            for bin in nvm_bins {
-                push(bin, false);
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        push(PathBuf::from("/opt/homebrew/bin"), true);
-        push(PathBuf::from("/usr/local/bin"), true);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        push(PathBuf::from("/usr/local/bin"), true);
-    }
-
-    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    discovery_env_path(binary_path)
 }
 
 fn push_model_and_extra(args: &mut Vec<String>, model: Option<&str>, extra_args: &[String]) {
@@ -900,7 +821,12 @@ pub(crate) fn resolve_binary_for_cli(
                 format!("{display_name} custom path must be absolute."),
             ));
         }
-        return Ok((display_name, p, None, Vec::new()));
+        // CV-140: valid custom wins; stale custom falls back to the
+        // unified discovery scan below instead of failing to launch.
+        let commands: &[&str] = entry.map(|e| e.commands).unwrap_or(&[]);
+        if let Ok(valid) = validate_custom_path(&p, commands) {
+            return Ok((display_name, valid, None, Vec::new()));
+        }
     }
 
     // Look up saved model/args for this CLI if present.
@@ -922,8 +848,12 @@ pub(crate) fn resolve_binary_for_cli(
 
     if let Some(cmd) = saved_cmd.as_deref().filter(|c| !c.trim().is_empty()) {
         let p = PathBuf::from(cmd);
-        if p.is_absolute() && p.exists() {
-            return Ok((display_name, p, saved_model, saved_args));
+        if p.is_absolute() {
+            // Stale saved path falls back to discovery scan.
+            let commands: &[&str] = entry.map(|e| e.commands).unwrap_or(&[]);
+            if let Ok(valid) = validate_custom_path(&p, commands) {
+                return Ok((display_name, valid, saved_model, saved_args));
+            }
         }
     }
 
@@ -933,6 +863,7 @@ pub(crate) fn resolve_binary_for_cli(
         &CliScanParams {
             custom_paths: Default::default(),
             include_version: false,
+            force: false,
         },
     )
     .map_err(|err| CliExecError::new(CliExecErrorKind::LaunchFailed, err.to_string()))?;

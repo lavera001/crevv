@@ -15,6 +15,13 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
+import {
+  cliScanGuard,
+  generationLabel,
+  installConfirmCommand,
+  installErrorSentence,
+  installPhaseLabel,
+} from "../../lib/cliScan";
 import { LANGUAGE_OPTIONS, normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import { createDefaultSettings } from "../state/initial";
@@ -79,6 +86,7 @@ import { hydrateWorkbench, serializeWorkbench } from "../state/persist";
 import { navigateTo } from "../navigate";
 import {
   BridgeCallError,
+  NODEJS_DOWNLOAD_URL,
   backupExport,
   backupImport,
   backupReset,
@@ -86,6 +94,10 @@ import {
   engineCliLoginInput,
   engineCliLoginPoll,
   engineCliLoginStart,
+  engineCliInstallCancel,
+  engineCliInstallCurrent,
+  engineCliInstallPoll,
+  engineCliInstallStart,
   engineCliScan,
   engineConfigDelete,
   engineConfigSave,
@@ -102,6 +114,7 @@ import {
   type BackupImportDryRunResult,
   type BackupImportSummary,
   type CliLoginProbeResult,
+  type CliInstallPollResult,
   type CliScanRow,
 } from "../../bridge";
 
@@ -233,16 +246,21 @@ function parseEngineList(raw: unknown): EngineListRow[] {
   );
 }
 
-function cliStatusBadge(status: CliScanRow["status"]): { label: string; cls: string } {
+function cliStatusBadge(
+  status: CliScanRow["status"],
+  cli?: CliScanRow,
+): { label: string; cls: string } {
   switch (status) {
     case "installed":
       return { label: "Installed", cls: "badge-active" };
     case "found_not_launchable":
-      return { label: "Not launchable", cls: "badge-neutral" };
+      return { label: "Broken", cls: "badge-neutral" };
     case "error":
       return { label: "Scan error", cls: "badge-neutral" };
     default:
-      return { label: "Not found", cls: "badge-neutral" };
+      return cli?.install_capability === "manual_only"
+        ? { label: "Not installed · manual install", cls: "badge-neutral" }
+        : { label: "Not installed", cls: "badge-neutral" };
   }
 }
 
@@ -475,6 +493,16 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   } | null>(null);
   const [cliLoginInput, setCliLoginInput] = useState("");
   const cliLoginRetriedRef = useRef<string | null>(null);
+  // CV-140 install UI state: pure reflection of core poll + scan.
+  const [installConfirmCliId, setInstallConfirmCliId] = useState<string | null>(null);
+  const [manualCliId, setManualCliId] = useState<string | null>(null);
+  const [installPoll, setInstallPoll] = useState<CliInstallPollResult | null>(null);
+  const [installStartError, setInstallStartError] = useState<string | null>(null);
+  const [scanMeta, setScanMeta] = useState<{
+    nodeVersion?: string;
+    npmVersion?: string;
+    platformSupported?: boolean;
+  }>({});
   const cliTestStates = useCliTestStates();
   const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
@@ -755,39 +783,142 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     }
   }, []);
 
-  const runCliScan = useCallback(async (overridePaths?: Record<string, string>) => {
-    setCliScanning(true);
-    setCliScanError(null);
-    const activeCustom: Record<string, string> = {};
-    const source = overridePaths ?? customPaths;
-    for (const [k, v] of Object.entries(source)) {
-      const trimmed = v.trim();
-      if (trimmed) activeCustom[k] = trimmed;
-    }
-    try {
-      const res = await engineCliScan(
-        Object.keys(activeCustom).length ? { custom_paths: activeCustom } : {},
-      );
-      if (res && Array.isArray(res.clis)) {
-        setCliScanRows(res.clis);
-        setCliScannedAt(res.scanned_at ?? new Date().toISOString());
+  const runCliScan = useCallback(
+    async (overridePaths?: Record<string, string>, force = false) => {
+      setCliScanning(true);
+      setCliScanError(null);
+      const activeCustom: Record<string, string> = {};
+      const source = overridePaths ?? customPaths;
+      for (const [k, v] of Object.entries(source)) {
+        const trimmed = v.trim();
+        if (trimmed) activeCustom[k] = trimmed;
       }
-      await refreshEngines();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not scan local CLIs";
-      setCliScanError(msg);
-      act({ type: "ui/toast", text: msg });
-    } finally {
-      setCliScanning(false);
-    }
-  }, [customPaths, refreshEngines]);
+      try {
+        const res = await cliScanGuard.run(() =>
+          engineCliScan({
+            ...(Object.keys(activeCustom).length
+              ? { custom_paths: activeCustom }
+              : {}),
+            ...(force ? { force: true } : {}),
+          }),
+        );
+        // Drop stale scan_id responses (spec section 5 race guard).
+        if (res && Array.isArray(res.clis) && cliScanGuard.accept(res)) {
+          setCliScanRows(res.clis);
+          setCliScannedAt(res.scanned_at ?? new Date().toISOString());
+          setScanMeta({
+            nodeVersion: res.node_version,
+            npmVersion: res.npm_version,
+            platformSupported: res.install_platform_supported,
+          });
+        }
+        await refreshEngines();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not scan local CLIs";
+        setCliScanError(msg);
+        act({ type: "ui/toast", text: msg });
+      } finally {
+        setCliScanning(false);
+      }
+    },
+    [customPaths, refreshEngines],
+  );
 
-  // Auto-run read-only scan once when opening Settings → Local CLI.
+  // Auto-scan on opening Settings -> Local CLI, and recover any
+  // install that is running/finished in core (survives navigation).
   useEffect(() => {
     if (section === "models" && providerTab === "local-cli") {
       void runCliScan();
+      engineCliInstallCurrent()
+        .then((res) => {
+          if (res?.install) setInstallPoll(res.install);
+        })
+        .catch(() => {});
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, providerTab]);
+
+  // Auto-scan on window focus regain, throttled (spec section 5d).
+  useEffect(() => {
+    const onFocus = () => {
+      if (cliScanGuard.shouldScanOnFocus(Date.now())) {
+        void runCliScan();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [runCliScan]);
+
+  // Poll core install state until terminal, then mandatory rescan.
+  useEffect(() => {
+    if (!installPoll) return;
+    if (["done", "failed", "cancelled"].includes(installPoll.phase)) return;
+    const timer = setTimeout(() => {
+      engineCliInstallPoll({ install_id: installPoll.install_id })
+        .then((res) => {
+          setInstallPoll(res);
+          if (["done", "failed", "cancelled"].includes(res.phase)) {
+            notifyEnginesChanged();
+            void runCliScan(undefined, true);
+          }
+        })
+        .catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [installPoll, runCliScan]);
+
+  const startCliInstall = async (cli: CliScanRow) => {
+    setInstallStartError(null);
+    try {
+      const res = await engineCliInstallStart({ cli_id: cli.cli_id });
+      setInstallConfirmCliId(null);
+      if (!res.ok) {
+        setInstallStartError(
+          installErrorSentence({
+            error_kind: res.error_kind,
+            message: res.message,
+          }),
+        );
+        act({
+          type: "ui/toast",
+          text: installErrorSentence({
+            error_kind: res.error_kind,
+            message: res.message,
+          }),
+        });
+        void runCliScan(undefined, true);
+        return;
+      }
+      if (res.install_id) {
+        const poll = await engineCliInstallPoll({
+          install_id: res.install_id,
+        }).catch(() => null);
+        if (poll) {
+          setInstallPoll(poll);
+          if (["done", "failed", "cancelled"].includes(poll.phase)) {
+            notifyEnginesChanged();
+            void runCliScan(undefined, true);
+          }
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not start install";
+      setInstallStartError(msg);
+      act({ type: "ui/toast", text: msg });
+    }
+  };
+
+  const cancelCliInstall = async () => {
+    if (!installPoll) return;
+    try {
+      const res = await engineCliInstallCancel({
+        install_id: installPoll.install_id,
+      });
+      setInstallPoll(res);
+    } catch {
+      // Poll loop will surface the truth from core.
+    }
+  };
 
   // Load saved API engines when opening API providers tab.
   useEffect(() => {
@@ -1173,12 +1304,292 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const copyInstallCommand = async (cli: CliScanRow) => {
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(cli.install_hint);
+        await navigator.clipboard.writeText(cli.manual_command ?? cli.install_hint);
       }
     } catch {
       // Clipboard may be unavailable in headless environments.
     }
-    act({ type: "ui/toast", text: `Copied install command for ${cli.name} — rescan after installing` });
+    // D7: copy is labelled as copy, never as install progress/success.
+    act({
+      type: "ui/toast",
+      text: "Copied install command — Crevv did not install anything",
+    });
+  };
+
+  const copyInstallDiagnostics = async () => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(
+          JSON.stringify({ install: installPoll, scanMeta }, null, 2),
+        );
+      }
+    } catch {}
+    act({ type: "ui/toast", text: "Copied install diagnostics" });
+  };
+
+  // CV-140 inline confirm: exact argv/source/no-sudo before anything runs.
+  const renderInstallConfirm = (cli: CliScanRow) => (
+    <div
+      className="card-subtle od-stack"
+      style={{ "--od-gap": "6px", marginTop: "8px" } as CSSProperties}
+      data-testid={`setCliInstallConfirm-${cli.cli_id}`}
+    >
+      <div style={{ fontSize: "12px" }}>
+        Crevv will install <strong>{cli.name}</strong> by running:
+      </div>
+      <code
+        style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", wordBreak: "break-all" }}
+        data-testid={`setCliInstallArgv-${cli.cli_id}`}
+      >
+        {installConfirmCommand(cli)}
+      </code>
+      <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+        No sudo. Installs into {cli.install_prefix ?? "~/.local"}. npm
+        lifecycle scripts from this package will run as your user.
+      </div>
+      <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }} data-testid={`setCliInstallPrereq-${cli.cli_id}`}>
+        Detected node: {scanMeta.nodeVersion ?? "not found"} · npm:{" "}
+        {scanMeta.npmVersion ?? "not found"}
+        {cli.min_node ? ` · needs Node ${cli.min_node}+` : ""}
+        {!scanMeta.nodeVersion || !scanMeta.npmVersion ? (
+          <>
+            {" "}· Install Node.js from{" "}
+            <a href={NODEJS_DOWNLOAD_URL} target="_blank" rel="noreferrer">
+              nodejs.org
+            </a>
+            , then Rescan. Crevv does not install Node.
+          </>
+        ) : null}
+      </div>
+      {cli.source_url ? (
+        <div style={{ fontSize: "11.5px" }}>
+          Source:{" "}
+          <a href={cli.source_url} target="_blank" rel="noreferrer">
+            {cli.source_url}
+          </a>
+        </div>
+      ) : null}
+      {cli.status === "found_not_launchable" ? (
+        <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+          This reinstalls into {cli.install_prefix ?? "~/.local"} and may
+          shadow the broken copy
+          {cli.path ? ` at ${cli.path}` : ""}. If the broken copy still
+          comes first in discovery order, the reinstall may not take
+          effect until it is removed or fixed. Crevv will not delete it.
+        </div>
+      ) : null}
+      <div className="od-row" style={{ gap: "8px" }}>
+        <button
+          type="button"
+          className="pill-btn pill-dark pill-sm"
+          data-testid={`setCliInstallConfirmBtn-${cli.cli_id}`}
+          onClick={() => { void startCliInstall(cli); }}
+        >
+          Install
+        </button>
+        <button
+          type="button"
+          className="pill-btn pill-light pill-sm"
+          data-testid={`setCliInstallCancelConfirm-${cli.cli_id}`}
+          onClick={() => setInstallConfirmCliId(null)}
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderManualPanel = (cli: CliScanRow) => (
+    <div
+      className="card-subtle od-stack"
+      style={{ "--od-gap": "6px", marginTop: "8px" } as CSSProperties}
+      data-testid={`setCliManualPanel-${cli.cli_id}`}
+    >
+      <div style={{ fontSize: "12px" }}>
+        Crevv can't auto-install this one yet.
+        {generationLabel(cli) ? ` ${generationLabel(cli)}.` : ""}
+      </div>
+      {cli.source_url ? (
+        <div style={{ fontSize: "11.5px" }}>
+          Official install source:{" "}
+          <a href={cli.source_url} target="_blank" rel="noreferrer">
+            {cli.source_url}
+          </a>
+        </div>
+      ) : (
+        <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+          {cli.install_hint}
+        </div>
+      )}
+      {cli.manual_command ? (
+        <code
+          style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", wordBreak: "break-all" }}
+          data-testid={`setCliManualCommand-${cli.cli_id}`}
+        >
+          {cli.manual_command}
+        </code>
+      ) : null}
+      <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="pill-btn pill-light pill-sm"
+          data-testid={`setCliManualCopy-${cli.cli_id}`}
+          onClick={() => { void copyInstallCommand(cli); }}
+        >
+          Copy command
+        </button>
+        <button
+          type="button"
+          className="pill-btn pill-light pill-sm"
+          data-testid={`setCliManualRescan-${cli.cli_id}`}
+          onClick={() => { void runCliScan(undefined, true); }}
+        >
+          Rescan after installing
+        </button>
+      </div>
+    </div>
+  );
+
+  // Install status: phase + elapsed + log tail, never fake percent.
+  const renderInstallStatus = () => {
+    if (!installPoll && !installStartError) return null;
+    const poll = installPoll;
+    const cli = poll
+      ? cliScanRows.find((c) => c.cli_id === poll.cli_id)
+      : undefined;
+    const terminal = poll
+      ? ["done", "failed", "cancelled"].includes(poll.phase)
+      : true;
+    return (
+      <div
+        className="card-subtle od-stack"
+        style={{ "--od-gap": "6px", marginBottom: "10px" } as CSSProperties}
+        data-testid="setCliInstallStatus"
+      >
+        {installStartError && !poll ? (
+          <div style={{ fontSize: "12px" }} data-testid="setCliInstallError">
+            {installStartError}
+          </div>
+        ) : null}
+        {poll ? (
+          <>
+            <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+              <strong style={{ fontSize: "12.5px" }}>
+                {cli?.name ?? poll.cli_id}: {installPhaseLabel(poll.phase)}
+              </strong>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                {Math.round(poll.elapsed_ms / 1000)}s
+              </span>
+            </div>
+            {poll.phase === "done" ? (
+              <div style={{ fontSize: "12px" }} data-testid="setCliInstallDone">
+                {poll.version ? `${poll.version} · ` : ""}
+                {poll.path ?? ""} — Crevv did not switch your engine
+                automatically.
+                <div className="od-row" style={{ gap: "8px", marginTop: "6px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="pill-btn pill-dark pill-sm"
+                    data-testid="setCliInstallUse"
+                    disabled={!cli}
+                    onClick={() => { if (cli) void activateCliRow(cli); }}
+                  >
+                    Use this CLI
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="setCliInstallSignIn"
+                    disabled={!cli || !cli.login_supported}
+                    title={
+                      cli?.login_supported
+                        ? "Sign in here without leaving Crevv"
+                        : (cli?.login_next_step ??
+                          "No verified in-app sign-in for this CLI yet")
+                    }
+                    onClick={() => { if (cli) void startCliLogin(cli); }}
+                  >
+                    Sign in
+                  </button>
+                  <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                    {cli?.login_supported
+                      ? "Sign in here without leaving Crevv, or use a per-CLI API key."
+                      : (cli?.login_next_step ??
+                        "No verified in-app sign-in for this CLI yet; use a per-CLI API key.")}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+            {poll.phase === "failed" || poll.phase === "cancelled" ? (
+              <div style={{ fontSize: "12px" }} data-testid="setCliInstallError">
+                {installErrorSentence(poll)}
+                {poll.error_kind === "verify_failed" && poll.expected_binary ? (
+                  <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                    Expected binary: {poll.expected_binary}
+                    {poll.searched_dirs ? ` · Searched: ${poll.searched_dirs}` : ""}
+                  </div>
+                ) : null}
+                <div className="od-row" style={{ gap: "8px", marginTop: "6px", flexWrap: "wrap" }}>
+                  {cli && cli.install_capability === "auto_npm" ? (
+                    <button
+                      type="button"
+                      className="pill-btn pill-dark pill-sm"
+                      data-testid="setCliInstallRetry"
+                      onClick={() => { void startCliInstall(cli); }}
+                    >
+                      Retry
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="setCliInstallRescan"
+                    onClick={() => { void runCliScan(undefined, true); }}
+                  >
+                    Rescan
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn pill-light pill-sm"
+                    data-testid="setCliInstallCopyDiagnostics"
+                    onClick={() => { void copyInstallDiagnostics(); }}
+                  >
+                    Copy diagnostics
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {!terminal ? (
+              <div className="od-row" style={{ gap: "8px" }}>
+                <button
+                  type="button"
+                  className="pill-btn pill-light pill-sm"
+                  data-testid="setCliInstallCancel"
+                  onClick={() => { void cancelCliInstall(); }}
+                >
+                  Cancel install
+                </button>
+              </div>
+            ) : null}
+            {poll.log_tail ? (
+              <pre
+                style={{
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "11px",
+                  whiteSpace: "pre-wrap",
+                  maxHeight: "140px",
+                  overflowY: "auto",
+                  margin: 0,
+                }}
+                data-testid="setCliInstallLog"
+              >
+                {poll.log_tail}
+              </pre>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    );
   };
 
   // ---- Settings → Models: local-cli pane ----
@@ -1198,6 +1609,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <p className="section-sub" data-testid="setLocalCliModeHint" style={{ marginBottom: "10px" }}>
           Choose which CLI runs your prompts. Local CLIs use their own sign-in by default and never read Crevv API keys. You can optionally set a key for one CLI below; only that CLI receives it. {ENGINE_MODE_HINT}
         </p>
+        {renderInstallStatus()}
         {(() => {
           const homeApi = apiEngineRows.find((e) => e.engine_id === store?.homeEngineId);
           return homeApi ? (
@@ -1216,7 +1628,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             ) : cliScannedAt ? (
               <span className="badge-pill badge-neutral" data-testid="setCliScannedAt">Scanned {cliScannedAt.slice(11, 19)}</span>
             ) : null}
-            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" disabled={cliScanning} onClick={() => { void runCliScan(); }}><UiIcon name="refresh" size={12} /> Rescan</button>
+            <button type="button" className="pill-btn pill-light pill-sm" data-testid="setCliRescan" disabled={cliScanning} onClick={() => { void runCliScan(undefined, true); }}><UiIcon name="refresh" size={12} /> Rescan</button>
           </div>
         </div>
         {cliScanError ? (
@@ -1224,7 +1636,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         ) : null}
         <div className="od-stack" style={{ "--od-gap": "10px" } as CSSProperties} data-testid="setInstalledCliList">
           {savedClis.length ? savedClis.map((cli) => {
-            const badge = cliStatusBadge(cli.status);
+            const badge = cliStatusBadge(cli.status, cli);
             const active = activeCliRow?.cli_id === cli.cli_id;
             const versionLabel = cli.version ? cli.version : "Version unknown";
             const rawModel = cli.model?.trim() ?? "";
@@ -1304,6 +1716,45 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       {cli.reason ? (
                         <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>{cli.reason}</div>
                       ) : null}
+                      {generationLabel(cli) ? (
+                        <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }} data-testid={`setCliUnsupported-${cli.cli_id}`}>
+                          {generationLabel(cli)}
+                        </div>
+                      ) : null}
+                      {cli.custom_path_warning ? (
+                        <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }} data-testid={`setCliCustomWarning-${cli.cli_id}`}>
+                          {cli.custom_path_warning} — scanned standard locations instead.
+                        </div>
+                      ) : null}
+                      {cli.status === "found_not_launchable" &&
+                      cli.install_capability === "auto_npm" ? (
+                        <div className="od-row" style={{ gap: "8px", marginTop: "6px" }}>
+                          <button
+                            type="button"
+                            className="pill-btn pill-dark pill-sm"
+                            data-testid={`setCliReinstall-${cli.cli_id}`}
+                            disabled={scanMeta.platformSupported === false}
+                            onClick={() =>
+                              setInstallConfirmCliId(
+                                installConfirmCliId === cli.cli_id ? null : cli.cli_id,
+                              )
+                            }
+                          >
+                            Reinstall
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn pill-light pill-sm"
+                            data-testid={`setCliBrokenRescan-${cli.cli_id}`}
+                            onClick={() => { void runCliScan(undefined, true); }}
+                          >
+                            Rescan
+                          </button>
+                        </div>
+                      ) : null}
+                      {installConfirmCliId === cli.cli_id
+                        ? renderInstallConfirm(cli)
+                        : null}
                     </div>
                   </div>
                   <div className="od-cluster">
@@ -1717,9 +2168,10 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             <div className="card-subtle section-sub" style={{ fontSize: "12px" }} data-testid="setNoInstalledClis">
               {cliScanning ? "Scanning this machine for installed CLIs… " : null}{(
                 <span data-testid="setZeroCliGuidance">
-                  No CLI found yet — you can still use Crevv. Option 1: install OpenCode with{" "}
-                  <code>npm install -g opencode-ai</code>, then click Rescan. Option 2: use your own
-                  API key in the API providers tab above. Option 3: add a CLI manually by pasting its
+                  No CLI found yet — you can still use Crevv. Option 1: click Install on
+                  OpenCode (or Claude Code, Codex, Qwen Code) under Available CLIs below
+                  and Crevv installs it for you. Option 2: use your own API key in the
+                  API providers tab above. Option 3: add a CLI manually by pasting its
                   full path under Available CLIs below.
                 </span>
               )}
@@ -1746,13 +2198,14 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 <UiIcon name="refresh" size={12} /> {cliScanning ? "Scanning…" : "Scan machine"}
               </button>
               <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>
-                Read-only check of installed CLIs on this machine. Never downloads, installs, or logs in.
+                Auto-scanned on this machine. Click Install and Crevv installs
+                supported CLIs for you — no terminal needed.
               </span>
             </div>
             <input className="input" id="settingsCliSearchInput" type="search" placeholder="Filter CLIs..." value={s.cliSearch ?? ""} data-testid="setCliSearch" onChange={(e) => act({ type: "settings/setCliSearch", text: e.target.value })} />
             <div className="cli-avail-grid" id="settingsAvailCliList">
               {availableClis.map((c) => {
-                const badge = cliStatusBadge(c.status);
+                const badge = cliStatusBadge(c.status, c);
                 return (
                   <div className="cli-avail-card" key={c.cli_id} data-testid={`setAvailCli-${c.cli_id}`}>
                     <div className="od-row" style={{ "--od-gap": "9px", justifyContent: "space-between" } as CSSProperties}>
@@ -1768,6 +2221,16 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     <div className="path-pill">
                       {c.reason ?? (c.commands.length ? `${c.name} (${c.commands.join(", ")}) was not found.` : "No CLI command configured")}
                     </div>
+                    {generationLabel(c) ? (
+                      <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }} data-testid={`setCliUnsupported-${c.cli_id}`}>
+                        {generationLabel(c)}
+                      </div>
+                    ) : null}
+                    {c.custom_path_warning ? (
+                      <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }} data-testid={`setCliCustomWarning-${c.cli_id}`}>
+                        {c.custom_path_warning} — scanned standard locations instead.
+                      </div>
+                    ) : null}
                     <input
                       className="input"
                       data-testid={`setCliCustomPath-${c.cli_id}`}
@@ -1778,26 +2241,56 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     />
                     <div className="od-row" style={{ justifyContent: "space-between" }}>
                       <button type="button" className="pill-btn pill-light pill-sm" aria-label="Copy install command" data-testid={`setCliCopy-${c.cli_id}`} onClick={() => { void copyInstallCommand(c); }}><UiIcon name="copy" size={12} /></button>
-                      <button
-                        type="button"
-                        className="pill-btn pill-light pill-sm"
-                        data-testid={`setCliInstall-${c.cli_id}`}
-                        onClick={() => {
-                          if (c.status === "installed") {
-                            void activateCliRow(c);
-                          } else {
-                            void copyInstallCommand(c);
-                          }
-                        }}
-                      >
-                        {c.status === "installed" ? "Use" : "Copy install command"}
-                      </button>
+                      {c.status === "installed" ? (
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`setCliInstall-${c.cli_id}`}
+                          onClick={() => { void activateCliRow(c); }}
+                        >
+                          Use
+                        </button>
+                      ) : c.install_capability === "auto_npm" ? (
+                        <button
+                          type="button"
+                          className="pill-btn pill-dark pill-sm"
+                          data-testid={`setCliInstall-${c.cli_id}`}
+                          disabled={scanMeta.platformSupported === false}
+                          title={scanMeta.platformSupported === false ? "Click-to-install is available on macOS first" : undefined}
+                          onClick={() => {
+                            setManualCliId(null);
+                            setInstallConfirmCliId(
+                              installConfirmCliId === c.cli_id ? null : c.cli_id,
+                            );
+                          }}
+                        >
+                          {scanMeta.platformSupported === false
+                            ? "Auto-install on macOS only"
+                            : c.status === "found_not_launchable"
+                              ? "Reinstall"
+                              : "Install"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`setCliInstall-${c.cli_id}`}
+                          onClick={() => {
+                            setInstallConfirmCliId(null);
+                            setManualCliId(manualCliId === c.cli_id ? null : c.cli_id);
+                          }}
+                        >
+                          Install manually
+                        </button>
+                      )}
                     </div>
+                    {installConfirmCliId === c.cli_id ? renderInstallConfirm(c) : null}
+                    {manualCliId === c.cli_id ? renderManualPanel(c) : null}
                   </div>
                 );
               })}
             </div>
-            <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Crevv only checks your PATH and standard install directories. It never downloads a vendor CLI or creates an account for you.</div>
+            <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Crevv scans your login-shell PATH, process PATH and standard install directories. Auto-install uses the vendor's official npm package into ~/.local with no sudo; other CLIs are labelled manual install. Crevv never creates an account for you.</div>
           </div>
         ) : null}
 
@@ -1825,7 +2318,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             version: null,
           }))).map((pc) => {
             const dest = pc.destination ?? "x";
-            const badge = cliStatusBadge(pc.status);
+            const badge = cliStatusBadge(pc.status, pc as CliScanRow);
             const isConnectable = isPlatformLiveConnectable(dest);
             return (
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={pc.cli_id}>

@@ -181,8 +181,9 @@ describe("Core wiring: Settings Local CLI", () => {
     // Statuses & probed version rendered.
     expect(view.getByTestId("setCliVer-antigravity").textContent).toBe("1.9.0");
     expect(view.getByTestId("setCliStatus-antigravity").textContent).toBe("Installed");
-    expect(view.getByTestId("setCliStatus-claude").textContent).toBe("Not found");
-    expect(view.getByTestId("setCliStatus-pi").textContent).toBe("Not launchable");
+    // CV-140: not_found rows read Not installed (install affordance beside it).
+    expect(view.getByTestId("setCliStatus-claude").textContent).toBe("Not installed");
+    expect(view.getByTestId("setCliStatus-pi").textContent).toBe("Broken") // CV-140 spec word for found_not_launchable;
     expect(view.getByTestId("setCliStatus-codex").textContent).toBe("Scan error");
 
     // Platform CLI row labels non-Bluesky entries as Coming soon with no mock local note badge.
@@ -219,10 +220,16 @@ describe("Core wiring: Settings Local CLI", () => {
     const delCall = captured.find((c) => c.command === "bridge_engine_config_delete");
     expect(delCall?.args).toEqual({ params: { engine_id: "cli-codex" } });
 
-    // Install on not_found copies install hint without saving/installing.
+    // CV-140: Install on a manual_only not_found row opens the honest
+    // manual panel; Copy command copies the hint without saving/installing.
     const saveCountBefore = captured.filter((c) => c.command === "bridge_engine_config_save").length;
     await act(async () => {
       view.getByTestId("setCliInstall-claude").click();
+    });
+    await flush();
+    expect(view.getByTestId("setCliManualPanel-claude")).toBeTruthy();
+    await act(async () => {
+      view.getByTestId("setCliManualCopy-claude").click();
     });
     await flush();
     expect(writeText).toHaveBeenCalledWith("npm install -g @anthropic-ai/claude-code");
@@ -241,7 +248,7 @@ describe("Core wiring: Settings Local CLI", () => {
       .reverse()
       .find((c) => c.command === "bridge_engine_cli_scan");
     expect(scanWithCustom?.args).toEqual({
-      params: { custom_paths: { claude: "/custom/bin/claude" } },
+      params: { custom_paths: { claude: "/custom/bin/claude" }, force: true }, // CV-140 manual Rescan forces fresh scan
     });
   });
 });

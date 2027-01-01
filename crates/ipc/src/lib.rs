@@ -512,32 +512,177 @@ mod tests {
     }
 }
 
-/// Single source of well-known user toolchain bin dirs (OpenDesign PR #614
-/// pattern, own implementation): used by core CLI scan AND by the desktop
-/// bridge when spawning core, so detection and execution see the same PATH
-/// even under GUI minimal PATH=/usr/bin:/bin. Generic globs only.
-pub fn well_known_toolchain_bins(home: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = [
-        ".local/bin", ".bun/bin", ".npm-global/bin", ".npm-packages/bin",
-        ".cargo/bin", ".volta/bin", ".opencode/bin", ".deno/bin",
-        ".asdf/shims", ".local/share/mise/shims", "Library/pnpm",
+/// CV-140: THE single standard-toolchain directory table.
+///
+/// Core `discovery_path_dirs()` (crates/core cli_catalog) consumes this
+/// as its standard tier, and the desktop bridge uses it when spawning
+/// core so detection and execution see the same dirs even under a GUI
+/// minimal PATH. No other literal install-dir list may exist in scan /
+/// engine.list / exec / login / install code paths (grep-tested in
+/// core). Existence-checked, duplicates removed, order preserved.
+/// Version-manager version dirs are newest-first within each manager
+/// (semver-ish compare, mtime fallback), expanded by reading the
+/// directory in core — never by shell glob.
+pub fn standard_toolchain_dirs(
+    home: &std::path::Path,
+    user: Option<&str>,
+) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let push = |d: PathBuf, dirs: &mut Vec<PathBuf>| {
+        if d.is_dir() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    };
+    // User bins (spec 4.2 order).
+    for rel in [
+        ".local/bin",
+        "bin",
+        ".cargo/bin",
+        "go/bin",
+        ".bun/bin",
+        ".deno/bin",
+        "Library/pnpm",
+        ".pnpm-global/bin",
         ".local/share/pnpm",
-    ].iter().map(|d| home.join(d)).collect();
-    if let Ok(prefix) = std::env::var("NPM_CONFIG_PREFIX") {
-        if !prefix.is_empty() { dirs.push(std::path::PathBuf::from(prefix).join("bin")); }
-    }
-    for pattern in [
-        ".nvm/versions/node", ".workbuddy/binaries/node/versions",
-        ".local/share/fnm/node-versions", ".fnm/node-versions",
-        ".local/share/mise/installs/node", ".asdf/installs/nodejs",
+        ".yarn/bin",
+        ".config/yarn/global/node_modules/.bin",
+        ".npm-global/bin",
+        ".npm-packages/bin",
+        ".volta/bin",
+        // Vendor bins (existence-checked only).
+        ".opencode/bin",
+        ".cursor/bin",
+        ".local/share/cursor/bin",
+        ".antigravity/bin",
+        ".kimi/bin",
+        ".grok/bin",
+        // Version-manager shims.
+        ".nodenv/shims",
+        ".pyenv/shims",
+        ".rbenv/shims",
+        ".asdf/shims",
+        ".local/share/mise/shims",
+        ".proto/shims",
+        ".proto/bin",
+        ".fnm/aliases/default/bin",
     ] {
-        if let Ok(entries) = std::fs::read_dir(home.join(pattern)) {
-            let mut subs: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-            subs.sort();
-            for sub in subs { dirs.push(sub.join("bin")); dirs.push(sub.join("installation/bin")); }
+        push(home.join(rel), &mut dirs);
+    }
+    if let Ok(prefix) = std::env::var("NPM_CONFIG_PREFIX") {
+        if !prefix.is_empty() {
+            push(PathBuf::from(prefix).join("bin"), &mut dirs);
         }
     }
-    dirs.retain(|d| d.is_dir());
-    dirs.dedup();
+    // Version-manager installs, newest version first within each.
+    // (parent dir, bin subpath candidates in preference order)
+    for (parent, subs) in [
+        (".nvm/versions/node", &["bin"][..]),
+        (".local/share/fnm/node-versions", &["installation/bin", "bin"][..]),
+        ("Library/Application Support/fnm/node-versions", &["installation/bin", "bin"][..]),
+        (".fnm/node-versions", &["installation/bin", "bin"][..]),
+        (".nodenv/versions", &["bin"][..]),
+        (".pyenv/versions", &["bin"][..]),
+        (".rbenv/versions", &["bin"][..]),
+        (".workbuddy/binaries/node/versions", &["bin"][..]),
+        (".local/share/mise/installs/node", &["bin"][..]),
+        (".asdf/installs/nodejs", &["bin"][..]),
+        (".local/share/crevv-toolchain", &["bin"][..]),
+    ] {
+        for version_dir in version_dirs_newest_first(&home.join(parent)) {
+            // crevv-toolchain holds node-<ver> dirs only.
+            if parent.ends_with("crevv-toolchain") {
+                let name = version_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if !name.starts_with("node-") {
+                    continue;
+                }
+            }
+            for sub in subs {
+                push(version_dir.join(sub), &mut dirs);
+            }
+        }
+    }
+    push(home.join(".local/share/crevv-toolchain/pi-node/bin"), &mut dirs);
+    // System / package managers.
+    #[cfg(not(windows))]
+    {
+        for abs in [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/opt/local/bin",
+        ] {
+            push(PathBuf::from(abs), &mut dirs);
+        }
+        push(home.join(".nix-profile/bin"), &mut dirs);
+        if let Some(user) = user.map(str::trim).filter(|u| !u.is_empty()) {
+            push(
+                PathBuf::from(format!("/etc/profiles/per-user/{user}/bin")),
+                &mut dirs,
+            );
+        }
+        for abs in ["/run/current-system/sw/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            push(PathBuf::from(abs), &mut dirs);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.is_empty() {
+                push(PathBuf::from(appdata).join("npm"), &mut dirs);
+            }
+        }
+    }
     dirs
+}
+
+/// Subdirectories of `parent`, newest version first. Version compare is
+/// semver-ish (numeric components of the directory name, leading `v`
+/// ignored); ties and unparseable names fall back to mtime, then name.
+fn version_dirs_newest_first(parent: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut subs: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subs.sort_by(|a, b| {
+        let ka = version_key(a);
+        let kb = version_key(b);
+        kb.cmp(&ka)
+            .then_with(|| mtime_of(b).cmp(&mtime_of(a)))
+            .then_with(|| b.cmp(a))
+    });
+    subs
+}
+
+fn version_key(path: &std::path::Path) -> Vec<u64> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let trimmed = name.trim_start_matches('v').trim_start_matches("node-");
+    trimmed
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn mtime_of(path: &std::path::Path) -> std::time::SystemTime {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+}
+
+/// Backwards-compatible name for the desktop bridge spawn PATH.
+/// Same single table as core discovery's standard tier (CV-140).
+pub fn well_known_toolchain_bins(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    standard_toolchain_dirs(home, std::env::var("USER").ok().as_deref())
 }

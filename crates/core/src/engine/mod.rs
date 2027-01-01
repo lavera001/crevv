@@ -18,6 +18,7 @@
 pub mod cli_catalog;
 pub mod cli_exec;
 pub mod cli_login;
+pub mod cli_install;
 pub mod secret;
 
 use std::path::{Path, PathBuf};
@@ -721,26 +722,34 @@ pub struct EngineListEntry {
     pub auth_mode: &'static str,
 }
 
-/// Probe whether a CLI command exists on this machine via `PATH` search +
-/// executable-bit check. No process spawn — "installed" here means the
-/// binary is locatable, matching the spec's 装什么列什么 without guessing.
+/// Probe whether a CLI command exists on this machine via the unified
+/// CV-140 discovery dirs (`discovery_path_dirs`) + executable check.
+/// No process spawn — "installed" here means locatable; scan's version
+/// probe is the stronger check. A stale absolute command falls back to
+/// discovery by basename instead of pinning engine.list to a dead path.
 pub fn probe_cli_installed(command: &str) -> (bool, Option<String>) {
     if command.trim().is_empty() {
         return (false, None);
     }
     if command.contains('/') {
         let path = PathBuf::from(command);
-        let ok = is_executable(&path);
-        return (ok, ok.then(|| path.display().to_string()));
-    }
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(command);
-        if is_executable(&candidate) {
-            return (true, Some(candidate.display().to_string()));
+        if is_executable(&path) {
+            return (true, Some(path.display().to_string()));
         }
+        // Stale custom/saved path: fall through to discovery.
+        let base = cli_catalog::command_basename(command);
+        if base.is_empty() {
+            return (false, None);
+        }
+        return probe_cli_installed(base);
     }
-    (false, None)
+    let dirs = cli_catalog::discovery_path_dirs(None);
+    match cli_catalog::resolve_in_dirs(&dirs, command) {
+        Some(candidate) if is_executable(&candidate) => {
+            (true, Some(candidate.display().to_string()))
+        }
+        _ => (false, None),
+    }
 }
 
 #[cfg(unix)]
