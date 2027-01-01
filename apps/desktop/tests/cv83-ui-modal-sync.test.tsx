@@ -224,7 +224,7 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
     expect(view.getByTestId("persona-group-3").textContent).not.toContain("Local note only");
   });
 
-  it("Spaces & Projects highlights active space and updates project list on creating a new space", async () => {
+  it("Persona & Projects highlights active persona and updates project list on creating a new persona", async () => {
     let latest: ReturnType<typeof useWorkbenchStore> | null = null;
     const view = render(
       <SampleWorkbenchProvider>

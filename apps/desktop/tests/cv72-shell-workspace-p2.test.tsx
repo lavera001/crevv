@@ -466,7 +466,7 @@ describe("CV-72 T1 — F01/F02/F04/F13–F22/F24/F25", () => {
     expect((g.getByTestId("newWsNameInput") as HTMLInputElement).value).toBe("   ");
     await setInput(g.getByTestId("newWsNameInput") as HTMLInputElement, "Film Production Team");
     await click(g.getByTestId("createWorkspaceBtn"));
-    expect(g.getByTestId("workbench-toast").textContent).toBe('Created space "Film Production Team"');
+    expect(g.getByTestId("workbench-toast").textContent).toBe('Created persona "Film Production Team"');
     expect((g.getByTestId("newWsNameInput") as HTMLInputElement).value).toBe("");
     expect(g.getByTestId("sidebarSpaceBtn").textContent).toContain("Film Production Team");
     const created = dataRef!.workspaces.find((w) => w.name === "Film Production Team")!;

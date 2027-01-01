@@ -59,7 +59,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
       ownerEmail: auth.user.email,
     });
     setNewWsName("");
-    dispatch({ type: "ui/toast", text: `Created space "${name}"` });
+    dispatch({ type: "ui/toast", text: `Created persona "${name}"` });
   };
 
   const handleCreateProject = () => {
