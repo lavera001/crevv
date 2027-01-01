@@ -166,7 +166,7 @@ describe("Home main flow regression", () => {
     expect(calls.some((c) => c.command === "bridge_engine_set_active")).toBe(true);
   });
 
-  it("shows real CLI failure error without fake success fallback in Home and Project", async () => {
+  it("keeps Home blank and shows real CLI failure error in Project only", async () => {
     const errText = "Pi exited with an error (code 1): Connection error.";
     setInvoke(async (command) => {
       if (command === "bridge_engine_list") {
@@ -218,7 +218,7 @@ describe("Home main flow regression", () => {
     });
     await act(async () => { await new Promise<void>((r) => setTimeout(r, 220)); });
 
-    expect(view.getByTestId("homeGenError").textContent).toContain(errText);
+    expect(document.querySelector('[data-testid="homeGenError"]')).toBeNull();
     expect(document.querySelector('[data-testid="homeGenFinal"]')).toBeNull();
     expect(view.getByTestId("project-copilot-stream").textContent).toContain(errText);
   });

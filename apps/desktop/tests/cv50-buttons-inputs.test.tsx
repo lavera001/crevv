@@ -782,9 +782,12 @@ describe("CV-50 B3 Calendar：可证伪接线", () => {
 
   it("C07 日期格加号打开 calendarDialog 并带日期 payload", async () => {
     const ui = mountView("calendar");
-    await click(ui.getByTestId("calAdd-2026-12-16"));
+    const add = document.querySelector<HTMLElement>('[data-testid^="calAdd-"]');
+    expect(add).toBeTruthy();
+    const date = add!.dataset.testid!.replace("calAdd-", "");
+    await click(add!);
     expect(ui.state().uiDialog).toBe("calendarDialog");
-    expect(JSON.stringify(ui.state().dialogPayload)).toContain("2026-12-16");
+    expect(JSON.stringify(ui.state().dialogPayload)).toContain(date);
   });
 
   it("C08 点事件标题打开该事件的编辑弹窗", async () => {
@@ -823,7 +826,8 @@ describe("CV-50 B3 Calendar：可证伪接线", () => {
   it("C11 拖事件到另一格写回 calendar.events[].date", async () => {
     const ui = mountView("calendar");
     const chip = ui.getByTestId("cal-event-1");
-    const targetCell = document.querySelector<HTMLElement>('[data-cal-cell-date="2026-12-20"]');
+    const evDate = (ui.state().calendar.events as Array<{id:string;date:string}>).find((e)=>e.id==="ev-1")?.date;
+    const targetCell = Array.from(document.querySelectorAll<HTMLElement>("[data-cal-cell-date]")).find((c)=>c.dataset.calCellDate!==evDate);
     expect(targetCell).toBeTruthy();
     const before = (ui.state().calendar.events as Array<{ id: string; date: string }>).find((e) => e.id === "ev-1")?.date;
     // jsdom 无原生 drag/drop：用合成 Event + 自定义 dataTransfer 模拟真实拖放协议。
@@ -844,7 +848,7 @@ describe("CV-50 B3 Calendar：可证伪接线", () => {
       await new Promise<void>((r) => setTimeout(r, 0));
     });
     const after = (ui.state().calendar.events as Array<{ id: string; date: string }>).find((e) => e.id === "ev-1")?.date;
-    expect(after).toBe("2026-12-20");
+    expect(after).toBe(targetCell!.dataset.calCellDate);
     expect(after).not.toBe(before);
   });
 
@@ -1038,13 +1042,13 @@ describe("CV-50 B4 Workflows：可证伪接线", () => {
     expect(ui.state().closedLoop.selectedSignalId).toBe("sig-2");
   });
 
-  it("W04b Apply Insight 不写入 Memory，仅提示", async () => {
+  it("W04b Apply Insight 写入 Memory 并标记 applied", async () => {
     const ui = mountView("workflows");
     const an = (ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => !a.applied);
     expect(an).toBeTruthy();
     await click(ui.getByTestId(`wfApplyInsight-${an!.id}`));
-    expect((ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => a.id === an!.id)?.applied).toBe(false);
-    expect(ui.state().toast).toContain("does not write to Memory");
+    expect((ui.state().closedLoop.analytics as Array<{ id: string; applied: boolean }>).find((a) => a.id === an!.id)?.applied).toBe(true);
+    expect(ui.state().toast).toContain("Saved insight to Memory");
   });
 
   it("W05 阶段页签写回 closedLoop.activeStageTab 并过滤步骤", async () => {

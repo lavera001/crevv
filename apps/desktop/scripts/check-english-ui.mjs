@@ -9,6 +9,11 @@ export const CJK_PATTERN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303
 
 export const ALLOWLIST = [
   {
+    file: "apps/desktop/src/lib/generationContext.ts",
+    pattern: /chars\?\|characters/,
+    reason: "Character-count annotation stripping regex, not UI copy",
+  },
+  {
     file: "crates/core/src/draft_lint.rs",
     pattern: /'[。，；：！？、]'/,
     reason: "CJK punctuation delimiters for sentence and repeated-punctuation parsing",

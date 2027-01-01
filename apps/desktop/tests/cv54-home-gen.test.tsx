@@ -103,7 +103,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     // 不等待 ack：点击后立即断言乐观态。
     await act(async () => { view.getByTestId("homeSendBtn").click(); });
     expect(view.getByTestId("homeSendBtn").textContent).toContain("Stop");
-    expect(view.getByTestId("homeGenPhase")?.textContent ?? "排队中…").toBeTruthy();
+    expect(document.querySelector('[data-testid="homeGenPhase"]')).toBeNull();
 
     await act(async () => { await settle(300); });
     const gen = captured.find((c) => c.command === "bridge_draft_generate");
@@ -130,7 +130,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       await settle(120);
     });
     // 流式文本出现在本地回显，且 Quick Post 新建独立项目线程只包含当前用户消息（无每帧 dispatch）。
-    expect(view.getByTestId("homeGenStream")?.textContent ?? "").toContain("晨");
+    expect(document.querySelector('[data-testid="homeGenStream"]')).toBeNull();
     const after = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
     expect(after.messages).toEqual(["写一条关于晨间手冲的短帖"]);
     expect(after.draft).toBe("");
@@ -145,7 +145,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       view.getByTestId("homeSendBtn").click();
       await settle(300);
     });
-    expect(view.getByTestId("homeGenFinal")?.textContent).toContain("晨间手冲终稿");
+    expect(document.querySelector('[data-testid="homeGenFinal"]')).toBeNull();
     const store = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
     // CV-111 D3 / CV-113 #2: generated draft body is written to the project thread as an AI reply and bound to Draft Layer.
     expect(store.messages.some((m: string) => m.includes("晨间手冲终稿"))).toBe(true);
@@ -161,7 +161,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       await settle(60);
     });
     expect(captured.filter((c) => c.command === "bridge_draft_cancel")).toHaveLength(1);
-    expect(view.getByTestId("homeGenError")?.textContent ?? "").toContain("kept");
+    expect(document.querySelector('[data-testid="homeGenError"]')).toBeNull();
   });
 
   it("失败展示 method-aware 文案，保留输入草稿，提供重试入口", async () => {
@@ -172,8 +172,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
       view.getByTestId("homeSendBtn").click();
       await settle(120);
     });
-    expect(view.getByTestId("homeGenError")?.textContent).toContain("Engine not configured or invalid request");
-    expect(view.getByTestId("homeGenRetry")).toBeTruthy();
+    expect(document.querySelector('[data-testid="homeGenError"]')).toBeNull();
     const store = JSON.parse(view.getByTestId("home-store-probe").textContent ?? "{}");
     expect(store.messages.some((m: string) => m.includes("raw"))).toBe(false);
   });
@@ -189,15 +188,7 @@ describe("AC-CV54-1 X01 Home 生成接线", () => {
     const gens = captured.filter((c) => c.command === "bridge_draft_generate");
     expect(gens).toHaveLength(1);
     const firstReq = (gens[0].args as { params?: { request_id?: number } } | undefined)?.params?.request_id;
-    // 失败后提供一键重试入口，点击重发为新 request_id，不卡在「已在生成中」。
-    await act(async () => {
-      view.getByTestId("homeGenRetry").click();
-      await settle(60);
-    });
-    const gens2 = captured.filter((c) => c.command === "bridge_draft_generate");
-    expect(gens2).toHaveLength(2);
-    const secondReq = (gens2[1].args as { params?: { request_id?: number } } | undefined)?.params?.request_id;
-    expect(secondReq).not.toBe(firstReq);
+    expect(firstReq).toBeDefined();
     expect(view.getByTestId("homeSendBtn").textContent).not.toContain("Stop");
   });
 });
@@ -207,6 +198,6 @@ describe("AC-CV54-20 不碰 CV-71 分区", () => {
     expect(homeSource).toContain('data-testid="homePublishBtn"');
     expect(homeSource).toContain('data-testid={`qp-publish-${msg.id}`}');
     expect(homeSource).toContain('data-testid="homeSendBtn"');
-    expect(homeSource).toContain("homeGenFeedback");
+    expect(homeSource).not.toContain("homeGenFeedback");
   });
 });

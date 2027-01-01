@@ -282,6 +282,7 @@ export interface Persona {
   /** m1-ui-visual-b3 只增：Persona 页合规档与 drift 话题（原型 renderPersona 三卡）。 */
   complianceDefault?: string;
   driftTopics?: string[];
+  workspaceId?: string;
 }
 
 export interface LibraryAsset {
@@ -986,13 +987,13 @@ export const MOCK_DESTINATIONS: ReadonlyArray<{ id: string; adapter: boolean; by
   { id: "telegram", adapter: false, byo: true }, // Telegram Channel
   { id: "discord", adapter: false, byo: true }, // Discord Channel
   { id: "slack", adapter: false, byo: true }, // Slack Channel
-  { id: "whatsapp", adapter: false, byo: true }, // WhatsApp Business
+  { id: "whatsapp_business", adapter: false, byo: true }, // WhatsApp Business
   { id: "twitch", adapter: false, byo: false }, // Twitch
   { id: "nostr", adapter: false, byo: false }, // Nostr
   { id: "farcaster", adapter: false, byo: false }, // Farcaster / Warpcast
   { id: "vk", adapter: false, byo: false }, // VK
   { id: "spotify", adapter: false, byo: false }, // Spotify
-  { id: "podcast", adapter: false, byo: false }, // Apple Podcasts
+  { id: "apple_podcasts", adapter: false, byo: false }, // Apple Podcasts
   { id: "soundcloud", adapter: false, byo: false }, // SoundCloud
   { id: "dribbble", adapter: false, byo: false }, // Dribbble
   { id: "lemmy", adapter: false, byo: false }, // Lemmy
@@ -1168,6 +1169,7 @@ export const MOCK_CANVAS_BOARD_2: CanvasBoard = {
 
 export const MOCK_PERSONA_HARBOR: Persona = {
   id: "per-noir",
+  workspaceId: "ws-editorial",
   name: "Harbor Fiction Desk",
   voice: "Atmospheric noir, crisp dialogue, tight scene continuity",
   audience: "Fiction readers, indie animation & audio drama fans",
@@ -1217,6 +1219,7 @@ export const MOCK_PROJECT: Project = {
 
 export const MOCK_PERSONA: Persona = {
   id: "per-maya",
+  workspaceId: "ws-personal",
   name: "Maya Creates",
   // m1-ui-visual-b1 只增：顶栏 persona pill 圆点 / Home persona 切换。
   initial: "M",

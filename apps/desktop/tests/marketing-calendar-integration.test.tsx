@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CalendarView } from "../src/components/views/calendar";
 import { setInvoke } from "../src/bridge";
 import { MARKETING_CALENDAR_STORAGE_KEY } from "../src/bridge-contract.draft";
@@ -23,7 +23,8 @@ const thanksgiving = {
 
 type Captured = Array<{ command: string; args: Record<string, unknown> | undefined }>;
 
-afterEach(() => {
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(2026, 11, 16, 10, 0, 0)); });
+afterEach(() => { vi.useRealTimers();
   cleanup();
   setInvoke(async () => {
     throw new Error("bridge 未接入：桌面宿主未注入 invoke");

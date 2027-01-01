@@ -594,8 +594,8 @@ describe("Platform status consistency: Coming soon vs live-connectable Bluesky",
     expect(view.getByTestId("personaConnect-bluesky").textContent).toBe("Connect");
 
     // Studio & Home coming soon counts exclude live-connectable platforms (12 remaining).
-    expect(text).toContain("0 connected · 12 coming soon");
-    expect(view.getByTestId("home-step-destinations").textContent).toContain("12 more coming soon");
+    expect(text).toContain("0 connected · 10 coming soon");
+    expect(view.getByTestId("home-step-destinations").textContent).toContain("10 more coming soon");
 
     // Workflows target pill title/aria-label uses Coming soon for unsupported platforms.
     const wfNonLive = document.querySelector('[data-testid="wfTarget-instagram"]');

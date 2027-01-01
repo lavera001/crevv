@@ -143,8 +143,8 @@ describe("PersonaView X card & Coming soon isolation", () => {
 
     expect(view.getByTestId("personaConnect-x").textContent).toBe("Connect");
     expect(view.getByTestId("personaConnect-bluesky").textContent).toBe("Connect");
-    expect(view.getByTestId("persona-group-1").children.length).toBe(29);
-    expect(view.getByTestId("persona-group-2").textContent).toContain("Coming soon");
+    expect(view.getByTestId("persona-group-1").children.length).toBe(31);
+    expect(view.getByTestId("persona-group-3").textContent).toContain("Coming soon");
     expect(document.querySelector('[data-testid="personaConnect-xiaohongshu"]')).toBeNull();
   });
 
@@ -938,7 +938,7 @@ describe("Calendar scheduler X preflight & expired fail-closed handling", () => 
     );
     expect(res.outcome).toBe("failed");
     expect(res.reasonCode).toBe("platform_unsupported");
-    expect(res.reason).toContain("Bluesky and X");
+    expect(res.reason).toContain("not yet available");
   });
 });
 
@@ -984,7 +984,7 @@ describe("All 7 publish entry points support X without hardcoded Bluesky rejecti
 
     const home = renderApp(<HomeView />, data);
     await flushEffects();
-    expect(home.getByTestId("home-step-destinations").textContent).toContain("12 more coming soon");
+    expect(home.getByTestId("home-step-destinations").textContent).toContain("10 more coming soon");
     cleanup();
 
     renderApp(<CalendarView />, data);
@@ -1003,7 +1003,7 @@ describe("All 7 publish entry points support X without hardcoded Bluesky rejecti
 
     renderApp(<CampaignsView />, data);
     await flushEffects();
-    expect(document.body.textContent).toContain("Only Bluesky and X support live connection right now.");
+    expect(document.body.textContent).toContain("Connect additional supported channels from Persona.");
     cleanup();
 
     const wf = renderApp(<WorkflowsView />, data);

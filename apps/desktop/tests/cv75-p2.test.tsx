@@ -2155,7 +2155,7 @@ describe("CV-75 V27 node float toolbar", () => {
     const gen = captured.find((c) => c.command === "bridge_draft_generate");
     expect(gen).toBeTruthy();
     expect(Object.keys(gen!.args ?? {})).toEqual(["params"]);
-    expect((gen!.args!.params as { one_liner?: string }).one_liner ?? "").toContain("Generate write node from");
+    expect((gen!.args!.params as { one_liner?: string }).one_liner ?? "").toContain("Refine write node");
     // 只走既有草稿与引擎列表桥接面，不新增其它网络命令
     expect(captured.filter((c) => !c.command.startsWith("bridge_draft_") && c.command !== "bridge_engine_list")).toEqual([]);
     m.unmount();

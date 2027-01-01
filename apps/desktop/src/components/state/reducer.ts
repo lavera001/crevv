@@ -347,7 +347,17 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
     // 导航与外壳（不入栈：spec §6 第 2 条）
     // ------------------------------------------------------------------
     case "nav/set": {
-      if (action.nav === store.data.activeNav) return store;
+      if (action.nav === store.data.activeNav && action.nav !== "home") return store;
+      // Victoria 2027-01-01: Home dialog is always blank. Returning Home
+      // clears the active conversation and composer draft; the conversation
+      // itself stays in its Project.
+      if (action.nav === "home") {
+        return {
+          ...store,
+          data: { ...store.data, activeNav: action.nav, activeThreadId: "", homeComposerDraft: "" },
+          dirty: true,
+        };
+      }
       return { ...store, data: { ...store.data, activeNav: action.nav } };
     }
     case "sidebar/toggleCollapsed":
@@ -474,7 +484,6 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             : d.studioByProject;
           nextData.studio = d.studioByProject[nextPrj.id] ?? d.studio;
           nextData.activeProjectId = nextPrj.id;
-          nextData.activeWorkspaceId = nextPrj.workspaceId;
           if (nextPrj.boardId) nextData.canvas = { ...d.canvas, activeBoardId: nextPrj.boardId };
           if (nextPrj.threadId) nextData.activeThreadId = nextPrj.threadId;
         } else {

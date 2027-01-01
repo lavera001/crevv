@@ -207,7 +207,7 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
     expect(view.getByTestId("persona-info-blocks").textContent).toContain("Measured and crisp");
   });
 
-  it("Non-Bluesky platforms render as Coming soon with no Add note button", async () => {
+  it("WhatsApp/Apple connectable; only Chinese platforms Coming soon", async () => {
     const view = render(
       <SampleWorkbenchProvider>
         <DialogHost>
@@ -216,9 +216,12 @@ describe("CV-83 Persona, Social, Spaces, Invite, and Notifications dialogs", () 
       </SampleWorkbenchProvider>,
     );
     expect(document.querySelector('[data-testid="personaNote-instagram"]')).toBeNull();
-    expect(view.getByTestId("persona-group-2").textContent).toContain("Coming soon");
-    expect(view.getByTestId("persona-group-2").textContent).not.toContain("Add note");
-    expect(view.getByTestId("persona-group-2").textContent).not.toContain("Local note only");
+    expect(document.querySelector('[data-testid="persona-group-2"]')).toBeNull();
+    expect(view.getByTestId("personaConnect-whatsapp_business")).toBeTruthy();
+    expect(view.getByTestId("personaConnect-apple_podcasts")).toBeTruthy();
+    expect(view.getByTestId("persona-group-3").textContent).toContain("Coming soon");
+    expect(view.getByTestId("persona-group-3").textContent).not.toContain("Add note");
+    expect(view.getByTestId("persona-group-3").textContent).not.toContain("Local note only");
   });
 
   it("Spaces & Projects highlights active space and updates project list on creating a new space", async () => {

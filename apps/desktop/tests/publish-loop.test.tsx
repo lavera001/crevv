@@ -502,7 +502,7 @@ describe("Campaigns slot draft binding & batch publish", () => {
     await flushEffects();
     await flushEffects();
     const select = view.getByTestId("camp-slot-draft-slot-1") as HTMLSelectElement;
-    expect(select.textContent).toContain("Slot 1 copy");
+    expect(select.textContent).toContain("slot 1 copy");
     expect(document.body.textContent).not.toContain("(demo only — nothing goes live)");
 
     // Bind draft to slot-1 only; leave slot-2 unbound.
