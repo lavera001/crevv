@@ -10,6 +10,7 @@
  *   two-choice recovery ("Check X & Mark as Published" vs "Retry Publishing").
  */
 
+import { stripCharCountAnnotations } from "../../lib/generationContext";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   APPLE_PODCASTS_CONNECT_URL,
@@ -583,7 +584,7 @@ export function PublishConfirmModal({
         return;
       }
 
-      let sharedLoadedText = slot.draftText ?? "";
+      let sharedLoadedText = stripCharCountAnnotations(slot.draftText ?? "");
       let sharedUpdatedAt = slot.draftUpdatedAt;
       let sharedArtifacts: DraftArtifactWire[] =
         runtimeRef.current[slot.slotId]?.mediaArtifacts ??
@@ -596,9 +597,9 @@ export function PublishConfirmModal({
           const loaded = await draftRead({ draft_id: slot.draftId });
           if (needsTextOrTimestamp) {
             if (isBatch) {
-              sharedLoadedText = loaded.text;
+              sharedLoadedText = stripCharCountAnnotations(loaded.text);
             } else if (!sharedLoadedText) {
-              sharedLoadedText = loaded.text;
+              sharedLoadedText = stripCharCountAnnotations(loaded.text);
             }
             sharedUpdatedAt = loaded.updated_at;
           }

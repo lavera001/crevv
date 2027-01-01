@@ -209,7 +209,7 @@ export type WorkbenchAction =
       type: "calendar/writePlanSlots";
       planId: string;
       status: "draft" | "published";
-      events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[] }>;
+      events: Array<{ id: string; date: string; time: string; title: string; body: string; personaId: string; platforms: string[]; assetIds: string[]; draftId?: string }>;
       preparedAt: string;
     }
   /// C13：把当前 Studio 草稿带进排期（打开 calendarDialog 并预填），payload 由调用方决定。

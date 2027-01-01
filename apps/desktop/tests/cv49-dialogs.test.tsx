@@ -624,7 +624,7 @@ describe("CV-49 D29 · 新建闭环工作流", () => {
     await click(g.getByTestId("workflow-create"));
     const wf = data().workflows[0];
     expect(wf.name).toBe("Custom Creator Loop");
-    expect(wf.steps.map((s) => s.id)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+    expect(wf.steps.map((s) => s.id)).toEqual(["s1", "s2", "s3", "s4", "s5", "step-05-evolve"]);
     expect(data().activeWorkflowId).toBe(wf.id);
     expect(() => g.getByTestId("dialog-workflowDialog")).toThrow();
   });

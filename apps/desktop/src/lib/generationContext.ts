@@ -35,12 +35,15 @@ const COMPLIANCE_LABELS: Record<string, string> = {
 export function stripCharCountAnnotations(input: string): string {
   if (!input) return input;
   let out = input.trimEnd();
+  // CV-126: strip leading platform heading + bold count annotation + separator.
+  out = out.replace(/^#{1,6}\s+[^\n]*(?:post|draft|thread)[^\n]*\n+\s*[*_~`]*\s*(?:char(?:acter)?|word)\s*count\s*[*_~`]*\s*[:\uFF1A]?\s*[*_~`]*\s*[:\uFF1A]?\s*\d+(?:\s*\/\s*\d+)?[^\n]*\n+(?:[-*_]{3,}\s*\n+)?/i, "");
+  out = out.replace(/^\s*[*_~`]*\s*(?:char(?:acter)?|word)\s*count\s*[*_~`]*\s*[:\uFF1A]?\s*[*_~`]*\s*[:\uFF1A]?\s*\d+(?:\s*\/\s*\d+)?[^\n]*\n+(?:[-*_]{3,}\s*\n+)?/i, "");
 
   // Remove trailing markdown separator + count footer line(s).
   // Matches lines like: "(240 chars)", "[212/280]", "Character count: 240",
-  // "*180 characters*", "Word count: 42", "字数：120", "（共 120 字）", "(120字)".
+  // "*180 characters*", "Word count: 42", "字数\uFF1A120", "（共 120 字）", "(120字)".
   const standaloneLineRe =
-    /^(?:[-*_]{3,}\s*)?[*_~`]*\s*(?:(?:\(|\[|（|【)\s*(?:~|≈|approx\.?\s*|about\s*|total\s*|共\s*)?\d+\s*(?:\/\s*\d+\s*(?:chars?|characters?|words?|字|字符)?|(?:chars?|characters?|words?|字|字符))(?:\s*(?:total|count|limit|max|incl\.?\s*spaces?|with\s+spaces?|without\s+spaces?|左右))?\s*(?:\)|\]|）|】)|(?:~|≈|approx\.?\s*|about\s*|total\s*|共\s*)?\d+\s*(?:\/\s*\d+\s*)?(?:chars?|characters?|words?|字|字符)(?:\s*(?:total|count|limit|max|incl\.?\s*spaces?|with\s+spaces?|without\s+spaces?|左右))?|(?:char(?:acter)?|word)\s*count\s*[:：]\s*\d+(?:\s*\/\s*\d+)?(?:\s*(?:chars?|characters?|words?))?|(?:字数|字符数)\s*[:：]\s*\d+(?:\s*\/\s*\d+)?(?:\s*(?:字|字符))?)\s*[*_~`]*$/i;
+    /^(?:[-*_]{3,}\s*)?[*_~`]*\s*(?:(?:\(|\[|（|【)\s*(?:~|≈|approx\.?\s*|about\s*|total\s*|共\s*)?\d+\s*(?:\/\s*\d+\s*(?:chars?|characters?|words?|字|字符)?|(?:chars?|characters?|words?|字|字符))(?:\s*(?:total|count|limit|max|incl\.?\s*spaces?|with\s+spaces?|without\s+spaces?|左右))?\s*(?:\)|\]|）|】)|(?:~|≈|approx\.?\s*|about\s*|total\s*|共\s*)?\d+\s*(?:\/\s*\d+\s*)?(?:chars?|characters?|words?|字|字符)(?:\s*(?:total|count|limit|max|incl\.?\s*spaces?|with\s+spaces?|without\s+spaces?|左右))?|(?:char(?:acter)?|word)\s*count\s*[:\uFF1A]\s*\d+(?:\s*\/\s*\d+)?(?:\s*(?:chars?|characters?|words?))?|(?:字数|字符数)\s*[:\uFF1A]\s*\d+(?:\s*\/\s*\d+)?(?:\s*(?:字|字符))?)\s*[*_~`]*$/i;
 
   const lines = out.split(/\r?\n/);
   while (lines.length > 0) {
@@ -49,7 +52,7 @@ export function stripCharCountAnnotations(input: string): string {
       lines.pop();
       continue;
     }
-    if (standaloneLineRe.test(last)) {
+    if (standaloneLineRe.test(last.replace(/[*_~`]/g, "").replace(/[\u2713\u2714]/g, "").trim())) {
       lines.pop();
       continue;
     }

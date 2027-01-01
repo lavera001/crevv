@@ -1914,7 +1914,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     const dest = MOCK_DESTINATIONS.find((d) => d.id === pid);
                     const live = isPlatformLiveConnected(pid, bluesky, xState, socialCtx?.accounts);
                     const bodyLen = s.body.trim().length;
-                    const maxLen = pid === "x" ? 280 : pid === "bluesky" ? 300 : undefined;
+                    const maxLen = pid === "x" ? 280 : pid === "bluesky" ? 300 : pid === "mastodon" || pid === "threads" ? 500 : pid === "linkedin" ? 3000 : undefined;
                     const over = maxLen !== undefined && bodyLen > maxLen;
                     return (
                       <div key={pid} className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
