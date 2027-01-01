@@ -2224,6 +2224,10 @@ export interface DraftGenerateParams {
   persona?: string;
   /// 调用方生成的去重 id（u64；同 id 生成中重复发起 -32602）。别名 requestId。
   request_id: number;
+  /// CV-133 可选目标平台标签（如 "bluesky"/"x"）；core 输出契约据此限长。
+  platform?: string;
+  /// CV-133 可选显式字符上限（1..=100000，否则 -32602）。别名 charLimit。
+  char_limit?: number;
 }
 
 /// ack（生成未完即返回）。别名拼写 requestId/draftId/attemptId 仅容错。

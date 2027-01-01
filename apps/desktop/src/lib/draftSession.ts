@@ -81,6 +81,8 @@ export type DraftTransport = {
     source_node_id?: string;
     media_params?: Record<string, unknown>;
     upstream_refs?: UpstreamRefWire[];
+    platform?: string;
+    char_limit?: number;
   }) => Promise<unknown>;
   progress: (params: { request_id: number }) => Promise<unknown>;
   status: (params: { request_id: number; attempt_id?: number }) => Promise<unknown>;
@@ -143,6 +145,10 @@ export type DraftSessionOptions = {
   sourceNodeId?: string;
   mediaParams?: Record<string, unknown>;
   upstreamRefs?: UpstreamRefWire[];
+  /** CV-133: target platform label; core appends the output contract. */
+  platform?: string;
+  /** CV-133: explicit character limit for the target platform. */
+  charLimit?: number;
   transport?: DraftTransport;
   /** 默认 120ms；仅影响轮询频率，不是首字预算。 */
   pollIntervalMs?: number;
@@ -277,6 +283,39 @@ function defaultTimeoutForForm(form?: DraftForm): number {
     default:
       return 125_000;
   }
+}
+
+/** CV-133: known per-platform character limits (mirrors core draft_lint). */
+export const PLATFORM_CHAR_LIMITS: Readonly<Record<string, number>> = {
+  x: 280,
+  bluesky: 300,
+  farcaster: 320,
+  threads: 500,
+  mastodon: 500,
+  discord: 2000,
+  instagram: 2200,
+  linkedin: 3000,
+  telegram: 4096,
+  nostr: 8000,
+  lemmy: 10000,
+};
+
+/**
+ * CV-133: pick the tightest known limit among selected platforms so one
+ * generated draft fits every destination. Unknown platforms keep their
+ * label with no invented limit; empty selection yields no target.
+ */
+export function tightestPlatformTarget(
+  platforms: readonly string[] | undefined,
+): { platform?: string; charLimit?: number } {
+  const ids = (platforms ?? []).map((p) => p.trim().toLowerCase()).filter(Boolean);
+  if (ids.length === 0) return {};
+  let best: { platform: string; charLimit: number } | null = null;
+  for (const id of ids) {
+    const limit = PLATFORM_CHAR_LIMITS[id];
+    if (limit && (!best || limit < best.charLimit)) best = { platform: id, charLimit: limit };
+  }
+  return best ?? { platform: ids[0] };
 }
 
 export function createDraftSession(options: DraftSessionOptions): DraftSessionController {
@@ -499,6 +538,8 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         ...(options.sourceNodeId ? { source_node_id: options.sourceNodeId } : {}),
         ...(options.mediaParams ? { media_params: options.mediaParams } : {}),
         ...(options.upstreamRefs?.length ? { upstream_refs: options.upstreamRefs } : {}),
+        ...(options.platform && form === "text" ? { platform: options.platform } : {}),
+        ...(options.charLimit && form === "text" ? { char_limit: options.charLimit } : {}),
         request_id: requestId,
       })) as DraftAck | undefined;
       if (disposed || myGeneration !== generation) return;

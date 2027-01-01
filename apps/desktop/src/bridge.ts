@@ -314,6 +314,10 @@ export function draftGenerate(params: {
   source_node_id?: string;
   media_params?: Record<string, unknown>;
   upstream_refs?: import("./lib/draftMedia").UpstreamRefWire[];
+  /// CV-133: optional target platform + explicit character limit; core
+  /// enforces the output contract (no title/narration/count in copy).
+  platform?: string;
+  char_limit?: number;
 }): Promise<unknown> {
   return callBridge("bridge_draft_generate", { params }, "draft.generate");
 }

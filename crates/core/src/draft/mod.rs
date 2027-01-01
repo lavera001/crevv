@@ -17,6 +17,7 @@
 
 pub mod engine;
 pub mod media;
+pub mod output_contract;
 pub mod secure_transport;
 pub mod sse;
 
@@ -447,8 +448,7 @@ pub(crate) fn spawn_worker_with_settle(
         .spawn(move || {
             let mut sink = crate::draft::engine::AttemptSink::new(Arc::clone(&shared));
             let result = job(&mut sink);
-            let text = crate::draft::engine::FrameSink::text(&sink);
-            let kept_chars = text.chars().count();
+            let raw_text = crate::draft::engine::FrameSink::text(&sink);
             let cancelled = shared.cancel.load(Ordering::SeqCst);
             let (state, error) = match result {
                 Err(DraftError::Cancelled) => (DraftState::Cancelled, None),
@@ -465,6 +465,16 @@ pub(crate) fn spawn_worker_with_settle(
                 shared.set_artifacts(Vec::new());
                 Vec::new()
             };
+            // CV-133 single-point clean: succeeded text-form copy is cleaned
+            // once here, before on_settle persists it and before the terminal
+            // is published, so terminal text == stored text == UI final text.
+            // Media forms and failed/cancelled partials are untouched.
+            let text = if state == DraftState::Succeeded && !shared.form().is_media() {
+                output_contract::clean_generated_output(&raw_text)
+            } else {
+                raw_text
+            };
+            let kept_chars = text.chars().count();
             let terminal = AttemptTerminal {
                 request_id,
                 attempt_id,

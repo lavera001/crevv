@@ -22,6 +22,7 @@ import { ThinkingPanelMeta } from "../ThinkingPanel";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   createDraftSession,
+  tightestPlatformTarget,
   type DraftPhase,
   type DraftSessionController,
 } from "../../lib/draftSession";
@@ -631,6 +632,8 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       engine,
       engineId,
       oneLiner: prompt,
+      // CV-133: tightest selected destination drives core output contract.
+      ...tightestPlatformTarget(selected),
       ...(contextBlock ? { persona: contextBlock } : {}),
       personaId: per?.id,
       projectId: wb.activeProjectId,
