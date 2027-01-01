@@ -20,7 +20,7 @@ import {
   type PublishHistoryRecordWire,
   type PublishPostResult,
 } from "../bridge";
-import { createDraftSession, type DraftSessionController, type DraftTransport } from "./draftSession";
+import { createDraftSession, tightestPlatformTarget, type DraftSessionController, type DraftTransport } from "./draftSession";
 import {
   effectiveStepForm,
   isMediaForm,
@@ -720,6 +720,9 @@ async function runCraftStep(params: {
       engine: engineKind,
       engineId,
       oneLiner: prompt,
+      // CV-133: workflow entrance gets the same core output contract; the
+      // runner never strips, core settle clean is the single point.
+      ...(isMediaForm(form) ? {} : tightestPlatformTarget(deps.workflow.platforms)),
       // Never prepend persona to media prompts (avoids TTS reading persona).
       persona: isMediaForm(form) ? undefined : (deps.personaName || undefined),
       personaId: isMediaForm(form) ? undefined : deps.personaId,

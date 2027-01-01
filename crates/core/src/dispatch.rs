@@ -582,6 +582,12 @@ struct DraftGenerateParams {
     media_params: Option<serde_json::Value>,
     #[serde(default, alias = "upstreamRefs")]
     upstream_refs: Vec<UpstreamRef>,
+    /// CV-133: optional target platform label (e.g. "bluesky", "x").
+    #[serde(default)]
+    platform: Option<String>,
+    /// CV-133: optional explicit character limit; alias charLimit.
+    #[serde(default, alias = "charLimit")]
+    char_limit: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2234,6 +2240,19 @@ impl Core {
             Err(response) => return (*response, AfterResponse::Continue),
         };
         let form = params.form.unwrap_or(DraftForm::Text);
+        // CV-133: validate platform/char_limit shape before anything spawns.
+        let output_target = match crate::draft::output_contract::validate_output_target(
+            params.platform.as_deref(),
+            params.char_limit,
+        ) {
+            Ok(target) => target,
+            Err(err) => {
+                return (
+                    draft_error_response(request.id, err),
+                    AfterResponse::Continue,
+                )
+            }
+        };
         let root = self.config_root();
         let validated_upstream = match media::validate_upstream_refs(&root, &params.upstream_refs, "") {
             Ok(refs) => refs,
@@ -2567,7 +2586,10 @@ impl Core {
             params.one_liner.clone()
         } else {
             let base = media::compose_media_prompt(&params.one_liner, &validated_upstream);
-            build_prompt(&base, effective_persona.as_deref())
+            let composed = build_prompt(&base, effective_persona.as_deref());
+            // CV-133: output contract always appended for text form, even
+            // when persona/context sections are empty.
+            crate::draft::output_contract::append_output_contract(&composed, &output_target)
         };
         let settle_root = root.clone();
         let settle_draft_id = draft_id.clone();
@@ -11931,9 +11953,9 @@ for raw in sys.stdin:
             let script = r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
-if [ "$prompt" = "slow" ]; then
-  sleep 10
-fi
+case "$prompt" in
+  slow*) sleep 10 ;;
+esac
 printf 'cli:%s\n' "$prompt"
 "#;
             std::fs::write(&program, script).unwrap();
@@ -12081,7 +12103,8 @@ printf 'cli:%s\n' "$prompt"
 
         let done = wait_draft_done(&mut core, 101);
         assert_eq!(done["status"], "succeeded");
-        assert_eq!(done["text"], "cli:hello");
+        assert!(done["text"].as_str().unwrap().starts_with("cli:hello"), "{}", done["text"]);
+        assert!(done["text"].as_str().unwrap().contains("Output contract"), "{}", done["text"]);
         assert_eq!(done["draft_id"], draft_id);
         assert_eq!(done["done"], true);
 
@@ -12101,14 +12124,14 @@ printf 'cli:%s\n' "$prompt"
         assert_eq!(list["drafts"].as_array().unwrap().len(), 1);
         assert_eq!(list["drafts"][0]["draft_id"], draft_id);
         assert_eq!(list["drafts"][0]["status"], "succeeded");
-        assert_eq!(list["drafts"][0]["text"], "cli:hello");
+        assert!(list["drafts"][0]["text"].as_str().unwrap().starts_with("cli:hello"));
 
         let (read, _) = core.dispatch(&JsonRpcRequest::new(
             5,
             "draft.read",
             serde_json::json!({ "draft_id": draft_id }),
         ));
-        assert_eq!(read.result.unwrap()["text"], "cli:hello");
+        assert!(read.result.unwrap()["text"].as_str().unwrap().starts_with("cli:hello"));
 
         let (saved, _) = core.dispatch(&JsonRpcRequest::new(
             6,
@@ -12179,6 +12202,85 @@ printf 'cli:%s\n' "$prompt"
         assert_eq!(ack3.result.unwrap()["memory_sources"].as_array().unwrap().len(), 0);
         let done3 = wait_draft_done(&mut core, 13403);
         assert!(!done3["text"].as_str().unwrap().contains("MAYA_LOCKED_VOICE"));
+    }
+
+    // CV-133: leaked title/narration/count/fence must never reach the stored
+    // draft. Fake CLI at the production boundary emits the past leaked shape;
+    // the real draft.generate -> status -> draft.read path must store clean
+    // copy. Fails on pre-CV-133 code (raw settle text stored verbatim).
+    #[test]
+    fn draft_generate_stores_clean_copy_without_title_narration_count_or_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        // Leaked-output CLI engine; also captures the prompt it received.
+        let bin_dir = core.config_root().join("fake-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let program = bin_dir.join("pi");
+        let capture = core.config_root().join("prompt-capture.txt");
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do prompt=\"$arg\"; done\nprintf '%s' \"$prompt\" > '{}'\ncat <<'LEAK'\n```text\nHere's a draft for you:\n\n# Day 1: Building in public\n\nShipped the first small thing today and it felt real. Small steps, honest notes, no shortcuts.\n\n*(283 / 300 characters)*\n```\nLEAK\n",
+            capture.to_string_lossy()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            900,
+            "engine.config.save",
+            serde_json::json!({
+                "kind": "cli", "engine_id": "leak1", "cli_id": "pi",
+                "command": program.to_string_lossy(), "args": [],
+            }),
+        ));
+        assert!(resp.error.is_none(), "save leak engine: {:?}", resp.error);
+
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli", "engine_id": "leak1",
+                "one_liner": "Day 1 building in public post",
+                "request_id": 13301, "platform": "bluesky",
+            }),
+        ));
+        let ack = ack.result.expect("ack result");
+        let draft_id = ack["draft_id"].as_str().expect("draft_id").to_string();
+        let done = wait_draft_done(&mut core, 13301);
+        assert_eq!(done["status"], "succeeded");
+        let expected = "Shipped the first small thing today and it felt real. Small steps, honest notes, no shortcuts.";
+        assert_eq!(done["text"], expected, "terminal text must be clean copy");
+
+        let (read, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "draft.read",
+            serde_json::json!({ "draft_id": draft_id }),
+        ));
+        assert_eq!(
+            read.result.unwrap()["text"],
+            expected,
+            "stored draft must be clean copy (no title/narration/count/fence)"
+        );
+
+        // Prompt contract reached the engine: platform + limit + no-leak rules.
+        let prompt = std::fs::read_to_string(&capture).unwrap();
+        assert!(prompt.contains("Bluesky"), "prompt lacks platform: {prompt}");
+        assert!(prompt.contains("300"), "prompt lacks limit: {prompt}");
+        assert!(
+            prompt.to_lowercase().contains("no title"),
+            "prompt lacks output contract: {prompt}"
+        );
+
+        // Invalid char_limit is a shape error, never silently accepted.
+        let bad = core
+            .dispatch(&JsonRpcRequest::new(
+                3,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "cli", "engine_id": "leak1", "one_liner": "x",
+                    "request_id": 13302, "platform": "x", "char_limit": 0,
+                }),
+            ))
+            .0;
+        assert_eq!(bad.error.unwrap().code, -32602);
     }
 
     #[test]
@@ -12272,7 +12374,7 @@ printf 'cli:%s\n' "$prompt"
         let done2 = wait_draft_done(&mut core, 55);
         assert_eq!(done2["status"], "succeeded");
         assert_eq!(done2["attempt_id"], second_attempt);
-        assert_eq!(done2["text"], "cli:hello");
+        assert!(done2["text"].as_str().unwrap().starts_with("cli:hello"));
     }
 
     #[test]

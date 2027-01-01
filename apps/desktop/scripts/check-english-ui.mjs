@@ -14,6 +14,11 @@ export const ALLOWLIST = [
     reason: "Character-count annotation stripping regex, not UI copy",
   },
   {
+    file: "crates/core/src/draft/output_contract.rs",
+    pattern: /(这是|以下是|下面是|标题|字数|字符数|共|字|（|）|【|】|：)/,
+    reason: "CV-133 CJK narration/title/character-count annotation matchers, not UI copy",
+  },
+  {
     file: "crates/core/src/draft_lint.rs",
     pattern: /'[。，；：！？、]'/,
     reason: "CJK punctuation delimiters for sentence and repeated-punctuation parsing",
