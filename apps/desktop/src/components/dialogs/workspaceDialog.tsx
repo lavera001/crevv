@@ -140,7 +140,7 @@ export function WorkspaceDialog({ onClose }: DialogProps) {
           <div className="od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
             {wsProjects.length === 0 ? (
               <div className="card-subtle" data-testid="workspace-projects-empty" style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-                No projects in this space yet — create one below.
+                No projects in this Persona yet — create one below.
               </div>
             ) : null}
             {wsProjects.map((p) => (

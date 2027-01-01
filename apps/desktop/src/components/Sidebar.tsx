@@ -298,7 +298,7 @@ export function Sidebar({ active, onNavigate }: Props) {
           <button type="button" id="sidebarSpaceBtn" className="sidebar-space-btn" data-testid="sidebarSpaceBtn" title="Switch Persona & Projects" onClick={() => open("workspaceDialog")}>
             <span className="ws-avatar">{workspace?.initial ?? "+"}</span>
             <span className="sidebar-space-meta">
-              <span className="od-truncate sidebar-space-name">{workspace?.name ?? "No workspace"}</span>
+              <span className="od-truncate sidebar-space-name">{workspace?.name ?? "Log in Persona below"}</span>
               <span className="od-truncate sidebar-space-sub">
                 {workspace
                   ? `${workspace.kind} · ${workspace.members.length} member${workspace.members.length > 1 ? "s" : ""}`
