@@ -571,4 +571,21 @@ mod tests {
         assert!(block.chars().count() <= MEMORY_MAX_TOTAL_CHARS + 200, "{}", block.chars().count());
         let _ = std::fs::remove_dir_all(&tmp);
     }
+    #[test]
+    fn layered_memory_file_count_cap() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-cv134-count-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("personas/maya/memory");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..20 {
+            std::fs::write(dir.join(format!("n{i:02}.md")), "note").unwrap();
+        }
+        let mem = load_layered_memory(&tmp, Some("maya"), None);
+        assert_eq!(mem.sources.len(), MEMORY_MAX_FILES);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 }

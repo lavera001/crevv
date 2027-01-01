@@ -1,8 +1,34 @@
 // CV-134: layered memory identity pass-through + provenance visibility.
 // Core reads the files (Rust dispatch test proves prompt contents); here we
 // prove every session carries persona/project ids and surfaces sources.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { act, useEffect, useState } from "react";
+import { cleanup, render } from "./render-utils";
+import { SampleWorkbenchProvider, createSampleWorkbenchData } from "./sample-fixture";
+import { useWorkbenchDispatch } from "../src/components/state/WorkbenchProvider";
+import { ProjectView } from "../src/components/views/project";
 import { createDraftSession, type DraftTransport } from "../src/lib/draftSession";
+
+afterEach(() => cleanup());
+
+function Seed({
+  children,
+  mutate,
+}: {
+  children: React.ReactNode;
+  mutate?: (d: ReturnType<typeof createSampleWorkbenchData>) => void;
+}) {
+  const dispatch = useWorkbenchDispatch();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    const d = createSampleWorkbenchData();
+    mutate?.(d);
+    dispatch({ type: "persist/hydrate", data: d });
+    setReady(true);
+  }, [dispatch, ready, mutate]);
+  return ready ? <>{children}</> : null;
+}
 
 function harness(memorySources: string[]) {
   const calls: Array<Record<string, unknown>> = [];
@@ -79,5 +105,32 @@ describe("CV-134 layered memory generation wiring", () => {
       expect(order).toContain(session.snapshot().phase);
     }
     session.dispose();
+  });
+
+  it("Project badge states memory notes load into generation, and off state", async () => {
+    const view = render(
+      <SampleWorkbenchProvider>
+        <Seed>
+          <ProjectView />
+        </Seed>
+      </SampleWorkbenchProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(view.getByTestId("prjSecondBrainNote").textContent).toContain(
+      "load into generation",
+    );
+    cleanup();
+
+    const off = render(
+      <SampleWorkbenchProvider>
+        <Seed mutate={(d) => { d.settings.memoryEnabled = false; }}>
+          <ProjectView />
+        </Seed>
+      </SampleWorkbenchProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(off.getByTestId("prjSecondBrainNote").textContent).toContain(
+      "Memory is off in Settings",
+    );
   });
 });
