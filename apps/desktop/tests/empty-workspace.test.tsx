@@ -530,7 +530,7 @@ describe("One-time legacy sample archive migration (v2 precise purge)", () => {
 
 describe("English error hints, sentinel compatibility, and language codes", () => {
   it("returns English hints and recognizes structured error kinds", () => {
-    expect(errorHint(-32004)).toMatch(/Core unreachable/i);
+    expect(errorHint(-32004)).toMatch(/Crevv engine is restarting/i);
     expect(errorHint(-32001, undefined, "draft.read")).toMatch(/Draft not found/i);
     const locked = new BridgeCallError("locked", -32000, "Engine key is locked", {
       kind: "secret_locked",

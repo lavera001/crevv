@@ -58,7 +58,7 @@ describe("error code → readable Chinese hint (AC-DSK-5)", () => {
 
   it("maps the bridge transport families", () => {
     expect(errorHint(-32000)).toBe("Core request failed: retry or restart the core");
-    expect(errorHint(-32004)).toBe("Core unreachable: make sure crevv-core is running");
+    expect(errorHint(-32004)).toBe("Crevv engine is restarting. Please retry in a moment.");
   });
 
   // CV-61: -32005 is probe-only (bridge-contract.draft.ts:100-104). The
@@ -124,7 +124,7 @@ describe("error code → readable Chinese hint (AC-DSK-5)", () => {
 describe("callBridge forwards command + args to the Tauri invoke", () => {
   it("throws the readable hint when the bridge answers not-ok", async () => {
     setInvoke(async () => ({ ok: false, code: -32004, message: "unreachable" }));
-    await expect(callPing()).rejects.toThrow("Core unreachable: make sure crevv-core is running");
+    await expect(callPing()).rejects.toThrow("Crevv engine is restarting. Please retry in a moment.");
   });
 
   // CV-61: a raw peer message must not override the frozen probe wording.

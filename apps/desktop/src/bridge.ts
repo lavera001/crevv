@@ -199,7 +199,7 @@ export function errorHint(code: number | undefined, message?: string, method?: C
       }
       return "Core request failed: retry or restart the core";
     case -32004:
-      return "Core unreachable: make sure crevv-core is running";
+      return "Crevv engine is restarting. Please retry in a moment.";
     case -32005:
       return "Tool probe failed: check configuration or connect on the Tools page";
     default:

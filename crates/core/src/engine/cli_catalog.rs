@@ -454,9 +454,14 @@ pub struct CliScanResult {
 
 /// Public entry point for `engine.cli.scan`.
 pub fn scan_clis(root: &Path, params: &CliScanParams) -> Result<CliScanResult, EngineError> {
-    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let mut path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
+    // GUI apps inherit a minimal PATH; the user's login shell knows where
+    // their CLIs really live. Merge it (deduped, order preserved).
+    for dir in login_shell_path_dirs() {
+        if !path_dirs.contains(&dir) { path_dirs.push(dir); }
+    }
     let standard_dirs = default_standard_dirs();
     scan_clis_with(
         root,
@@ -1377,6 +1382,38 @@ fn candidate_paths(dir: &Path, command: &str) -> Vec<PathBuf> {
     }
 }
 
+/// Login-shell PATH dirs (unix): `$SHELL -lc 'printf %s "$PATH"'`, bounded.
+/// GUI launches inherit /usr/bin:/bin only, missing user installs.
+pub fn login_shell_path_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let mut child = match Command::new(&shell)
+            .args(["-lc", "printf \"__CREVV_PATH__%s__END__\" \"$PATH\""])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => c, Err(_) => return Vec::new(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => { let _ = child.kill(); return Vec::new(); }
+            }
+        }
+        let mut out = String::new();
+        if let Some(mut so) = child.stdout.take() { let _ = so.read_to_string(&mut out); }
+        let inner = out.split("__CREVV_PATH__").nth(1).and_then(|t| t.split("__END__").next()).unwrap_or("");
+        return std::env::split_paths(inner).collect();
+    }
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+pub fn home_tool_dirs(home: &Path) -> Vec<PathBuf> {
+    crevv_ipc::well_known_toolchain_bins(home)
+}
+
 pub fn default_standard_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(target_os = "macos")]
@@ -1384,22 +1421,14 @@ pub fn default_standard_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            dirs.push(home.join(".local/bin"));
-            dirs.push(home.join(".bun/bin"));
-            dirs.push(home.join(".npm-global/bin"));
-            dirs.push(home.join(".cargo/bin"));
-            dirs.push(home.join(".volta/bin"));
+            dirs.extend(home_tool_dirs(&home));
         }
     }
     #[cfg(target_os = "linux")]
     {
         dirs.push(PathBuf::from("/usr/local/bin"));
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            dirs.push(home.join(".local/bin"));
-            dirs.push(home.join(".bun/bin"));
-            dirs.push(home.join(".npm-global/bin"));
-            dirs.push(home.join(".cargo/bin"));
-            dirs.push(home.join(".volta/bin"));
+            dirs.extend(home_tool_dirs(&home));
         }
     }
     #[cfg(target_os = "windows")]
@@ -1882,5 +1911,16 @@ mod tests {
             "unexpected status {:?}",
             res.clis[0].status
         );
+    }
+    #[test]
+    fn home_tool_dirs_finds_version_manager_and_bundled_node_bins() {
+        let tmp = tempdir().unwrap(); let home = tmp.path();
+        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let dirs = home_tool_dirs(home);
+        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
+            assert!(dirs.contains(&home.join(d)), "missing {d}: {dirs:?}");
+        }
     }
 }
