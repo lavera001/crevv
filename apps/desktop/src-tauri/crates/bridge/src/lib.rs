@@ -93,7 +93,7 @@ pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
         -32002 => Some("MCP session is not ready: connect it on the Tools page first"),
         -32003 => Some("MCP peer protocol error: check peer response details"),
         -32000 => Some("Core request failed: retry or restart the core"),
-        -32004 => Some("Core unreachable: make sure crevv-core is running"),
+        -32004 => Some("Crevv is restarting. Please retry in a moment."),
         -32005 => Some("Tool probe failed: check configuration or connect on the Tools page"),
         _ => None,
     }
@@ -210,9 +210,12 @@ pub fn ensure_core_responding() -> Result<SpawnReport, BridgeError> {
 /// belongs to whoever started it and must survive the shell.
 static SPAWNED_BY_SHELL: AtomicBool = AtomicBool::new(false);
 
+static ENSURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn ensure_core_responding_with(
     locator: &dyn CoreBinaryLocator,
 ) -> Result<SpawnReport, BridgeError> {
+    // Single-flight: concurrent launch/watchdog/forward callers share one spawn.
+    let _guard = ENSURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let socket = bridge_socket_path();
     // A failed connect (no socket file, stale socket, refused) means no
     // core is answering: fall through to spawning instead of giving up.
@@ -265,10 +268,17 @@ impl SpawnReport {
 /// Spawn `crevv-core` with an explicit `--socket`. The core binary's
 /// `temp_dir()` default is never relied on.
 fn spawn_core(binary: &std::path::Path, socket: &std::path::Path) -> Result<(), BridgeError> {
-    Command::new(binary)
-        .arg("--socket")
-        .arg(socket)
-        .spawn()
+    let mut cmd = Command::new(binary);
+    cmd.arg("--socket").arg(socket);
+    // Spawned core must see the same toolchain dirs scan uses (GUI PATH is minimal).
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let mut paths = crevv_ipc::well_known_toolchain_bins(&home);
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|source| BridgeError::SpawnFailed {
             binary: binary.to_path_buf(),
@@ -301,10 +311,23 @@ fn wait_for_core(socket: &std::path::Path) -> Result<(), BridgeError> {
 /// Forward one shell method to the resident core.
 fn forward(method: &str, params: serde_json::Value) -> BridgeResponse {
     let socket = bridge_socket_path();
-    let response =
-        BridgeClient::connect(&socket).and_then(|mut client| client.call(method, params));
-    match response {
+    let first = BridgeClient::connect(&socket)
+        .and_then(|mut client| client.call(method, params.clone()));
+    match first {
         Ok(response) => BridgeResponse::from_response(&response),
+        // Unreachable = connect failed inside call(), request never sent:
+        // respawn (takeover, single-flight) and send once. Any other error
+        // may mean the request was sent; never auto-retry those.
+        Err(BridgeError::Unreachable { .. }) if method != "shutdown" => {
+            match ensure_core_responding() {
+                Ok(_) => match BridgeClient::connect(&socket)
+                    .and_then(|mut client| client.call(method, params)) {
+                    Ok(response) => BridgeResponse::from_response(&response),
+                    Err(error) => BridgeResponse::from_error(&error),
+                },
+                Err(error) => BridgeResponse::from_error(&error),
+            }
+        }
         Err(error) => BridgeResponse::from_error(&error),
     }
 }
@@ -875,7 +898,7 @@ mod tests {
         );
         assert_eq!(
             error_hint(-32004, None),
-            Some("Core unreachable: make sure crevv-core is running")
+            Some("Crevv is restarting. Please retry in a moment.")
         );
         assert_eq!(
             error_hint(-32005, None),

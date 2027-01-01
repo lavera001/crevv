@@ -14,6 +14,7 @@ serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.9"
 tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
 
 [[bin]]
 name = "crevv-desktop"

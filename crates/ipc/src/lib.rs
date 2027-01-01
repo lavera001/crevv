@@ -511,3 +511,33 @@ mod tests {
         );
     }
 }
+
+/// Single source of well-known user toolchain bin dirs (OpenDesign PR #614
+/// pattern, own implementation): used by core CLI scan AND by the desktop
+/// bridge when spawning core, so detection and execution see the same PATH
+/// even under GUI minimal PATH=/usr/bin:/bin. Generic globs only.
+pub fn well_known_toolchain_bins(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = [
+        ".local/bin", ".bun/bin", ".npm-global/bin", ".npm-packages/bin",
+        ".cargo/bin", ".volta/bin", ".opencode/bin", ".deno/bin",
+        ".asdf/shims", ".local/share/mise/shims", "Library/pnpm",
+        ".local/share/pnpm",
+    ].iter().map(|d| home.join(d)).collect();
+    if let Ok(prefix) = std::env::var("NPM_CONFIG_PREFIX") {
+        if !prefix.is_empty() { dirs.push(std::path::PathBuf::from(prefix).join("bin")); }
+    }
+    for pattern in [
+        ".nvm/versions/node", ".workbuddy/binaries/node/versions",
+        ".local/share/fnm/node-versions", ".fnm/node-versions",
+        ".local/share/mise/installs/node", ".asdf/installs/nodejs",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(home.join(pattern)) {
+            let mut subs: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            subs.sort();
+            for sub in subs { dirs.push(sub.join("bin")); dirs.push(sub.join("installation/bin")); }
+        }
+    }
+    dirs.retain(|d| d.is_dir());
+    dirs.dedup();
+    dirs
+}

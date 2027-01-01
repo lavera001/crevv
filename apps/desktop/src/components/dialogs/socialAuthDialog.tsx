@@ -60,7 +60,7 @@ function classifyBlueskyError(err: unknown, secret: string): string {
   const code = err instanceof BridgeCallError ? err.code : undefined;
 
   if (code === -32004 || lower.includes("core unreachable")) {
-    return "Core unreachable: make sure crevv-core is running";
+    return "Crevv is restarting. Please retry in a moment.";
   }
   if (lower.includes("bridge unavailable")) {
     return "Desktop bridge is unavailable. Restart the app and try again.";
@@ -111,7 +111,7 @@ function classifyXError(err: unknown, secrets: string[]): string {
   const code = err instanceof BridgeCallError ? err.code : undefined;
 
   if (code === -32004 || lower.includes("core unreachable")) {
-    return "Core unreachable: make sure crevv-core is running";
+    return "Crevv is restarting. Please retry in a moment.";
   }
   if (lower.includes("bridge unavailable")) {
     return "Desktop bridge is unavailable. Restart the app and try again.";
