@@ -1,9 +1,10 @@
 //! Non-interactive CLI execution, model listing, connection testing, and error
 //! classification for supported local agent CLIs.
 //!
-//! Supported CLIs: `antigravity` (`agy`), `opencode`, and `pi`. Unverified
-//! catalog entries fail explicitly with `<Name> is not supported for generation yet.`
-//! without guessing flags.
+//! Supported CLIs: `antigravity` (`agy`), `opencode`, `pi`, `claude`, `codex`,
+//! `cursor-agent`, `copilot`, `qwen`, `kimi`, and `grok` — each via its
+//! vendor-documented headless mode. Other catalog entries fail explicitly
+//! with `<Name> is not supported for generation yet.` without guessing flags.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -16,8 +17,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::cli_catalog::{
-    builtin_models, lookup_cli, process_tree, resolve_cli_for_entry, CliGroup, CliScanParams,
-    CliScanStatus, scan_clis,
+    builtin_models, is_cli_supported, lookup_cli, process_tree, resolve_cli_for_entry, CliGroup,
+    CliScanParams, CliScanStatus, scan_clis,
 };
 use crate::engine::{load_engine_config, EngineError, EngineKind};
 
@@ -242,6 +243,19 @@ pub fn augmented_path(binary_path: Option<&Path>) -> OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
+fn push_model_and_extra(args: &mut Vec<String>, model: Option<&str>, extra_args: &[String]) {
+    if let Some(m) = model {
+        args.push("--model".to_string());
+        args.push(m.to_string());
+    }
+    for a in extra_args {
+        let t = a.trim();
+        if !t.is_empty() {
+            args.push(t.to_string());
+        }
+    }
+}
+
 /// Build safe non-interactive command-line arguments for supported CLIs.
 ///
 /// - Omitting `model` (or passing empty/whitespace/`CLI default`) omits `--model`.
@@ -315,6 +329,54 @@ pub fn build_cli_args(
             args.push("--".to_string());
             args.push(prompt.to_string());
         }
+        "claude" => {
+            args.extend(["-p", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", ""].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("--".to_string());
+            args.push(prompt.to_string());
+        }
+        "codex" => {
+            args.extend(["--ask-for-approval", "never", "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check"].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("--".to_string());
+            args.push(prompt.to_string());
+        }
+        "cursor-agent" => {
+            args.extend(["-p", "--output-format", "text", "--mode", "ask", "--trust"].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("--".to_string());
+            args.push(prompt.to_string());
+        }
+        "copilot" => {
+            args.extend(["-s", "--no-ask-user"].map(String::from));
+            if let Some(m) = clean_model {
+                args.push(format!("--model={m}"));
+            }
+            for a in extra_args {
+                let t = a.trim();
+                if !t.is_empty() { args.push(t.to_string()); }
+            }
+            args.push("-p".to_string());
+            args.push(prompt.to_string());
+        }
+        "qwen" => {
+            args.extend(["-p", "--output-format", "text"].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("--".to_string());
+            args.push(prompt.to_string());
+        }
+        "kimi" => {
+            args.extend(["--output-format", "text"].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("-p".to_string());
+            args.push(prompt.to_string());
+        }
+        "grok" => {
+            args.extend(["--no-auto-update", "--output-format", "plain"].map(String::from));
+            push_model_and_extra(&mut args, clean_model, extra_args);
+            args.push("-p".to_string());
+            args.push(prompt.to_string());
+        }
         _ => {
             return Err(CliExecError::new(
                 CliExecErrorKind::Unsupported,
@@ -371,8 +433,12 @@ pub fn strip_ansi(input: &str) -> String {
 
 /// Clean raw CLI stdout into final displayable text.
 pub fn clean_cli_output(cli_id: &str, raw: &str) -> String {
-    let _ = cli_id;
-    strip_ansi(raw).trim().to_string()
+    let stripped = strip_ansi(raw);
+    if cli_id == "kimi" {
+        let cleaned: Vec<&str> = stripped.lines().map(|line| line.strip_prefix("• ").unwrap_or(line)).collect();
+        return cleaned.join("\n").trim().to_string();
+    }
+    stripped.trim().to_string()
 }
 
 /// Strip URLs and redact common API key / bearer token shapes from text.
@@ -879,7 +945,7 @@ pub fn test_cli(root: &Path, params: &CliTestParams) -> Result<CliTestResult, En
         .unwrap_or_else(|| cli_id.to_string());
 
     // Fail fast for unverified CLIs before resolving binaries.
-    if !matches!(cli_id, "antigravity" | "opencode" | "pi") {
+    if !is_cli_supported(cli_id) {
         return Ok(CliTestResult {
             ok: false,
             latency_ms: 0,
@@ -972,6 +1038,9 @@ pub fn model_list_args(cli_id: &str) -> Option<Vec<String>> {
         "antigravity" => Some(vec!["models".to_string()]),
         "opencode" => Some(vec!["models".to_string()]),
         "pi" => Some(vec!["--list-models".to_string()]),
+        "cursor-agent" => Some(vec!["models".to_string()]),
+        "grok" => Some(vec!["models".to_string()]),
+        "qwen" => Some(vec!["--list-models".to_string()]),
         _ => None,
     }
 }
@@ -994,6 +1063,7 @@ pub fn parse_models_output(cli_id: &str, raw: &str) -> Vec<String> {
             || lower.starts_with("provider ")
             || lower.starts_with("---")
             || lower.starts_with("model ")
+            || lower.starts_with("models")
         {
             continue;
         }
@@ -1013,9 +1083,14 @@ pub fn parse_models_output(cli_id: &str, raw: &str) -> Vec<String> {
                     _ => String::new(),
                 }
             }
-            _ => trimmed.split_whitespace().next().unwrap_or("").to_string(),
+            _ => trimmed.trim_start_matches(['-', '*', '•', '>', ' ']).split_whitespace().next().unwrap_or("").trim_matches(|c| c == '(' || c == ')').to_string(),
         };
         if id.is_empty() || id.contains(' ') {
+            continue;
+        }
+        if matches!(cli_id, "cursor-agent" | "grok" | "qwen")
+            && !(id.contains('-') || id.contains('/') || id.contains('.') || id.contains(':'))
+        {
             continue;
         }
         if seen.insert(id.clone()) {
@@ -1256,9 +1331,44 @@ mod tests {
         assert_eq!(&pi[pi.len() - 2..], &["--", "-leading dash"]);
 
         // Unsupported CLI fails explicitly.
-        let err = build_cli_args("claude", "Claude Code", "hi", None, &[]).unwrap_err();
+        let err = build_cli_args("devin", "Devin for Terminal", "hi", None, &[]).unwrap_err();
         assert_eq!(err.kind, CliExecErrorKind::Unsupported);
-        assert_eq!(err.message, "Claude Code is not supported for generation yet.");
+        assert_eq!(err.message, "Devin for Terminal is not supported for generation yet.");
+    }
+
+    #[test]
+    fn cv132_adapters_headless_no_dangerous_flags_and_fake_cli_runs() {
+        // correct: listed-but-cannot-generate must not recur for these 7;
+        // each adapter argv is exact, least-privilege, dash-prompt safe.
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("claude", "Claude Code", &["-p", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", "", "--", "-hi"]),
+            ("cursor-agent", "Cursor Agent", &["-p", "--output-format", "text", "--mode", "ask", "--trust", "--", "-hi"]),
+            ("copilot", "GitHub Copilot CLI", &["-s", "--no-ask-user", "-p", "-hi"]),
+            ("qwen", "Qwen Code", &["-p", "--output-format", "text", "--", "-hi"]),
+            ("kimi", "Kimi CLI", &["--output-format", "text", "-p", "-hi"]),
+            ("grok", "Grok Build", &["--no-auto-update", "--output-format", "plain", "-p", "-hi"]),
+            ("codex", "Codex CLI", &["--ask-for-approval", "never", "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--", "-hi"]),
+        ];
+        let dangerous = ["--dangerously-skip-permissions", "--force", "--yolo", "--allow-all-tools", "--always-approve", "--auto", "danger-full-access"];
+        let tmp = tempdir().unwrap();
+        for (id, name, expected) in cases {
+            let args = build_cli_args(id, name, "-hi", None, &[]).unwrap();
+            assert_eq!(args, *expected, "{id}");
+            for d in dangerous { assert!(!args.iter().any(|a| a == d), "{id} {d}"); }
+            // Prove it works: fake CLI binary really runs through oneshot.
+            let bin = write_exec(tmp.path(), id, "#!/bin/sh\nprintf 'ARGS=%s\\n' \"$*\"\n");
+            let out = run_cli_oneshot(&CliExecRequest {
+                cli_id: (*id).into(), display_name: (*name).into(), binary_path: bin,
+                prompt: "-hi".into(), model: None, extra_args: vec![],
+                workdir: tmp.path().to_path_buf(), timeout: Duration::from_secs(20),
+            }, &|| false).unwrap();
+            assert!(out.text.contains("-hi"), "{id}: {}", out.text);
+        }
+        // Model passthrough.
+        let m = build_cli_args("claude", "Claude Code", "hi", Some("claude-sonnet-4-5"), &[]).unwrap();
+        assert!(m.windows(2).any(|w| w == ["--model", "claude-sonnet-4-5"]));
+        let c = build_cli_args("codex", "Codex CLI", "hi", Some("gpt-5"), &[]).unwrap();
+        assert!(c.windows(2).any(|w| w == ["--model", "gpt-5"]));
     }
 
     #[test]
@@ -1395,7 +1505,7 @@ mod tests {
         let unsup = test_cli(
             tmp.path(),
             &CliTestParams {
-                cli_id: "claude".into(),
+                cli_id: "devin".into(),
                 model: None,
                 custom_path: None,
             },
@@ -1405,7 +1515,7 @@ mod tests {
         assert_eq!(unsup.error_kind, Some(CliExecErrorKind::Unsupported));
         assert_eq!(
             unsup.error.as_deref(),
-            Some("Claude Code is not supported for generation yet.")
+            Some("Devin for Terminal is not supported for generation yet.")
         );
     }
 
@@ -1533,6 +1643,83 @@ mod tests {
         )
         .unwrap();
         assert!(!unsup.refreshing && !unsup.cached && unsup.source == "builtin");
+    }
+
+    #[test]
+    fn build_cli_args_cv132_adapters_are_headless_safe_and_dash_prompt() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("claude", "Claude Code", &["-p", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk", "--tools"]),
+            ("codex", "Codex CLI", &["--ask-for-approval", "never", "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check"]),
+            ("cursor-agent", "Cursor Agent", &["-p", "--output-format", "text", "--mode", "ask", "--trust"]),
+            ("copilot", "GitHub Copilot CLI", &["-s", "--no-ask-user", "-p"]),
+            ("qwen", "Qwen Code", &["-p", "--output-format", "text"]),
+            ("kimi", "Kimi CLI", &["--output-format", "text", "-p"]),
+            ("grok", "Grok Build", &["--no-auto-update", "--output-format", "plain", "-p"]),
+        ];
+        for (cli_id, name, required) in cases {
+            assert!(is_cli_supported(cli_id), "{cli_id} must be supported");
+            let args = build_cli_args(cli_id, name, "-dashed prompt", Some("model-x"), &[]).unwrap();
+            for frag in *required {
+                assert!(args.iter().any(|a| a == frag), "{cli_id} missing {frag}: {args:?}");
+            }
+            assert!(args.windows(2).any(|w| w == ["--model", "model-x"]) || args.iter().any(|a| a == "--model=model-x"), "{cli_id} model: {args:?}");
+            assert_eq!(args.last().map(String::as_str), Some("-dashed prompt"), "{cli_id}");
+            let before_last = &args[args.len() - 2];
+            assert!(before_last == "--" || before_last == "-p", "{cli_id} separator: {args:?}");
+            for bad in ["--yolo", "--force", "--allow-all", "--dangerously-skip-permissions", "--auto", "danger-full-access", "workspace-write", "bypassPermissions"] {
+                assert!(!args.iter().any(|a| a == bad), "{cli_id} has {bad}");
+            }
+            let def = build_cli_args(cli_id, name, "hi", Some("CLI default"), &[]).unwrap();
+            assert!(!def.iter().any(|a| a.starts_with("--model")), "{cli_id} default: {def:?}");
+        }
+        let codex = build_cli_args("codex", "Codex CLI", "hi", None, &[]).unwrap();
+        assert!(codex.iter().position(|a| a == "--ask-for-approval") < codex.iter().position(|a| a == "exec"));
+    }
+
+    #[test]
+    fn cv132_fake_binaries_generate_and_test_cli_ok() {
+        let tmp = tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        for (cli_id, name) in [("claude", "Claude Code"), ("codex", "Codex CLI"), ("cursor-agent", "Cursor Agent"), ("copilot", "GitHub Copilot CLI"), ("qwen", "Qwen Code"), ("kimi", "Kimi CLI"), ("grok", "Grok Build")] {
+            let body = if cli_id == "kimi" {
+                "#!/bin/sh\nprintf '• ok %s\\n' \"$*\"\n".to_string()
+            } else {
+                "#!/bin/sh\nprintf 'ok %s\\n' \"$*\"\n".to_string()
+            };
+            let fake = write_exec(&bin, cli_id, &body);
+            let out = run_cli_oneshot(&CliExecRequest {
+                cli_id: cli_id.into(), display_name: name.into(), binary_path: fake.clone(),
+                prompt: "Reply with exactly ok".into(), model: Some("model-x".into()),
+                extra_args: vec![], workdir: work.clone(), timeout: Duration::from_secs(20),
+            }, &|| false).unwrap_or_else(|e| panic!("{cli_id} oneshot: {}", e.message));
+            assert!(out.text.starts_with("ok "), "{cli_id}: {}", out.text);
+            assert!(out.text.contains("model-x"), "{cli_id}: {}", out.text);
+            assert!(out.text.contains("Reply with exactly ok"), "{cli_id}: {}", out.text);
+            let res = test_cli(tmp.path(), &CliTestParams {
+                cli_id: cli_id.into(), model: None,
+                custom_path: Some(fake.display().to_string()),
+            }).unwrap();
+            assert!(res.ok, "{cli_id} test_cli: {:?}", res.error);
+            assert_eq!(res.error_kind, None);
+        }
+    }
+
+    #[test]
+    fn cv132_model_list_args_and_parsing() {
+        assert_eq!(model_list_args("cursor-agent"), Some(vec!["models".to_string()]));
+        assert_eq!(model_list_args("grok"), Some(vec!["models".to_string()]));
+        assert_eq!(model_list_args("qwen"), Some(vec!["--list-models".to_string()]));
+        assert_eq!(model_list_args("claude"), None);
+        assert_eq!(model_list_args("codex"), None);
+        assert_eq!(model_list_args("copilot"), None);
+        assert_eq!(model_list_args("kimi"), None);
+        assert_eq!(parse_models_output("cursor-agent", "Available models:\ngpt-5.2 - GPT-5.2\nclaude-opus-4-8 - Claude Opus\ngpt-5.2 - dup\n"), vec!["gpt-5.2", "claude-opus-4-8"]);
+        assert_eq!(parse_models_output("grok", "Models:\n- grok-4.5 (default)\n* grok-composer-2.5-fast\n"), vec!["grok-4.5", "grok-composer-2.5-fast"]);
+        assert_eq!(parse_models_output("qwen", "qwen3-coder-plus\nqwen3-max\n"), vec!["qwen3-coder-plus", "qwen3-max"]);
+        assert_eq!(clean_cli_output("kimi", "• hello\n• world\n"), "hello\nworld");
     }
 
     #[test]

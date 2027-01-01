@@ -15,6 +15,7 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
+import { cliLoginCommand } from "../../lib/cliLogin";
 import { LANGUAGE_OPTIONS, normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import { createDefaultSettings } from "../state/initial";
@@ -1050,7 +1051,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                 ? `MODEL · Live (${modelCount})`
                 : modelsRefreshing
                   ? "MODEL · Refreshing…"
-                  : "MODEL · Built-in list";
+                  : (cli.builtin_models?.length ?? 0) > 0
+                    ? "MODEL · Built-in list"
+                    : "MODEL · CLI default";
             const testState = cliTestStates[cli.cli_id] ?? { status: "untested" };
             const advOpen = Boolean(cliAdvancedOpen[cli.cli_id]);
             if (!active) {
@@ -1132,17 +1135,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     errLower.includes("sign in") ||
                     errLower.includes("credential");
                   if (!needsAuth) return null;
-                  const loginCmdMap: Record<string, string> = {
-                    claude: "claude auth login",
-                    codex: "codex login",
-                    gemini: "gemini auth login",
-                    opencode: "opencode auth login",
-                    agy: "agy auth login",
-                    antigravity: "agy auth login",
-                    pi: "pi auth login",
-                  };
-                  const key = cli.cli_id.toLowerCase();
-                  const cmd = Object.entries(loginCmdMap).find(([k]) => key.includes(k))?.[1] ?? `${cli.cli_id} login`;
+                  const cmd = cliLoginCommand(cli.cli_id);
                   return (
                     <div
                       className="cli-test-banner err"
@@ -1150,7 +1143,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}
                     >
                       <span style={{ fontSize: "12px" }}>
-                        Sign in required. Run <code style={{ fontFamily: "var(--font-mono)" }}>{cmd}</code> in your terminal, then re-check.
+                        {cmd ? <>Sign in required. Run <code style={{ fontFamily: "var(--font-mono)" }}>{cmd}</code> in your terminal, then re-check.</> : <>Sign in required. {cli.name} has no login command in Crevv yet — use its API key or its own sign-in, then re-check.</>}
                       </span>
                       <span className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
                         <button
@@ -1158,8 +1151,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                           className="pill-btn pill-light pill-sm"
                           data-testid={`setCliCopyLogin-${cli.cli_id}`}
                           onClick={() => {
-                            void navigator.clipboard?.writeText(cmd);
-                            act({ type: "ui/toast", text: `Copied: ${cmd}` });
+                            if (cmd) void navigator.clipboard?.writeText(cmd);
+                            act({ type: "ui/toast", text: cmd ? `Copied: ${cmd}` : "No login command to copy" });
                           }}
                         >
                           Copy command
