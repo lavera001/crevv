@@ -1418,6 +1418,14 @@ pub fn login_shell_path_dirs() -> Vec<PathBuf> {
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             Ok(c) => c, Err(_) => return Vec::new(),
         };
+        let mut stdout = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = String::new();
+            if let Some(so) = stdout.as_mut() {
+                let _ = so.take(64 * 1024).read_to_string(&mut buf);
+            }
+            buf
+        });
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             match child.try_wait() {
@@ -1426,8 +1434,7 @@ pub fn login_shell_path_dirs() -> Vec<PathBuf> {
                 _ => { let _ = child.kill(); return Vec::new(); }
             }
         }
-        let mut out = String::new();
-        if let Some(mut so) = child.stdout.take() { let _ = so.read_to_string(&mut out); }
+        let out = reader.join().unwrap_or_default();
         let inner = out.split("__CREVV_PATH__").nth(1).and_then(|t| t.split("__END__").next()).unwrap_or("");
         return std::env::split_paths(inner).collect();
     }
@@ -1940,11 +1947,11 @@ mod tests {
     #[test]
     fn home_tool_dirs_finds_version_manager_and_bundled_node_bins() {
         let tmp = tempdir().unwrap(); let home = tmp.path();
-        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
+        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/versions/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
         let dirs = home_tool_dirs(home);
-        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
+        for d in [".nvm/versions/node/v22.0.0/bin", ".workbuddy/binaries/node/versions/22.1/bin", ".opencode/bin", ".local/share/fnm/node-versions/v20/installation/bin"] {
             assert!(dirs.contains(&home.join(d)), "missing {d}: {dirs:?}");
         }
     }
