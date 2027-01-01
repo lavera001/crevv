@@ -278,6 +278,185 @@ impl ProjectFileStore {
     }
 }
 
+/// Which second-brain layer a memory note came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryLayer {
+    Persona,
+    Project,
+}
+
+impl MemoryLayer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Persona => "persona",
+            Self::Project => "project",
+        }
+    }
+}
+
+/// One text note read from a second-brain memory folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayeredMemoryNote {
+    pub layer: MemoryLayer,
+    /// Path relative to the data root, e.g. `personas/maya/memory/voice.md`.
+    pub rel_path: String,
+    pub text: String,
+}
+
+/// Ensure the project memory folder exists (nested under Persona when an id
+/// is given, legacy flat otherwise). Invalid ids create nothing and error,
+/// matching `ensure_persona_dirs` validation.
+pub fn ensure_project_memory_dir(
+    root: &Path,
+    persona_id: Option<&str>,
+    project_id: &str,
+) -> Result<PathBuf, ProjectFileError> {
+    if !validate_segment(project_id) {
+        return Err(ProjectFileError::InvalidProjectId(project_id.to_string()));
+    }
+    let dir = match persona_id {
+        Some(persona_id) => {
+            ProjectFileStore::persona_dir(root, persona_id)?
+                .join(PROJECTS_DIR)
+                .join(project_id)
+                .join(MEMORY_DIR)
+        }
+        None => root.join(PROJECTS_DIR).join(project_id).join(MEMORY_DIR),
+    };
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Bounds for memory injected into a generation prompt: enough for real
+/// notes, small enough that a stray huge file cannot flood the context.
+pub const MAX_MEMORY_NOTES: usize = 16;
+pub const MAX_MEMORY_NOTE_CHARS: usize = 4000;
+pub const MAX_MEMORY_TOTAL_CHARS: usize = 8000;
+
+fn read_memory_dir(
+    root: &Path,
+    dir: &Path,
+    layer: MemoryLayer,
+    notes: &mut Vec<LayeredMemoryNote>,
+    total_chars: &mut usize,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        // Never follow symlinks out of the memory folder.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() || file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let is_text = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt"));
+        if is_text {
+            files.push(path);
+        }
+    }
+    files.sort();
+    for path in files {
+        if notes.len() >= MAX_MEMORY_NOTES || *total_chars >= MAX_MEMORY_TOTAL_CHARS {
+            return;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let budget = MAX_MEMORY_NOTE_CHARS.min(MAX_MEMORY_TOTAL_CHARS - *total_chars);
+        let text: String = trimmed.chars().take(budget).collect();
+        *total_chars += text.chars().count();
+        let rel_path = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        notes.push(LayeredMemoryNote {
+            layer,
+            rel_path,
+            text,
+        });
+    }
+}
+
+/// Read Persona + Project second-brain memory notes for generation context.
+///
+/// Persona notes live in `<root>/personas/<persona_id>/memory/`, project
+/// notes in `<root>/personas/<persona_id>/projects/<project_id>/memory/`
+/// (legacy `<root>/projects/<project_id>/memory/` when no persona id).
+/// Invalid ids, missing folders, and unreadable files yield fewer notes,
+/// never an error: memory must not block generation.
+pub fn read_layered_memory(
+    root: &Path,
+    persona_id: Option<&str>,
+    project_id: Option<&str>,
+) -> Vec<LayeredMemoryNote> {
+    let mut notes = Vec::new();
+    let mut total_chars = 0usize;
+    let persona_id = persona_id.map(str::trim).filter(|id| validate_segment(id));
+    let project_id = project_id.map(str::trim).filter(|id| validate_segment(id));
+    if let Some(persona_id) = persona_id {
+        let dir = root.join(PERSONAS_DIR).join(persona_id).join(MEMORY_DIR);
+        read_memory_dir(root, &dir, MemoryLayer::Persona, &mut notes, &mut total_chars);
+    }
+    if let Some(project_id) = project_id {
+        let dir = match persona_id {
+            Some(persona_id) => root
+                .join(PERSONAS_DIR)
+                .join(persona_id)
+                .join(PROJECTS_DIR)
+                .join(project_id)
+                .join(MEMORY_DIR),
+            None => root.join(PROJECTS_DIR).join(project_id).join(MEMORY_DIR),
+        };
+        read_memory_dir(root, &dir, MemoryLayer::Project, &mut notes, &mut total_chars);
+    }
+    notes
+}
+
+/// Format layered memory notes as a prompt context block, or `None` when
+/// there is nothing to inject.
+pub fn format_layered_memory_block(notes: &[LayeredMemoryNote]) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+    let mut sections: Vec<String> = Vec::new();
+    for (layer, heading) in [
+        (MemoryLayer::Persona, "Second Brain Memory (Persona):"),
+        (MemoryLayer::Project, "Second Brain Memory (Project):"),
+    ] {
+        let lines: Vec<String> = notes
+            .iter()
+            .filter(|n| n.layer == layer)
+            .map(|n| {
+                let stem = Path::new(&n.rel_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("note");
+                format!("- {stem}: {}", n.text)
+            })
+            .collect();
+        if !lines.is_empty() {
+            sections.push(format!("{heading}\n{}", lines.join("\n")));
+        }
+    }
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,4 +624,54 @@ mod tests {
             Err(ProjectFileError::InvalidPersonaId(_))
         ));
     }
+    #[test]
+    fn layered_memory_reads_persona_and_project_notes_into_block() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-layered-memory-read-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let persona_mem = tmp.join("personas/maya/memory");
+        let project_mem = tmp.join("personas/maya/projects/launch/memory");
+        std::fs::create_dir_all(&persona_mem).unwrap();
+        std::fs::create_dir_all(&project_mem).unwrap();
+        std::fs::write(persona_mem.join("voice.md"), "PERSONA-CANARY warm and direct").unwrap();
+        std::fs::write(project_mem.join("facts.txt"), "PROJECT-CANARY ships in June").unwrap();
+        std::fs::write(project_mem.join("photo.png"), "not text").unwrap();
+        std::fs::write(persona_mem.join("empty.md"), "   ").unwrap();
+
+        let notes = read_layered_memory(&tmp, Some("maya"), Some("launch"));
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].layer, MemoryLayer::Persona);
+        assert_eq!(notes[0].rel_path, "personas/maya/memory/voice.md");
+        assert_eq!(notes[1].layer, MemoryLayer::Project);
+        let block = format_layered_memory_block(&notes).expect("block");
+        assert!(block.contains("Second Brain Memory (Persona):"));
+        assert!(block.contains("PERSONA-CANARY"));
+        assert!(block.contains("Second Brain Memory (Project):"));
+        assert!(block.contains("PROJECT-CANARY"));
+
+        // Other persona/project see nothing; traversal ids are ignored.
+        assert!(read_layered_memory(&tmp, Some("alex"), Some("other")).is_empty());
+        assert!(read_layered_memory(&tmp, Some("../maya"), Some("../../etc")).is_empty());
+        assert!(format_layered_memory_block(&[]).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn layered_memory_legacy_project_path_and_caps() {
+        let tmp = std::env::temp_dir().join(format!(
+            "crevv-layered-memory-legacy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let legacy = tmp.join("projects/solo/memory");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("big.md"), "x".repeat(20000)).unwrap();
+        let notes = read_layered_memory(&tmp, None, Some("solo"));
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text.chars().count(), MAX_MEMORY_NOTE_CHARS);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 }

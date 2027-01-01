@@ -620,6 +620,9 @@ export interface RunWorkflowDeps {
   signals: ClosedLoopSignal[];
   selectedSignalId?: string;
   personaName?: string;
+  /** CV-134: Persona id + memory toggle for second-brain layered memory. */
+  personaId?: string;
+  memoryEnabled?: boolean;
   activeProjectId?: string;
   currentProjectHasBoundDraft: boolean;
   dispatch: React.Dispatch<WorkbenchAction>;
@@ -720,6 +723,9 @@ async function runCraftStep(params: {
       oneLiner: prompt,
       // Never prepend persona to media prompts (avoids TTS reading persona).
       persona: isMediaForm(form) ? undefined : (deps.personaName || undefined),
+      personaId: deps.personaId,
+      projectId: deps.activeProjectId,
+      memoryEnabled: deps.memoryEnabled,
       form,
       sourceNodeId: stepDef.sourceNodeId,
       upstreamRefs: upstreamRefs.length > 0 ? upstreamRefs : undefined,

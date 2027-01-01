@@ -48,9 +48,11 @@ type Props = {
   testIdPrefix: string;
   personaName?: string;
   memoryCount?: number;
+  /** CV-134: second-brain notes core injected into the last generation. */
+  secondBrainNotes?: number;
 };
 
-export function ThinkingPanelMeta({ testIdPrefix, personaName, memoryCount }: Props) {
+export function ThinkingPanelMeta({ testIdPrefix, personaName, memoryCount, secondBrainNotes }: Props) {
   const wb = useWorkbenchData();
   const dispatch = useWorkbenchDispatch();
   const lastCheck = wb.settings.lastSelfCheck;
@@ -82,7 +84,7 @@ export function ThinkingPanelMeta({ testIdPrefix, personaName, memoryCount }: Pr
           <strong style={{ color: "var(--ink-ui)" }}>Self-check:</strong>{" "}
           {lastCheck
             ? `${lastCheck.passed} passed / ${lastCheck.failed} failed`
-            : `Context ready${personaName ? ` · ${personaName}` : ""}${typeof memoryCount === "number" ? ` · ${memoryCount} memory rule${memoryCount === 1 ? "" : "s"}` : ""}`}
+            : `Context ready${personaName ? ` · ${personaName}` : ""}${typeof memoryCount === "number" ? ` · ${memoryCount} memory rule${memoryCount === 1 ? "" : "s"}` : ""}${typeof secondBrainNotes === "number" && secondBrainNotes > 0 ? ` · ${secondBrainNotes} second-brain note${secondBrainNotes === 1 ? "" : "s"} in context` : ""}`}
         </span>
         <button
           type="button"

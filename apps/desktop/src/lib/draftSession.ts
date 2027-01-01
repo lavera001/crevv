@@ -36,6 +36,9 @@ export type DraftAck = {
   draft_id: string;
   attempt_id: number;
   form?: DraftForm;
+  /** CV-134: second-brain memory notes core injected into the prompt. */
+  memory_notes?: number;
+  memory_layers?: string[];
 };
 
 export type DraftStatusWire = {
@@ -71,6 +74,9 @@ export type DraftTransport = {
     engine_id: string;
     one_liner: string;
     persona?: string;
+    persona_id?: string;
+    project_id?: string;
+    memory_enabled?: boolean;
     request_id: number;
     form?: DraftForm;
     source_node_id?: string;
@@ -114,6 +120,8 @@ export type DraftSnapshot = {
   form?: DraftForm;
   artifacts?: DraftArtifactWire[];
   progressHint?: string;
+  /** CV-134: second-brain memory notes injected into this generation. */
+  memoryNotes?: number;
 };
 
 export type SecretLockedInfo = {
@@ -128,6 +136,11 @@ export type DraftSessionOptions = {
   engineId: string;
   oneLiner: string;
   persona?: string;
+  /** CV-134: Persona/Project ids for second-brain layered memory lookup. */
+  personaId?: string;
+  projectId?: string;
+  /** CV-134: Settings memory toggle; false injects no memory at all. */
+  memoryEnabled?: boolean;
   form?: DraftForm;
   sourceNodeId?: string;
   mediaParams?: Record<string, unknown>;
@@ -291,6 +304,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
   let errorHintText: string | undefined;
   let artifacts: DraftArtifactWire[] = [];
   let progressHint: string | undefined;
+  let memoryNotes: number | undefined;
   let currentForm: DraftForm = form;
   let startedAt = 0;
   let lastFrameAt = 0;
@@ -314,6 +328,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     form: currentForm,
     ...(artifacts.length > 0 ? { artifacts: [...artifacts] } : {}),
     ...(progressHint ? { progressHint } : {}),
+    ...(typeof memoryNotes === "number" ? { memoryNotes } : {}),
     ...(terminalWire ? { terminal: terminalWire } : {}),
     ...(errorHintText ? { error: errorHintText } : {}),
   });
@@ -462,6 +477,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     errorHintText = undefined;
     artifacts = [];
     progressHint = undefined;
+    memoryNotes = undefined;
     currentForm = form;
     firstProgressNotified = false;
     stallNotified = false;
@@ -478,6 +494,9 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         engine_id: options.engineId,
         one_liner: options.oneLiner,
         ...(options.persona && form === "text" ? { persona: options.persona } : {}),
+        ...(form === "text" && options.personaId ? { persona_id: options.personaId } : {}),
+        ...(form === "text" && options.projectId ? { project_id: options.projectId } : {}),
+        ...(form === "text" && typeof options.memoryEnabled === "boolean" ? { memory_enabled: options.memoryEnabled } : {}),
         ...(form !== "text" ? { form } : {}),
         ...(options.sourceNodeId ? { source_node_id: options.sourceNodeId } : {}),
         ...(options.mediaParams ? { media_params: options.mediaParams } : {}),
@@ -489,6 +508,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       if (ack && typeof ack.attempt_id === "number") attemptId = ack.attempt_id;
       if (ack && typeof ack.draft_id === "string") draftId = ack.draft_id;
       if (ack && typeof ack.form === "string") currentForm = ack.form;
+      if (ack && typeof ack.memory_notes === "number") memoryNotes = ack.memory_notes;
       lastFrameAt = now();
       emitPhase("waiting");
       void poll(myGeneration);

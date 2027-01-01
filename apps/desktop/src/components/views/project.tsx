@@ -114,6 +114,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回项目独立线程。
   const [copilotDraft, setCopilotDraft] = useState("");
   const [copilotPhase, setCopilotPhase] = useState<DraftPhase>("idle");
+  const [secondBrainNotes, setSecondBrainNotes] = useState<number | undefined>(undefined);
   const [copilotStream, setCopilotStream] = useState("");
   const [copilotThinking, setCopilotThinking] = useState("");
   const [copilotError, setCopilotError] = useState<string | null>(null);
@@ -202,7 +203,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
     const existingDraftId = boundDraftId;
     const contextBlock = buildGenerationContext({
       persona: per,
-      memoryEntries: wb.settings.memoryEntries,
+      memoryEntries: wb.settings.memoryEnabled === false ? undefined : wb.settings.memoryEntries,
       projectId: prj.id,
       projectBrief: prj.brief,
       messages: thread?.messages,
@@ -213,9 +214,13 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner: instruction,
       persona: contextBlock,
+      personaId: per?.id,
+      projectId: prj.id,
+      memoryEnabled: wb.settings.memoryEnabled !== false,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {
         setCopilotPhase(p);
+        if (typeof snap.memoryNotes === "number") setSecondBrainNotes(snap.memoryNotes);
         const lockId = existingDraftId || snap.draftId;
         if (lockId) setDraftGenerating(lockId, p === "queued" || p === "waiting" || p === "streaming");
       },
@@ -447,6 +452,11 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             <span className="badge-pill badge-neutral" data-testid="prjSecondBrainPath" style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px" }}>
               {secondBrainProjectPath(prj.id, per?.id)}
             </span>
+            <span className="prj-card-sub" data-testid="prjSecondBrainNote">
+              {wb.settings.memoryEnabled === false
+                ? "Memory is off in Settings — second-brain notes will not load into generation."
+                : "Persona + Project memory notes (.md/.txt in the memory folders) load into every generation."}
+            </span>
             <span className="prj-locks-label">Active Memory Locks:</span>
             {memRules.length === 0 ? (
               <span className="prj-card-sub" data-testid="prjMemoryLocksEmpty">None scoped to this project yet.</span>
@@ -676,6 +686,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
               testIdPrefix="prjCopilot"
               personaName={per?.name}
               memoryCount={(wb.settings.memoryEntries ?? []).length}
+              secondBrainNotes={secondBrainNotes}
             />
           </div>
         ) : null}

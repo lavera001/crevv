@@ -507,7 +507,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       form === "text"
         ? buildGenerationContext({
             persona: per,
-            memoryEntries: wb.settings.memoryEntries,
+            memoryEntries: wb.settings.memoryEnabled === false ? undefined : wb.settings.memoryEntries,
             projectId: activePrjId,
             projectBrief: text,
             messages: thread?.messages,
@@ -518,6 +518,9 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner: text,
       persona: contextBlock,
+      personaId: per?.id,
+      projectId: activePrjId,
+      memoryEnabled: wb.settings.memoryEnabled !== false,
       form,
       pollIntervalMs: 120,
       onPhase: (p, snap) => {

@@ -21,8 +21,11 @@ pub mod workbench;
 pub mod x_pricing;
 
 pub use project_files::{
+    ensure_project_memory_dir, format_layered_memory_block, read_layered_memory,
+    LayeredMemoryNote, MemoryLayer,
     ProjectAssetEntry, ProjectAssetKind, ProjectFileError, ProjectFileStore, ProjectManifest,
-    MEMORY_DIR, PERSONAS_DIR, PROJECTS_DIR, PROJECT_MANIFEST_FILE,
+    MAX_MEMORY_NOTES, MAX_MEMORY_NOTE_CHARS, MAX_MEMORY_TOTAL_CHARS, MEMORY_DIR, PERSONAS_DIR,
+    PROJECTS_DIR, PROJECT_MANIFEST_FILE,
 };
 
 pub use publish_history::{

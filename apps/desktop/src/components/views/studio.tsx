@@ -197,6 +197,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const sessionRef = useRef<DraftSessionController | null>(null);
   const streamRef = useRef("");
   const [draftPhase, setDraftPhase] = useState<DraftPhase>("idle");
+  const [secondBrainNotes, setSecondBrainNotes] = useState<number | undefined>(undefined);
   const [streamText, setStreamText] = useState("");
   const [thinkingText, setThinkingText] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
@@ -622,7 +623,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     const activeProject = wb.projects?.find((p) => p.id === wb.activeProjectId);
     const contextBlock = buildGenerationContext({
       persona: per,
-      memoryEntries: wb.settings.memoryEntries,
+      memoryEntries: wb.settings.memoryEnabled === false ? undefined : wb.settings.memoryEntries,
       projectId: wb.activeProjectId,
       projectBrief: activeProject?.brief,
       currentDraft: existingDraftId && s.body.trim() ? s.body : undefined,
@@ -632,9 +633,13 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner: prompt,
       ...(contextBlock ? { persona: contextBlock } : {}),
+      personaId: per?.id,
+      projectId: wb.activeProjectId || undefined,
+      memoryEnabled: wb.settings.memoryEnabled !== false,
       pollIntervalMs: 120,
       onPhase: (phase, snap) => {
         setDraftPhase(phase);
+        if (typeof snap.memoryNotes === "number") setSecondBrainNotes(snap.memoryNotes);
         const lockId = existingDraftId || snap.draftId;
         if (lockId) setDraftGenerating(lockId, phase === "queued" || phase === "waiting" || phase === "streaming");
       },
@@ -1033,6 +1038,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                     testIdPrefix="studioDraft"
                     personaName={per?.name}
                     memoryCount={(wb.settings.memoryEntries ?? []).length}
+                    secondBrainNotes={secondBrainNotes}
                   />
                 ) : null}
               </div>

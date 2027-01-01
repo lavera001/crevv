@@ -573,6 +573,15 @@ struct DraftGenerateParams {
     media_params: Option<serde_json::Value>,
     #[serde(default, alias = "upstreamRefs")]
     upstream_refs: Vec<UpstreamRef>,
+    /// CV-134: active Persona id for second-brain layered memory lookup.
+    #[serde(default, alias = "personaId")]
+    persona_id: Option<String>,
+    /// CV-134: active Project id for second-brain layered memory lookup.
+    #[serde(default, alias = "projectId")]
+    project_id: Option<String>,
+    /// CV-134: Settings memory toggle; absent means enabled (back-compatible).
+    #[serde(default, alias = "memoryEnabled")]
+    memory_enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2537,12 +2546,55 @@ impl Core {
             shared.push_queue_frame(cli_placeholder_frame());
         }
 
+        // CV-134: second-brain layered memory (Persona + Project folders)
+        // joins the generation context for text form. The folders the UI
+        // names are materialised so the user can drop notes in; reads are
+        // bounded and never block generation. Media prompts stay clean.
+        let mut memory_notes_injected = 0usize;
+        let mut memory_layers_injected: Vec<&'static str> = Vec::new();
+        let effective_persona: Option<String> = if form.is_media()
+            || params.memory_enabled == Some(false)
+        {
+            params.persona.clone()
+        } else {
+            if let Some(persona_id) = params.persona_id.as_deref() {
+                let _ = crevv_store::ProjectFileStore::ensure_persona_dirs(&root, persona_id);
+            }
+            if let Some(project_id) = params.project_id.as_deref() {
+                let _ = crevv_store::ensure_project_memory_dir(
+                    &root,
+                    params.persona_id.as_deref(),
+                    project_id,
+                );
+            }
+            let notes = crevv_store::read_layered_memory(
+                &root,
+                params.persona_id.as_deref(),
+                params.project_id.as_deref(),
+            );
+            memory_notes_injected = notes.len();
+            for note in &notes {
+                let layer = note.layer.as_str();
+                if !memory_layers_injected.contains(&layer) {
+                    memory_layers_injected.push(layer);
+                }
+            }
+            match (
+                params.persona.as_deref().map(str::trim).filter(|t| !t.is_empty()),
+                crevv_store::format_layered_memory_block(&notes),
+            ) {
+                (Some(context), Some(block)) => Some(format!("{context}\n\n{block}")),
+                (Some(context), None) => Some(context.to_string()),
+                (None, block) => block,
+            }
+        };
+
         // Never prepend persona to media prompts (avoids TTS reading persona).
         let prompt = if form.is_media() {
             params.one_liner.clone()
         } else {
             let base = media::compose_media_prompt(&params.one_liner, &validated_upstream);
-            build_prompt(&base, params.persona.as_deref())
+            build_prompt(&base, effective_persona.as_deref())
         };
         let settle_root = root.clone();
         let settle_draft_id = draft_id.clone();
@@ -2699,6 +2751,8 @@ impl Core {
                     "draft_id": draft_id,
                     "attempt_id": attempt_id,
                     "form": form.as_str(),
+                    "memory_notes": memory_notes_injected,
+                    "memory_layers": memory_layers_injected,
                 }),
             ),
             AfterResponse::Continue,
@@ -12113,6 +12167,80 @@ printf 'cli:%s\n' "$prompt"
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn draft_generate_injects_layered_second_brain_memory_into_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        save_cli_engine(&mut core, "cli1");
+        // Seed Persona + Project second-brain memory notes with canaries.
+        let root = core.config_root();
+        let persona_mem = root.join("personas/maya/memory");
+        let project_mem = root.join("personas/maya/projects/launch/memory");
+        std::fs::create_dir_all(&persona_mem).unwrap();
+        std::fs::create_dir_all(&project_mem).unwrap();
+        std::fs::write(persona_mem.join("voice.md"), "PERSONA-CANARY-134").unwrap();
+        std::fs::write(project_mem.join("facts.md"), "PROJECT-CANARY-134").unwrap();
+
+        // Fake CLI echoes its prompt, so canaries in the draft text prove
+        // the memory text reached the exact prompt handed to the engine.
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli",
+                "engine_id": "cli1",
+                "one_liner": "hello",
+                "persona": "Persona: Maya",
+                "persona_id": "maya",
+                "project_id": "launch",
+                "request_id": 13401,
+            }),
+        ));
+        let ack = ack.result.expect("ack result");
+        assert_eq!(ack["memory_notes"], 2);
+        assert_eq!(ack["memory_layers"], serde_json::json!(["persona", "project"]));
+        let done = wait_draft_done(&mut core, 13401);
+        assert_eq!(done["status"], "succeeded");
+        let text = done["text"].as_str().unwrap();
+        assert!(text.contains("PERSONA-CANARY-134"), "persona memory in prompt: {text}");
+        assert!(text.contains("PROJECT-CANARY-134"), "project memory in prompt: {text}");
+        assert!(text.contains("hello"), "one-liner kept: {text}");
+
+        // Memory toggle off: no injection, ack says so.
+        let (ack2, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli",
+                "engine_id": "cli1",
+                "one_liner": "hello",
+                "persona_id": "maya",
+                "project_id": "launch",
+                "memory_enabled": false,
+                "request_id": 13402,
+            }),
+        ));
+        let ack2 = ack2.result.expect("ack2 result");
+        assert_eq!(ack2["memory_notes"], 0);
+        let done2 = wait_draft_done(&mut core, 13402);
+        assert!(!done2["text"].as_str().unwrap().contains("CANARY-134"));
+
+        // No ids: unchanged behaviour.
+        let (ack3, _) = core.dispatch(&JsonRpcRequest::new(
+            3,
+            "draft.generate",
+            serde_json::json!({
+                "engine": "cli",
+                "engine_id": "cli1",
+                "one_liner": "hello",
+                "request_id": 13403,
+            }),
+        ));
+        assert_eq!(ack3.result.expect("ack3")["memory_notes"], 0);
+        let done3 = wait_draft_done(&mut core, 13403);
+        assert_eq!(done3["text"], "cli:hello");
     }
 
     #[test]
