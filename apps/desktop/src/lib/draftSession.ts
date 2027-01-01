@@ -36,6 +36,8 @@ export type DraftAck = {
   draft_id: string;
   attempt_id: number;
   form?: DraftForm;
+  /** CV-134 provenance: layered memory files core read into the prompt. */
+  memory_sources?: string[];
 };
 
 export type DraftStatusWire = {
@@ -71,6 +73,9 @@ export type DraftTransport = {
     engine_id: string;
     one_liner: string;
     persona?: string;
+    persona_id?: string;
+    project_id?: string;
+    memory_enabled?: boolean;
     request_id: number;
     form?: DraftForm;
     source_node_id?: string;
@@ -114,6 +119,7 @@ export type DraftSnapshot = {
   form?: DraftForm;
   artifacts?: DraftArtifactWire[];
   progressHint?: string;
+  memorySources?: string[];
 };
 
 export type SecretLockedInfo = {
@@ -128,6 +134,11 @@ export type DraftSessionOptions = {
   engineId: string;
   oneLiner: string;
   persona?: string;
+  /** CV-134: identity only; core reads layered memory files. */
+  personaId?: string;
+  projectId?: string;
+  /** CV-134: Settings memory toggle; false = core reads no memory files. */
+  memoryEnabled?: boolean;
   form?: DraftForm;
   sourceNodeId?: string;
   mediaParams?: Record<string, unknown>;
@@ -291,6 +302,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
   let errorHintText: string | undefined;
   let artifacts: DraftArtifactWire[] = [];
   let progressHint: string | undefined;
+  let memorySources: string[] = [];
   let currentForm: DraftForm = form;
   let startedAt = 0;
   let lastFrameAt = 0;
@@ -314,6 +326,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     form: currentForm,
     ...(artifacts.length > 0 ? { artifacts: [...artifacts] } : {}),
     ...(progressHint ? { progressHint } : {}),
+    ...(memorySources.length ? { memorySources: [...memorySources] } : {}),
     ...(terminalWire ? { terminal: terminalWire } : {}),
     ...(errorHintText ? { error: errorHintText } : {}),
   });
@@ -462,6 +475,7 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
     errorHintText = undefined;
     artifacts = [];
     progressHint = undefined;
+    memorySources = [];
     currentForm = form;
     firstProgressNotified = false;
     stallNotified = false;
@@ -478,6 +492,9 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
         engine_id: options.engineId,
         one_liner: options.oneLiner,
         ...(options.persona && form === "text" ? { persona: options.persona } : {}),
+        ...(options.personaId && form === "text" ? { persona_id: options.personaId } : {}),
+        ...(options.projectId && form === "text" ? { project_id: options.projectId } : {}),
+        ...(options.memoryEnabled !== undefined && form === "text" ? { memory_enabled: options.memoryEnabled } : {}),
         ...(form !== "text" ? { form } : {}),
         ...(options.sourceNodeId ? { source_node_id: options.sourceNodeId } : {}),
         ...(options.mediaParams ? { media_params: options.mediaParams } : {}),
@@ -489,6 +506,10 @@ export function createDraftSession(options: DraftSessionOptions): DraftSessionCo
       if (ack && typeof ack.attempt_id === "number") attemptId = ack.attempt_id;
       if (ack && typeof ack.draft_id === "string") draftId = ack.draft_id;
       if (ack && typeof ack.form === "string") currentForm = ack.form;
+      if (ack && Array.isArray(ack.memory_sources)) {
+        memorySources = ack.memory_sources.filter((v): v is string => typeof v === "string");
+        if (memorySources.length) progressHint = `Memory: ${memorySources.join(", ")}`;
+      }
       lastFrameAt = now();
       emitPhase("waiting");
       void poll(myGeneration);

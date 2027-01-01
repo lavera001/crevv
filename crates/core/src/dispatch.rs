@@ -563,6 +563,15 @@ struct DraftGenerateParams {
     one_liner: String,
     #[serde(default)]
     persona: Option<String>,
+    /// CV-134: identity for layered second-brain memory files. Core is the
+    /// single reader; frontend only passes ids.
+    #[serde(default, alias = "personaId")]
+    persona_id: Option<String>,
+    #[serde(default, alias = "projectId")]
+    project_id: Option<String>,
+    /// CV-134: Settings memory toggle; absent = enabled (back-compatible).
+    #[serde(default, alias = "memoryEnabled")]
+    memory_enabled: Option<bool>,
     #[serde(alias = "requestId")]
     request_id: u64,
     #[serde(default)]
@@ -2537,12 +2546,28 @@ impl Core {
             shared.push_queue_frame(cli_placeholder_frame());
         }
 
+        // CV-134: layered second-brain memory files are read here, in core,
+        // the single owner. Text form only; missing files = unchanged prompt.
+        let layered_memory = if form.is_media() || params.memory_enabled == Some(false) {
+            crevv_store::LayeredMemory::default()
+        } else {
+            // Best effort: make the folders the UI names real so the user
+            // can drop notes in; failure never blocks generation.
+            crevv_store::ensure_layered_memory_dirs(&root, params.persona_id.as_deref(), params.project_id.as_deref());
+            crevv_store::load_layered_memory(&root, params.persona_id.as_deref(), params.project_id.as_deref())
+        };
+        let memory_sources = layered_memory.sources.clone();
+        let effective_persona = match (params.persona.as_deref(), layered_memory.block.as_deref()) {
+            (Some(p), Some(m)) if !p.trim().is_empty() => Some(format!("{}\n\n{m}", p.trim())),
+            (_, Some(m)) => Some(m.to_string()),
+            (p, None) => p.map(str::to_string),
+        };
         // Never prepend persona to media prompts (avoids TTS reading persona).
         let prompt = if form.is_media() {
             params.one_liner.clone()
         } else {
             let base = media::compose_media_prompt(&params.one_liner, &validated_upstream);
-            build_prompt(&base, params.persona.as_deref())
+            build_prompt(&base, effective_persona.as_deref())
         };
         let settle_root = root.clone();
         let settle_draft_id = draft_id.clone();
@@ -2699,6 +2724,7 @@ impl Core {
                     "draft_id": draft_id,
                     "attempt_id": attempt_id,
                     "form": form.as_str(),
+                    "memory_sources": memory_sources,
                 }),
             ),
             AfterResponse::Continue,
@@ -12113,6 +12139,46 @@ printf 'cli:%s\n' "$prompt"
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+
+    #[test]
+    fn draft_generate_reads_layered_memory_files_into_prompt_with_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = core_with_config(dir.path());
+        save_cli_engine(&mut core, "cli1");
+        let root = core.config_root();
+        let write = |rel: &str, body: &str| { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, body).unwrap(); };
+        write("personas/maya/memory/locked-voice.md", "MAYA_LOCKED_VOICE plain warm");
+        write("personas/maya/projects/launch/memory/notes.md", "LAUNCH_NOTE ship friday");
+        write("personas/alex/memory/secret.md", "ALEX_SECRET must not leak");
+        let (ack, _) = core.dispatch(&JsonRpcRequest::new(1, "draft.generate", serde_json::json!({
+            "engine": "cli", "engine_id": "cli1", "one_liner": "write launch post",
+            "persona": "Persona: Maya", "persona_id": "maya", "project_id": "launch", "request_id": 13401,
+        })));
+        let ack = ack.result.expect("ack");
+        let sources = ack["memory_sources"].as_array().expect("memory_sources");
+        assert_eq!(sources.len(), 2, "{ack}");
+        assert!(sources.iter().any(|v| v == "personas/maya/memory/locked-voice.md"));
+        let done = wait_draft_done(&mut core, 13401);
+        let text = done["text"].as_str().unwrap();
+        assert!(text.contains("MAYA_LOCKED_VOICE"), "{text}");
+        assert!(text.contains("LAUNCH_NOTE"), "{text}");
+        assert!(text.contains("[memory: personas/maya/projects/launch/memory/notes.md]"), "{text}");
+        assert!(!text.contains("ALEX_SECRET"), "isolation: {text}");
+        let (ack2, _) = core.dispatch(&JsonRpcRequest::new(2, "draft.generate", serde_json::json!({
+            "engine": "cli", "engine_id": "cli1", "one_liner": "write launch post", "request_id": 13402,
+        })));
+        assert_eq!(ack2.result.unwrap()["memory_sources"].as_array().unwrap().len(), 0);
+        let done2 = wait_draft_done(&mut core, 13402);
+        assert!(!done2["text"].as_str().unwrap().contains("MAYA_LOCKED_VOICE"));
+        let (ack3, _) = core.dispatch(&JsonRpcRequest::new(3, "draft.generate", serde_json::json!({
+            "engine": "cli", "engine_id": "cli1", "one_liner": "write launch post",
+            "persona_id": "maya", "project_id": "launch", "memory_enabled": false, "request_id": 13403,
+        })));
+        assert_eq!(ack3.result.unwrap()["memory_sources"].as_array().unwrap().len(), 0);
+        let done3 = wait_draft_done(&mut core, 13403);
+        assert!(!done3["text"].as_str().unwrap().contains("MAYA_LOCKED_VOICE"));
     }
 
     #[test]

@@ -622,7 +622,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
     const activeProject = wb.projects?.find((p) => p.id === wb.activeProjectId);
     const contextBlock = buildGenerationContext({
       persona: per,
-      memoryEntries: wb.settings.memoryEntries,
+      memoryEntries: wb.settings.memoryEnabled === false ? [] : wb.settings.memoryEntries,
       projectId: wb.activeProjectId,
       projectBrief: activeProject?.brief,
       currentDraft: existingDraftId && s.body.trim() ? s.body : undefined,
@@ -632,6 +632,9 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
       engineId,
       oneLiner: prompt,
       ...(contextBlock ? { persona: contextBlock } : {}),
+      personaId: per?.id,
+      projectId: wb.activeProjectId,
+      memoryEnabled: wb.settings.memoryEnabled !== false,
       pollIntervalMs: 120,
       onPhase: (phase, snap) => {
         setDraftPhase(phase);

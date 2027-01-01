@@ -388,6 +388,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
       signals: cl.signals,
       selectedSignalId: cl.selectedSignalId,
       personaName: activePersona?.name || undefined,
+      personaId: activePersona?.id || undefined,
+      memoryEnabled: store?.settings.memoryEnabled !== false,
       activeProjectId,
       currentProjectHasBoundDraft,
       dispatch,

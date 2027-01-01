@@ -306,6 +306,9 @@ export function draftGenerate(params: {
   engine_id: string;
   one_liner: string;
   persona?: string;
+  persona_id?: string;
+  project_id?: string;
+  memory_enabled?: boolean;
   request_id: number;
   form?: import("./lib/draftMedia").DraftForm;
   source_node_id?: string;
