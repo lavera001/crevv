@@ -10,7 +10,7 @@ afterEach(() => cleanup());
 // no "undefined" text leaking into the UI.
 describe("CV-128 CLI settings random-click", () => {
   it("50 seeded clicks keep zero-CLI guidance honest", async () => {
-    const ui = render(
+    render(
       <SampleWorkbenchProvider>
         <SettingsView />
       </SampleWorkbenchProvider>,
