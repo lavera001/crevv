@@ -527,7 +527,7 @@ pub fn well_known_toolchain_bins(home: &std::path::Path) -> Vec<std::path::PathB
         if !prefix.is_empty() { dirs.push(std::path::PathBuf::from(prefix).join("bin")); }
     }
     for pattern in [
-        ".nvm/versions/node", ".workbuddy/binaries/node",
+        ".nvm/versions/node", ".workbuddy/binaries/node/versions",
         ".local/share/fnm/node-versions", ".fnm/node-versions",
         ".local/share/mise/installs/node", ".asdf/installs/nodejs",
     ] {
