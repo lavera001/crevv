@@ -1304,6 +1304,7 @@ describe("CV-50 B5 Settings：可证伪接线（E05–E14）", () => {
     const ui = mountView("settings");
     expect(ui.state().settings.installedClis).toEqual([]);
     expect(ui.getByTestId("setNoInstalledClis")).toBeTruthy();
+    expect(ui.getByTestId("setZeroCliGuidance").textContent).toMatch(/API key|install OpenCode/i);
   });
 
   it("E06c CLI 搜索写回 cliSearch", async () => {

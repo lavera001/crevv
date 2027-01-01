@@ -31,9 +31,20 @@ fn main() {
     // Runs off the main thread so a slow spawn never blocks window creation;
     // failures surface through the UI's normal -32004 hint path.
     std::thread::spawn(|| {
-        let _ = crevv_desktop_bridge::ensure_core_responding();
+        if let Err(e) = crevv_desktop_bridge::ensure_core_responding() { eprintln!("crevv: core startup failed, will retry on first request: {e}"); }
     });
     let app = tauri::Builder::default()
+        // Single instance: second launch focuses the existing window and
+        // exits; never a second desktop/core owner. Stale locks are handled
+        // by the plugin (socket/pipe), so a crash does not brick relaunch.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
                 .on_navigation(|webview, url| {

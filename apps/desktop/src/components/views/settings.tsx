@@ -439,7 +439,10 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [cliScannedAt, setCliScannedAt] = useState<string | null>(null);
   const [cliScanning, setCliScanning] = useState(false);
   const [cliScanError, setCliScanError] = useState<string | null>(null);
-  const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
+  const [customPaths, setCustomPaths] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(localStorage.getItem("crevv.customCliPaths") ?? "{}"); } catch { return {}; }
+  });
+  useEffect(() => { try { localStorage.setItem("crevv.customCliPaths", JSON.stringify(customPaths)); } catch {} }, [customPaths]);
   const [customArgsDrafts, setCustomArgsDrafts] = useState<Record<string, string>>({});
   const [cliModelSearchById, setCliModelSearchById] = useState<Record<string, string>>({});
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState<Record<string, boolean>>({});
@@ -1279,7 +1282,14 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             );
           }) : (
             <div className="card-subtle section-sub" style={{ fontSize: "12px" }} data-testid="setNoInstalledClis">
-              {cliScanning ? "Scanning this machine for installed CLIs…" : "No installed CLIs detected yet. Use Scan machine below to check your PATH and standard install locations."}
+              {cliScanning ? "Scanning this machine for installed CLIs… " : null}{(
+                <span data-testid="setZeroCliGuidance">
+                  No CLI found yet — you can still use Crevv. Option 1: install OpenCode with{" "}
+                  <code>npm install -g opencode-ai</code>, then click Rescan. Option 2: use your own
+                  API key in the API providers tab above. Option 3: add a CLI manually by pasting its
+                  full path under Available CLIs below.
+                </span>
+              )}
             </div>
           )}
         </div>
