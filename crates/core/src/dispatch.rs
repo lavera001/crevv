@@ -11953,9 +11953,9 @@ for raw in sys.stdin:
             let script = r#"#!/bin/sh
 prompt=""
 for arg in "$@"; do prompt="$arg"; done
-if [ "$prompt" = "slow" ]; then
-  sleep 10
-fi
+case "$prompt" in
+  slow*) sleep 10 ;;
+esac
 printf 'cli:%s\n' "$prompt"
 "#;
             std::fs::write(&program, script).unwrap();
