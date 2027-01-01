@@ -19,6 +19,7 @@ pub mod cli_catalog;
 pub mod cli_exec;
 pub mod cli_login;
 pub mod cli_install;
+pub mod ollama_local;
 pub mod secret;
 
 use std::path::{Path, PathBuf};
@@ -718,8 +719,16 @@ pub struct EngineListEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_key_env: Option<String>,
     /// CV-129: explicit credential mode the core will use for this engine:
-    /// "cli_login" | "cli_api_key" | "byok_api".
+    /// "cli_login" | "cli_api_key" | "byok_api" | "local_keyless" (CV-141).
     pub auth_mode: &'static str,
+    /// CV-141 api only: true when the endpoint is loopback and generation
+    /// runs with no API key (local Ollama route).
+    pub keyless: bool,
+    /// CV-141 api only: the configured base URL, echoed so the UI can
+    /// label local endpoints honestly. Never carries key material
+    /// (userinfo/key-query bases are refused at save/validate time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
 }
 
 /// Probe whether a CLI command exists on this machine via the unified
@@ -838,16 +847,33 @@ pub fn engine_list(
                         )
                         .to_string(),
                     ),
+                    keyless: false,
+                    base_url: None,
                 });
             }
             EngineKind::Api => {
+                // CV-141: a loopback api endpoint is the keyless local
+                // route. Labelling follows the endpoint, never the id
+                // alone; saved is not running (only a live probe says so).
+                let keyless = engine
+                    .base_url
+                    .as_deref()
+                    .is_some_and(ollama_local::is_keyless_loopback_endpoint);
+                let name = if ollama_local::is_ollama_local_row(
+                    &engine.engine_id,
+                    engine.base_url.as_deref(),
+                ) {
+                    ollama_local::OLLAMA_LOCAL_LABEL.to_string()
+                } else {
+                    engine
+                        .base_url
+                        .clone()
+                        .unwrap_or_else(|| engine.engine_id.clone())
+                };
                 rows.push(EngineListEntry {
                     kind: "api",
                     engine_id: engine.engine_id.clone(),
-                    name: engine
-                        .base_url
-                        .clone()
-                        .unwrap_or_else(|| engine.engine_id.clone()),
+                    name,
                     price_per_call_usd: engine.price_per_call_usd,
                     installed: None,
                     path: None,
@@ -861,7 +887,9 @@ pub fn engine_list(
                     cli_key_env: None,
                     cli_key_mask: None,
                     suggested_key_env: None,
-                    auth_mode: "byok_api",
+                    auth_mode: if keyless { "local_keyless" } else { "byok_api" },
+                    keyless,
+                    base_url: engine.base_url.clone(),
                 });
             }
         }

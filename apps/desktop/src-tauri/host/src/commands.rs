@@ -10,6 +10,7 @@ use crevv_desktop_bridge::{
     adapter_mcp_tools, adapter_probe, adapter_status, artifact_read, backup_export, backup_import,
     backup_reset, bridge_socket_path, draft_cancel, draft_create, draft_delete, draft_generate,
     draft_list, draft_progress, draft_read, draft_save, draft_status, engine_cli_models,
+    engine_ollama_local_probe,
     engine_cli_scan, engine_config_delete, engine_config_save, engine_list, engine_secret_set,
     engine_cli_login_cancel, engine_cli_login_input, engine_cli_login_poll,
     engine_cli_login_probe, engine_cli_login_start, engine_secret_delete, engine_secret_unlock,
@@ -150,6 +151,11 @@ pub fn bridge_engine_cli_install_current(params: serde_json::Value) -> BridgeRes
 #[tauri::command]
 pub fn bridge_engine_cli_models(params: serde_json::Value) -> BridgeResponse {
     engine_cli_models(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_ollama_local_probe(params: serde_json::Value) -> BridgeResponse {
+    engine_ollama_local_probe(params)
 }
 
 #[tauri::command]

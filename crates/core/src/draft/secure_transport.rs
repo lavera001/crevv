@@ -300,15 +300,19 @@ impl DraftHttpClient {
         consume: &mut dyn FnMut(&mut dyn BufRead) -> Result<(), crate::draft::DraftError>,
     ) -> Result<(), crate::draft::DraftError> {
         let started = Instant::now();
-        let builder = self
+        let mut builder = self
             .agent
             .post(&self.endpoint.url)
             .config()
             .timeout_global(Some(timeout))
             .build()
             .header("Accept", "text/event-stream")
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {auth_key}").as_str());
+            .header("Content-Type", "application/json");
+        // CV-141: an empty key means the keyless loopback route — send no
+        // Authorization header at all rather than "Bearer ".
+        if !auth_key.is_empty() {
+            builder = builder.header("Authorization", format!("Bearer {auth_key}").as_str());
+        }
 
         let payload = serde_json::to_vec(body)
             .map_err(|_| crate::draft::DraftError::Peer("Failed to serialize engine request".into()))?;

@@ -102,6 +102,7 @@ import {
   engineConfigDelete,
   engineConfigSave,
   engineList,
+  engineOllamaLocalProbe,
   engineSecretDelete,
   engineSecretSet,
   engineSecretUnlock,
@@ -116,6 +117,7 @@ import {
   type CliLoginProbeResult,
   type CliInstallPollResult,
   type CliScanRow,
+  type OllamaLocalProbeResult,
 } from "../../bridge";
 
 const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
@@ -234,6 +236,9 @@ type EngineListRow = {
   cli_key_env?: string;
   cli_key_mask?: string;
   suggested_key_env?: string;
+  keyless?: boolean;
+  base_url?: string;
+  auth_mode?: string;
   model?: string;
 };
 
@@ -318,7 +323,14 @@ export async function saveApiProvider(
     notify({ type: "ui/toast", text: "Enter your local keyring passphrase before saving the key" });
     return;
   }
-  const engineId = `byok-${sel}`;
+  // CV-141: the local Ollama entry saves under its canonical id and
+  // never touches the secret store.
+  const keylessLocal = sel === "ollama-local";
+  if (keylessLocal && !String(draft.model ?? "").trim()) {
+    notify({ type: "ui/toast", text: "Pick a local Ollama model first — Refresh to list installed models" });
+    return;
+  }
+  const engineId = keylessLocal ? "ollama-local" : `byok-${sel}`;
   let configSaved = false;
   try {
     await engineConfigSave(buildEngineConfig({ kind: "api", engine_id: engineId, base_url: baseUrl || undefined, model: draft.model }));
@@ -330,7 +342,7 @@ export async function saveApiProvider(
     await engineList();
     notifyEnginesChanged();
     notify({ type: "settings/setProvider", providerId: sel, patch: { name: label } });
-    notify({ type: "ui/toast", text: secret ? `Saved ${label} · key stored locally` : `Saved ${label}` });
+    notify({ type: "ui/toast", text: keylessLocal ? `Saved ${label} · no key needed` : secret ? `Saved ${label} · key stored locally` : `Saved ${label}` });
     clearPassphrase();
   } catch {
     if (configSaved) {
@@ -419,7 +431,7 @@ function providerDraftFor(s: SettingsState, pid: string) {
   const saved = (s as SettingsState & { providerDrafts?: Record<string, { baseUrl: string; maxTokens: string; model: string; memoryModel: string }> }).providerDrafts?.[pid];
   if (saved) return saved;
   const p = providerFor(pid);
-  return { baseUrl: p.baseUrl, maxTokens: "", model: p.models[0], memoryModel: "same" };
+  return { baseUrl: p.baseUrl, maxTokens: "", model: p.models[0] ?? "", memoryModel: "same" };
 }
 
 /// 原型 cliLogoBox()（L6713）：tint 按首字符奇偶。
@@ -505,6 +517,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   }>({});
   const cliTestStates = useCliTestStates();
   const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
+  // CV-141 local Ollama probe state: models come only from a live probe.
+  const [ollamaProbe, setOllamaProbe] = useState<OllamaLocalProbeResult | null>(null);
+  const [ollamaProbing, setOllamaProbing] = useState(false);
+  const [ollamaModel, setOllamaModel] = useState("");
+  const ollamaProbeSeqRef = useRef(0);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
   const [mediaPassphrase, setMediaPassphrase] = useState("");
   const [mediaSelectedForm, setMediaSelectedForm] = useState<"image" | "video" | "audio" | "music" | null>(null);
@@ -926,6 +943,43 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
       void refreshEngines();
     }
   }, [section, providerTab, refreshEngines]);
+
+  // CV-141: probe local Ollama when its chip is selected. A sequence
+  // guard drops stale responses; failure renders honest guidance.
+  const probeOllamaLocal = useCallback(async () => {
+    const seq = ++ollamaProbeSeqRef.current;
+    setOllamaProbing(true);
+    try {
+      const result = await engineOllamaLocalProbe({});
+      if (ollamaProbeSeqRef.current !== seq) return;
+      setOllamaProbe(result);
+      setOllamaModel((prev) =>
+        prev && result.models.includes(prev) ? prev : (result.models[0] ?? prev),
+      );
+    } catch {
+      if (ollamaProbeSeqRef.current !== seq) return;
+      setOllamaProbe({
+        status: "not_running",
+        base_url: "http" + "://127.0.0.1:11434/v1",
+        models: [],
+        embedding_only_count: 0,
+        guidance:
+          "Ollama is not running on this device. Install Ollama from ollama.com, start it, pull a model (for example: ollama pull qwen3:8b), then Refresh. No API key is needed.",
+      });
+    } finally {
+      if (ollamaProbeSeqRef.current === seq) setOllamaProbing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      section === "models" &&
+      providerTab === "api-providers" &&
+      s.selectedProviderId === "ollama-local"
+    ) {
+      void probeOllamaLocal();
+    }
+  }, [section, providerTab, s.selectedProviderId, probeOllamaLocal]);
 
   // CV-58: marketing calendar regions. Stored as the raw encode() string in
   // an independent localStorage key; malformed values fall back to the default.
@@ -2378,7 +2432,19 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     const d = providerDraftFor(s, sel);
     const savedEngine = apiEngineRows.find((e) => e.engine_id === `byok-${sel}` || e.engine_id === sel);
     const hasKey = Boolean(savedEngine?.key_configured);
-    const models = p.models && p.models.length ? p.models : ["custom-model"];
+    // CV-141: keyless local provider — models only from the live probe.
+    const keylessLocal = Boolean(p.keyless);
+    const probedModels = ollamaProbe?.models ?? [];
+    const savedModel = savedEngine?.model?.trim() ?? "";
+    const models = keylessLocal
+      ? Array.from(new Set([...probedModels, ...(savedModel ? [savedModel] : [])]))
+      : p.models && p.models.length ? p.models : ["custom-model"];
+    const selectedOllamaModel =
+      ollamaModel && models.includes(ollamaModel)
+        ? ollamaModel
+        : savedModel && models.includes(savedModel)
+          ? savedModel
+          : (probedModels[0] ?? "");
     return (
       <>
         <p className="section-sub" data-testid="setApiProvidersModeHint" style={{ marginBottom: "10px" }}>
@@ -2387,7 +2453,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="prov-chip-grid">
           {BYOK_PROVIDERS.map((x) => {
             const dotOn = apiEngineRows.some(
-              (e) => (e.engine_id === `byok-${x.id}` || e.engine_id === x.id) && e.key_configured,
+              (e) =>
+                (e.engine_id === `byok-${x.id}` || e.engine_id === x.id) &&
+                (x.keyless ? true : e.key_configured),
             );
             return (
               <button
@@ -2412,15 +2480,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
         <div className="cli-provider-card od-stack" style={{ "--od-gap": "12px" } as CSSProperties}>
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
-              <strong style={{ fontSize: "14px" }}>{p.label} API</strong>
-              <span className="badge-pill badge-neutral" title="Endpoint type">OpenAI-compatible</span>
+              <strong style={{ fontSize: "14px" }}>{keylessLocal ? p.label : `${p.label} API`}</strong>
+              <span className="badge-pill badge-neutral" title="Endpoint type">{keylessLocal ? "Local · OpenAI-compatible" : "OpenAI-compatible"}</span>
             </div>
-            <span className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`} data-testid="setProviderKeyBadge">
-              {hasKey ? (savedEngine?.key_locked === true ? "Key saved on this device · Unlock required" : savedEngine?.key_locked === false ? "Key saved on this device · Unlocked" : "Key saved on this device") : "Not configured yet"}
+            <span className={`badge-pill ${hasKey || (keylessLocal && savedEngine) ? "badge-active" : "badge-neutral"}`} data-testid="setProviderKeyBadge">
+              {keylessLocal
+                ? savedEngine
+                  ? "Saved · No key needed"
+                  : "No key needed"
+                : hasKey ? (savedEngine?.key_locked === true ? "Key saved on this device · Unlock required" : savedEngine?.key_locked === false ? "Key saved on this device · Unlocked" : "Key saved on this device") : "Not configured yet"}
             </span>
           </div>
           <div className="prov-warn">
-            Complete the required fields to save this provider. Your current setup will remain active.{hasKey ? " A key for this provider is already on this device — saving again replaces it." : ""}
+            {keylessLocal
+              ? "Runs on this device — free and private, no API key. Crevv only lists models your local Ollama really has."
+              : <>Complete the required fields to save this provider. Your current setup will remain active.{hasKey ? " A key for this provider is already on this device — saving again replaces it." : ""}</>}
           </div>
 
           <div>
@@ -2430,6 +2504,31 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             </DarkSelect>
           </div>
 
+          {keylessLocal ? (
+            <div className="card-subtle od-stack" style={{ "--od-gap": "6px", padding: "11px 12px" } as CSSProperties} data-testid="setOllamaLocalStatus">
+              <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                <strong style={{ fontSize: "12.5px" }}>
+                  {ollamaProbing
+                    ? "Checking local Ollama…"
+                    : ollamaProbe?.status === "running"
+                      ? `Ollama is running · ${probedModels.length} model${probedModels.length === 1 ? "" : "s"} installed`
+                      : ollamaProbe?.status === "no_models"
+                        ? "Ollama is running · no chat models yet"
+                        : "Ollama is not running"}
+                </strong>
+                <button type="button" className="pill-btn pill-outline pill-sm" data-testid="setOllamaLocalRefresh" disabled={ollamaProbing} onClick={() => void probeOllamaLocal()}>
+                  {ollamaProbing ? "Checking…" : "Refresh"}
+                </button>
+              </div>
+              <span style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                {ollamaProbe?.guidance ??
+                  "Crevv checks your local Ollama and lists only the models it really has. No API key is needed."}
+                {ollamaProbe && ollamaProbe.embedding_only_count > 0
+                  ? ` (${ollamaProbe.embedding_only_count} embedding-only model${ollamaProbe.embedding_only_count === 1 ? "" : "s"} not listed — they cannot chat.)`
+                  : ""}
+              </span>
+            </div>
+          ) : (
           <div>
             <label className="field-label" htmlFor="providerApiKey">API key <span className="req">*</span></label>
             <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
@@ -2459,6 +2558,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
             </div>
             <div className="field-hint">Required to encrypt and store the key locally; never uploaded.</div>
           </div>
+          )}
 
           <div>
             <label className="field-label" htmlFor="providerBaseUrl">Base URL <span className="req">*</span></label>
@@ -2477,9 +2577,30 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
 
           <div>
             <label className="field-label" htmlFor="providerModelSelect">Model <span className="req">*</span></label>
-            <DarkSelect className="select" id="providerModelSelect" value={(d as Record<string, string>).model ?? d.model} data-testid="setProviderModel" onChange={(e) => patchDraft(sel, "model", e.target.value)}>
-              {models.map((m) => <option value={m} key={m}>{m}</option>)}
+            <DarkSelect
+              className="select"
+              id="providerModelSelect"
+              value={keylessLocal ? selectedOllamaModel : ((d as Record<string, string>).model ?? d.model)}
+              data-testid="setProviderModel"
+              disabled={keylessLocal && models.length === 0}
+              onChange={(e) => {
+                if (keylessLocal) setOllamaModel(e.target.value);
+                patchDraft(sel, "model", e.target.value);
+              }}
+            >
+              {keylessLocal && models.length === 0 ? (
+                <option value="">No local models found</option>
+              ) : (
+                models.map((m) => (
+                  <option value={m} key={m}>
+                    {keylessLocal && savedModel === m && !probedModels.includes(m) ? `${m} (saved, not in local list)` : m}
+                  </option>
+                ))
+              )}
             </DarkSelect>
+            {keylessLocal ? (
+              <div className="field-hint">Models installed in your local Ollama. Nothing is downloaded by Crevv.</div>
+            ) : null}
           </div>
 
           <div className="card-subtle od-stack" style={{ "--od-gap": "6px", padding: "11px 12px" } as CSSProperties}>
@@ -2493,23 +2614,26 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
           </div>
 
           <div className="od-row" style={{ justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>No shared pool, no demo token. A blank key saves nothing.</span>
+            <span style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>{keylessLocal ? "Free and private — generation stays on this device." : "No shared pool, no demo token. A blank key saves nothing."}</span>
             <div className="od-cluster">
               <span
-                className={`badge-pill ${hasKey ? "badge-active" : "badge-neutral"}`}
+                className={`badge-pill ${hasKey || (keylessLocal && savedEngine) ? "badge-active" : "badge-neutral"}`}
                 data-testid="setProviderTest"
               >
-                {hasKey ? "Key saved" : "No key saved"}
+                {keylessLocal ? (savedEngine ? "Saved · No key needed" : "No key needed") : hasKey ? "Key saved" : "No key saved"}
               </span>
               <button
                 type="button"
                 className="pill-btn pill-dark pill-sm"
                 data-testid="setProviderSave"
+                disabled={keylessLocal && !selectedOllamaModel}
                 onClick={() => {
                   void saveApiProvider(
                     sel,
                     p.label,
-                    { baseUrl: d.baseUrl, model: d.model, secret: providerApiKeyDraft },
+                    keylessLocal
+                      ? { baseUrl: d.baseUrl || p.baseUrl, model: selectedOllamaModel, secret: "" }
+                      : { baseUrl: d.baseUrl, model: d.model, secret: providerApiKeyDraft },
                     providerPassphrase,
                     () => {
                       setProviderApiKeyDraft("");
@@ -2520,7 +2644,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                   );
                 }}
               >
-                {hasKey ? "Update provider" : "Save provider"}
+                {keylessLocal ? (savedEngine ? "Update Ollama (Local)" : "Save Ollama (Local)") : hasKey ? "Update provider" : "Save provider"}
               </button>
             </div>
           </div>
@@ -2533,18 +2657,18 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px", background: "var(--ground-subtle)", padding: "9px 11px", borderRadius: "10px", border: "1px solid var(--rule-light)" }} key={eng.engine_id} data-testid={`setSavedApiRow-${eng.engine_id}`}>
                 <div style={{ minWidth: 0 }}>
                   <div className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
-                    <strong style={{ fontSize: "12.5px" }}>{eng.engine_id}</strong>
-                    <span className={`badge-pill ${eng.key_configured ? "badge-active" : "badge-neutral"}`}>
-                      {eng.key_configured ? "Saved on this device" : "No key saved"}
+                    <strong style={{ fontSize: "12.5px" }}>{eng.keyless ? eng.name : eng.engine_id}</strong>
+                    <span className={`badge-pill ${eng.key_configured || eng.keyless ? "badge-active" : "badge-neutral"}`}>
+                      {eng.keyless ? "No key needed · Local" : eng.key_configured ? "Saved on this device" : "No key saved"}
                     </span>
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: "var(--ink-muted)", marginTop: "2px" }}>
-                    {eng.name}{eng.model ? ` · ${eng.model}` : ""}
+                    {eng.keyless ? `${eng.base_url ?? eng.name}${eng.model ? ` · ${eng.model}` : ""}` : `${eng.name}${eng.model ? ` · ${eng.model}` : ""}`}
                   </div>
                 </div>
                 <div className="od-cluster">
                   <span
-                    className={`badge-pill ${eng.key_configured ? "badge-active" : "badge-neutral"}`}
+                    className={`badge-pill ${eng.key_configured || eng.keyless ? "badge-active" : "badge-neutral"}`}
                     data-testid={`setKeyTest-${eng.engine_id}`}
                   >
                     {apiKeyStatusLabel(eng)}

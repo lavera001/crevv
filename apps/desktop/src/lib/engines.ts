@@ -87,6 +87,7 @@ export function cliKeyModeLabel(
 }
 
 export function apiKeyStatusLabel(engine: Partial<EngineListRow> | null | undefined): string {
+  if (engine?.keyless) return "No key needed · Local";
   if (!engine?.key_configured) return "No key configured";
   if (engine.key_locked === true) return "Key saved · Unlock required";
   if (engine.key_locked === false) return "Key saved · Unlocked";
@@ -145,6 +146,9 @@ export function engineDisplayName(
 ): string {
   if (!engine) return fallback;
   if (engine.kind === "api") {
+    if (engine.keyless && (engine.engine_id === "ollama-local" || engine.name?.trim() === "Ollama (Local)")) {
+      return "Ollama (Local)";
+    }
     return engine.name?.trim() || engine.engine_id?.trim() || fallback;
   }
   const rawName = engine.name?.trim() ?? "";

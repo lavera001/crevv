@@ -128,13 +128,25 @@ fn run_api_generation(
     prompt: &str,
     sink: &mut dyn FrameSink,
 ) -> Result<(), DraftError> {
-    if key.is_empty() {
+    // CV-141 keyless local route: an empty key is allowed only for a
+    // loopback endpoint, and a stored key is never sent to loopback
+    // (forced empty here as defence in depth, whatever the caller
+    // passed). Remote endpoints keep requiring a key exactly as before.
+    let keyless = crate::engine::ollama_local::is_keyless_loopback_endpoint(base_url);
+    if key.is_empty() && !keyless {
         return Err(DraftError::EngineCold("Engine key is not set".into()));
     }
+    let effective_key: &[u8] = if keyless { &[] } else { key };
+    let request_url = if keyless {
+        crate::engine::ollama_local::keyless_chat_completions_url(base_url)
+            .unwrap_or_else(|| base_url.to_string())
+    } else {
+        base_url.to_string()
+    };
     let endpoint: DraftEndpoint =
-        validate_draft_endpoint(base_url, allow_private).map_err(DraftError::InvalidParam)?;
+        validate_draft_endpoint(&request_url, allow_private).map_err(DraftError::InvalidParam)?;
     let client = DraftHttpClient::new(endpoint);
-    let key_str = String::from_utf8_lossy(key).to_string();
+    let key_str = String::from_utf8_lossy(effective_key).to_string();
     let body = serde_json::json!({
         "model": model,
         "stream": true,

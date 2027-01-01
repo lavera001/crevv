@@ -139,6 +139,9 @@ function engineOptionLabel(engine: EngineListRow): string {
   if (engine.kind === "cli" && engine.installed !== true) {
     return `${label} · ${kindLabel} (not installed)`;
   }
+  if (engine.kind === "api" && engine.keyless === true) {
+    return `${label} · Local (no key needed)`;
+  }
   if (engine.kind === "api" && engine.key_configured !== true) {
     return `${label} · ${kindLabel} (no key configured)`;
   }

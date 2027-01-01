@@ -29,7 +29,7 @@ pub use crevv_core::external_url::{
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 41] = [
+pub const BRIDGE_METHODS: [&str; 42] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -55,6 +55,7 @@ pub const BRIDGE_METHODS: [&str; 41] = [
     "engine.cli.install.cancel",
     "engine.cli.install.current",
     "engine.cli.models",
+    "engine.ollama_local.probe",
     "engine.test_cli",
     "engine.cli.login.start",
     "engine.cli.login.poll",
@@ -479,6 +480,11 @@ pub fn engine_cli_models(params: serde_json::Value) -> BridgeResponse {
     forward("engine.cli.models", params)
 }
 
+/// CV-141: probe a local Ollama for its real installed models (loopback only).
+pub fn engine_ollama_local_probe(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.ollama_local.probe", params)
+}
+
 /// Send a short real connection-test prompt to a local CLI.
 pub fn engine_test_cli(params: serde_json::Value) -> BridgeResponse {
     forward("engine.test_cli", params)
@@ -648,7 +654,7 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
 }
 
 // --- Media provider, secret, artifact & host-script forwards --------------
-// Kept outside the fixed 41-method BRIDGE_METHODS contract (same as workbench.*
+// Kept outside the fixed 42-method BRIDGE_METHODS contract (same as workbench.*
 // / social.* / backup.*).
 
 pub fn media_provider_list() -> BridgeResponse {
@@ -840,7 +846,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 41);
+        assert_eq!(BRIDGE_METHODS.len(), 42);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -869,6 +875,7 @@ mod tests {
                 "engine.cli.install.cancel",
                 "engine.cli.install.current",
                 "engine.cli.models",
+                "engine.ollama_local.probe",
                 "engine.test_cli",
                 "engine.cli.login.start",
                 "engine.cli.login.poll",
@@ -1010,6 +1017,7 @@ mod tests {
             "bridge_engine_cli_install_cancel",
             "bridge_engine_cli_install_current",
             "bridge_engine_cli_models",
+            "bridge_engine_ollama_local_probe",
             "bridge_engine_test_cli",
             "bridge_engine_cli_login_start",
             "bridge_engine_cli_login_poll",
@@ -1053,6 +1061,7 @@ mod tests {
             "engine_cli_install_cancel",
             "engine_cli_install_current",
             "engine_cli_models",
+            "engine_ollama_local_probe",
             "engine_test_cli",
             "engine_cli_login_start",
             "engine_cli_login_poll",
