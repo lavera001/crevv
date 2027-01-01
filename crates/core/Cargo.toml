@@ -14,6 +14,10 @@ name = "crevv-core"
 path = "src/bin/crevv-core.rs"
 
 [[bin]]
+name = "crevv"
+path = "src/bin/crevv.rs"
+
+[[bin]]
 name = "crevv-bench"
 path = "src/bin/crevv-bench.rs"
 
