@@ -93,7 +93,7 @@ pub fn error_hint(code: i64, method: Option<&str>) -> Option<&'static str> {
         -32002 => Some("MCP session is not ready: connect it on the Tools page first"),
         -32003 => Some("MCP peer protocol error: check peer response details"),
         -32000 => Some("Core request failed: retry or restart the core"),
-        -32004 => Some("Crevv engine is restarting. Please retry in a moment."),
+        -32004 => Some("Crevv is restarting. Please retry in a moment."),
         -32005 => Some("Tool probe failed: check configuration or connect on the Tools page"),
         _ => None,
     }
@@ -899,7 +899,7 @@ mod tests {
         );
         assert_eq!(
             error_hint(-32004, None),
-            Some("Crevv engine is restarting. Please retry in a moment.")
+            Some("Crevv is restarting. Please retry in a moment.")
         );
         assert_eq!(
             error_hint(-32005, None),
