@@ -117,7 +117,7 @@ describe("Wave 3 & Wave 4", () => {
     expect(document.body.textContent).toContain("Warm pour-over coffee notes");
   });
 
-  it("C11: Sidebar shows active Persona badge and Persona view exposes Open Space", async () => {
+  it("C11: Sidebar has no duplicate Persona badge and Persona view exposes Open Space", async () => {
     const navs: string[] = [];
     const view = render(
       <SampleWorkbenchProvider>
@@ -128,9 +128,9 @@ describe("Wave 3 & Wave 4", () => {
       </SampleWorkbenchProvider>,
     );
     await act(async () => { await Promise.resolve(); });
-    const badge = view.getByTestId("sidebarPersonaBadge");
-    expect(badge.textContent).toContain("Persona");
-    await act(async () => { badge.click(); });
+    expect(document.querySelector('[data-testid="sidebarPersonaBadge"]')).toBeNull();
+    expect(view.getByTestId("sidebarSpaceBtn")).toBeTruthy();
+    await act(async () => { view.getByTestId("nav-persona").click(); });
     expect(navs).toContain("persona");
     expect(view.getByTestId("personaOpenSpaceBtn")).toBeTruthy();
   });

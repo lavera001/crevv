@@ -60,7 +60,7 @@ function SignalProbe() {
 }
 
 describe("UXUI improvements", () => {
-  it("places active Persona pill in bottom-left workspace stack and syncs activeNav", async () => {
+  it("shows only the workspace row in bottom-left stack, no duplicate Persona pill", async () => {
     const navs: string[] = [];
     const view = render(
       <SampleWorkbenchProvider>
@@ -69,16 +69,12 @@ describe("UXUI improvements", () => {
       </SampleWorkbenchProvider>,
     );
     await act(async () => { await Promise.resolve(); });
-
-    const sidebarTop = document.querySelector(".sidebar-top");
+    expect(document.querySelector('[data-testid="sidebarPersonaBadge"]')).toBeNull();
     const bottomStack = document.querySelector(".sidebar-bottom-stack");
-    const personaBadge = view.getByTestId("sidebarPersonaBadge");
-    expect(sidebarTop).toBeTruthy();
-    expect(bottomStack).toBeTruthy();
-    expect(sidebarTop!.contains(personaBadge)).toBe(false);
-    expect(bottomStack!.contains(personaBadge)).toBe(true);
-
-    await act(async () => { personaBadge.click(); });
+    const spaceBtn = view.getByTestId("sidebarSpaceBtn");
+    expect(bottomStack!.contains(spaceBtn)).toBe(true);
+    expect(spaceBtn.getAttribute("title")).toBe("Switch Persona & Projects");
+    await act(async () => { view.getByTestId("nav-persona").click(); });
     expect(navs).toContain("persona");
     expect(view.getByTestId("active-nav-probe").textContent).toBe("persona");
   });
