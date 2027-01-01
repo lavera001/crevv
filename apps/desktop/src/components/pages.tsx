@@ -23,7 +23,7 @@ export function HomePage() {
           } catch (error) {
             const unreachable =
               (error instanceof BridgeCallError && error.code === -32004) ||
-              (error instanceof Error && error.message.includes("Crevv engine is restarting"));
+              (error instanceof Error && error.message.includes("Crevv is restarting"));
             if (!unreachable || attempt >= 20 || cancelled) throw error;
             await new Promise((resolve) => setTimeout(resolve, 500));
           }
