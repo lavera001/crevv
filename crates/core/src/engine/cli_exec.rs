@@ -97,6 +97,8 @@ pub struct CliExecRequest {
     pub extra_args: Vec<String>,
     pub workdir: PathBuf,
     pub timeout: Duration,
+    /// CV-129 explicit per-CLI key env, injected only into this child.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,11 +610,22 @@ fn run_raw_command(
     workdir: Option<&Path>,
     timeout: Duration,
     cancel_check: &dyn Fn() -> bool,
+) -> Result<(ExitStatus, String, String, bool, u64), CliExecError> { run_raw_command_env(display_name,binary_path,args,workdir,timeout,cancel_check,&[]) }
+fn run_raw_command_env(
+    display_name: &str,
+    binary_path: &Path,
+    args: &[String],
+    workdir: Option<&Path>,
+    timeout: Duration,
+    cancel_check: &dyn Fn() -> bool,
+    env: &[(String,String)],
 ) -> Result<(ExitStatus, String, String, bool, u64), CliExecError> {
     let started = Instant::now();
     let mut cmd = Command::new(binary_path);
     cmd.args(args)
-        .env("PATH", augmented_path(Some(binary_path)))
+        .env("PATH", augmented_path(Some(binary_path)));
+    for (k,v) in env { cmd.env(k,v); }
+    cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -746,13 +759,14 @@ pub fn run_cli_oneshot(
         &req.extra_args,
     )?;
 
-    let (status, stdout, stderr, stdout_ovf, latency_ms) = run_raw_command(
+    let (status, stdout, stderr, stdout_ovf, latency_ms) = run_raw_command_env(
         &req.display_name,
         &req.binary_path,
         &args,
         Some(&req.workdir),
         req.timeout,
         cancel_check,
+        &req.env,
     )?;
 
     if !status.success() {
@@ -938,6 +952,7 @@ pub fn test_cli(root: &Path, params: &CliTestParams) -> Result<CliTestResult, En
         extra_args: saved_args,
         workdir,
         timeout: CLI_TEST_TIMEOUT,
+            env: Vec::new(),
     };
 
     match run_cli_oneshot(&req, &|| false) {
@@ -1321,6 +1336,7 @@ mod tests {
                 extra_args: vec![],
                 workdir: work.clone(),
                 timeout: Duration::from_secs(20),
+            env: Vec::new(),
             },
             &|| false,
         )
@@ -1347,6 +1363,7 @@ mod tests {
                 extra_args: vec![],
                 workdir: work.clone(),
                 timeout: Duration::from_secs(20),
+            env: Vec::new(),
             },
             &|| false,
         )
@@ -1364,6 +1381,7 @@ mod tests {
                 extra_args: vec![],
                 workdir: work,
                 timeout: Duration::from_millis(150),
+            env: Vec::new(),
             },
             &|| false,
         )
@@ -1539,5 +1557,22 @@ mod tests {
     fn timeout_constant_is_below_bridge_read_timeout() {
         assert!(CLI_TEST_TIMEOUT < Duration::from_secs(60));
         assert_eq!(CLI_GEN_TIMEOUT, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn oneshot_injects_explicit_per_cli_key_env_only() {
+        let tmp = tempdir().unwrap();
+        let bin = tmp.path().join("bin"); let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bin).unwrap(); std::fs::create_dir_all(&work).unwrap();
+        let cli = write_exec(&bin, "pi", "#!/bin/sh\nif [ -n \"$CREVV_CLI_API_KEY\" ]; then echo KEY_PRESENT; else echo KEY_ABSENT; fi\n");
+        let base = CliExecRequest { cli_id: "pi".into(), display_name: "Pi".into(), binary_path: cli, prompt: "hi".into(), model: None, extra_args: vec![], workdir: work, timeout: Duration::from_secs(20), env: vec![] };
+        // Mode 1 own login: no env.
+        assert!(run_cli_oneshot(&base, &|| false).unwrap().text.contains("KEY_ABSENT"));
+        // Mode 3 explicit per-CLI key.
+        let mut with_key = base.clone();
+        with_key.env = vec![("CREVV_CLI_API_KEY".into(), "canary-value".into())];
+        let out = run_cli_oneshot(&with_key, &|| false).unwrap();
+        assert!(out.text.contains("KEY_PRESENT"));
+        assert!(!out.text.contains("canary-value"));
     }
 }

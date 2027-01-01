@@ -1557,6 +1557,7 @@ mod tests {
                 model: Some("gpt-test".into()),
                 price_per_call_usd: None,
                 key_ref: Some("file://~/.crevv/keys/byok-openai.key".into()),
+                cli_key_env: None,
                 allow_private: false,
                 created_at: None,
                 updated_at: None,

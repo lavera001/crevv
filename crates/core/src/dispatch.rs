@@ -651,6 +651,7 @@ enum DraftJob {
         program: String,
         model: Option<String>,
         args: Vec<String>,
+        env: Vec<(String, String)>,
     },
     Media(MediaJobSpec),
 }
@@ -1001,6 +1002,7 @@ impl Core {
             "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
             "engine.secret.unlock" => self.engine_secret_unlock(request),
+            "engine.secret.delete" => self.engine_secret_delete(request),
             "social.platforms" => self.social_platforms(request),
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
@@ -2434,6 +2436,40 @@ impl Core {
                             }
                         },
                     };
+                    // CV-129 mode 3: explicit per-CLI key only; mode 1
+                    // (own login, no key) injects nothing.
+                    let (env, cli_secret) =
+                        if crate::engine::secret::has_key(&key_root, &entry.engine_id) {
+                            match self.unlocked_keys.get(&entry.engine_id) {
+                                Some(key) => {
+                                    let k = String::from_utf8_lossy(key).to_string();
+                                    let name = entry.cli_key_env.clone().unwrap_or_else(|| {
+                                        crate::engine::default_cli_key_env(
+                                            entry.cli_id.as_deref(),
+                                        )
+                                        .to_string()
+                                    });
+                                    (vec![(name, k.clone())], k)
+                                }
+                                None => {
+                                    return (
+                                        error_with_data(
+                                            request.id,
+                                            -32000,
+                                            "CLI key is locked. Enter your local passphrase to unlock",
+                                            serde_json::json!({
+                                                "kind": "secret_locked",
+                                                "scope": "engine",
+                                                "engine_id": entry.engine_id,
+                                            }),
+                                        ),
+                                        AfterResponse::Continue,
+                                    );
+                                }
+                            }
+                        } else {
+                            (Vec::new(), String::new())
+                        };
                     (
                         DraftJob::Cli {
                             cli_id,
@@ -2441,8 +2477,9 @@ impl Core {
                             program,
                             model: entry.model.clone(),
                             args: entry.args.clone(),
+                            env,
                         },
-                        String::new(),
+                        cli_secret,
                     )
                 }
             };
@@ -2633,6 +2670,7 @@ impl Core {
                     program,
                     model,
                     args,
+                    env,
                 } => {
                     if sink.cancelled() {
                         return Err(DraftError::Cancelled);
@@ -2651,6 +2689,7 @@ impl Core {
                         extra_args: args,
                         workdir,
                         timeout: CLI_GEN_TIMEOUT,
+                        env,
                     };
                     let cancel_shared = Arc::clone(&job_shared);
                     match run_cli_oneshot(&req, &|| cancel_shared.is_cancelled()) {
@@ -7459,6 +7498,20 @@ impl Core {
         }
     }
 
+    fn engine_secret_delete(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params { #[serde(alias = "engineId")] engine_id: String }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => return (error(request.id, -32602, "Invalid engine.secret.delete params"), AfterResponse::Continue),
+        };
+        self.unlocked_keys.remove(&params.engine_id);
+        let root = self.config_root(); let key_root = self.key_root();
+        match crate::engine::engine_secret_delete(&root, &key_root, &params.engine_id) {
+            Ok(deleted) => (ok(request.id, serde_json::json!({ "deleted": deleted })), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.secret.delete", err), AfterResponse::Continue),
+        }
+    }
     /// `engine.secret.unlock`: decrypt an on-disk api key into in-memory
     /// `unlocked_keys`. Never returns or echoes the key or passphrase.
     fn engine_secret_unlock(
@@ -13412,6 +13465,7 @@ printf 'cli:%s\n' "$prompt"
             model: Some(Some("valid-model-name".into())),
             price_per_call_usd: Some(0.42),
             key_ref: None,
+            cli_key_env: None,
             allow_private: false,
             set_active: None,
         };
@@ -13491,6 +13545,7 @@ printf 'cli:%s\n' "$prompt"
                 model: Some(Some("valid-model-name".into())),
                 price_per_call_usd: None,
                 key_ref: None,
+                cli_key_env: None,
                 allow_private: false,
                 set_active: None,
             },
@@ -14694,6 +14749,7 @@ printf 'cli:%s\n' "$prompt"
                 model: Some("gpt-test".into()),
                 price_per_call_usd: None,
                 key_ref: None,
+                cli_key_env: None,
                 allow_private: false,
                 created_at: None,
                 updated_at: None,
