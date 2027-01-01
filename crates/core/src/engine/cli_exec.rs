@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::cli_catalog::{
-    builtin_models, is_cli_supported, lookup_cli, process_tree, resolve_cli_for_entry, CliGroup,
-    CliScanParams, CliScanStatus, scan_clis,
+    builtin_models, is_cli_supported, lookup_cli, process_tree, resolve_cli_for_entry,
+    scrub_provider_key_env, CliGroup, CliScanParams, CliScanStatus, scan_clis,
 };
 use crate::engine::{load_engine_config, EngineError, EngineKind};
 
@@ -88,7 +88,7 @@ impl std::fmt::Display for CliExecError {
 
 impl std::error::Error for CliExecError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CliExecRequest {
     pub cli_id: String,
     pub display_name: String,
@@ -98,6 +98,28 @@ pub struct CliExecRequest {
     pub extra_args: Vec<String>,
     pub workdir: PathBuf,
     pub timeout: Duration,
+    /// CV-129 explicit per-CLI key env (name, value) set on the child only,
+    /// after scrubbing every provider-key var. Empty = own-login mode.
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for CliExecRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliExecRequest")
+            .field("cli_id", &self.cli_id)
+            .field("display_name", &self.display_name)
+            .field("binary_path", &self.binary_path)
+            .field("model", &self.model)
+            .field("extra_args", &self.extra_args)
+            .field("workdir", &self.workdir)
+            .field("timeout", &self.timeout)
+            // Env values may be keys: names only, never values.
+            .field(
+                "env_names",
+                &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -673,10 +695,17 @@ fn run_raw_command(
     args: &[String],
     workdir: Option<&Path>,
     timeout: Duration,
+    env: &[(String, String)],
     cancel_check: &dyn Fn() -> bool,
 ) -> Result<(ExitStatus, String, String, bool, u64), CliExecError> {
     let started = Instant::now();
     let mut cmd = Command::new(binary_path);
+    // CV-129 scrub-then-set on every CLI spawn: no inherited provider key,
+    // only the explicitly configured per-CLI key (if any) is visible.
+    scrub_provider_key_env(&mut cmd);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
     cmd.args(args)
         .env("PATH", augmented_path(Some(binary_path)))
         .stdin(Stdio::null())
@@ -818,6 +847,7 @@ pub fn run_cli_oneshot(
         &args,
         Some(&req.workdir),
         req.timeout,
+        &req.env,
         cancel_check,
     )?;
 
@@ -899,6 +929,7 @@ pub(crate) fn resolve_binary_for_cli(
 
     let scan = scan_clis(
         root,
+        &crate::engine::secret::KeyRoot::under(root.join("keys")),
         &CliScanParams {
             custom_paths: Default::default(),
             include_version: false,
@@ -934,7 +965,11 @@ pub(crate) fn resolve_binary_for_cli(
 }
 
 /// Real connection test for `engine.test_cli`. Does not modify `engines.json`.
-pub fn test_cli(root: &Path, params: &CliTestParams) -> Result<CliTestResult, EngineError> {
+pub fn test_cli(
+    root: &Path,
+    params: &CliTestParams,
+    env: Vec<(String, String)>,
+) -> Result<CliTestResult, EngineError> {
     let cli_id = params.cli_id.trim();
     if cli_id.is_empty() {
         return Err(EngineError::InvalidParam("cli_id cannot be empty".into()));
@@ -1004,6 +1039,7 @@ pub fn test_cli(root: &Path, params: &CliTestParams) -> Result<CliTestResult, En
         extra_args: saved_args,
         workdir,
         timeout: CLI_TEST_TIMEOUT,
+        env,
     };
 
     match run_cli_oneshot(&req, &|| false) {
@@ -1124,13 +1160,18 @@ fn global_models_cache() -> &'static Arc<CliModelsCache> {
 /// Non-blocking, TTL-cached model listing for `engine.cli.models`.
 /// Returns immediately with cached live models (or built-in fallback) and
 /// refreshes in a background thread when missing, expired, or requested.
-pub fn list_cli_models(root: &Path, params: &CliModelsParams) -> Result<CliModelsResult, EngineError> {
+pub fn list_cli_models(
+    root: &Path,
+    params: &CliModelsParams,
+    env: Vec<(String, String)>,
+) -> Result<CliModelsResult, EngineError> {
     list_cli_models_with_cache(
         root,
         params,
         global_models_cache(),
         CLI_MODELS_CACHE_TTL,
         CLI_MODELS_TIMEOUT,
+        env,
     )
 }
 
@@ -1140,6 +1181,7 @@ fn list_cli_models_with_cache(
     cache: &Arc<CliModelsCache>,
     ttl: Duration,
     timeout: Duration,
+    env: Vec<(String, String)>,
 ) -> Result<CliModelsResult, EngineError> {
     let cli_id = params.cli_id.trim();
     if cli_id.is_empty() {
@@ -1227,6 +1269,7 @@ fn list_cli_models_with_cache(
                         &model_args,
                         workdir.as_deref(),
                         timeout,
+                        &env,
                         &|| false,
                     ) {
                         Ok((status, stdout, _stderr, false, _)) if status.success() => {
@@ -1360,7 +1403,7 @@ mod tests {
             let out = run_cli_oneshot(&CliExecRequest {
                 cli_id: (*id).into(), display_name: (*name).into(), binary_path: bin,
                 prompt: "-hi".into(), model: None, extra_args: vec![],
-                workdir: tmp.path().to_path_buf(), timeout: Duration::from_secs(20),
+                workdir: tmp.path().to_path_buf(), timeout: Duration::from_secs(20), env: vec![],
             }, &|| false).unwrap();
             assert!(out.text.contains("-hi"), "{id}: {}", out.text);
         }
@@ -1430,7 +1473,7 @@ mod tests {
                 model: Some("test-model".into()),
                 extra_args: vec![],
                 workdir: work.clone(),
-                timeout: Duration::from_secs(20),
+                timeout: Duration::from_secs(20), env: vec![],
             },
             &|| false,
         )
@@ -1456,7 +1499,7 @@ mod tests {
                 model: None,
                 extra_args: vec![],
                 workdir: work.clone(),
-                timeout: Duration::from_secs(20),
+                timeout: Duration::from_secs(20), env: vec![],
             },
             &|| false,
         )
@@ -1473,13 +1516,67 @@ mod tests {
                 model: None,
                 extra_args: vec![],
                 workdir: work,
-                timeout: Duration::from_millis(150),
+                timeout: Duration::from_millis(150), env: vec![],
             },
             &|| false,
         )
         .unwrap_err();
         assert_eq!(err.kind, CliExecErrorKind::Timeout);
         assert!(err.message.contains("could not answer within"));
+    }
+
+    #[test]
+    fn cv129_env_injected_only_when_explicit_and_provider_keys_scrubbed() {
+        let tmp = tempdir().unwrap();
+        let bin = write_exec(
+            tmp.path(),
+            "pi",
+            "#!/bin/sh\nif [ -n \"$ANTHROPIC_API_KEY\" ]; then a=set; else a=unset; fi\nif [ -n \"$OPENAI_API_KEY\" ]; then o=set; else o=unset; fi\nprintf 'ANTHROPIC=%s OPENAI=%s\\n' \"$a\" \"$o\"\n",
+        );
+        // A provider key in Crevv's own environment must never leak into a
+        // CLI child (own-login mode), and only the explicit per-CLI key is set.
+        std::env::set_var("OPENAI_API_KEY", "parent-env-canary");
+        let run = |env: Vec<(String, String)>| {
+            run_cli_oneshot(
+                &CliExecRequest {
+                    cli_id: "pi".into(),
+                    display_name: "Pi".into(),
+                    binary_path: bin.clone(),
+                    prompt: "hi".into(),
+                    model: None,
+                    extra_args: vec![],
+                    workdir: tmp.path().to_path_buf(),
+                    timeout: Duration::from_secs(20),
+                    env,
+                },
+                &|| false,
+            )
+            .unwrap()
+            .text
+        };
+        let own_login = run(vec![]);
+        let with_key = run(vec![(
+            "ANTHROPIC_API_KEY".into(),
+            "per-cli-canary-value".into(),
+        )]);
+        std::env::remove_var("OPENAI_API_KEY");
+        assert!(own_login.contains("ANTHROPIC=unset OPENAI=unset"), "{own_login}");
+        assert!(with_key.contains("ANTHROPIC=set OPENAI=unset"), "{with_key}");
+        assert!(!with_key.contains("per-cli-canary-value"));
+        assert!(!own_login.contains("parent-env-canary"));
+        // Debug never prints env values.
+        let req = CliExecRequest {
+            cli_id: "pi".into(),
+            display_name: "Pi".into(),
+            binary_path: bin,
+            prompt: "hi".into(),
+            model: None,
+            extra_args: vec![],
+            workdir: tmp.path().to_path_buf(),
+            timeout: Duration::from_secs(20),
+            env: vec![("ANTHROPIC_API_KEY".into(), "per-cli-canary-value".into())],
+        };
+        assert!(!format!("{req:?}").contains("per-cli-canary-value"));
     }
 
     #[test]
@@ -1496,6 +1593,7 @@ mod tests {
                 model: None,
                 custom_path: Some(fake_pi.display().to_string()),
             },
+            vec![],
         )
         .unwrap();
         assert!(ok_res.ok);
@@ -1509,6 +1607,7 @@ mod tests {
                 model: None,
                 custom_path: None,
             },
+            vec![],
         )
         .unwrap();
         assert!(!unsup.ok);
@@ -1569,6 +1668,7 @@ mod tests {
             &cache,
             Duration::from_secs(60),
             Duration::from_secs(5),
+            vec![],
         )
         .unwrap();
         assert!(started.elapsed() < Duration::from_millis(200), "must not block");
@@ -1576,9 +1676,11 @@ mod tests {
         assert!(!first.cached);
         assert_eq!(first.source, "builtin");
 
-        // Poll until background refresh completes.
+        // Poll until background refresh completes. Generous bound: under a
+        // full parallel suite (scrypt-heavy secret tests) the background
+        // spawn can be starved well past the fake CLI sleep.
         let mut live = first;
-        for _ in 0..40 {
+        for _ in 0..200 {
             std::thread::sleep(Duration::from_millis(30));
             live = list_cli_models_with_cache(
                 tmp.path(),
@@ -1586,6 +1688,7 @@ mod tests {
                 &cache,
                 Duration::from_secs(60),
                 Duration::from_secs(5),
+            vec![],
             )
             .unwrap();
             if !live.refreshing {
@@ -1607,6 +1710,7 @@ mod tests {
             &cache,
             Duration::from_secs(60),
             Duration::from_secs(5),
+            vec![],
         )
         .unwrap();
         assert!(hit.cached && !hit.refreshing && hit.source == "cli");
@@ -1622,6 +1726,7 @@ mod tests {
             &cache,
             Duration::from_secs(60),
             Duration::from_secs(5),
+            vec![],
         )
         .unwrap();
         assert!(refreshed.refreshing);
@@ -1640,6 +1745,7 @@ mod tests {
             &cache,
             Duration::from_secs(60),
             Duration::from_secs(5),
+            vec![],
         )
         .unwrap();
         assert!(!unsup.refreshing && !unsup.cached && unsup.source == "builtin");
@@ -1693,7 +1799,7 @@ mod tests {
             let out = run_cli_oneshot(&CliExecRequest {
                 cli_id: cli_id.into(), display_name: name.into(), binary_path: fake.clone(),
                 prompt: "Reply with exactly ok".into(), model: Some("model-x".into()),
-                extra_args: vec![], workdir: work.clone(), timeout: Duration::from_secs(20),
+                extra_args: vec![], workdir: work.clone(), timeout: Duration::from_secs(20), env: vec![],
             }, &|| false).unwrap_or_else(|e| panic!("{cli_id} oneshot: {}", e.message));
             assert!(out.text.starts_with("ok "), "{cli_id}: {}", out.text);
             assert!(out.text.contains("model-x"), "{cli_id}: {}", out.text);
@@ -1701,7 +1807,7 @@ mod tests {
             let res = test_cli(tmp.path(), &CliTestParams {
                 cli_id: cli_id.into(), model: None,
                 custom_path: Some(fake.display().to_string()),
-            }).unwrap();
+            }, vec![]).unwrap();
             assert!(res.ok, "{cli_id} test_cli: {:?}", res.error);
             assert_eq!(res.error_kind, None);
         }

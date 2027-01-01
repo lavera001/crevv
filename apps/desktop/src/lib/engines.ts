@@ -72,6 +72,20 @@ export function engineKindLabel(engine: EngineListRow): "CLI" | "API" {
   return engine.kind === "api" ? "API" : "CLI";
 }
 
+/// CV-129: the three key modes, in plain language. A CLI either uses its
+/// own sign-in, or an explicitly set per-CLI key; a BYOK API engine is a
+/// separate engine and its key is never passed to a CLI.
+export function cliKeyModeLabel(
+  engine: Partial<EngineListRow> | null | undefined,
+): string {
+  if (!engine?.key_configured) return "Uses this CLI's own sign-in";
+  const mask = engine.cli_key_mask ? ` ${engine.cli_key_mask}` : "";
+  const env = engine.cli_key_env ? ` via ${engine.cli_key_env}` : "";
+  if (engine.key_locked === true) return `Per-CLI key saved${mask}${env} · Unlock required`;
+  if (engine.key_locked === false) return `Per-CLI key saved${mask}${env} · Unlocked`;
+  return `Per-CLI key saved${mask}${env}`;
+}
+
 export function apiKeyStatusLabel(engine: Partial<EngineListRow> | null | undefined): string {
   if (!engine?.key_configured) return "No key configured";
   if (engine.key_locked === true) return "Key saved · Unlock required";

@@ -75,6 +75,13 @@ pub struct EngineEntry {
     /// lives only in the encrypted secret file (SPEC §3.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_ref: Option<String>,
+    /// CV-129 per-CLI explicit key: env var name the key is passed through
+    /// at spawn. CLI engines only; set only via `engine.secret.set`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_key_env: Option<String>,
+    /// CV-129 masked display of the per-CLI key (never the key itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_key_mask: Option<String>,
     #[serde(default)]
     /// api engines: connections to private-network addresses are refused
     /// unless the user opted in (SPEC §3.7 SSRF row).
@@ -97,6 +104,8 @@ impl EngineEntry {
             model: None,
             price_per_call_usd: None,
             key_ref: None,
+            cli_key_env: None,
+            cli_key_mask: None,
             allow_private: false,
             created_at: None,
             updated_at: None,
@@ -283,6 +292,35 @@ pub(crate) fn validate_price_per_call(price: Option<f64>) -> Result<(), String> 
     Ok(())
 }
 
+/// CV-129: masked key display, e.g. `••••wxyz`. Short keys reveal nothing.
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "••••".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("••••{tail}")
+}
+
+fn valid_key_mask(mask: &str) -> bool {
+    mask == "••••"
+        || (mask.starts_with("••••")
+            && mask.chars().count() == 8
+            && !mask.chars().any(|c| c.is_whitespace() || c.is_control()))
+}
+
+/// CV-129: per-CLI secrets live in a `cli/` namespace under the key root so
+/// they can never be confused with (or silently reuse) a BYOK api secret
+/// for an engine that happens to share an id.
+pub fn cli_key_root(key_root: &secret::KeyRoot) -> secret::KeyRoot {
+    secret::KeyRoot::under(key_root.dir().join("cli"))
+}
+
+/// Whether an explicit per-CLI key is configured for this engine.
+pub fn has_cli_key(key_root: &secret::KeyRoot, engine_id: &str) -> bool {
+    secret::has_key(&cli_key_root(key_root), engine_id)
+}
+
 /// Validate the full config: unique ids, non-empty required fields, and
 /// kind-appropriate fields.
 pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigError> {
@@ -331,6 +369,25 @@ pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigE
                         engine.engine_id
                     )));
                 }
+                match (&engine.cli_key_env, &engine.cli_key_mask) {
+                    (Some(env), Some(mask)) => {
+                        cli_catalog::validate_key_env_name(env)
+                            .map_err(EngineConfigError::new)?;
+                        if !valid_key_mask(mask) {
+                            return Err(EngineConfigError::new(format!(
+                                "Invalid engine config: CLI engine `{}` has a malformed cli key mask",
+                                engine.engine_id
+                            )));
+                        }
+                    }
+                    (None, None) => {}
+                    _ => {
+                        return Err(EngineConfigError::new(format!(
+                            "Invalid engine config: CLI engine `{}` cli key env and mask must be set together",
+                            engine.engine_id
+                        )));
+                    }
+                }
             }
             EngineKind::Api => {
                 let base = engine.base_url.as_deref().unwrap_or("").trim();
@@ -341,6 +398,12 @@ pub(crate) fn validate_config(config: &EngineConfig) -> Result<(), EngineConfigE
                     )));
                 }
                 validate_base_url(base).map_err(EngineConfigError::new)?;
+                if engine.cli_key_env.is_some() || engine.cli_key_mask.is_some() {
+                    return Err(EngineConfigError::new(format!(
+                        "Invalid engine config: API engine `{}` cannot set a per-CLI key",
+                        engine.engine_id
+                    )));
+                }
             }
         }
     }
@@ -399,6 +462,12 @@ pub struct EngineConfigSaveParams {
     pub price_per_call_usd: Option<f64>,
     #[serde(default, alias = "keyRef")]
     pub key_ref: Option<String>,
+    /// CV-129: rejected on save; per-CLI key fields are written only by
+    /// `engine.secret.set` / `engine.secret.delete`.
+    #[serde(default, alias = "cliKeyEnv")]
+    pub cli_key_env: Option<String>,
+    #[serde(default, alias = "cliKeyMask")]
+    pub cli_key_mask: Option<String>,
     /// api engines: opt-in for private-network targets. Defaults to refuse.
     #[serde(default, alias = "allowPrivate")]
     pub allow_private: bool,
@@ -437,6 +506,11 @@ pub fn save_engine_entry(
     }
     validate_price_per_call(params.price_per_call_usd)
         .map_err(EngineError::InvalidParam)?;
+    if params.cli_key_env.is_some() || params.cli_key_mask.is_some() {
+        return Err(EngineError::InvalidParam(
+            "Per-CLI key fields are set only via engine.secret.set".into(),
+        ));
+    }
     if params.kind == EngineKind::Cli {
         if params.price_per_call_usd.is_some() {
             return Err(EngineError::InvalidParam(format!(
@@ -632,6 +706,18 @@ pub struct EngineListEntry {
     /// CLI only: built-in fallback models for this CLI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builtin_models: Option<Vec<String>>,
+    /// CV-129 CLI only: env var the explicit per-CLI key passes through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_key_env: Option<String>,
+    /// CV-129 CLI only: masked per-CLI key display (never the key).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_key_mask: Option<String>,
+    /// CV-129 CLI only: default env var for a newly set per-CLI key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_key_env: Option<String>,
+    /// CV-129: explicit credential mode the core will use for this engine:
+    /// "cli_login" | "cli_api_key" | "byok_api".
+    pub auth_mode: &'static str,
 }
 
 /// Probe whether a CLI command exists on this machine via `PATH` search +
@@ -722,13 +808,26 @@ pub fn engine_list(
                     price_per_call_usd: None,
                     installed: Some(installed),
                     path,
-                    key_configured: None,
+                    key_configured: Some(has_cli_key(key_root, &engine.engine_id)),
+                    auth_mode: if has_cli_key(key_root, &engine.engine_id) {
+                        "cli_api_key"
+                    } else {
+                        "cli_login"
+                    },
                     key_locked: None,
                     model: engine.model.clone(),
-                    cli_id: cid,
+                    cli_id: cid.clone(),
                     active: Some(active_cli_id.as_deref() == Some(engine.engine_id.as_str())),
                     supported: Some(supported),
                     builtin_models: Some(models),
+                    cli_key_env: engine.cli_key_env.clone(),
+                    cli_key_mask: engine.cli_key_mask.clone(),
+                    suggested_key_env: Some(
+                        cli_catalog::suggested_key_env(
+                            cid.as_deref().unwrap_or(&engine.engine_id),
+                        )
+                        .to_string(),
+                    ),
                 });
             }
             EngineKind::Api => {
@@ -749,6 +848,10 @@ pub fn engine_list(
                     active: None,
                     supported: None,
                     builtin_models: None,
+                    cli_key_env: None,
+                    cli_key_mask: None,
+                    suggested_key_env: None,
+                    auth_mode: "byok_api",
                 });
             }
         }
@@ -798,14 +901,20 @@ pub fn delete_engine_entry(
         }
         save_engine_config(root, &config).map_err(EngineError::from)?;
     }
-    let secret_deleted = if removed_api || secret::has_key(key_root, engine_id) {
+    let api_deleted = if removed_api || secret::has_key(key_root, engine_id) {
         secret::delete_key(key_root, engine_id)?
+    } else {
+        false
+    };
+    // CV-129: a removed CLI engine's explicit key goes with it.
+    let cli_deleted = if has_cli_key(key_root, engine_id) {
+        secret::delete_key(&cli_key_root(key_root), engine_id)?
     } else {
         false
     };
     Ok(DeleteEngineResult {
         deleted,
-        secret_deleted,
+        secret_deleted: api_deleted || cli_deleted,
     })
 }
 
@@ -817,12 +926,19 @@ pub struct EngineSecretSetParams {
     pub key: String,
     /// User passphrase that derives the master key (SPEC §3.7 item 2).
     pub passphrase: String,
+    /// CV-129 CLI engines only: explicit env var the key passes through at
+    /// spawn. Omitted = the catalog default for that CLI.
+    #[serde(default, alias = "envName", alias = "cliKeyEnv")]
+    pub env_name: Option<String>,
 }
 
 /// Apply `engine.secret.set`: encrypt and store the key with the user
-/// passphrase, then wire the `keyRef` into the config. Response is
-/// `{"stored": true}` plus nothing else — zero key or passphrase echo. The
-/// engine must be configured first (`-32001` method-aware: 「请先配置引擎」).
+/// passphrase. Api engines wire the `keyRef` into the config (unchanged).
+/// CV-129 CLI engines store into the `cli/` secret namespace and record
+/// only the env name + mask in config — the three key modes stay explicit:
+/// own CLI login (no key), BYOK api engine, per-CLI key. A BYOK key is
+/// never reused for a CLI. Zero key or passphrase echo in the response.
+/// The engine must be configured first (`-32001`).
 pub fn engine_secret_set(
     root: &Path,
     key_root: &secret::KeyRoot,
@@ -831,22 +947,114 @@ pub fn engine_secret_set(
     if params.passphrase.is_empty() {
         return Err(EngineError::InvalidParam("Passphrase cannot be empty".into()));
     }
+    if params.key.trim().is_empty() {
+        return Err(EngineError::InvalidParam("Key cannot be empty".into()));
+    }
     let engine = find_engine(root, &params.engine_id)?
         .ok_or_else(|| EngineError::NotConfigured(params.engine_id.clone()))?;
-    if engine.kind != EngineKind::Api {
-        return Err(EngineError::InvalidParam(format!(
-            "Engine `{}` is a CLI engine and does not use an API key",
-            params.engine_id
-        )));
+    match engine.kind {
+        EngineKind::Api => {
+            if params.env_name.is_some() {
+                return Err(EngineError::InvalidParam(
+                    "env_name applies only to a per-CLI key".into(),
+                ));
+            }
+            let key_ref = secret::store_key(
+                key_root,
+                &params.engine_id,
+                &params.passphrase,
+                params.key.as_bytes(),
+            )?;
+            wire_key_ref(root, &params.engine_id, &key_ref)?;
+            Ok(serde_json::json!({ "stored": true }))
+        }
+        EngineKind::Cli => {
+            let cli_id = engine
+                .cli_id
+                .clone()
+                .or_else(|| {
+                    cli_catalog::resolve_cli_for_entry(
+                        &engine.engine_id,
+                        None,
+                        engine.command.as_deref(),
+                    )
+                    .map(|c| c.cli_id.to_string())
+                })
+                .unwrap_or_else(|| engine.engine_id.clone());
+            let env_name = params
+                .env_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| cli_catalog::suggested_key_env(&cli_id).to_string());
+            cli_catalog::validate_key_env_name(&env_name)
+                .map_err(EngineError::InvalidParam)?;
+            secret::store_key(
+                &cli_key_root(key_root),
+                &params.engine_id,
+                &params.passphrase,
+                params.key.as_bytes(),
+            )?;
+            let mask = mask_key(&params.key);
+            let mut config = load_engine_config(root)?;
+            if let Some(entry) = config
+                .engines
+                .iter_mut()
+                .find(|e| e.engine_id == params.engine_id)
+            {
+                entry.cli_key_env = Some(env_name.clone());
+                entry.cli_key_mask = Some(mask.clone());
+                entry.updated_at = Some(rfc3339_now());
+            }
+            save_engine_config(root, &config).map_err(EngineError::from)?;
+            Ok(serde_json::json!({
+                "stored": true,
+                "key_configured": true,
+                "cli_key_env": env_name,
+                "cli_key_mask": mask,
+            }))
+        }
     }
-    let key_ref = secret::store_key(
-        key_root,
-        &params.engine_id,
-        &params.passphrase,
-        params.key.as_bytes(),
-    )?;
-    wire_key_ref(root, &params.engine_id, &key_ref)?;
-    Ok(serde_json::json!({ "stored": true }))
+}
+
+/// CV-129 `engine.secret.delete`: remove the stored key for one engine.
+/// CLI: deletes the `cli/` namespace secret and clears env/mask, returning
+/// the CLI to own-login mode. Api: deletes the secret and clears `keyRef`.
+/// Idempotent; response carries no key material.
+pub fn engine_secret_delete(
+    root: &Path,
+    key_root: &secret::KeyRoot,
+    engine_id: &str,
+) -> Result<serde_json::Value, EngineError> {
+    if engine_id.trim().is_empty() {
+        return Err(EngineError::InvalidParam("engine_id cannot be empty".into()));
+    }
+    let engine = find_engine(root, engine_id)?;
+    let mut deleted = false;
+    if has_cli_key(key_root, engine_id) {
+        deleted |= secret::delete_key(&cli_key_root(key_root), engine_id)?;
+    }
+    if secret::has_key(key_root, engine_id) {
+        deleted |= secret::delete_key(key_root, engine_id)?;
+    }
+    if let Some(engine) = engine {
+        let mut config = load_engine_config(root)?;
+        if let Some(entry) = config.engines.iter_mut().find(|e| e.engine_id == engine_id) {
+            match engine.kind {
+                EngineKind::Cli => {
+                    entry.cli_key_env = None;
+                    entry.cli_key_mask = None;
+                }
+                EngineKind::Api => {
+                    entry.key_ref = None;
+                }
+            }
+            entry.updated_at = Some(rfc3339_now());
+        }
+        save_engine_config(root, &config).map_err(EngineError::from)?;
+    }
+    Ok(serde_json::json!({ "deleted": deleted, "key_configured": false }))
 }
 
 /// Ensure the loaded adapter config round-trips alongside the engine config.
@@ -881,6 +1089,8 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         }
     }
 
@@ -945,6 +1155,8 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         assert!(matches!(
             save_engine_entry(tmp.path(), &p),
@@ -974,6 +1186,8 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         cli.command = Some("sh".into());
         save_engine_entry(tmp.path(), &cli).unwrap();
@@ -996,6 +1210,7 @@ mod tests {
                 engine_id: "e1".into(),
                 key: CANARY.into(),
                 passphrase: PASSPHRASE.into(),
+                env_name: None,
             },
         )
         .unwrap();
@@ -1020,6 +1235,7 @@ mod tests {
                 engine_id: "ghost".into(),
                 key: "k".into(),
                 passphrase: PASSPHRASE.into(),
+                env_name: None,
             },
         )
         .unwrap_err();
@@ -1038,6 +1254,7 @@ mod tests {
                 engine_id: "e1".into(),
                 key: CANARY.into(),
                 passphrase: PASSPHRASE.into(),
+                env_name: None,
             },
         )
         .unwrap();
@@ -1076,6 +1293,7 @@ mod tests {
                 engine_id: "e1".into(),
                 key: "rotated".into(),
                 passphrase: "new passphrase!".into(),
+                env_name: None,
             },
         )
         .unwrap();
@@ -1107,6 +1325,7 @@ mod tests {
                 engine_id: "e1".into(),
                 key: CANARY.into(),
                 passphrase: String::new(),
+                env_name: None,
             },
         )
         .unwrap_err();
@@ -1118,13 +1337,13 @@ mod tests {
     }
 
     #[test]
-    fn secret_set_on_cli_engine_is_invalid_param() {
+    fn cv129_per_cli_key_set_list_delete_and_no_byok_reuse() {
         let tmp = tempdir().unwrap();
         let keys = KeyRoot::under(tmp.path().join("keys"));
         let cli = EngineConfigSaveParams {
             kind: EngineKind::Cli,
-            engine_id: "c1".into(),
-            cli_id: None,
+            engine_id: "cli-claude".into(),
+            cli_id: Some("claude".into()),
             command: Some("sh".into()),
             args: None,
             base_url: None,
@@ -1133,19 +1352,84 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         save_engine_entry(tmp.path(), &cli).unwrap();
+        // Own-login mode first: no key configured.
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        assert_eq!(rows[0].key_configured, Some(false));
+        assert_eq!(rows[0].auth_mode, "cli_login");
+        assert_eq!(rows[0].suggested_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
+
+        let resp = engine_secret_set(
+            tmp.path(),
+            &keys,
+            &EngineSecretSetParams {
+                engine_id: "cli-claude".into(),
+                key: CANARY.into(),
+                passphrase: PASSPHRASE.into(),
+                env_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(resp["cli_key_env"], "ANTHROPIC_API_KEY");
+        assert!(!resp.to_string().contains(CANARY));
+        // Stored only in the cli namespace, never the BYOK api namespace.
+        assert!(has_cli_key(&keys, "cli-claude"));
+        assert!(!secret::has_key(&keys, "cli-claude"));
+        let loaded = secret::load_key(&cli_key_root(&keys), "cli-claude", PASSPHRASE).unwrap();
+        assert_eq!(loaded, CANARY.as_bytes());
+
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        assert_eq!(rows[0].key_configured, Some(true));
+        assert_eq!(rows[0].auth_mode, "cli_api_key");
+        assert_eq!(rows[0].cli_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
+        assert!(rows[0].cli_key_mask.as_deref().unwrap().starts_with("••••"));
+        let listed = serde_json::to_string(&rows).unwrap();
+        assert!(!listed.contains(CANARY), "list must never echo the key");
+        let config_text =
+            std::fs::read_to_string(engine_config_path(tmp.path())).unwrap();
+        assert!(!config_text.contains(CANARY), "config holds mask/env only");
+
+        // A later config save (model change) preserves the per-CLI key fields.
+        let mut update = cli.clone();
+        update.model = Some(Some("claude-test".into()));
+        save_engine_entry(tmp.path(), &update).unwrap();
+        let entry = find_engine(tmp.path(), "cli-claude").unwrap().unwrap();
+        assert_eq!(entry.cli_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
+
+        // Save params may not forge key fields.
+        let mut forged = cli.clone();
+        forged.cli_key_env = Some("OPENAI_API_KEY".into());
+        assert!(matches!(
+            save_engine_entry(tmp.path(), &forged),
+            Err(EngineError::InvalidParam(_))
+        ));
+
+        // Invalid explicit env name is rejected without echoing the key.
         let err = engine_secret_set(
             tmp.path(),
             &keys,
             &EngineSecretSetParams {
-                engine_id: "c1".into(),
-                key: "k".into(),
+                engine_id: "cli-claude".into(),
+                key: CANARY.into(),
                 passphrase: PASSPHRASE.into(),
+                env_name: Some("PATH".into()),
             },
         )
         .unwrap_err();
         assert!(matches!(err, EngineError::InvalidParam(_)));
+        assert!(!err.to_string().contains(CANARY));
+
+        // Delete returns to own-login mode.
+        let resp = engine_secret_delete(tmp.path(), &keys, "cli-claude").unwrap();
+        assert_eq!(resp["deleted"], true);
+        assert!(!has_cli_key(&keys, "cli-claude"));
+        let entry = find_engine(tmp.path(), "cli-claude").unwrap().unwrap();
+        assert!(entry.cli_key_env.is_none() && entry.cli_key_mask.is_none());
+        let rows = engine_list(tmp.path(), &keys).unwrap();
+        assert_eq!(rows[0].key_configured, Some(false));
     }
 
     #[test]
@@ -1252,6 +1536,8 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         assert!(matches!(
             save_engine_entry(tmp.path(), &p),
@@ -1304,6 +1590,8 @@ mod tests {
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         save_engine_entry(tmp.path(), &cli).unwrap();
         let del_cli = delete_engine_entry(tmp.path(), &keys, "cli-claude").unwrap();
@@ -1325,6 +1613,7 @@ mod tests {
                 engine_id: "byok-openai".into(),
                 key: CANARY.into(),
                 passphrase: PASSPHRASE.into(),
+                env_name: None,
             },
         )
         .unwrap();

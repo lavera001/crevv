@@ -62,6 +62,7 @@ export type CrevvMethod =
   | "engine.config.delete"
   | "engine.secret.set"
   | "engine.secret.unlock"
+  | "engine.secret.delete"
   // M4 publish closure (CV-68). Names and shapes follow plan §6.3(b) and are
   // still subject to owner review / M2 protocol freeze — not a frozen contract.
   | "social.platforms"
@@ -372,6 +373,10 @@ export type EngineListRow = {
   path?: string;
   key_configured?: boolean;
   key_locked?: boolean;
+  cli_key_env?: string;
+  cli_key_mask?: string;
+  auth_mode?: string;
+  suggested_key_env?: string;
   model?: string;
   cli_id?: string;
   active?: boolean;
@@ -425,6 +430,11 @@ export type CliScanRow = {
   path: string | null;
   source: "custom" | "path" | "standard" | null;
   saved: boolean;
+  key_configured?: boolean;
+  cli_key_env?: string | null;
+  cli_key_mask?: string | null;
+  auth_mode?: string;
+  suggested_key_env?: string;
   engine_id: string | null;
   reason: string | null;
   version: string | null;
@@ -532,13 +542,25 @@ export function engineConfigDelete(params: {
   ) as Promise<{ deleted: boolean; secret_deleted: boolean }>;
 }
 
-/// Write-only api key path; resolves exactly { stored: true }.
+/// Write-only key path (BYOK api or CV-129 per-CLI); never echoes the key.
 export function engineSecretSet(params: {
   engine_id: string;
   key: string;
   passphrase: string;
+  env_name?: string;
 }): Promise<unknown> {
   return callBridge("bridge_engine_secret_set", { params }, "engine.secret.set");
+}
+
+/// CV-129: delete a stored key (per-CLI or BYOK); resolves { deleted }.
+export function engineSecretDelete(params: {
+  engine_id: string;
+}): Promise<{ deleted: boolean; key_configured: boolean }> {
+  return callBridge(
+    "bridge_engine_secret_delete",
+    { params },
+    "engine.secret.delete",
+  ) as Promise<{ deleted: boolean; key_configured: boolean }>;
 }
 
 /// Unlock an encrypted api key in core memory; resolves { unlocked: true }.

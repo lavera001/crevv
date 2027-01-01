@@ -123,6 +123,7 @@ fn main() {
             commands::bridge_engine_config_delete,
             commands::bridge_engine_secret_set,
             commands::bridge_engine_secret_unlock,
+            commands::bridge_engine_secret_delete,
             commands::bridge_marketing_calendar_list,
             commands::bridge_plugin_video_gen,
             commands::bridge_plugin_video_gen_status,

@@ -11,7 +11,7 @@ use crevv_desktop_bridge::{
     backup_reset, bridge_socket_path, draft_cancel, draft_create, draft_delete, draft_generate,
     draft_list, draft_progress, draft_read, draft_save, draft_status, engine_cli_models,
     engine_cli_scan, engine_config_delete, engine_config_save, engine_list, engine_secret_set,
-    engine_secret_unlock, engine_set_active, engine_test_cli, marketing_calendar_list, media_provider_delete, media_provider_list, media_provider_save,
+    engine_secret_delete, engine_secret_unlock, engine_set_active, engine_test_cli, marketing_calendar_list, media_provider_delete, media_provider_list, media_provider_save,
     media_secret_set, media_secret_unlock, ping, plugin_host_script_run, plugin_video_gen,
     plugin_video_gen_cancel, plugin_video_gen_status, publish_history, publish_post,
     publish_preflight, publish_resolve_unknown, publish_test_post, shutdown, social_connect,
@@ -154,6 +154,11 @@ pub fn bridge_engine_secret_set(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_engine_secret_unlock(params: serde_json::Value) -> BridgeResponse {
     engine_secret_unlock(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_secret_delete(params: serde_json::Value) -> BridgeResponse {
+    engine_secret_delete(params)
 }
 
 #[tauri::command]
