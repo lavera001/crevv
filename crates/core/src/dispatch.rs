@@ -35,6 +35,11 @@ use crate::engine::cli_exec::{
     isolated_workdir, list_cli_models, run_cli_oneshot, test_cli, CliExecRequest, CliModelsParams,
     CliTestParams, CLI_GEN_TIMEOUT,
 };
+use crate::engine::cli_login::{
+    cli_login_cancel, cli_login_input, cli_login_poll, cli_login_probe, cli_login_start,
+    CliLoginCancelParams, CliLoginInputParams, CliLoginPollParams, CliLoginProbeParams,
+    CliLoginStartParams,
+};
 use crate::engine::secret::{self as engine_secret, KeyRoot};
 use crate::engine::{
     cli_key_root, delete_engine_entry, engine_list, engine_secret_delete, engine_secret_set,
@@ -1014,6 +1019,11 @@ impl Core {
             "engine.cli.scan" => self.engine_cli_scan(request),
             "engine.cli.models" => self.engine_cli_models(request),
             "engine.test_cli" => self.engine_test_cli(request),
+            "engine.cli.login.start" => self.engine_cli_login_start(request),
+            "engine.cli.login.poll" => self.engine_cli_login_poll(request),
+            "engine.cli.login.input" => self.engine_cli_login_input(request),
+            "engine.cli.login.cancel" => self.engine_cli_login_cancel(request),
+            "engine.cli.login.probe" => self.engine_cli_login_probe(request),
             "engine.set_active" => self.engine_set_active(request),
             "engine.config.save" => self.engine_config_save(request),
             "engine.config.delete" => self.engine_config_delete(request),
@@ -3596,6 +3606,70 @@ impl Core {
                 engine_error_response(request.id, "engine.test_cli", err),
                 AfterResponse::Continue,
             ),
+        }
+    }
+
+    /// `engine.cli.login.start`: run the CLI's own verified sign-in command
+    /// in an embedded PTY session. Unsupported CLIs return an honest
+    /// next step, never a guessed command.
+    fn engine_cli_login_start(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliLoginStartParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => return (error(request.id, -32602, format!("Invalid engine.cli.login.start params: {err}")), AfterResponse::Continue),
+        };
+        let root = self.config_root();
+        match cli_login_start(&root, &params) {
+            Ok(result) => (ok(request.id, serde_json::to_value(result).unwrap_or_default()), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.cli.login.start", err), AfterResponse::Continue),
+        }
+    }
+
+    /// `engine.cli.login.poll`: streamed sign-in output + state + probe.
+    fn engine_cli_login_poll(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliLoginPollParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => return (error(request.id, -32602, format!("Invalid engine.cli.login.poll params: {err}")), AfterResponse::Continue),
+        };
+        match cli_login_poll(&params) {
+            Ok(result) => (ok(request.id, serde_json::to_value(result).unwrap_or_default()), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.cli.login.poll", err), AfterResponse::Continue),
+        }
+    }
+
+    /// `engine.cli.login.input`: forward panel input; never stored/logged.
+    fn engine_cli_login_input(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliLoginInputParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => return (error(request.id, -32602, format!("Invalid engine.cli.login.input params: {err}")), AfterResponse::Continue),
+        };
+        match cli_login_input(&params) {
+            Ok(result) => (ok(request.id, result), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.cli.login.input", err), AfterResponse::Continue),
+        }
+    }
+
+    /// `engine.cli.login.cancel`: kill the sign-in process tree.
+    fn engine_cli_login_cancel(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliLoginCancelParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => return (error(request.id, -32602, format!("Invalid engine.cli.login.cancel params: {err}")), AfterResponse::Continue),
+        };
+        match cli_login_cancel(&params) {
+            Ok(result) => (ok(request.id, result), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.cli.login.cancel", err), AfterResponse::Continue),
+        }
+    }
+
+    /// `engine.cli.login.probe`: live sign-in state via the CLI itself.
+    fn engine_cli_login_probe(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
+        let params: CliLoginProbeParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => return (error(request.id, -32602, format!("Invalid engine.cli.login.probe params: {err}")), AfterResponse::Continue),
+        };
+        let root = self.config_root();
+        match cli_login_probe(&root, &params) {
+            Ok(result) => (ok(request.id, serde_json::to_value(result).unwrap_or_default()), AfterResponse::Continue),
+            Err(err) => (engine_error_response(request.id, "engine.cli.login.probe", err), AfterResponse::Continue),
         }
     }
 

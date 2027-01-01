@@ -566,6 +566,10 @@ pub struct CliScanRow {
     pub suggested_key_env: String,
     /// CV-129: "cli_api_key" when a per-CLI key is configured, else "cli_login".
     pub auth_mode: &'static str,
+    /// Verified in-app sign-in exists (core single source; UI must not guess).
+    pub login_supported: bool,
+    pub login_command: Option<String>,
+    pub login_next_step: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -929,6 +933,8 @@ pub(crate) fn scan_clis_with(
                 (Some(kr), Some(id)) => has_cli_key(kr, id),
                 _ => res.cli_key_env.is_some() && res.cli_key_mask.is_some(),
             };
+            let (login_supported, login_command, login_next_step) =
+                crate::engine::cli_login::login_info(entry.cli_id, entry.name);
             CliScanRow {
                 cli_id: entry.cli_id.to_string(),
                 name: entry.name.to_string(),
@@ -957,6 +963,9 @@ pub(crate) fn scan_clis_with(
                 cli_key_mask: res.cli_key_mask,
                 suggested_key_env: suggested_key_env(entry.cli_id).to_string(),
                 auth_mode: if key_configured { "cli_api_key" } else { "cli_login" },
+                login_supported,
+                login_command,
+                login_next_step,
             }
         })
         .collect();

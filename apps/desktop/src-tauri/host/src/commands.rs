@@ -11,7 +11,10 @@ use crevv_desktop_bridge::{
     backup_reset, bridge_socket_path, draft_cancel, draft_create, draft_delete, draft_generate,
     draft_list, draft_progress, draft_read, draft_save, draft_status, engine_cli_models,
     engine_cli_scan, engine_config_delete, engine_config_save, engine_list, engine_secret_set,
-    engine_secret_delete, engine_secret_unlock, engine_set_active, engine_test_cli, marketing_calendar_list, media_provider_delete, media_provider_list, media_provider_save,
+    engine_cli_login_cancel, engine_cli_login_input, engine_cli_login_poll,
+    engine_cli_login_probe, engine_cli_login_start, engine_secret_delete, engine_secret_unlock,
+    engine_set_active, engine_test_cli, marketing_calendar_list, media_provider_delete,
+    media_provider_list, media_provider_save,
     media_secret_set, media_secret_unlock, ping, plugin_host_script_run, plugin_video_gen,
     plugin_video_gen_cancel, plugin_video_gen_status, publish_history, publish_post,
     publish_preflight, publish_resolve_unknown, publish_test_post, shutdown, social_connect,
@@ -129,6 +132,31 @@ pub fn bridge_engine_cli_models(params: serde_json::Value) -> BridgeResponse {
 #[tauri::command]
 pub fn bridge_engine_test_cli(params: serde_json::Value) -> BridgeResponse {
     engine_test_cli(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_cli_login_start(params: serde_json::Value) -> BridgeResponse {
+    engine_cli_login_start(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_cli_login_poll(params: serde_json::Value) -> BridgeResponse {
+    engine_cli_login_poll(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_cli_login_input(params: serde_json::Value) -> BridgeResponse {
+    engine_cli_login_input(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_cli_login_cancel(params: serde_json::Value) -> BridgeResponse {
+    engine_cli_login_cancel(params)
+}
+
+#[tauri::command]
+pub fn bridge_engine_cli_login_probe(params: serde_json::Value) -> BridgeResponse {
+    engine_cli_login_probe(params)
 }
 
 #[tauri::command]

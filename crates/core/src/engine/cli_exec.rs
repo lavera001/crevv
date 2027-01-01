@@ -574,7 +574,7 @@ pub fn classify_nonzero_exit(
         return CliExecError::new(
             CliExecErrorKind::AuthRequired,
             format!(
-                "{display_name} is not signed in. Open it in a terminal and sign in, then retry."
+                "{display_name} is not signed in. Sign in from Settings > Models > Local CLI, then retry."
             ),
         );
     }

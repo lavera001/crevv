@@ -29,7 +29,7 @@ pub use crevv_core::external_url::{
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 32] = [
+pub const BRIDGE_METHODS: [&str; 37] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -52,6 +52,11 @@ pub const BRIDGE_METHODS: [&str; 32] = [
     "engine.cli.scan",
     "engine.cli.models",
     "engine.test_cli",
+    "engine.cli.login.start",
+    "engine.cli.login.poll",
+    "engine.cli.login.input",
+    "engine.cli.login.cancel",
+    "engine.cli.login.probe",
     "engine.set_active",
     "engine.config.save",
     "engine.config.delete",
@@ -457,6 +462,31 @@ pub fn engine_test_cli(params: serde_json::Value) -> BridgeResponse {
     forward("engine.test_cli", params)
 }
 
+/// Start the CLI's own verified sign-in in an embedded PTY session.
+pub fn engine_cli_login_start(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.login.start", params)
+}
+
+/// Poll streamed sign-in output, state, and live probe verdict.
+pub fn engine_cli_login_poll(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.login.poll", params)
+}
+
+/// Forward panel input to the sign-in process (never stored).
+pub fn engine_cli_login_input(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.login.input", params)
+}
+
+/// Cancel a sign-in session and its process tree.
+pub fn engine_cli_login_cancel(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.login.cancel", params)
+}
+
+/// Live sign-in state via the CLI's own status command.
+pub fn engine_cli_login_probe(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.cli.login.probe", params)
+}
+
 /// Persist the single active local CLI without rewriting command, args, or model.
 pub fn engine_set_active(params: serde_json::Value) -> BridgeResponse {
     forward("engine.set_active", params)
@@ -596,7 +626,7 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
 }
 
 // --- Media provider, secret, artifact & host-script forwards --------------
-// Kept outside the fixed 32-method BRIDGE_METHODS contract (same as workbench.*
+// Kept outside the fixed 37-method BRIDGE_METHODS contract (same as workbench.*
 // / social.* / backup.*).
 
 pub fn media_provider_list() -> BridgeResponse {
@@ -788,7 +818,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 32);
+        assert_eq!(BRIDGE_METHODS.len(), 37);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -814,6 +844,11 @@ mod tests {
                 "engine.cli.scan",
                 "engine.cli.models",
                 "engine.test_cli",
+                "engine.cli.login.start",
+                "engine.cli.login.poll",
+                "engine.cli.login.input",
+                "engine.cli.login.cancel",
+                "engine.cli.login.probe",
                 "engine.set_active",
                 "engine.config.save",
                 "engine.config.delete",
@@ -946,6 +981,11 @@ mod tests {
             "bridge_engine_cli_scan",
             "bridge_engine_cli_models",
             "bridge_engine_test_cli",
+            "bridge_engine_cli_login_start",
+            "bridge_engine_cli_login_poll",
+            "bridge_engine_cli_login_input",
+            "bridge_engine_cli_login_cancel",
+            "bridge_engine_cli_login_probe",
             "bridge_engine_set_active",
             "bridge_engine_config_save",
             "bridge_engine_config_delete",
@@ -980,6 +1020,11 @@ mod tests {
             "engine_cli_scan",
             "engine_cli_models",
             "engine_test_cli",
+            "engine_cli_login_start",
+            "engine_cli_login_poll",
+            "engine_cli_login_input",
+            "engine_cli_login_cancel",
+            "engine_cli_login_probe",
             "engine_set_active",
             "engine_config_save",
             "engine_config_delete",

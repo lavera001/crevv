@@ -17,6 +17,7 @@
 
 pub mod cli_catalog;
 pub mod cli_exec;
+pub mod cli_login;
 pub mod secret;
 
 use std::path::{Path, PathBuf};

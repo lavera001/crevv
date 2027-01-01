@@ -57,6 +57,11 @@ export type CrevvMethod =
   | "engine.cli.scan"
   | "engine.cli.models"
   | "engine.test_cli"
+  | "engine.cli.login.start"
+  | "engine.cli.login.poll"
+  | "engine.cli.login.input"
+  | "engine.cli.login.cancel"
+  | "engine.cli.login.probe"
   | "engine.set_active"
   | "engine.config.save"
   | "engine.config.delete"
@@ -443,6 +448,37 @@ export type CliScanRow = {
   active?: boolean;
   model?: string | null;
   custom_args?: string[];
+  login_supported?: boolean;
+  login_command?: string | null;
+  login_next_step?: string | null;
+};
+
+export type CliLoginStartResult = {
+  supported: boolean;
+  cli_id: string;
+  session_id: string | null;
+  command: string | null;
+  state: string;
+  next_step: string | null;
+};
+
+export type CliLoginProbeResult = {
+  cli_id: string;
+  supported: boolean;
+  state: "signed_in" | "signed_out" | "unknown" | "unsupported";
+  detail: string;
+  next_step: string | null;
+};
+
+export type CliLoginPollResult = {
+  session_id: string;
+  cli_id: string;
+  state: "running" | "exited" | "cancelled" | "timed_out";
+  output: string;
+  next_offset: number;
+  truncated: boolean;
+  exit_code: number | null;
+  probe: CliLoginProbeResult | null;
 };
 
 export type EngineTestCliResult = {
@@ -502,6 +538,68 @@ export function engineTestCli(params: {
     { params },
     "engine.test_cli",
   ) as Promise<EngineTestCliResult>;
+}
+
+/// Start the CLI's own verified sign-in inside Crevv (embedded panel).
+/// Unsupported CLIs resolve supported=false with an honest next step.
+export function engineCliLoginStart(params: {
+  cli_id: string;
+  custom_path?: string;
+}): Promise<CliLoginStartResult> {
+  return callBridge(
+    "bridge_engine_cli_login_start",
+    { params },
+    "engine.cli.login.start",
+  ) as Promise<CliLoginStartResult>;
+}
+
+/// Poll streamed sign-in output since offset; probe verdict once exited.
+export function engineCliLoginPoll(params: {
+  session_id: string;
+  offset?: number;
+}): Promise<CliLoginPollResult> {
+  return callBridge(
+    "bridge_engine_cli_login_poll",
+    { params },
+    "engine.cli.login.poll",
+  ) as Promise<CliLoginPollResult>;
+}
+
+/// Forward panel input (picker keys, pasted code) to the sign-in process.
+/// Crevv never stores it; the CLI owns its credentials.
+export function engineCliLoginInput(params: {
+  session_id: string;
+  text: string;
+  submit?: boolean;
+}): Promise<{ sent: boolean }> {
+  return callBridge(
+    "bridge_engine_cli_login_input",
+    { params },
+    "engine.cli.login.input",
+  ) as Promise<{ sent: boolean }>;
+}
+
+/// Cancel a sign-in session.
+export function engineCliLoginCancel(params: {
+  session_id: string;
+}): Promise<{ cancelled: boolean; state: string }> {
+  return callBridge(
+    "bridge_engine_cli_login_cancel",
+    { params },
+    "engine.cli.login.cancel",
+  ) as Promise<{ cancelled: boolean; state: string }>;
+}
+
+/// Live sign-in state via the CLI's own status command.
+export function engineCliLoginProbe(params: {
+  cli_id: string;
+  custom_path?: string;
+}): Promise<CliLoginProbeResult> {
+  return callBridge(
+    "bridge_engine_cli_login_probe",
+    { params },
+    "engine.cli.login.probe",
+  ) as Promise<CliLoginProbeResult>;
 }
 
 /// Set the single active local CLI without overwriting command, args, or model.

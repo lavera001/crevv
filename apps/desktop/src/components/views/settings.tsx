@@ -15,7 +15,6 @@
  * 数据全部来自 bridge-contract.draft.ts（MOCK_SETTINGS + b4 目录常量）。
  */
 
-import { cliLoginCommand } from "../../lib/cliLogin";
 import { LANGUAGE_OPTIONS, normalizeLanguageCode } from "../../lib/language";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import { createDefaultSettings } from "../state/initial";
@@ -83,6 +82,10 @@ import {
   backupExport,
   backupImport,
   backupReset,
+  engineCliLoginCancel,
+  engineCliLoginInput,
+  engineCliLoginPoll,
+  engineCliLoginStart,
   engineCliScan,
   engineConfigDelete,
   engineConfigSave,
@@ -92,11 +95,13 @@ import {
   engineSecretUnlock,
   engineSetActive,
   engineTestCli,
+  openExternalUrl,
   mediaProviderDelete,
   mediaProviderSave,
   mediaSecretSet,
   type BackupImportDryRunResult,
   type BackupImportSummary,
+  type CliLoginProbeResult,
   type CliScanRow,
 } from "../../bridge";
 
@@ -455,6 +460,21 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   // CV-129 per-CLI key drafts: component-local only, never stored.
   const [cliKeyDrafts, setCliKeyDrafts] = useState<Record<string, { env: string; key: string; passphrase: string }>>({});
   const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
+  // CV-131 embedded CLI sign-in panel. Output/input live only in component
+  // state; the CLI owns its credentials, Crevv stores no password or code.
+  const [cliLoginPanel, setCliLoginPanel] = useState<{
+    cliId: string;
+    sessionId: string | null;
+    command: string | null;
+    output: string;
+    offset: number;
+    state: string;
+    probe: CliLoginProbeResult | null;
+    nextStep: string | null;
+    error: string | null;
+  } | null>(null);
+  const [cliLoginInput, setCliLoginInput] = useState("");
+  const cliLoginRetriedRef = useRef<string | null>(null);
   const cliTestStates = useCliTestStates();
   const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
   const [mediaDraft, setMediaDraft] = useState<Record<string, string>>({});
@@ -941,6 +961,117 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     }
   };
 
+  const startCliLogin = async (cli: CliScanRow) => {
+    cliLoginRetriedRef.current = null;
+    setCliLoginInput("");
+    try {
+      const res = await engineCliLoginStart({
+        cli_id: cli.cli_id,
+        ...(customPaths[cli.cli_id]?.trim()
+          ? { custom_path: customPaths[cli.cli_id].trim() }
+          : {}),
+      });
+      setCliLoginPanel({
+        cliId: cli.cli_id,
+        sessionId: res.session_id,
+        command: res.command,
+        output: "",
+        offset: 0,
+        state: res.supported ? "running" : "unsupported",
+        probe: null,
+        nextStep: res.next_step,
+        error: null,
+      });
+    } catch (err) {
+      setCliLoginPanel({
+        cliId: cli.cli_id,
+        sessionId: null,
+        command: cli.login_command ?? null,
+        output: "",
+        offset: 0,
+        state: "error",
+        probe: null,
+        nextStep: cli.login_next_step ?? null,
+        error: err instanceof Error ? err.message : "Could not start sign-in.",
+      });
+    }
+  };
+
+  const sendCliLoginInput = async (text: string, submit: boolean) => {
+    if (!cliLoginPanel?.sessionId) return;
+    try {
+      await engineCliLoginInput({
+        session_id: cliLoginPanel.sessionId,
+        text,
+        submit,
+      });
+      if (submit) setCliLoginInput("");
+    } catch (err) {
+      act({
+        type: "ui/toast",
+        text: err instanceof Error ? err.message : "Could not send sign-in input.",
+      });
+    }
+  };
+
+  const cancelCliLogin = async () => {
+    if (!cliLoginPanel?.sessionId) return;
+    try {
+      await engineCliLoginCancel({ session_id: cliLoginPanel.sessionId });
+    } catch {
+      // Panel poll will surface the final state.
+    }
+  };
+
+  // Poll streamed sign-in output; on signed-in, auto-retry the connection
+  // test that surfaced the auth problem and refresh the model list.
+  useEffect(() => {
+    if (!cliLoginPanel?.sessionId || cliLoginPanel.state !== "running") return;
+    const sessionId = cliLoginPanel.sessionId;
+    let stopped = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const res = await engineCliLoginPoll({
+            session_id: sessionId,
+            offset: cliLoginPanel.offset,
+          });
+          if (stopped) return;
+          setCliLoginPanel((prev) =>
+            prev && prev.sessionId === sessionId
+              ? {
+                  ...prev,
+                  output: prev.output + res.output,
+                  offset: res.next_offset,
+                  state: res.state,
+                  probe: res.probe ?? prev.probe,
+                }
+              : prev,
+          );
+          if (
+            res.state !== "running" &&
+            res.probe?.state === "signed_in" &&
+            cliLoginRetriedRef.current !== sessionId
+          ) {
+            cliLoginRetriedRef.current = sessionId;
+            const row = cliScanRows.find((c) => c.cli_id === res.cli_id);
+            act({ type: "ui/toast", text: "Signed in. Re-running the connection test." });
+            if (row) void testCliRow(row);
+            activeCliModels.refresh();
+            void runCliScan();
+          }
+        } catch {
+          // Transient bridge errors: keep polling until the session ends.
+        }
+      })();
+    }, 400);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cliLoginPanel?.sessionId, cliLoginPanel?.state, cliLoginPanel?.offset]);
+
   const activeCliRow =
     savedCliRows.find((c) => c.active) ??
     savedCliRows.find((c) => c.saved) ??
@@ -1187,6 +1318,17 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     >
                       Test
                     </button>
+                    {cli.login_supported ? (
+                      <button
+                        type="button"
+                        className="pill-btn pill-sky pill-sm"
+                        data-testid={`setCliSignIn-${cli.cli_id}`}
+                        disabled={cliLoginPanel?.cliId === cli.cli_id && cliLoginPanel.state === "running"}
+                        onClick={() => { void startCliLogin(cli); }}
+                      >
+                        Sign in
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 {testState.status === "testing" ? (
@@ -1212,9 +1354,9 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     errLower.includes("auth") ||
                     errLower.includes("login") ||
                     errLower.includes("sign in") ||
+                    errLower.includes("signed in") ||
                     errLower.includes("credential");
                   if (!needsAuth) return null;
-                  const cmd = cliLoginCommand(cli.cli_id);
                   return (
                     <div
                       className="cli-test-banner err"
@@ -1222,23 +1364,24 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                       style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}
                     >
                       <span style={{ fontSize: "12px" }}>
-                        {cmd ? <>Sign in required. Run <code style={{ fontFamily: "var(--font-mono)" }}>{cmd}</code> in your terminal, then re-check.</> : <>Sign in required. {cli.name} has no login command in Crevv yet — use its API key or its own sign-in, then re-check.</>}
+                        {cli.login_supported
+                          ? `Sign in required. Sign in here without leaving Crevv — ${cli.name} keeps its own credentials and Crevv never sees your password.`
+                          : (cli.login_next_step ?? `${cli.name} has no verified in-app sign-in in Crevv yet.`)}
                       </span>
                       <span className="od-cluster" style={{ "--od-gap": "6px" } as CSSProperties}>
+                        {cli.login_supported ? (
+                          <button
+                            type="button"
+                            className="pill-btn pill-sky pill-sm"
+                            data-testid={`setCliAuthSignIn-${cli.cli_id}`}
+                            onClick={() => { void startCliLogin(cli); }}
+                          >
+                            Sign in here
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="pill-btn pill-light pill-sm"
-                          data-testid={`setCliCopyLogin-${cli.cli_id}`}
-                          onClick={() => {
-                            if (cmd) void navigator.clipboard?.writeText(cmd);
-                            act({ type: "ui/toast", text: cmd ? `Copied: ${cmd}` : "No login command to copy" });
-                          }}
-                        >
-                          Copy command
-                        </button>
-                        <button
-                          type="button"
-                          className="pill-btn pill-sky pill-sm"
                           data-testid={`setCliRecheckAuth-${cli.cli_id}`}
                           disabled={testState.status === "testing" || cliScanning}
                           onClick={() => {
@@ -1252,6 +1395,130 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     </div>
                   );
                 })()}
+                {cliLoginPanel && cliLoginPanel.cliId === cli.cli_id ? (
+                  <div
+                    className="cli-test-banner"
+                    data-testid={`setCliLoginPanel-${cli.cli_id}`}
+                    style={{ display: "block", marginTop: "8px" }}
+                  >
+                    <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                      <strong style={{ fontSize: "12px" }}>
+                        {cli.name} sign-in
+                        {cliLoginPanel.command ? (
+                          <> · <code style={{ fontFamily: "var(--font-mono)" }}>{cliLoginPanel.command}</code></>
+                        ) : null}
+                      </strong>
+                      <span className="badge-pill badge-neutral" data-testid={`setCliLoginState-${cli.cli_id}`}>
+                        {cliLoginPanel.state === "running"
+                          ? "Waiting for sign-in…"
+                          : cliLoginPanel.probe
+                            ? cliLoginPanel.probe.state.replace("_", " ")
+                            : cliLoginPanel.state}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: "11.5px", margin: "6px 0" }}>
+                      This runs {cli.name}&apos;s own sign-in. Your browser may open for OAuth.
+                      Crevv does not store your password or codes.
+                    </p>
+                    {cliLoginPanel.error ? (
+                      <div style={{ fontSize: "12px" }} data-testid={`setCliLoginError-${cli.cli_id}`}>{cliLoginPanel.error}</div>
+                    ) : null}
+                    {cliLoginPanel.nextStep ? (
+                      <div style={{ fontSize: "12px" }} data-testid={`setCliLoginNextStep-${cli.cli_id}`}>{cliLoginPanel.nextStep}</div>
+                    ) : null}
+                    {cliLoginPanel.output ? (
+                      <pre
+                        data-testid={`setCliLoginOutput-${cli.cli_id}`}
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: "11.5px",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                          maxHeight: "220px",
+                          overflowY: "auto",
+                          margin: "6px 0",
+                          userSelect: "text",
+                        }}
+                      >
+                        {cliLoginPanel.output.split(/(https?:\/\/[^\s]+)/g).map((part, i) =>
+                          /^https?:\/\//.test(part) ? (
+                            <a
+                              key={i}
+                              href={part}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void openExternalUrl(part).catch(() => {
+                                  void navigator.clipboard?.writeText(part);
+                                  act({ type: "ui/toast", text: "Link copied — open it in your browser to finish sign-in." });
+                                });
+                              }}
+                            >
+                              {part}
+                            </a>
+                          ) : (
+                            part
+                          ),
+                        )}
+                      </pre>
+                    ) : cliLoginPanel.state === "running" ? (
+                      <div style={{ fontSize: "12px" }}>Starting sign-in…</div>
+                    ) : null}
+                    {cliLoginPanel.probe ? (
+                      <div style={{ fontSize: "12px" }} data-testid={`setCliLoginProbe-${cli.cli_id}`}>
+                        {cliLoginPanel.probe.detail}
+                        {cliLoginPanel.probe.state === "signed_in"
+                          ? " Connection test re-ran automatically."
+                          : ""}
+                      </div>
+                    ) : null}
+                    {cliLoginPanel.state === "running" ? (
+                      <div className="od-row" style={{ gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
+                        <input
+                          className="input"
+                          style={{ flex: 1, minWidth: "180px", fontSize: "12px", padding: "6px 10px" }}
+                          data-testid={`setCliLoginInput-${cli.cli_id}`}
+                          aria-label={`Input for ${cli.name} sign-in`}
+                          placeholder="Paste a code, or type a choice, then Send"
+                          value={cliLoginInput}
+                          onChange={(e) => setCliLoginInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void sendCliLoginInput(cliLoginInput, true);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="pill-btn pill-sky pill-sm"
+                          data-testid={`setCliLoginSend-${cli.cli_id}`}
+                          onClick={() => { void sendCliLoginInput(cliLoginInput, true); }}
+                        >
+                          Send
+                        </button>
+                        <button type="button" className="pill-btn pill-light pill-sm" aria-label="Up arrow" onClick={() => { void sendCliLoginInput("\u001b[A", false); }}>↑</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" aria-label="Down arrow" onClick={() => { void sendCliLoginInput("\u001b[B", false); }}>↓</button>
+                        <button type="button" className="pill-btn pill-light pill-sm" onClick={() => { void sendCliLoginInput("", true); }}>Enter</button>
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`setCliLoginCancel-${cli.cli_id}`}
+                          onClick={() => { void cancelCliLogin(); }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="od-row" style={{ gap: "6px", marginTop: "8px" }}>
+                        <button
+                          type="button"
+                          className="pill-btn pill-light pill-sm"
+                          data-testid={`setCliLoginClose-${cli.cli_id}`}
+                          onClick={() => setCliLoginPanel(null)}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
                 <div style={{ marginTop: "12px", maxWidth: "420px" }}>
                   <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
                     <label className="field-label" htmlFor={`cliModel-${cli.cli_id}`} style={{ marginBottom: 0 }}>{modelLabel}</label>
