@@ -113,6 +113,8 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const eng = selectActiveEngine(engines, wb.homeEngineId);
   // CV-50 P10/P11：Copilot 草稿是临时 UI 态（不入 store、不入撤销栈），发送写回项目独立线程。
   const [copilotDraft, setCopilotDraft] = useState("");
+  const [rightPanelHidden, setRightPanelHidden] = useState(() => { try { return localStorage.getItem("crevv.rightPanelHidden")==="1"; } catch { return false; } });
+  const toggleRightPanel = () => setRightPanelHidden((v) => { try { localStorage.setItem("crevv.rightPanelHidden", v?"0":"1"); } catch {} return !v; });
   const [copilotPhase, setCopilotPhase] = useState<DraftPhase>("idle");
   const [copilotStream, setCopilotStream] = useState("");
   const [copilotThinking, setCopilotThinking] = useState("");
@@ -344,7 +346,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   }
 
   const populated = (
-    <div className="project-space-grid" data-testid="project-space-grid">
+    <div className="project-space-grid" data-testid="project-space-grid" style={rightPanelHidden?{gridTemplateColumns:"minmax(0,1fr)"}:undefined}>
       <div className="od-stack project-left">
         <div className="card od-stack project-head-card">
           <div className="od-row project-head-row">
@@ -534,13 +536,14 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
         </div>
       </div>
 
-      <div className="card project-copilot-panel" data-testid="project-copilot-panel">
+      {rightPanelHidden ? (<button type="button" className="pill-btn pill-sm" data-testid="right-panel-show" aria-expanded={false} aria-label="Show right panel" onClick={toggleRightPanel} style={{position:"fixed",right:16,top:96,zIndex:20}}>Show panel</button>) : null}
+      {!rightPanelHidden ? (<div className="card project-copilot-panel" data-testid="project-copilot-panel">
         <div className="od-row copilot-head">
           <div>
             <strong className="copilot-head-title">Project Copilot Chat</strong>
             <div className="copilot-head-sub">Synced with {engineDisplayName(eng, "No engine")} · updates Studio &amp; Canvas</div>
           </div>
-          <span className="badge-pill badge-sky">{eng ? engineKindLabel(eng) : "None"}</span>
+          <span className="badge-pill badge-sky">{eng ? engineKindLabel(eng) : "None"}</span><button type="button" className="pill-btn pill-sm" data-testid="right-panel-hide" aria-expanded={true} aria-label="Hide right panel" onClick={toggleRightPanel}>Hide</button>
         </div>
         <div className="project-copilot-stream" data-testid="project-copilot-stream">
           {(thread?.messages ?? []).map((m: ChatMessageWithExtra) => {
@@ -701,7 +704,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
             {copilotInFlight ? "Stop" : "Send"}
           </button>
         </div>
-      </div>
+      </div>) : null}
       <SecretUnlockModal
         engineId={unlockEngineId}
         onCancel={() => setUnlockEngineId(null)}
