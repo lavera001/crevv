@@ -315,6 +315,46 @@ pub fn build_cli_args(
             args.push("--".to_string());
             args.push(prompt.to_string());
         }
+        // CV-132 headless print-mode adapters. Least privilege: no
+        // auto-approve / force / yolo / allow-all flags ever.
+        "claude" | "cursor-agent" | "copilot" | "qwen" | "kimi" | "grok" => {
+            args.push("-p".to_string());
+            args.push(prompt.to_string());
+            if cli_id == "claude" || cli_id == "cursor-agent" {
+                args.push("--output-format".to_string());
+                args.push("text".to_string());
+            }
+            if cli_id == "copilot" {
+                args.push("-s".to_string());
+            }
+            if let Some(m) = clean_model {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            for a in extra_args {
+                let t = a.trim();
+                if !t.is_empty() {
+                    args.push(t.to_string());
+                }
+            }
+        }
+        "codex" => {
+            args.push("exec".to_string());
+            args.push("--sandbox".to_string());
+            args.push("read-only".to_string());
+            args.push("--skip-git-repo-check".to_string());
+            if let Some(m) = clean_model {
+                args.push("-m".to_string());
+                args.push(m.to_string());
+            }
+            for a in extra_args {
+                let t = a.trim();
+                if !t.is_empty() {
+                    args.push(t.to_string());
+                }
+            }
+            args.push(prompt.to_string());
+        }
         _ => {
             return Err(CliExecError::new(
                 CliExecErrorKind::Unsupported,
@@ -1256,9 +1296,44 @@ mod tests {
         assert_eq!(&pi[pi.len() - 2..], &["--", "-leading dash"]);
 
         // Unsupported CLI fails explicitly.
-        let err = build_cli_args("claude", "Claude Code", "hi", None, &[]).unwrap_err();
+        let err = build_cli_args("devin", "Devin for Terminal", "hi", None, &[]).unwrap_err();
         assert_eq!(err.kind, CliExecErrorKind::Unsupported);
-        assert_eq!(err.message, "Claude Code is not supported for generation yet.");
+        assert_eq!(err.message, "Devin for Terminal is not supported for generation yet.");
+    }
+
+    #[test]
+    fn cv132_adapters_headless_no_dangerous_flags_and_fake_cli_runs() {
+        // correct: listed-but-cannot-generate must not recur for these 7;
+        // each adapter argv is exact, least-privilege, dash-prompt safe.
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("claude", "Claude Code", &["-p", "-hi", "--output-format", "text"]),
+            ("cursor-agent", "Cursor Agent", &["-p", "-hi", "--output-format", "text"]),
+            ("copilot", "GitHub Copilot CLI", &["-p", "-hi", "-s"]),
+            ("qwen", "Qwen Code", &["-p", "-hi"]),
+            ("kimi", "Kimi CLI", &["-p", "-hi"]),
+            ("grok", "Grok Build", &["-p", "-hi"]),
+            ("codex", "Codex CLI", &["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-hi"]),
+        ];
+        let dangerous = ["--dangerously-skip-permissions", "--force", "--yolo", "--allow-all-tools", "--always-approve", "--auto", "danger-full-access"];
+        let tmp = tempdir().unwrap();
+        for (id, name, expected) in cases {
+            let args = build_cli_args(id, name, "-hi", None, &[]).unwrap();
+            assert_eq!(args, *expected, "{id}");
+            for d in dangerous { assert!(!args.iter().any(|a| a == d), "{id} {d}"); }
+            // Prove it works: fake CLI binary really runs through oneshot.
+            let bin = write_exec(tmp.path(), id, "#!/bin/sh\nprintf 'ARGS=%s\\n' \"$*\"\n");
+            let out = run_cli_oneshot(&CliExecRequest {
+                cli_id: (*id).into(), display_name: (*name).into(), binary_path: bin,
+                prompt: "-hi".into(), model: None, extra_args: vec![],
+                workdir: tmp.path().to_path_buf(), timeout: Duration::from_secs(20),
+            }, &|| false).unwrap();
+            assert!(out.text.contains("-hi"), "{id}: {}", out.text);
+        }
+        // Model passthrough.
+        let m = build_cli_args("claude", "Claude Code", "hi", Some("claude-sonnet-4-5"), &[]).unwrap();
+        assert!(m.windows(2).any(|w| w == ["--model", "claude-sonnet-4-5"]));
+        let c = build_cli_args("codex", "Codex CLI", "hi", Some("gpt-5"), &[]).unwrap();
+        assert!(c.windows(2).any(|w| w == ["-m", "gpt-5"]));
     }
 
     #[test]

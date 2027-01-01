@@ -326,13 +326,38 @@ pub fn builtin_models(cli_id: &str) -> &'static [&'static str] {
             "google/gemini-2.5-pro",
         ],
         "pi" => &["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro"],
+        "claude" => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
+        "codex" => &["gpt-5", "gpt-5-codex"],
+        "cursor-agent" => &["auto"],
+        "copilot" => &["gpt-5", "claude-sonnet-4-5"],
+        "qwen" => &["qwen3-coder-plus"],
+        "kimi" => &["kimi-k2"],
+        "grok" => &["grok-4"],
         _ => &[],
     }
 }
 
 /// Whether non-interactive execution is verified for a catalog CLI.
 pub fn is_cli_supported(cli_id: &str) -> bool {
-    matches!(cli_id, "antigravity" | "opencode" | "pi")
+    matches!(cli_id, "antigravity" | "opencode" | "pi" | "claude" | "codex" | "cursor-agent" | "copilot" | "qwen" | "kimi" | "grok")
+}
+
+/// Verified login command for a CLI, if it has one. Crevv never captures
+/// credentials; the CLI owns its auth. `None` = no login flow (API key only
+/// or unknown), UI must say so honestly instead of guessing `<id> login`.
+pub fn cli_login_command(cli_id: &str) -> Option<&'static [&'static str]> {
+    match cli_id {
+        "claude" => Some(&["claude", "auth", "login"]),
+        "codex" => Some(&["codex", "login", "--device-auth"]),
+        "cursor-agent" => Some(&["cursor-agent", "login"]),
+        "copilot" => Some(&["copilot", "login"]),
+        "kimi" => Some(&["kimi", "login"]),
+        "grok" => Some(&["grok", "login", "--device-code"]),
+        "opencode" => Some(&["opencode", "auth", "login"]),
+        "antigravity" => Some(&["agy", "auth", "login"]),
+        "pi" => Some(&["pi", "auth", "login"]),
+        _ => None,
+    }
 }
 
 /// Look up a catalog entry by `cli_id`.
