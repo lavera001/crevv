@@ -37,8 +37,9 @@ use crate::engine::cli_exec::{
 };
 use crate::engine::secret::{self as engine_secret, KeyRoot};
 use crate::engine::{
-    delete_engine_entry, engine_list, engine_secret_set, find_engine, save_engine_entry,
-    set_active_engine, EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
+    cli_key_root, delete_engine_entry, engine_list, engine_secret_delete, engine_secret_set,
+    find_engine, has_cli_key, load_engine_config, save_engine_entry, set_active_engine,
+    EngineConfigSaveParams, EngineError, EngineKind, EngineSecretSetParams,
 };
 use crate::external_url::X_OAUTH2_CALLBACK_PORT;
 use crate::keyring::{KeyringStore, OsKeyringStore, SecretString};
@@ -666,6 +667,8 @@ enum DraftJob {
         program: String,
         model: Option<String>,
         args: Vec<String>,
+        /// CV-129 explicit per-CLI key env; empty in own-login mode.
+        env: Vec<(String, String)>,
     },
     Media(MediaJobSpec),
 }
@@ -1016,6 +1019,7 @@ impl Core {
             "engine.config.delete" => self.engine_config_delete(request),
             "engine.secret.set" => self.engine_secret_set(request),
             "engine.secret.unlock" => self.engine_secret_unlock(request),
+            "engine.secret.delete" => self.engine_secret_delete(request),
             "social.platforms" => self.social_platforms(request),
             "social.connect" => self.social_connect(request),
             "social.status" => self.social_status(request),
@@ -2462,6 +2466,38 @@ impl Core {
                             }
                         },
                     };
+                    // CV-129 three modes: no per-CLI key = own CLI login
+                    // (env scrubbed, nothing injected, BYOK never reused);
+                    // configured + locked = secret_locked; configured +
+                    // unlocked = inject only into this CLI child and redact.
+                    let (env, redact) = if has_cli_key(&key_root, &entry.engine_id) {
+                        let Some(key) = self
+                            .unlocked_keys
+                            .get(&format!("cli:{}", entry.engine_id))
+                            .cloned()
+                        else {
+                            return (
+                                error_with_data(
+                                    request.id,
+                                    -32000,
+                                    "Per-CLI key is locked. Enter your local passphrase to unlock",
+                                    serde_json::json!({
+                                        "kind": "secret_locked",
+                                        "scope": "cli",
+                                        "engine_id": entry.engine_id,
+                                    }),
+                                ),
+                                AfterResponse::Continue,
+                            );
+                        };
+                        let secret = String::from_utf8_lossy(&key).to_string();
+                        let env_name = entry.cli_key_env.clone().unwrap_or_else(|| {
+                            crate::engine::cli_catalog::suggested_key_env(&cli_id).to_string()
+                        });
+                        (vec![(env_name, secret.clone())], secret)
+                    } else {
+                        (Vec::new(), String::new())
+                    };
                     (
                         DraftJob::Cli {
                             cli_id,
@@ -2469,8 +2505,9 @@ impl Core {
                             program,
                             model: entry.model.clone(),
                             args: entry.args.clone(),
+                            env,
                         },
-                        String::new(),
+                        redact,
                     )
                 }
             };
@@ -2680,6 +2717,7 @@ impl Core {
                     program,
                     model,
                     args,
+                    env,
                 } => {
                     if sink.cancelled() {
                         return Err(DraftError::Cancelled);
@@ -2698,6 +2736,7 @@ impl Core {
                         extra_args: args,
                         workdir,
                         timeout: CLI_GEN_TIMEOUT,
+                        env,
                     };
                     let cancel_shared = Arc::clone(&job_shared);
                     match run_cli_oneshot(&req, &|| cancel_shared.is_cancelled()) {
@@ -2705,7 +2744,17 @@ impl Core {
                             if sink.cancelled() {
                                 return Err(DraftError::Cancelled);
                             }
-                            run_cli_full_text(out.text, sink)
+                            // CV-129: CLI full-text frame passes through the
+                            // chunk-safe RedactingSink with the per-CLI key,
+                            // so a key echoed by the CLI cannot reach
+                            // progress/status/store (settle also sanitizes).
+                            let mut redacting = RedactingSink {
+                                inner: sink,
+                                secret: job_secret.clone(),
+                                pending: String::new(),
+                                pending_kind: crate::draft::FrameKind::Token,
+                            };
+                            run_cli_full_text(out.text, &mut redacting)
                         }
                         Err(err)
                             if err.kind
@@ -2713,7 +2762,10 @@ impl Core {
                         {
                             Err(DraftError::Cancelled)
                         }
-                        Err(err) => Err(DraftError::EngineCold(err.message)),
+                        Err(err) => Err(DraftError::EngineCold(sanitize_secret(
+                            &err.message,
+                            &job_secret,
+                        ))),
                     }
                 }
             }
@@ -3126,6 +3178,13 @@ impl Core {
                     if entry.kind == "api" && entry.key_configured == Some(true) {
                         entry.key_locked = Some(!self.unlocked_keys.contains_key(&entry.engine_id));
                     }
+                    if entry.kind == "cli" && entry.key_configured == Some(true) {
+                        entry.key_locked = Some(
+                            !self
+                                .unlocked_keys
+                                .contains_key(&format!("cli:{}", entry.engine_id)),
+                        );
+                    }
                 }
                 (
                     ok(request.id, serde_json::json!({ "engines": engines })),
@@ -3390,6 +3449,42 @@ impl Core {
 
     /// `engine.cli.scan`: read-only scan of the canonical 28-entry CLI catalog
     /// with concurrent `--version` probes (3s timeout per CLI).
+    /// CV-129: resolve the explicit per-CLI key env for a catalog cli_id.
+    /// Ok(empty) = own-login mode (no key configured). Err(engine_id) =
+    /// configured but locked. Never falls back to a BYOK api key.
+    fn cli_key_env_for(
+        &self,
+        root: &std::path::Path,
+        cli_id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let key_root = self.key_root();
+        let Ok(config) = load_engine_config(root) else {
+            return Ok(Vec::new());
+        };
+        let Some(entry) = config.engines.iter().find(|e| {
+            e.kind == EngineKind::Cli
+                && resolve_cli_for_entry(&e.engine_id, e.cli_id.as_deref(), e.command.as_deref())
+                    .map(|c| c.cli_id == cli_id)
+                    .unwrap_or(false)
+        }) else {
+            return Ok(Vec::new());
+        };
+        if !has_cli_key(&key_root, &entry.engine_id) {
+            return Ok(Vec::new());
+        }
+        let Some(key) = self
+            .unlocked_keys
+            .get(&format!("cli:{}", entry.engine_id))
+            .cloned()
+        else {
+            return Err(entry.engine_id.clone());
+        };
+        let env_name = entry.cli_key_env.clone().unwrap_or_else(|| {
+            crate::engine::cli_catalog::suggested_key_env(cli_id).to_string()
+        });
+        Ok(vec![(env_name, String::from_utf8_lossy(&key).to_string())])
+    }
+
     fn engine_cli_scan(&mut self, request: &JsonRpcRequest) -> (JsonRpcResponse, AfterResponse) {
         if !request.params.is_object() {
             return (
@@ -3411,7 +3506,8 @@ impl Core {
             }
         };
         let root = self.config_root();
-        match scan_clis(&root, &params) {
+        let key_root = self.key_root();
+        match scan_clis(&root, &key_root, &params) {
             Ok(result) => (
                 ok(request.id, serde_json::to_value(result).unwrap_or_default()),
                 AfterResponse::Continue,
@@ -3440,7 +3536,12 @@ impl Core {
             }
         };
         let root = self.config_root();
-        match list_cli_models(&root, &params) {
+        // Model discovery is read-only: inject the per-CLI key when
+        // unlocked; when locked, list without it (env still scrubbed).
+        let env = self
+            .cli_key_env_for(&root, params.cli_id.trim())
+            .unwrap_or_default();
+        match list_cli_models(&root, &params, env) {
             Ok(result) => (
                 ok(request.id, serde_json::to_value(result).unwrap_or_default()),
                 AfterResponse::Continue,
@@ -3468,7 +3569,25 @@ impl Core {
             }
         };
         let root = self.config_root();
-        match test_cli(&root, &params) {
+        let env = match self.cli_key_env_for(&root, params.cli_id.trim()) {
+            Ok(env) => env,
+            Err(engine_id) => {
+                return (
+                    error_with_data(
+                        request.id,
+                        -32000,
+                        "Per-CLI key is locked. Enter your local passphrase to unlock",
+                        serde_json::json!({
+                            "kind": "secret_locked",
+                            "scope": "cli",
+                            "engine_id": engine_id,
+                        }),
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        match test_cli(&root, &params, env) {
             Ok(result) => (
                 ok(request.id, serde_json::to_value(result).unwrap_or_default()),
                 AfterResponse::Continue,
@@ -3546,6 +3665,8 @@ impl Core {
         match delete_engine_entry(&root, &key_root, &params.engine_id) {
             Ok(result) => {
                 self.unlocked_keys.remove(&params.engine_id);
+                self.unlocked_keys
+                    .remove(&format!("cli:{}", params.engine_id));
                 (
                     ok(request.id, serde_json::to_value(result).unwrap_or_default()),
                     AfterResponse::Continue,
@@ -7496,12 +7617,61 @@ impl Core {
         let key_root = self.key_root();
         match engine_secret_set(&root, &key_root, &params) {
             Ok(value) => {
+                let is_cli = find_engine(&root, &params.engine_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|e| e.kind == EngineKind::Cli);
+                let unlock_id = if is_cli {
+                    format!("cli:{}", params.engine_id)
+                } else {
+                    params.engine_id.clone()
+                };
                 self.unlocked_keys
-                    .insert(params.engine_id.clone(), params.key.as_bytes().to_vec());
+                    .insert(unlock_id, params.key.as_bytes().to_vec());
                 (ok(request.id, value), AfterResponse::Continue)
             }
             Err(err) => (
                 engine_error_response(request.id, "engine.secret.set", err),
+                AfterResponse::Continue,
+            ),
+        }
+    }
+
+    /// CV-129 `engine.secret.delete`: remove a stored key (per-CLI or BYOK)
+    /// and clear its unlocked copy. Idempotent, zero key echo.
+    fn engine_secret_delete(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> (JsonRpcResponse, AfterResponse) {
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(alias = "engineId")]
+            engine_id: String,
+        }
+        let params: Params = match serde_json::from_value(request.params.clone()) {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    error(
+                        request.id,
+                        -32602,
+                        "Invalid engine.secret.delete params (engine_id required)",
+                    ),
+                    AfterResponse::Continue,
+                );
+            }
+        };
+        let root = self.config_root();
+        let key_root = self.key_root();
+        match engine_secret_delete(&root, &key_root, &params.engine_id) {
+            Ok(value) => {
+                self.unlocked_keys.remove(&params.engine_id);
+                self.unlocked_keys
+                    .remove(&format!("cli:{}", params.engine_id));
+                (ok(request.id, value), AfterResponse::Continue)
+            }
+            Err(err) => (
+                engine_error_response(request.id, "engine.secret.delete", err),
                 AfterResponse::Continue,
             ),
         }
@@ -7534,10 +7704,25 @@ impl Core {
                 AfterResponse::Continue,
             );
         }
+        let root = self.config_root();
         let key_root = self.key_root();
-        match crate::engine::secret::load_key(&key_root, engine_id, &params.passphrase) {
+        let is_cli = find_engine(&root, engine_id)
+            .ok()
+            .flatten()
+            .is_some_and(|e| e.kind == EngineKind::Cli);
+        let load_root = if is_cli {
+            cli_key_root(&key_root)
+        } else {
+            key_root.clone()
+        };
+        match crate::engine::secret::load_key(&load_root, engine_id, &params.passphrase) {
             Ok(key) => {
-                self.unlocked_keys.insert(engine_id.to_string(), key);
+                let unlock_id = if is_cli {
+                    format!("cli:{engine_id}")
+                } else {
+                    engine_id.to_string()
+                };
+                self.unlocked_keys.insert(unlock_id, key);
                 (
                     ok(request.id, serde_json::json!({ "unlocked": true })),
                     AfterResponse::Continue,
@@ -7552,7 +7737,7 @@ impl Core {
                 AfterResponse::Continue,
             ),
             Err(crate::engine::secret::SecretError::ReadFailed) => {
-                if !crate::engine::secret::has_key(&key_root, engine_id) {
+                if !crate::engine::secret::has_key(&load_root, engine_id) {
                     (
                         error_with_data(
                             request.id,
@@ -12166,6 +12351,113 @@ printf 'cli:%s\n' "$prompt"
 
 
     #[test]
+    fn cv129_per_cli_key_three_modes_locked_unlock_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary = "cv129-per-cli-canary-123456";
+        let passphrase = "cv129-passphrase";
+        let bin_dir = dir.path().join("fake-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let program = bin_dir.join("pi");
+        // Fake CLI reports key presence and (maliciously) echoes the value:
+        // presence proves injection, the echo must be redacted everywhere.
+        let script = "#!/bin/sh\nif [ -n \"$CREVV_CLI_API_KEY\" ]; then printf 'key=set echo=%s\\n' \"$CREVV_CLI_API_KEY\"; else printf 'key=unset\\n'; fi\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut core = core_with_config(dir.path());
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            1,
+            "engine.config.save",
+            serde_json::json!({
+                "kind": "cli", "engine_id": "cli-pi", "cli_id": "pi",
+                "command": program.to_string_lossy(), "args": [],
+            }),
+        ));
+        assert!(resp.error.is_none(), "{:?}", resp.error);
+
+        let generate = |core: &mut Core, request_id: u64| {
+            core.dispatch(&JsonRpcRequest::new(
+                request_id,
+                "draft.generate",
+                serde_json::json!({
+                    "engine": "cli", "engine_id": "cli-pi",
+                    "one_liner": "hello", "request_id": request_id,
+                }),
+            ))
+            .0
+        };
+
+        // Mode 1: own CLI login, no key injected.
+        let ack = generate(&mut core, 201);
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        let done = wait_draft_done(&mut core, 201);
+        assert_eq!(done["status"], "succeeded");
+        assert!(done["text"].as_str().unwrap().contains("key=unset"), "{done}");
+
+        // Mode 3: explicit per-CLI key.
+        let (resp, _) = core.dispatch(&JsonRpcRequest::new(
+            2,
+            "engine.secret.set",
+            serde_json::json!({
+                "engine_id": "cli-pi", "key": canary, "passphrase": passphrase,
+            }),
+        ));
+        let stored = resp.result.expect("secret.set result");
+        assert_eq!(stored["cli_key_env"], "CREVV_CLI_API_KEY");
+        assert!(!stored.to_string().contains(canary));
+        let ack = generate(&mut core, 202);
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        let done = wait_draft_done(&mut core, 202);
+        let text = done["text"].as_str().unwrap().to_string();
+        assert!(text.contains("key=set"), "{done}");
+        assert!(!text.contains(canary), "key echo must be redacted: {text}");
+        assert!(text.contains("[redacted]"), "{text}");
+
+        // Restart: configured but locked.
+        let mut restarted = core_with_config(dir.path());
+        let (resp, _) = restarted.dispatch(&JsonRpcRequest::new(
+            3,
+            "engine.list",
+            serde_json::json!({}),
+        ));
+        let list = resp.result.unwrap();
+        assert!(!list.to_string().contains(canary));
+        let row = list["engines"].as_array().unwrap().iter()
+            .find(|e| e["engine_id"] == "cli-pi").unwrap().clone();
+        assert_eq!(row["key_configured"], true);
+        assert_eq!(row["key_locked"], true);
+        assert_eq!(row["cli_key_env"], "CREVV_CLI_API_KEY");
+        let locked = generate(&mut restarted, 203);
+        let err = locked.error.expect("locked generate must fail");
+        assert_eq!(err.data.as_ref().unwrap()["kind"], "secret_locked");
+        assert_eq!(err.data.as_ref().unwrap()["scope"], "cli");
+
+        // Unlock, generate, then delete back to own-login mode.
+        let (resp, _) = restarted.dispatch(&JsonRpcRequest::new(
+            4,
+            "engine.secret.unlock",
+            serde_json::json!({ "engine_id": "cli-pi", "passphrase": passphrase }),
+        ));
+        assert_eq!(resp.result.unwrap(), serde_json::json!({ "unlocked": true }));
+        let ack = generate(&mut restarted, 204);
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        let done = wait_draft_done(&mut restarted, 204);
+        assert!(done["text"].as_str().unwrap().contains("key=set"));
+        assert!(!done["text"].as_str().unwrap().contains(canary));
+
+        let (resp, _) = restarted.dispatch(&JsonRpcRequest::new(
+            5,
+            "engine.secret.delete",
+            serde_json::json!({ "engine_id": "cli-pi" }),
+        ));
+        assert_eq!(resp.result.unwrap()["deleted"], true);
+        let ack = generate(&mut restarted, 205);
+        assert!(ack.error.is_none(), "{:?}", ack.error);
+        let done = wait_draft_done(&mut restarted, 205);
+        assert!(done["text"].as_str().unwrap().contains("key=unset"), "{done}");
+    }
+
+    #[test]
     fn draft_generate_reads_layered_memory_files_into_prompt_with_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let mut core = core_with_config(dir.path());
@@ -13582,6 +13874,8 @@ printf 'cli:%s\n' "$prompt"
             key_ref: None,
             allow_private: false,
             set_active: None,
+            cli_key_env: None,
+            cli_key_mask: None,
         };
         crate::engine::save_engine_entry(tmp.path(), &params).unwrap();
         crate::engine::engine_secret_set(
@@ -13591,6 +13885,7 @@ printf 'cli:%s\n' "$prompt"
                 engine_id: "e1".into(),
                 key: "sk-fake-canary-0123456789".into(),
                 passphrase: "fake-passphrase".into(),
+                env_name: None,
             },
         )
         .unwrap();
@@ -13661,6 +13956,8 @@ printf 'cli:%s\n' "$prompt"
                 key_ref: None,
                 allow_private: false,
                 set_active: None,
+                cli_key_env: None,
+                cli_key_mask: None,
             },
         )
         .unwrap();
@@ -13671,6 +13968,7 @@ printf 'cli:%s\n' "$prompt"
                 engine_id: "e1".into(),
                 key: "sk-fake-canary-0123456789".into(),
                 passphrase: "fake-passphrase".into(),
+                env_name: None,
             },
         )
         .unwrap();
@@ -14862,6 +15160,8 @@ printf 'cli:%s\n' "$prompt"
                 model: Some("gpt-test".into()),
                 price_per_call_usd: None,
                 key_ref: None,
+                cli_key_env: None,
+                cli_key_mask: None,
                 allow_private: false,
                 created_at: None,
                 updated_at: None,

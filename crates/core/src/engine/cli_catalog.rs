@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::adapter_config::rfc3339_now;
-use crate::engine::{load_engine_config, resolve_active_engine_id, EngineError, EngineKind};
+use crate::engine::secret::KeyRoot;
+use crate::engine::{
+    has_cli_key, load_engine_config, resolve_active_engine_id, EngineError, EngineKind,
+};
 
 /// Default per-CLI timeout for the read-only `--version` probe.
 pub const DEFAULT_VERSION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -30,6 +33,72 @@ const MAX_PROBE_BYTES: usize = 4096;
 const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// Poll interval while waiting for a probed child process to exit.
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(15);
+
+/// CV-129: provider API-key env vars scrubbed from every CLI child process
+/// before the explicitly configured per-CLI key (if any) is set. A CLI in
+/// own-login mode therefore never silently inherits a provider key from
+/// Crevv's environment, and a per-CLI key is the only key it can see.
+pub const PROVIDER_KEY_ENV_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "XAI_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "MOONSHOT_API_KEY",
+    "KIMI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "MISTRAL_API_KEY",
+    "COHERE_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "CURSOR_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "AMP_API_KEY",
+    "CREVV_CLI_API_KEY",
+];
+
+/// Remove every provider-key env var from a command about to spawn a CLI.
+pub fn scrub_provider_key_env(cmd: &mut Command) {
+    for name in PROVIDER_KEY_ENV_VARS {
+        cmd.env_remove(name);
+    }
+}
+
+/// CV-129: default env var a per-CLI key is passed through for `cli_id`.
+/// The user may override it explicitly when setting the key.
+pub fn suggested_key_env(cli_id: &str) -> &'static str {
+    match cli_id.trim().to_ascii_lowercase().as_str() {
+        "claude" => "ANTHROPIC_API_KEY",
+        "codex" | "opencode" => "OPENAI_API_KEY",
+        "gemini" | "antigravity" | "agy" => "GEMINI_API_KEY",
+        "grok" => "XAI_API_KEY",
+        "kimi" => "KIMI_API_KEY",
+        "qwen" => "DASHSCOPE_API_KEY",
+        "cursor-agent" | "cursor" => "CURSOR_API_KEY",
+        "copilot" => "COPILOT_GITHUB_TOKEN",
+        "amp" => "AMP_API_KEY",
+        _ => "CREVV_CLI_API_KEY",
+    }
+}
+
+/// CV-129: an explicit per-CLI key env name must be a plain env identifier.
+pub fn validate_key_env_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_uppercase() || c == '_' => {}
+        _ => return Err(format!("Invalid key env name `{name}`: must match [A-Z_][A-Z0-9_]*")),
+    }
+    if name.len() > 64 || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+        return Err(format!("Invalid key env name `{name}`: must match [A-Z_][A-Z0-9_]*"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -469,6 +538,15 @@ pub struct CliScanRow {
     pub active: bool,
     pub model: Option<String>,
     pub custom_args: Vec<String>,
+    /// CV-129: per-CLI explicit key configured (mask/env only, never the key).
+    #[serde(default)]
+    pub key_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_key_env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_key_mask: Option<String>,
+    /// Env var a newly set per-CLI key would use by default for this CLI.
+    pub suggested_key_env: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -478,7 +556,11 @@ pub struct CliScanResult {
 }
 
 /// Public entry point for `engine.cli.scan`.
-pub fn scan_clis(root: &Path, params: &CliScanParams) -> Result<CliScanResult, EngineError> {
+pub fn scan_clis(
+    root: &Path,
+    key_root: &KeyRoot,
+    params: &CliScanParams,
+) -> Result<CliScanResult, EngineError> {
     let mut path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -495,6 +577,7 @@ pub fn scan_clis(root: &Path, params: &CliScanParams) -> Result<CliScanResult, E
         &path_dirs,
         &standard_dirs,
         DEFAULT_VERSION_TIMEOUT,
+        Some(key_root),
     )
 }
 
@@ -506,6 +589,7 @@ pub(crate) fn scan_clis_with(
     path_dirs: &[PathBuf],
     standard_dirs: &[PathBuf],
     timeout: Duration,
+    key_root: Option<&KeyRoot>,
 ) -> Result<CliScanResult, EngineError> {
     // Validate custom paths strictly: non-empty absolute paths only.
     for (cli_id, raw_path) in &params.custom_paths {
@@ -541,6 +625,8 @@ pub(crate) fn scan_clis_with(
         active: bool,
         model: Option<String>,
         custom_args: Vec<String>,
+        cli_key_env: Option<String>,
+        cli_key_mask: Option<String>,
     }
 
     let resolved: Vec<Resolved> = catalog
@@ -565,7 +651,7 @@ pub(crate) fn scan_clis_with(
                             .is_some_and(|base| entry.commands.contains(&base))
                     })
                 });
-            let (saved, engine_id, saved_cmd, active, model, custom_args) = match matched {
+            let (saved, engine_id, saved_cmd, active, model, custom_args, cli_key_env, cli_key_mask) = match matched {
                 Some(e) => (
                     true,
                     Some(e.engine_id.clone()),
@@ -573,8 +659,10 @@ pub(crate) fn scan_clis_with(
                     active_engine_id.as_deref() == Some(e.engine_id.as_str()),
                     e.model.clone(),
                     e.args.clone(),
+                    e.cli_key_env.clone(),
+                    e.cli_key_mask.clone(),
                 ),
-                None => (false, None, None, false, None, Vec::new()),
+                None => (false, None, None, false, None, Vec::new(), None, None),
             };
 
             let custom_override = params
@@ -597,6 +685,8 @@ pub(crate) fn scan_clis_with(
                         active,
                         model,
                         custom_args,
+                        cli_key_env,
+                        cli_key_mask,
                     },
                     CandidateCheck::NotLaunchable(reason) => Resolved {
                         status: CliScanStatus::FoundNotLaunchable,
@@ -609,6 +699,8 @@ pub(crate) fn scan_clis_with(
                         active,
                         model,
                         custom_args,
+                        cli_key_env,
+                        cli_key_mask,
                     },
                     CandidateCheck::Missing => Resolved {
                         status: CliScanStatus::NotFound,
@@ -621,6 +713,8 @@ pub(crate) fn scan_clis_with(
                         active,
                         model,
                         custom_args,
+                        cli_key_env,
+                        cli_key_mask,
                     },
                     CandidateCheck::Error(reason) => Resolved {
                         status: CliScanStatus::Error,
@@ -633,6 +727,8 @@ pub(crate) fn scan_clis_with(
                         active,
                         model,
                         custom_args,
+                        cli_key_env,
+                        cli_key_mask,
                     },
                 };
             }
@@ -649,6 +745,8 @@ pub(crate) fn scan_clis_with(
                     active,
                     model,
                     custom_args,
+                    cli_key_env,
+                    cli_key_mask,
                 };
             }
 
@@ -688,6 +786,8 @@ pub(crate) fn scan_clis_with(
                                         active,
                                         model,
                                         custom_args,
+                                        cli_key_env,
+                                        cli_key_mask,
                                     };
                                 }
                                 CandidateCheck::NotLaunchable(reason) => {
@@ -729,6 +829,8 @@ pub(crate) fn scan_clis_with(
                     active,
                     model,
                     custom_args,
+                    cli_key_env,
+                    cli_key_mask,
                 }
             } else {
                 Resolved {
@@ -742,6 +844,8 @@ pub(crate) fn scan_clis_with(
                     active,
                     model,
                     custom_args,
+                    cli_key_env,
+                    cli_key_mask,
                 }
             }
         })
@@ -801,6 +905,11 @@ pub(crate) fn scan_clis_with(
                 }
             }
 
+            let key_configured = match (key_root, res.engine_id.as_deref()) {
+                // Authoritative: the encrypted secret file exists.
+                (Some(kr), Some(id)) => has_cli_key(kr, id),
+                _ => res.cli_key_env.is_some() && res.cli_key_mask.is_some(),
+            };
             CliScanRow {
                 cli_id: entry.cli_id.to_string(),
                 name: entry.name.to_string(),
@@ -824,6 +933,10 @@ pub(crate) fn scan_clis_with(
                 active: res.active,
                 model: res.model,
                 custom_args: res.custom_args,
+                key_configured,
+                cli_key_env: res.cli_key_env,
+                cli_key_mask: res.cli_key_mask,
+                suggested_key_env: suggested_key_env(entry.cli_id).to_string(),
             }
         })
         .collect();
@@ -1264,6 +1377,7 @@ fn spawn_probe_command(path: &Path) -> std::io::Result<Child> {
     let mut attempt = 0;
     loop {
         let mut cmd = Command::new(path);
+        scrub_provider_key_env(&mut cmd);
         cmd.arg("--version")
             .env("PATH", crate::engine::cli_exec::augmented_path(Some(path)))
             .stdin(Stdio::null())
@@ -1413,7 +1527,9 @@ pub fn login_shell_path_dirs() -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut child = match Command::new(&shell)
+        let mut shell_cmd = Command::new(&shell);
+        scrub_provider_key_env(&mut shell_cmd);
+        let mut child = match shell_cmd
             .args(["-lc", "printf \"__CREVV_PATH__%s__END__\" \"$PATH\""])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             Ok(c) => c, Err(_) => return Vec::new(),
@@ -1642,6 +1758,7 @@ mod tests {
             std::slice::from_ref(&bin),
             &[],
             Duration::from_secs(15),
+            None,
         )
         .unwrap();
         let by_id: HashMap<_, _> = res.clis.iter().map(|r| (r.cli_id.as_str(), r)).collect();
@@ -1702,6 +1819,7 @@ mod tests {
             &[bin],
             &[],
             Duration::from_secs(8),
+            None,
         )
         .unwrap();
         let slow_row = &slow_res.clis[0];
@@ -1754,6 +1872,7 @@ mod tests {
             &[bin],
             &[],
             Duration::from_secs(8),
+            None,
         )
         .unwrap();
 
@@ -1801,6 +1920,7 @@ mod tests {
             &[bin],
             &[],
             Duration::from_secs(5),
+            None,
         )
         .unwrap();
 
@@ -1837,6 +1957,7 @@ mod tests {
             &[],
             &[std_dir.clone()],
             Duration::from_secs(1),
+            None,
         )
         .unwrap();
 
@@ -1860,6 +1981,7 @@ mod tests {
             &[],
             &[],
             Duration::from_secs(1),
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, EngineError::InvalidParam(_)));
@@ -1900,6 +2022,7 @@ mod tests {
             &[bin],
             &[],
             Duration::from_secs(15),
+            None,
         )
         .unwrap();
         assert_eq!(res.clis[0].version.as_deref(), Some("v0"), "rows: {:?}", res.clis);
@@ -1930,6 +2053,7 @@ mod tests {
             &[bad_dir.clone(), good_dir],
             &[],
             Duration::from_secs(15),
+            None,
         );
         // Restore permissions before asserting so tempdir cleanup succeeds.
         let _ = std::fs::set_permissions(&bad_dir, std::fs::Permissions::from_mode(0o755));

@@ -29,7 +29,7 @@ pub use crevv_core::external_url::{
 pub use uds_client::{BridgeClient, BridgeError, DEFAULT_READ_TIMEOUT};
 
 /// The one JSON-RPC method set the desktop shell speaks to the core.
-pub const BRIDGE_METHODS: [&str; 31] = [
+pub const BRIDGE_METHODS: [&str; 32] = [
     "ping",
     "adapter.status",
     "adapter.mcp.ensure",
@@ -57,6 +57,7 @@ pub const BRIDGE_METHODS: [&str; 31] = [
     "engine.config.delete",
     "engine.secret.set",
     "engine.secret.unlock",
+    "engine.secret.delete",
     "marketing.calendar.list",
     // Video generation boundary.
     "plugin.video_gen",
@@ -481,6 +482,11 @@ pub fn engine_secret_unlock(params: serde_json::Value) -> BridgeResponse {
     forward("engine.secret.unlock", params)
 }
 
+/// CV-129: delete a stored key (per-CLI or BYOK); response `{"deleted": bool}`.
+pub fn engine_secret_delete(params: serde_json::Value) -> BridgeResponse {
+    forward("engine.secret.delete", params)
+}
+
 // --- CV-70 video generation forwards (ADR-5) -----------------------------
 // Thin forwards only. Params travel verbatim (closed whitelist enforced in
 // core); no key field ever crosses this face (AC-V-4).
@@ -590,7 +596,7 @@ pub fn marketing_calendar_list(params: serde_json::Value) -> BridgeResponse {
 }
 
 // --- Media provider, secret, artifact & host-script forwards --------------
-// Kept outside the fixed 31-method BRIDGE_METHODS contract (same as workbench.*
+// Kept outside the fixed 32-method BRIDGE_METHODS contract (same as workbench.*
 // / social.* / backup.*).
 
 pub fn media_provider_list() -> BridgeResponse {
@@ -782,7 +788,7 @@ mod tests {
 
     #[test]
     fn method_set_is_the_fixed_shell_surface() {
-        assert_eq!(BRIDGE_METHODS.len(), 31);
+        assert_eq!(BRIDGE_METHODS.len(), 32);
         assert_eq!(
             BRIDGE_METHODS,
             [
@@ -813,6 +819,7 @@ mod tests {
                 "engine.config.delete",
                 "engine.secret.set",
                 "engine.secret.unlock",
+                "engine.secret.delete",
                 "marketing.calendar.list",
                 "plugin.video_gen",
                 "plugin.video_gen.status",
@@ -944,6 +951,7 @@ mod tests {
             "bridge_engine_config_delete",
             "bridge_engine_secret_set",
             "bridge_engine_secret_unlock",
+            "bridge_engine_secret_delete",
             "bridge_marketing_calendar_list",
             "bridge_plugin_video_gen",
             "bridge_plugin_video_gen_status",
@@ -977,6 +985,7 @@ mod tests {
             "engine_config_delete",
             "engine_secret_set",
             "engine_secret_unlock",
+            "engine_secret_delete",
             "marketing_calendar_list",
             "plugin_video_gen",
             "plugin_video_gen_status",

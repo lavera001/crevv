@@ -39,6 +39,7 @@ import { Modal } from "../ui/Modal";
 import { PLATFORM_NAME, PlatformMark, UiIcon, type UiIconName } from "../icons";
 import {
   apiKeyStatusLabel,
+  cliKeyModeLabel,
   ENGINE_MODE_HINT,
   engineDisplayName,
   notifyEnginesChanged,
@@ -86,7 +87,9 @@ import {
   engineConfigDelete,
   engineConfigSave,
   engineList,
+  engineSecretDelete,
   engineSecretSet,
+  engineSecretUnlock,
   engineSetActive,
   engineTestCli,
   mediaProviderDelete,
@@ -210,6 +213,9 @@ type EngineListRow = {
   path?: string;
   key_configured?: boolean;
   key_locked?: boolean;
+  cli_key_env?: string;
+  cli_key_mask?: string;
+  suggested_key_env?: string;
   model?: string;
 };
 
@@ -446,6 +452,8 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   const [customArgsDrafts, setCustomArgsDrafts] = useState<Record<string, string>>({});
   const [cliModelSearchById, setCliModelSearchById] = useState<Record<string, string>>({});
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState<Record<string, boolean>>({});
+  // CV-129 per-CLI key drafts: component-local only, never stored.
+  const [cliKeyDrafts, setCliKeyDrafts] = useState<Record<string, { env: string; key: string; passphrase: string }>>({});
   const [cliActionBusy, setCliActionBusy] = useState<string | null>(null);
   const cliTestStates = useCliTestStates();
   const [showGetKeyInfo, setShowGetKeyInfo] = useState(false);
@@ -963,6 +971,74 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     }
   };
 
+  // CV-129: explicit per-CLI key. Saved encrypted locally, passed only to
+  // this CLI at spawn; removing it returns the CLI to its own sign-in.
+  const saveCliKey = async (cli: CliScanRow) => {
+    const draft = cliKeyDrafts[cli.cli_id] ?? { env: "", key: "", passphrase: "" };
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    if (!draft.key.trim()) {
+      act({ type: "ui/toast", text: `Enter a key for ${cli.name} first` });
+      return;
+    }
+    if (!draft.passphrase.trim()) {
+      act({ type: "ui/toast", text: "Enter your local passphrase before saving the key" });
+      return;
+    }
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineSecretSet({
+        engine_id: engineId,
+        key: draft.key,
+        passphrase: draft.passphrase,
+        ...(draft.env.trim() ? { env_name: draft.env.trim() } : {}),
+      });
+      setCliKeyDrafts((prev) => ({ ...prev, [cli.cli_id]: { env: "", key: "", passphrase: "" } }));
+      notifyEnginesChanged();
+      await runCliScan();
+      act({ type: "ui/toast", text: `Saved key for ${cli.name} · stored locally` });
+    } catch {
+      act({ type: "ui/toast", text: `Could not save the key for ${cli.name}. Check the env name and local passphrase.` });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const removeCliKey = async (cli: CliScanRow) => {
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineSecretDelete({ engine_id: engineId });
+      notifyEnginesChanged();
+      await runCliScan();
+      act({ type: "ui/toast", text: `Removed key for ${cli.name} · back to its own sign-in` });
+    } catch {
+      act({ type: "ui/toast", text: `Could not remove the key for ${cli.name}` });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
+  const unlockCliKey = async (cli: CliScanRow) => {
+    const draft = cliKeyDrafts[cli.cli_id] ?? { env: "", key: "", passphrase: "" };
+    const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
+    if (!draft.passphrase.trim()) {
+      act({ type: "ui/toast", text: "Enter your local passphrase to unlock" });
+      return;
+    }
+    setCliActionBusy(cli.cli_id);
+    try {
+      await engineSecretUnlock({ engine_id: engineId, passphrase: draft.passphrase });
+      setCliKeyDrafts((prev) => ({ ...prev, [cli.cli_id]: { ...draft, passphrase: "" } }));
+      notifyEnginesChanged();
+      await refreshEngines();
+      act({ type: "ui/toast", text: `Unlocked key for ${cli.name}` });
+    } catch {
+      act({ type: "ui/toast", text: `Could not unlock the key for ${cli.name}. Check your local passphrase.` });
+    } finally {
+      setCliActionBusy(null);
+    }
+  };
+
   const copyInstallCommand = async (cli: CliScanRow) => {
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -989,7 +1065,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
     return (
       <>
         <p className="section-sub" data-testid="setLocalCliModeHint" style={{ marginBottom: "10px" }}>
-          Choose which CLI runs your prompts. Local CLIs use their own sign-in and never read Crevv API keys. {ENGINE_MODE_HINT}
+          Choose which CLI runs your prompts. Local CLIs use their own sign-in by default and never read Crevv API keys. You can optionally set a key for one CLI below; only that CLI receives it. {ENGINE_MODE_HINT}
         </p>
         {(() => {
           const homeApi = apiEngineRows.find((e) => e.engine_id === store?.homeEngineId);
@@ -1216,6 +1292,96 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     {filteredModels.map((m) => <option value={m} key={m}>{m}</option>)}
                   </DarkSelect>
                 </div>
+                {(() => {
+                  const savedRow = engineRows.find(
+                    (e) => e.engine_id === (cli.engine_id ?? `cli-${cli.cli_id}`),
+                  );
+                  const keyConfigured = Boolean(savedRow?.key_configured ?? cli.key_configured);
+                  const keyLocked = savedRow?.key_locked;
+                  const draft = cliKeyDrafts[cli.cli_id] ?? { env: "", key: "", passphrase: "" };
+                  const setDraft = (patch: Partial<typeof draft>) =>
+                    setCliKeyDrafts((prev) => ({ ...prev, [cli.cli_id]: { ...draft, ...patch } }));
+                  return (
+                    <div style={{ marginTop: "12px", maxWidth: "420px" }} data-testid={`setCliKeySection-${cli.cli_id}`}>
+                      <div className="field-label" style={{ marginBottom: "4px" }}>CLI KEY (OPTIONAL)</div>
+                      <div style={{ fontSize: "11.5px", color: "var(--ink-muted)", marginBottom: "6px" }} data-testid={`setCliKeyMode-${cli.cli_id}`}>
+                        {cliKeyModeLabel({
+                          key_configured: keyConfigured,
+                          key_locked: keyLocked,
+                          cli_key_env: savedRow?.cli_key_env ?? cli.cli_key_env ?? undefined,
+                          cli_key_mask: savedRow?.cli_key_mask ?? cli.cli_key_mask ?? undefined,
+                        })}
+                        {keyConfigured
+                          ? ". Only this CLI receives it; your API-provider keys are never passed to a CLI."
+                          : ". Set a key only if this CLI should use one instead of its own sign-in."}
+                      </div>
+                      <div className="od-stack" style={{ "--od-gap": "6px" } as CSSProperties}>
+                        <input
+                          className="input"
+                          data-testid={`setCliKeyEnv-${cli.cli_id}`}
+                          aria-label={`Key env name for ${cli.name}`}
+                          placeholder={savedRow?.suggested_key_env ?? cli.suggested_key_env ?? "CREVV_CLI_API_KEY"}
+                          value={draft.env}
+                          onChange={(e) => setDraft({ env: e.target.value })}
+                          style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}
+                        />
+                        <input
+                          className="input"
+                          type="password"
+                          data-testid={`setCliKeyInput-${cli.cli_id}`}
+                          aria-label={`Key for ${cli.name}`}
+                          placeholder={keyConfigured ? "Replace key" : "Paste key for this CLI"}
+                          value={draft.key}
+                          onChange={(e) => setDraft({ key: e.target.value })}
+                          autoComplete="off"
+                        />
+                        <input
+                          className="input"
+                          type="password"
+                          data-testid={`setCliKeyPassphrase-${cli.cli_id}`}
+                          aria-label="Local passphrase"
+                          placeholder="Local passphrase"
+                          value={draft.passphrase}
+                          onChange={(e) => setDraft({ passphrase: e.target.value })}
+                          autoComplete="off"
+                        />
+                        <div className="od-row" style={{ gap: "8px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="pill-btn pill-light pill-sm"
+                            data-testid={`setCliKeySave-${cli.cli_id}`}
+                            disabled={cliActionBusy === cli.cli_id}
+                            onClick={() => { void saveCliKey(cli); }}
+                          >
+                            Save CLI key
+                          </button>
+                          {keyConfigured && keyLocked ? (
+                            <button
+                              type="button"
+                              className="pill-btn pill-light pill-sm"
+                              data-testid={`setCliKeyUnlock-${cli.cli_id}`}
+                              disabled={cliActionBusy === cli.cli_id}
+                              onClick={() => { void unlockCliKey(cli); }}
+                            >
+                              Unlock
+                            </button>
+                          ) : null}
+                          {keyConfigured ? (
+                            <button
+                              type="button"
+                              className="pill-btn pill-danger pill-sm"
+                              data-testid={`setCliKeyRemove-${cli.cli_id}`}
+                              disabled={cliActionBusy === cli.cli_id}
+                              onClick={() => { void removeCliKey(cli); }}
+                            >
+                              Remove key
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <button
                   type="button"
                   className="cli-advanced-toggle"
