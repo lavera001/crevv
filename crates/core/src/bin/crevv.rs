@@ -9,16 +9,26 @@
 //! shut down over RPC; it never kills processes.
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crevv_core::engine::cli_catalog::{scan_clis, CliScanParams, CliScanRow, CliScanStatus};
+use crevv_core::engine::cli_catalog::{
+    scan_clis_with_budget, CliScanParams, CliScanRow, CliScanStatus,
+};
 use crevv_core::engine::secret::KeyRoot;
 use crevv_core::engine::{engine_config_path, load_engine_config, EngineKind};
 use crevv_core::{
     build_data_profile, open_layout, roundtrip, socket_path, DataRoots, JsonRpcRequest,
+    JsonRpcResponse,
 };
+
+/// Hard wall-clock budgets for diagnostic commands (CV-148).
+const SCAN_BUDGET: Duration = Duration::from_secs(12);
+const DOCTOR_BUDGET: Duration = Duration::from_secs(15);
+const DOCTOR_PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 const USAGE: &str = "\
 crevv — check and restart the local Crevv core
@@ -170,6 +180,40 @@ fn ping(socket: &Path) -> bool {
     }
 }
 
+fn ping_with_timeout(socket: &Path, timeout: Duration) -> bool {
+    #[cfg(unix)]
+    {
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixStream;
+        let Ok(mut stream) = UnixStream::connect(socket) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let Ok(mut payload) = serde_json::to_string(&JsonRpcRequest::ping(1)) else {
+            return false;
+        };
+        payload.push('\n');
+        if stream.write_all(payload.as_bytes()).is_err() || stream.flush().is_err() {
+            return false;
+        }
+        let _ = stream.shutdown(Shutdown::Write);
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            return false;
+        }
+        serde_json::from_str::<JsonRpcResponse>(line.trim())
+            .ok()
+            .is_some_and(|resp| resp.result == Some(serde_json::json!({ "ok": true })))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = timeout;
+        ping(socket)
+    }
+}
+
 fn print_json(value: serde_json::Value) {
     println!(
         "{}",
@@ -210,20 +254,53 @@ fn cmd_status(ctx: &Ctx) -> i32 {
     }
 }
 
-fn run_scan(ctx: &Ctx) -> Result<Vec<CliScanRow>, ()> {
-    let params = CliScanParams {
-        custom_paths: HashMap::new(),
-        include_version: true,
-        force: false,
-    };
+enum ScanFailure {
+    ConfigUnreadable,
+    TimedOut {
+        stage: &'static str,
+        timeout_ms: u64,
+        stalled_clis: Vec<String>,
+    },
+}
+
+fn run_scan_with_budget(ctx: &Ctx, budget: Duration) -> Result<Vec<CliScanRow>, ScanFailure> {
+    let timeout_ms = budget.as_millis() as u64;
+    if budget.is_zero() {
+        return Err(ScanFailure::TimedOut {
+            stage: "scan_watchdog",
+            timeout_ms,
+            stalled_clis: Vec::new(),
+        });
+    }
+    let data_dir = ctx.data_dir.clone();
     let key_root = ctx
         .data_dir
         .parent()
         .map(|p| KeyRoot::under(p.join("keys")))
         .unwrap_or_else(KeyRoot::home);
-    scan_clis(&ctx.data_dir, &key_root, &params)
-        .map(|r| r.clis)
-        .map_err(|_| ())
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let params = CliScanParams {
+            custom_paths: HashMap::new(),
+            include_version: true,
+            force: false,
+        };
+        let res = scan_clis_with_budget(&data_dir, &key_root, &params, budget, false)
+            .map(|r| r.clis)
+            .map_err(|_| ());
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(budget) {
+        Ok(Ok(rows)) => Ok(rows),
+        Ok(Err(())) => Err(ScanFailure::ConfigUnreadable),
+        Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(ScanFailure::TimedOut {
+                stage: "scan_watchdog",
+                timeout_ms,
+                stalled_clis: Vec::new(),
+            })
+        }
+    }
 }
 
 fn status_label(status: &CliScanStatus) -> &'static str {
@@ -236,9 +313,36 @@ fn status_label(status: &CliScanStatus) -> &'static str {
 }
 
 fn cmd_scan(ctx: &Ctx) -> i32 {
-    let rows = match run_scan(ctx) {
+    let rows = match run_scan_with_budget(ctx, SCAN_BUDGET) {
         Ok(rows) => rows,
-        Err(()) => {
+        Err(ScanFailure::TimedOut {
+            stage,
+            timeout_ms,
+            stalled_clis,
+        }) => {
+            let err_msg = format!(
+                "CLI scan timed out during {stage} after {}ms",
+                timeout_ms
+            );
+            let fix_msg = "check for a hanging CLI binary (e.g. a daemon spawned by --version) or slow shell startup rc files, then retry `crevv scan`";
+            if ctx.json {
+                print_json(serde_json::json!({
+                    "command": "scan",
+                    "ok": false,
+                    "timed_out": true,
+                    "stage": stage,
+                    "timeout_ms": timeout_ms,
+                    "stalled_clis": stalled_clis,
+                    "error": err_msg,
+                    "fix": fix_msg,
+                }));
+            } else {
+                eprintln!("scan failed: {err_msg}");
+                eprintln!("fix: {fix_msg}");
+            }
+            return 1;
+        }
+        Err(ScanFailure::ConfigUnreadable) => {
             if ctx.json {
                 print_json(serde_json::json!({
                     "command": "scan", "ok": false,
@@ -315,7 +419,19 @@ fn cmd_scan(ctx: &Ctx) -> i32 {
                     }
                     println!("  fix: {}", row.install_hint);
                 }
-                _ => {}
+                CliScanStatus::Error => {
+                    println!(
+                        "{} ({}): error inspecting {}",
+                        row.name,
+                        row.cli_id,
+                        row.path.as_deref().unwrap_or("?")
+                    );
+                    if let Some(reason) = &row.reason {
+                        println!("  reason: {reason}");
+                    }
+                    println!("  fix: check permissions and retry `crevv scan`");
+                }
+                CliScanStatus::NotFound => {}
             }
         }
         println!("detected: {} of {}", installed.len(), rows.len());
@@ -337,6 +453,7 @@ struct Check {
 }
 
 fn cmd_doctor(ctx: &Ctx) -> i32 {
+    let deadline = Instant::now() + DOCTOR_BUDGET;
     let mut checks: Vec<Check> = Vec::new();
     let mut push = |ok: bool, message: String, fix: Option<String>| {
         checks.push(Check { ok, message, fix });
@@ -385,8 +502,11 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
         );
     }
 
-    // 2. Core.
-    let running = ping(&ctx.socket);
+    // 2. Core (bounded ping so doctor stays inside DOCTOR_BUDGET).
+    let ping_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(DOCTOR_PING_TIMEOUT);
+    let running = !ping_budget.is_zero() && ping_with_timeout(&ctx.socket, ping_budget);
     if running {
         push(
             true,
@@ -412,7 +532,10 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
 
     // Scan once; reused by checks 4 and 5. Error detail is never echoed:
     // a corrupt engines.json must not leak its contents into output.
-    let scan = run_scan(ctx);
+    let scan_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(SCAN_BUDGET);
+    let scan = run_scan_with_budget(ctx, scan_budget);
 
     // 3 + 4. Engine config and active engine.
     match load_engine_config(&ctx.data_dir) {
@@ -445,12 +568,23 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
                         push(true, msg, None);
                         if entry.kind == EngineKind::Cli {
                             if let (Some(cli_id), Ok(rows)) = (&entry.cli_id, &scan) {
-                                let installed = rows.iter().any(|r| {
-                                    &r.cli_id == cli_id && r.status == CliScanStatus::Installed
-                                });
-                                if !installed {
-                                    push(false, format!("active CLI '{cli_id}' was not detected on this machine"),
-                                        Some("install it or fix your PATH, then run `crevv scan`".into()));
+                                match rows.iter().find(|r| &r.cli_id == cli_id) {
+                                    Some(r) if r.status == CliScanStatus::Installed => {}
+                                    Some(r) if r.status == CliScanStatus::FoundNotLaunchable => {
+                                        let reason = r
+                                            .reason
+                                            .as_deref()
+                                            .unwrap_or("not launchable");
+                                        push(
+                                            false,
+                                            format!("active CLI '{cli_id}' could not be launched: {reason}"),
+                                            Some(r.install_hint.clone()),
+                                        );
+                                    }
+                                    _ => {
+                                        push(false, format!("active CLI '{cli_id}' was not detected on this machine"),
+                                            Some("install it or fix your PATH, then run `crevv scan`".into()));
+                                    }
                                 }
                             }
                         }
@@ -502,7 +636,16 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
                 }
             }
         }
-        Err(()) => push(
+        Err(ScanFailure::TimedOut {
+            stage,
+            timeout_ms,
+            ..
+        }) => push(
+            false,
+            format!("CLI scan timed out during {stage} after {timeout_ms}ms"),
+            Some("check for a hanging CLI binary (e.g. a daemon spawned by --version) or slow shell startup rc files, then retry `crevv doctor`".into()),
+        ),
+        Err(ScanFailure::ConfigUnreadable) => push(
             false,
             "CLI scan failed".into(),
             Some(format!(
@@ -514,7 +657,7 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
 
     let ok = checks.iter().all(|c| c.ok);
     if ctx.json {
-        print_json(serde_json::json!({
+        let mut payload = serde_json::json!({
             "command": "doctor",
             "ok": ok,
             "socket": ctx.socket.display().to_string(),
@@ -522,7 +665,19 @@ fn cmd_doctor(ctx: &Ctx) -> i32 {
             "checks": checks.iter().map(|c| serde_json::json!({
                 "ok": c.ok, "message": c.message, "fix": c.fix,
             })).collect::<Vec<_>>(),
-        }));
+        });
+        if let Err(ScanFailure::TimedOut {
+            stage,
+            timeout_ms,
+            stalled_clis,
+        }) = &scan
+        {
+            payload["timed_out"] = serde_json::json!(true);
+            payload["stage"] = serde_json::json!(stage);
+            payload["timeout_ms"] = serde_json::json!(timeout_ms);
+            payload["stalled_clis"] = serde_json::json!(stalled_clis);
+        }
+        print_json(payload);
     } else {
         for check in &checks {
             if check.ok {

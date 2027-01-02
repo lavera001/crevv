@@ -1054,7 +1054,13 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
   };
 
   const saveCliModel = async (cli: CliScanRow, nextModel: string) => {
-    const modelValue = nextModel === "CLI default" ? "" : nextModel;
+    const normalized = nextModel.trim();
+    const modelValue =
+      !normalized ||
+      normalized.toLowerCase() === "cli default" ||
+      normalized.toLowerCase() === "default"
+        ? ""
+        : normalized;
     const engineId = cli.engine_id ?? `cli-${cli.cli_id}`;
     const customPath = customPaths[cli.cli_id]?.trim();
     const command = customPath || cli.path || undefined;
@@ -1700,23 +1706,24 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
               rawModel.toLowerCase() !== "default"
                 ? rawModel
                 : "";
-            const currentModelLabel = rawModel ? rawModel : "CLI default";
+            const autoModelLabel = "Auto · model not reported";
+            const currentModelLabel = explicitModel;
             const liveModels = active ? activeCliModels.models : [];
             const modelSource = active ? activeCliModels.source : "builtin";
             const modelsRefreshing = active ? activeCliModels.refreshing : false;
             const mergedModels = Array.from(
               new Set([
-                "CLI default",
+                "",
                 ...liveModels,
                 ...(modelSource === "cli" ? [] : (cli.builtin_models ?? [])),
-                ...(cli.model?.trim() ? [cli.model.trim()] : []),
+                ...(explicitModel ? [explicitModel] : []),
               ]),
             );
             const modelQuery = (cliModelSearchById[cli.cli_id] ?? "").trim().toLowerCase();
             const filteredModels = modelQuery
               ? mergedModels.filter(
                   (m) =>
-                    m === "CLI default" ||
+                    m === "" ||
                     m === currentModelLabel ||
                     m.toLowerCase().includes(modelQuery),
                 )
@@ -1729,7 +1736,7 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                   ? "MODEL · Refreshing…"
                   : (cli.builtin_models?.length ?? 0) > 0
                     ? "MODEL · Built-in list"
-                    : "MODEL · CLI default";
+                    : "MODEL · Auto";
             const testState = cliTestStates[cli.cli_id] ?? { status: "untested" };
             const advOpen = Boolean(cliAdvancedOpen[cli.cli_id]);
             if (!active) {
@@ -2061,7 +2068,11 @@ export function SettingsView({ state = "populated" }: { state?: ViewState }) {
                     data-testid={`setCliModel-${cli.cli_id}`}
                     onChange={(e) => { void saveCliModel(cli, e.target.value); }}
                   >
-                    {filteredModels.map((m) => <option value={m} key={m}>{m}</option>)}
+                    {filteredModels.map((m) => (
+                      <option value={m} key={m || "__auto__"}>
+                        {m ? m : autoModelLabel}
+                      </option>
+                    ))}
                   </DarkSelect>
                 </div>
                 {(() => {
