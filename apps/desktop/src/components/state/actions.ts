@@ -202,6 +202,7 @@ export type WorkbenchAction =
   | { type: "calendar/moveEvent"; eventId: string; date: string }
   | { type: "calendar/publishEvent"; eventId: string }
   | { type: "calendar/bindDraft"; eventId: string; draftId?: string }
+  | { type: "calendar/reconcileOrphans"; knownDraftIds: string[]; draftProjectById?: Record<string, string> }
   | { type: "calendar/copyEvent"; eventId: string; newId: string }
   /// C12：计划行 Prepare schedule / Confirm & Publish。原型 writePlanSlots() 按
   /// startDate × days × perDay 生成 draft/published slots；id 由调用方生成。

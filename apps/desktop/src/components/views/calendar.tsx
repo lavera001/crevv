@@ -66,6 +66,7 @@ import { DialogTrigger } from "../dialogs/Trigger";
 import { PLATFORM_NAME, PlatformMark, UiIcon } from "../icons";
 import { navigateTo, navigateWithStore } from "../navigate";
 import { buildPlanSlotEvents, planDateList } from "../../lib/planSlots";
+import { derivePlanStatus, derivePlanStatusBadge } from "../../lib/slotReconcile";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Failed to load calendar data: make sure crevv-core is running";
@@ -596,13 +597,30 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
     act({ type: "ui/toast", text: `Moved "${ev.title}" to ${iso}` });
   };
   /// C09：Studio › 断线修补（不再开 calendarDialog；原型 :8952-8970）。
-  const onStudio = (ev: CalendarEvent) => {
+  const onStudio = (rawEv: CalendarEvent) => {
+    const ev = rawEv as CalendarEventWithDraft;
+    const targetProjectExists = Boolean(ev.projectId && wb.projects.some((p) => p.id === ev.projectId));
+    const targetProjectId = targetProjectExists ? ev.projectId : wb.activeProjectId;
+    if (targetProjectExists && ev.projectId !== wb.activeProjectId) {
+      act({ type: "project/switch", projectId: ev.projectId, nav: "studio" });
+    }
+    if (ev.draftId) {
+      act({
+        type: "studio/bindDraft",
+        draftId: ev.draftId,
+        projectId: targetProjectId,
+        title: ev.title,
+        body: ev.body,
+      });
+    } else {
+      act({ type: "studio/clearDraftBinding" });
+      act({ type: "studio/setTitle", title: ev.title });
+      act({ type: "studio/setBody", body: ev.body });
+    }
     const types = new Set(
       (ev.assetIds ?? []).map((id) => wb.library.find((a) => a.id === id)?.type).filter(Boolean) as string[],
     );
     const summary = String(ev.bundleSummary || "").toLowerCase();
-    act({ type: "studio/setTitle", title: ev.title });
-    act({ type: "studio/setBody", body: ev.body });
     act({ type: "studio/setHashtags", hashtags: [...(ev.hashtags ?? [])] });
     act({ type: "studio/setPlatforms", platforms: [...(ev.platforms ?? [])] });
     (["write", "picture", "video", "audio", "music"] as const).forEach((layer) => {
@@ -686,6 +704,8 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
         </div>
         {plans.map((plan) => {
           const planSlots = cal.events.filter((ev) => ev.planId === plan.id);
+          const derivedStatus = derivePlanStatus(plan, cal.events);
+          const [planStatusCls, planStatusLabel] = derivePlanStatusBadge(derivedStatus);
           const counts = {
             draft: planSlots.filter((ev) => ev.status === "draft").length,
             scheduled: planSlots.filter((ev) => ev.status === "scheduled").length,
@@ -709,6 +729,9 @@ export function CalendarView({ state = "populated" }: { state?: ViewState }) {
                   >
                     {plan.name}
                   </button>
+                  <span className={`badge-pill ${planStatusCls}`} data-testid={`cal-plan-status-${plan.id}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
+                    {planStatusLabel}
+                  </span>
                   <span className={`badge-pill ${plan.autoApprove ? "badge-amber" : "badge-active"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
                     {plan.autoApprove ? "Auto-approve on" : "Manual approval"}
                   </span>

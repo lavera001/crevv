@@ -23,6 +23,7 @@
 import { getLocalTodayParts } from "../../bridge-contract.draft";
 import { callBridge } from "../../bridge";
 import { createInitialWorkbenchData } from "./initial";
+import { recomputeAffectedPlans, reconcileCalendarEvents } from "../../lib/slotReconcile";
 import { maybeMigrateLegacySampleArchive, type MigrationMarkerStorage } from "./sampleMigration";
 import { hydrateWorkbench, serializeWorkbench, type PersistedWorkbench } from "./persist";
 import type { WorkbenchData, WorkbenchStore } from "./types";
@@ -386,10 +387,31 @@ export function hydrateFromEnvelope(text: string | null): HydratedData | null {
   if (!hydrated) return null;
   const validated = validateWorkbenchData(hydrated.data);
   if (!validated) return null;
+  let data = withMemoryApiKeys(validated.data);
+  const repaired = [...validated.repaired];
+  const reconciled = reconcileCalendarEvents(
+    data.calendar.events ?? [],
+    data.plans ?? [],
+    data.projects ?? [],
+  );
+  if (reconciled.removedIds.length > 0) {
+    const affectedPlanIds = new Set(
+      reconciled.removedEvents.map((ev) => ev.planId).filter((id): id is string => Boolean(id)),
+    );
+    data = {
+      ...data,
+      calendar: {
+        ...data.calendar,
+        events: reconciled.events,
+      },
+      plans: recomputeAffectedPlans(data.plans ?? [], reconciled.events, affectedPlanIds),
+    };
+    repaired.push("calendar.events");
+  }
   return {
-    data: withMemoryApiKeys(validated.data),
+    data,
     migrated: hydrated.migrated,
-    repaired: validated.repaired,
+    repaired,
   };
 }
 

@@ -24,8 +24,17 @@ import {
 import { engineDisplayName, selectActiveEngine, useAvailableEngines } from "../../lib/engines";
 import { defaultTitleFromText } from "../../lib/draftSync";
 import { buildPlanSlotEvents, planDateList, planTimes } from "../../lib/planSlots";
+import {
+  collectAllDraftRecords,
+  derivePlanStatus,
+  derivePlanStatusBadge,
+  deriveSlotDisplayStatus,
+  eligibleDraftsForSlot,
+  resolveSlotDraft,
+  type DraftRecordWithOptionalProject,
+} from "../../lib/slotReconcile";
 import { createInitialWorkbenchData } from "../state/initial";
-import { draftList, type DraftRecordWire } from "../../bridge";
+import { draftList } from "../../bridge";
 import { layout, spacing } from "../../tokens";
 import { useWorkbenchDataOptional, useWorkbenchDispatchOptional } from "../state/WorkbenchProvider";
 import {
@@ -156,7 +165,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   const per = plan
     ? (wb.personas.find((p) => p.id === plan.personaId) ?? wb.personas[0] ?? null)
     : (wb.personas[0] ?? null);
-  const [savedDrafts, setSavedDrafts] = useState<DraftRecordWire[]>([]);
+  const [savedDrafts, setSavedDrafts] = useState<DraftRecordWithOptionalProject[]>([]);
   const [publishSlots, setPublishSlots] = useState<PublishSlotItem[] | null>(null);
   const [dryRunOpen, setDryRunOpen] = useState(false);
 
@@ -166,14 +175,18 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
       return;
     }
     let alive = true;
-    draftList()
+    collectAllDraftRecords((params) => draftList(params))
       .then((res) => {
         if (!alive) return;
-        setSavedDrafts(
-          Array.isArray(res?.drafts)
-            ? res.drafts.filter((d) => d.status === "succeeded")
-            : [],
-        );
+        setSavedDrafts(res.drafts);
+        // Fail-closed: only reconcile orphan slots when exhaustive pagination succeeded.
+        if (res.complete && dispatch) {
+          dispatch({
+            type: "calendar/reconcileOrphans",
+            knownDraftIds: Array.from(res.knownDraftIds),
+            draftProjectById: res.draftProjectById,
+          });
+        }
       })
       .catch(() => {
         if (alive) setSavedDrafts([]);
@@ -231,7 +244,9 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
           <UiIcon name="plus" size={12} />
         </button>
       </div>
-      {plans.map((p) => (
+      {plans.map((p) => {
+        const derivedStatus = derivePlanStatus(p, store?.calendar.events ?? []);
+        return (
         <button
           type="button"
           key={p.id}
@@ -243,14 +258,15 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
         >
           <div className="od-row" style={{ justifyContent: "space-between", gap: "6px" }}>
             <strong className="od-truncate" style={{ fontSize: "13px" }}>{p.name}</strong>
-            <span className={`badge-pill ${p.status === "published" ? "badge-active" : p.status === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
-              {p.status === "published" ? "Sent" : p.status === "prepared" ? "Prepared" : "Draft"}
+            <span className={`badge-pill ${derivedStatus === "published" ? "badge-active" : derivedStatus === "prepared" ? "badge-sky" : "badge-neutral"}`} style={{ fontSize: "10.5px", padding: "1px 6px" }}>
+              {derivedStatus === "published" ? "Sent" : derivedStatus === "prepared" ? "Prepared" : "Draft"}
             </span>
           </div>
           <span className="camp-plan-meta">{planTotal(p)} items · {p.days}d · {p.perDay}/day</span>
           <span className="camp-plan-meta">{planSpanLabel(p)}</span>
         </button>
-      ))}
+        );
+      })}
       <span className="section-sub" style={{ fontSize: "11px" }}>Batch a month of slots ahead of time. Single posts still go through Quick.</span>
     </aside>
   );
@@ -297,8 +313,8 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
   const total = planTotal(plan);
   const counts = planSlotCounts(plan, store?.calendar.events);
   const ch = planChannelSummary(plan, bluesky, xState, socialCtx?.accounts);
-  const statusBadge =
-    plan.status === "published" ? ["badge-active", "Published"] : plan.status === "prepared" ? ["badge-sky", "Prepared · drafts only"] : ["badge-neutral", "Draft plan"];
+  const derivedPlanStatus = derivePlanStatus(plan, store?.calendar.events ?? []);
+  const statusBadge = derivePlanStatusBadge(derivedPlanStatus);
   const dates = planDateList(plan);
   const visibleDays = plan.expanded ? Math.min(dates.length, 31) : Math.min(dates.length, 5);
   const slotsByDate: Record<string, CalendarEvent[]> = {};
@@ -317,17 +333,18 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
       return;
     }
     const items: PublishSlotItem[] = slots.map((sl) => {
-      const bound = sl.draftId ? savedDrafts.find((d) => d.draft_id === sl.draftId) : undefined;
+      const bound = resolveSlotDraft(sl, savedDrafts);
+      const publishable = bound?.status === "succeeded" ? bound : undefined;
       return {
         slotId: sl.id,
         title: sl.title,
         date: sl.date,
         time: sl.time,
         platforms: sl.platforms?.length ? sl.platforms : [...(plan.platforms || [])],
-        draftId: sl.draftId,
-        draftText: bound?.text,
-        draftUpdatedAt: bound?.updated_at,
-        mediaArtifacts: bound?.artifacts?.length ? bound.artifacts : undefined,
+        draftId: publishable?.draft_id,
+        draftText: publishable?.text,
+        draftUpdatedAt: publishable?.updated_at,
+        mediaArtifacts: publishable?.artifacts?.length ? publishable.artifacts : undefined,
       };
     });
     setPublishSlots(items);
@@ -479,14 +496,18 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                       {slots.length
                         ? slots.map((rawSl) => {
                             const sl = rawSl as CalendarEventWithDraft;
+                            const slotStatus = deriveSlotDisplayStatus(sl);
+                            const pickerDrafts = eligibleDraftsForSlot(sl, savedDrafts);
+                            const boundDraft = resolveSlotDraft(sl, savedDrafts);
+                            const selectValue = boundDraft ? boundDraft.draft_id : "";
                             return (
                               <span key={sl.id} className={`plan-slot ${sl.status === "published" ? "sent" : sl.status === "scheduled" ? "sched" : "draft"}`} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                 {sl.time}
-                                <em>{sl.status === "published" ? "sent" : sl.status === "scheduled" ? "scheduled" : "draft"}</em>
+                                <em data-testid={`camp-slot-status-${sl.id}`}>{slotStatus.label}</em>
                                 <DarkSelect
                                   aria-label={`Draft for ${sl.title}`}
                                   data-testid={`camp-slot-draft-${sl.id}`}
-                                  value={sl.draftId ?? ""}
+                                  value={selectValue}
                                   onChange={(e) =>
                                     act({
                                       type: "calendar/bindDraft",
@@ -497,7 +518,12 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
                                   style={{ fontSize: 10.5, padding: "1px 4px", maxWidth: 140 }}
                                 >
                                   <option value="">No draft bound</option>
-                                  {savedDrafts.map((d) => (
+                                  {boundDraft && boundDraft.status !== "succeeded" ? (
+                                    <option key={boundDraft.draft_id} value={boundDraft.draft_id}>
+                                      {defaultTitleFromText(boundDraft.text, boundDraft.one_liner || boundDraft.draft_id).slice(0, 32)} ({boundDraft.status})
+                                    </option>
+                                  ) : null}
+                                  {pickerDrafts.map((d) => (
                                     <option key={d.draft_id} value={d.draft_id}>
                                       {defaultTitleFromText(d.text, d.one_liner || d.draft_id).slice(0, 32)}
                                     </option>
@@ -526,7 +552,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
               <strong style={{ fontSize: "13px" }}>04 · Channels</strong>
               <div className="od-cluster" style={{ "--od-gap": "5px" } as React.CSSProperties}>
                 <span className={`badge-pill ${ch.confirmed === ch.total && ch.total ? "badge-active" : "badge-amber"}`}>{ch.confirmed}/{ch.total} confirmed</span>
-                {plan.status === "prepared" && !plan.autoApprove ? (
+                {derivedPlanStatus === "prepared" && !plan.autoApprove ? (
                   <span className="badge-pill badge-amber"><UiIcon name="lock" size={10} /> Needs your confirmation</span>
                 ) : null}
               </div>
@@ -562,7 +588,7 @@ export function CampaignsView({ state = "populated" }: { state?: ViewState }) {
           </div>
         </div>
 
-        <div className="card od-stack" style={{ "--od-gap": "9px", borderColor: plan.status === "prepared" ? "var(--sky-selected)" : "var(--rule-light)" } as React.CSSProperties}>
+        <div className="card od-stack" style={{ "--od-gap": "9px", borderColor: derivedPlanStatus === "prepared" ? "var(--sky-selected)" : "var(--rule-light)" } as React.CSSProperties}>
           <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
             <div>
               <strong style={{ fontSize: "13px" }}>05 · Finalise</strong>

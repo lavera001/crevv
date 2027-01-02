@@ -222,7 +222,7 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
       platforms: channels.length ? channels : [...data.studio.selectedPlatforms],
       hashtags,
       bundleSummary: "Bundle",
-      projectId: data.activeProjectId,
+      projectId: existing?.projectId ?? data.activeProjectId,
       assetIds: existing?.assetIds ?? (presetAsset ? [presetAsset.id] : []),
       ...(existing?.draftId ? { draftId: existing.draftId } : {}),
       ...(existing?.planId ?? payloadPlanId ? { planId: existing?.planId ?? payloadPlanId } : {}),
@@ -292,12 +292,28 @@ export function CalendarDialog({ onClose, payload }: DialogProps) {
 
   const openInStudio = () => {
     if (!existing) return;
+    const targetProjectExists = Boolean(existing.projectId && data.projects.some((p) => p.id === existing.projectId));
+    const targetProjectId = targetProjectExists ? existing.projectId : data.activeProjectId;
+    if (targetProjectExists && existing.projectId !== data.activeProjectId) {
+      dispatch({ type: "project/switch", projectId: existing.projectId, nav: "studio" as PageId });
+    }
+    if (existing.draftId) {
+      dispatch({
+        type: "studio/bindDraft",
+        draftId: existing.draftId,
+        projectId: targetProjectId,
+        title: existing.title,
+        body: existing.body,
+      });
+    } else {
+      dispatch({ type: "studio/clearDraftBinding" });
+      dispatch({ type: "studio/setTitle", title: existing.title });
+      dispatch({ type: "studio/setBody", body: existing.body });
+    }
     const types = new Set(
       (existing.assetIds ?? []).map((id) => data.library.find((a) => a.id === id)?.type).filter(Boolean) as string[],
     );
     const summary = String(existing.bundleSummary || "").toLowerCase();
-    dispatch({ type: "studio/setTitle", title: existing.title });
-    dispatch({ type: "studio/setBody", body: existing.body });
     dispatch({ type: "studio/setHashtags", hashtags: [...(existing.hashtags ?? [])] });
     dispatch({ type: "studio/setPlatforms", platforms: [...(existing.platforms ?? [])] });
     (["write", "picture", "video", "audio", "music"] as const).forEach((layer) => {

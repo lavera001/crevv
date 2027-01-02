@@ -40,6 +40,7 @@ import {
   normalizeDraftForm,
   wouldCreateCycle,
 } from "../../lib/draftMedia";
+import { recomputeAffectedPlans, reconcileCalendarEvents } from "../../lib/slotReconcile";
 
 type LibraryAssetT = WorkbenchStore["data"]["library"][number];
 type CanvasNodeT = NonNullable<WorkbenchStore["data"]["canvas"]["boards"][number]["nodes"]>[number];
@@ -184,7 +185,24 @@ function markScheduleRunSuperseded(
   );
 }
 
-function markScheduleRunsDeleted(
+function markScheduleRunSupersededIfNonTerminal(
+  runs: CalendarScheduleRunLogEntry[] | undefined,
+  ev: CalendarEventWithDraft,
+  nowIso: string,
+): CalendarScheduleRunLogEntry[] | undefined {
+  if (ev.status === "published" || !ev.scheduleRun || !Array.isArray(runs)) return runs;
+  const st = ev.scheduleRun.state;
+  if (st === "succeeded" || st === "canceled") return runs;
+  const idx = runs.findIndex((r) => r.runId === ev.scheduleRun!.runId);
+  if (idx < 0) return runs;
+  const cur = runs[idx];
+  if (cur.outcome === "succeeded" || cur.outcome === "canceled" || cur.outcome === "superseded") return runs;
+  return runs.map((r, i) =>
+    i === idx ? { ...r, outcome: "superseded", finishedAt: r.finishedAt ?? nowIso } : r,
+  );
+}
+
+function markScheduleRunsDeletedForEvents(
   runs: CalendarScheduleRunLogEntry[] | undefined,
   eventIds: Set<string>,
 ): CalendarScheduleRunLogEntry[] | undefined {
@@ -196,6 +214,13 @@ function markScheduleRunsDeleted(
     return { ...r, eventDeleted: true };
   });
   return changed ? next : runs;
+}
+
+function markScheduleRunsDeleted(
+  runs: CalendarScheduleRunLogEntry[] | undefined,
+  eventIds: Set<string>,
+): CalendarScheduleRunLogEntry[] | undefined {
+  return markScheduleRunsDeletedForEvents(runs, eventIds);
 }
 
 function normalizeCalendarTransientRuns(
@@ -648,13 +673,12 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         }
         return wf;
       });
-      const plans = d.plans.map((p) => {
-        const hadRemoved = removedEventIds.size > 0 && d.calendar.events.some((ev) => ev.planId === p.id && removedEventIds.has(ev.id));
-        if (hadRemoved && !events.some((ev) => ev.planId === p.id)) {
-          return { ...p, preparedAt: "", lastAction: "Not prepared yet" };
-        }
-        return p;
-      });
+      const affectedPlanIds = new Set(
+        d.calendar.events
+          .filter((ev) => removedEventIds.has(ev.id) && ev.planId)
+          .map((ev) => ev.planId as string),
+      );
+      const plans = recomputeAffectedPlans(d.plans, events, affectedPlanIds);
       let activeBoardId = d.canvas.activeBoardId;
       if (target.boardId && activeBoardId === target.boardId && !boardStillUsed) {
         activeBoardId = boards[0]?.id ?? "";
@@ -1052,10 +1076,15 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           events = events.map((x) => (x.id === nextEv.id ? { ...x, assetIds: [...x.assetIds, asset.id] } : x));
         }
       }
+      const affectedPlanIds = new Set<string>();
+      if (prev?.planId) affectedPlanIds.add(prev.planId);
+      if (nextEv.planId) affectedPlanIds.add(nextEv.planId);
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       return {
         ...store,
         data: {
           ...store.data,
+          plans,
           calendar: {
             ...store.data.calendar,
             events,
@@ -1080,12 +1109,9 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const workflows = store.data.workflows.map((wf) =>
         wf.lastRunReceipt?.eventId === action.eventId ? { ...wf, lastRunReceipt: undefined } : wf,
       );
-      const plans = store.data.plans.map((p) => {
-        if (removed.planId && p.id === removed.planId && !events.some((ev) => ev.planId === p.id)) {
-          return { ...p, preparedAt: "", lastAction: "Not prepared yet" };
-        }
-        return p;
-      });
+      const affectedPlanIds = new Set<string>();
+      if (removed.planId) affectedPlanIds.add(removed.planId);
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       // CV-75 INV-75-03：删除是实质变更，补 dirty:true（既有 filter 语义不变）。
       return {
         ...store,
@@ -1444,8 +1470,31 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           return rest;
         }),
       }));
+      const removedEvents = store.data.calendar.events.filter(
+        (ev) => ev.draftId === target && !isScheduleRunLocked(ev.scheduleRun),
+      );
+      const removedEventIds = new Set(removedEvents.map((ev) => ev.id));
+      const events = removedEventIds.size
+        ? store.data.calendar.events.filter((ev) => !removedEventIds.has(ev.id))
+        : store.data.calendar.events;
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      if (removedEventIds.size > 0) {
+        const nowIso = new Date().toISOString();
+        for (const ev of removedEvents) {
+          scheduleRuns = markScheduleRunSupersededIfNonTerminal(scheduleRuns, ev, nowIso);
+        }
+        scheduleRuns = markScheduleRunsDeleted(scheduleRuns, removedEventIds);
+      }
+      const affectedPlanIds = new Set(
+        removedEvents.map((ev) => ev.planId).filter((id): id is string => Boolean(id)),
+      );
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       const workflows = store.data.workflows.map((wf) => {
-        if (!wf.lastRunRecord) return wf;
+        const clearedReceipt =
+          wf.lastRunReceipt && removedEventIds.has(wf.lastRunReceipt.eventId)
+            ? { lastRunReceipt: undefined }
+            : null;
+        if (!wf.lastRunRecord) return clearedReceipt ? { ...wf, ...clearedReceipt } : wf;
         const rec = wf.lastRunRecord;
         const nextSteps = rec.steps.map((sr) => {
           if (sr.draftId !== target) return sr;
@@ -1455,6 +1504,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         const nextPending = rec.pendingPublish?.draftId === target ? null : rec.pendingPublish;
         return {
           ...wf,
+          ...(clearedReceipt ?? {}),
           lastRunRecord: { ...rec, steps: nextSteps, pendingPublish: nextPending },
         };
       });
@@ -1466,6 +1516,12 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           studioByProject,
           chatThreads,
           canvas: { ...store.data.canvas, boards },
+          calendar: {
+            ...store.data.calendar,
+            events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+          plans,
           workflows,
         },
         dirty: true,
@@ -2210,12 +2266,17 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
     case "calendar/publishEvent": {
-      if (!store.data.calendar.events.some((e) => e.id === action.eventId)) return store;
+      const target = store.data.calendar.events.find((e) => e.id === action.eventId);
+      if (!target) return store;
+      const events = store.data.calendar.events.map((e) => (e.id === action.eventId ? { ...e, status: "published" } : e));
+      const affectedPlanIds = new Set<string>();
+      if (target.planId) affectedPlanIds.add(target.planId);
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       const calendar = {
         ...store.data.calendar,
-        events: store.data.calendar.events.map((e) => (e.id === action.eventId ? { ...e, status: "published" } : e)),
+        events,
       };
-      return { ...store, data: { ...store.data, calendar }, dirty: true };
+      return { ...store, data: { ...store.data, plans, calendar }, dirty: true };
     }
     case "calendar/bindDraft": {
       const target = store.data.calendar.events.find((e) => e.id === action.eventId);
@@ -2243,6 +2304,49 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       };
       return { ...store, data: { ...store.data, calendar }, dirty: true };
     }
+    case "calendar/reconcileOrphans": {
+      const knownDraftIds = new Set(action.knownDraftIds ?? []);
+      const reconciled = reconcileCalendarEvents(
+        store.data.calendar.events,
+        store.data.plans,
+        store.data.projects,
+        {
+          knownDraftIds,
+          draftProjectById: action.draftProjectById,
+        },
+      );
+      if (reconciled.removedIds.length === 0) return store;
+      const removedEventIds = new Set(reconciled.removedIds);
+      let scheduleRuns = store.data.calendar.scheduleRuns;
+      const nowIso = new Date().toISOString();
+      for (const ev of reconciled.removedEvents) {
+        scheduleRuns = markScheduleRunSupersededIfNonTerminal(scheduleRuns, ev, nowIso);
+      }
+      scheduleRuns = markScheduleRunsDeleted(scheduleRuns, removedEventIds);
+      const workflows = store.data.workflows.map((wf) =>
+        wf.lastRunReceipt && removedEventIds.has(wf.lastRunReceipt.eventId)
+          ? { ...wf, lastRunReceipt: undefined }
+          : wf,
+      );
+      const affectedPlanIds = new Set(
+        reconciled.removedEvents.map((ev) => ev.planId).filter((id): id is string => Boolean(id)),
+      );
+      const plans = recomputeAffectedPlans(store.data.plans, reconciled.events, affectedPlanIds);
+      return {
+        ...store,
+        data: {
+          ...store.data,
+          plans,
+          workflows,
+          calendar: {
+            ...store.data.calendar,
+            events: reconciled.events,
+            ...(scheduleRuns !== undefined ? { scheduleRuns } : {}),
+          },
+        },
+        dirty: true,
+      };
+    }
     case "calendar/copyEvent": {
       const src = store.data.calendar.events.find((e) => e.id === action.eventId);
       if (!src) return store;
@@ -2251,9 +2355,16 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         return store;
       }
       const { scheduleRun: _stripped, ...copyBase } = src;
+      const copyStatus = src.status === "published" ? "draft" : src.status;
       return {
         ...store,
-        data: { ...store.data, calendar: { ...store.data.calendar, events: [...store.data.calendar.events, { ...copyBase, id: action.newId }] } },
+        data: {
+          ...store.data,
+          calendar: {
+            ...store.data.calendar,
+            events: [...store.data.calendar.events, { ...copyBase, id: action.newId, status: copyStatus }],
+          },
+        },
         dirty: true,
       };
     }
@@ -2279,6 +2390,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         scheduleRuns = markScheduleRunSuperseded(scheduleRuns, oldEv.scheduleRun, nowIso);
       }
       scheduleRuns = markScheduleRunsDeleted(scheduleRuns, replacedIds);
+      const existingProjectId = replaced.find((ev) => ev.projectId?.trim())?.projectId?.trim();
+      const targetProjectId = existingProjectId || store.data.activeProjectId;
       const made: CalendarEventT[] = action.events.map((e) => ({
         id: e.id,
         planId: action.planId,
@@ -2291,16 +2404,27 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         platforms: e.platforms,
         hashtags: [],
         bundleSummary: `Plan slot · ${e.title}`,
-        projectId: store.data.activeProjectId,
+        projectId: targetProjectId,
         assetIds: e.assetIds,
       }));
       const events = made.concat(store.data.calendar.events.filter((ev) => ev.planId !== action.planId));
-      const plans = store.data.plans.map((p) => (p.id === action.planId ? { ...p, preparedAt: action.preparedAt } : p));
+      const workflows = replacedIds.size
+        ? store.data.workflows.map((wf) =>
+            wf.lastRunReceipt && replacedIds.has(wf.lastRunReceipt.eventId)
+              ? { ...wf, lastRunReceipt: undefined }
+              : wf,
+          )
+        : store.data.workflows;
+      const plansWithPrepared = store.data.plans.map((p) =>
+        p.id === action.planId ? { ...p, preparedAt: action.preparedAt } : p,
+      );
+      const plans = recomputeAffectedPlans(plansWithPrepared, events, new Set([action.planId]));
       return {
         ...store,
         data: {
           ...store.data,
           plans,
+          workflows,
           calendar: {
             ...store.data.calendar,
             events,
@@ -2807,10 +2931,15 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           const { scheduleRun: _dropped, ...rest } = e;
           return { ...rest, status: "scheduled", date: nextOpen(), time: sanitizeHHMM(e.time, "18:00") };
         });
+        const affectedPlanIds = new Set(
+          drafts.map((ev) => ev.planId).filter((id): id is string => Boolean(id)),
+        );
+        const plans = recomputeAffectedPlans(store.data.plans, nextEvents, affectedPlanIds);
         return {
           ...store,
           data: {
             ...store.data,
+            plans,
             calendar: {
               ...cal,
               events: nextEvents,
@@ -2870,7 +2999,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         (id): id is string => Boolean(id),
       );
       const assetIds = Array.from(new Set([autoAssetId, ...studioIds].filter(Boolean)));
-      const event: CalendarEventT = {
+      const event: CalendarEventWithDraft = {
         id: action.newEventId,
         date: nextOpen(),
         time: "18:00",
@@ -2883,6 +3012,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         bundleSummary: "Bundle",
         projectId,
         assetIds,
+        ...(s.draftId ? { draftId: s.draftId } : {}),
       };
       return {
         ...store,
@@ -2911,10 +3041,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const scheduleRuns = action.logEntry
         ? upsertScheduleRunLog(store.data.calendar.scheduleRuns, action.logEntry)
         : store.data.calendar.scheduleRuns;
+      const affectedPlanIds = new Set<string>();
+      if (target.planId) affectedPlanIds.add(target.planId);
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       return {
         ...store,
         data: {
           ...store.data,
+          plans,
           calendar: {
             ...store.data.calendar,
             events,
@@ -2988,10 +3122,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           );
         }
       }
+      const affectedPlanIds = new Set<string>();
+      if (target.planId) affectedPlanIds.add(target.planId);
+      const plans = recomputeAffectedPlans(store.data.plans, events, affectedPlanIds);
       return {
         ...store,
         data: {
           ...store.data,
+          plans,
           calendar: {
             ...store.data.calendar,
             events,
