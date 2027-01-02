@@ -1,44 +1,33 @@
-// Window-close wiring (AC-DSK-5: closing the app must send `shutdown` so no
-// orphan core survives). Listens to the Tauri window close request, forwards
-// `bridge_shutdown` through the bridge, then closes the window. Tests inject
-// a fake window object; the browser (non-Tauri) path is a no-op.
+// CV-144: X minimizes to Dock (core stays alive); Cmd+Q quits (Rust
+// ExitRequested shuts the core down). On close-request we flush the latest
+// workbench snapshot, then minimize. No bridge_shutdown, no destroy.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { callBridge } from "./bridge";
 import { flushOnClose } from "./components/state/localSave";
 
 export type CloseLikeWindow = {
   onCloseRequested: (handler: (event: { preventDefault: () => void }) => void) => void;
-  destroy: () => void;
+  minimize: () => Promise<void> | void;
 };
 
-/// Install the shutdown-on-close handler. Returns whether a Tauri window was
-/// present (tests assert on the injected fake instead).
-export function installCloseHandler(
+export function installMinimizeOnClose(
   resolveWindow: () => CloseLikeWindow | null = resolveTauriWindow,
-): boolean {
+): (() => void) | null {
   const win = resolveWindow();
-  if (!win) return false;
+  if (!win) return null;
   win.onCloseRequested(async (event) => {
     event.preventDefault();
-    // CV-52 AC-15: flush the latest workbench snapshot before the core goes
-    // away, so a kill/shutdown cannot lose the last gesture commit. This is
-    // the immediate channel: no 250ms debounce, no autoSave gate. Failure must
-    // never block window destruction (the core may already be gone).
-    try {
-      await flushOnClose();
-    } catch {
-      // Best effort only; exit continues regardless.
-    }
-    try {
-      await callBridge("bridge_shutdown");
-    } catch {
-      // The core may already be gone; the window must close regardless.
-    } finally {
-      win.destroy();
-    }
+    try { await flushOnClose(); } catch { /* best effort */ }
+    try { await win.minimize(); } catch { /* window may already be minimized */ }
   });
-  return true;
+  const flush = () => { void flushOnClose().catch(() => {}); };
+  const onVis = () => { if (document.visibilityState === "hidden") flush(); };
+  document.addEventListener("visibilitychange", onVis);
+  window.addEventListener("beforeunload", flush);
+  return () => {
+    document.removeEventListener("visibilitychange", onVis);
+    window.removeEventListener("beforeunload", flush);
+  };
 }
 
 function resolveTauriWindow(): CloseLikeWindow | null {

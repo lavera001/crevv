@@ -1,12 +1,12 @@
 {
   "identifier": "default",
-  "description": "Minimal event, window-close, and titlebar drag permissions for the main window",
+  "description": "Minimal event, window-minimize, and titlebar drag permissions for the main window",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:window:allow-destroy",
-    "core:window:allow-start-dragging",
-    "core:window:allow-internal-toggle-maximize"
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-start-dragging"
   ]
 }

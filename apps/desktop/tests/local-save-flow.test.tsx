@@ -31,7 +31,7 @@ import {
   WorkbenchProvider,
 } from "../src/components/state/WorkbenchProvider";
 import type { WorkbenchData } from "../src/components/state/types";
-import { installCloseHandler, type CloseLikeWindow } from "../src/windowClose";
+import { installMinimizeOnClose, type CloseLikeWindow } from "../src/windowClose";
 import { cleanup, render } from "./render-utils";
 
 const originalInvoke = currentInvoke();
@@ -294,9 +294,9 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
       onCloseRequested(handler) {
         closeHandler = handler;
       },
-      destroy() {},
+      minimize() {},
     };
-    expect(installCloseHandler(() => fakeWin)).toBe(true);
+    expect(installMinimizeOnClose(() => fakeWin)).not.toBeNull();
     expect(closeHandler).not.toBeNull();
 
     await act(async () => {
@@ -308,6 +308,6 @@ describe("CV-52 production mount (AppWithAuth → WorkbenchProvider → Workbenc
     const board = JSON.parse(disk.main!).data.canvas.boards[0];
     expect(board.zoom).toBe(1.3);
     expect(board.panX).toBe(55);
-    expect(calls.some((c) => c.command === "bridge_shutdown")).toBe(true);
+    expect(calls.some((c) => c.command === "bridge_shutdown")).toBe(false); // CV-144 X minimizes, core stays alive
   });
 });
