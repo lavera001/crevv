@@ -966,7 +966,20 @@ pub fn capture_login_shell_path(
             }
         }
         scrub_provider_key_env(&mut cmd);
-        process_tree::configure_command(&mut cmd);
+        // Start a new session (setsid) instead of bare process_group(0):
+        // macOS `zsh -ilc` blocks on controlling-TTY job control under
+        // bare setpgrp, while setsid detaches cleanly and still makes
+        // child.id() the process group leader for kill(-pid, SIGKILL).
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                extern "C" {
+                    fn setsid() -> i32;
+                }
+                setsid();
+                Ok(())
+            });
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(_) => return (Vec::new(), false),
@@ -1097,19 +1110,41 @@ pub fn scan_clis(
     key_root: &KeyRoot,
     params: &CliScanParams,
 ) -> Result<CliScanResult, EngineError> {
+    scan_clis_with_budget(root, key_root, params, Duration::from_secs(12), true)
+}
+
+/// Budgeted entry point for `engine.cli.scan` and the `crevv` CLI.
+/// When `include_prereqs` is false, skips the sequential node/npm version
+/// probes (unused by `crevv scan` and `crevv doctor`).
+pub fn scan_clis_with_budget(
+    root: &Path,
+    key_root: &KeyRoot,
+    params: &CliScanParams,
+    budget: Duration,
+    include_prereqs: bool,
+) -> Result<CliScanResult, EngineError> {
+    let deadline = Instant::now() + budget;
     let _guard = SCAN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     if params.force {
         invalidate_login_shell_cache();
     }
     let inputs = DiscoveryInputs::from_env(params.force);
     let tiers = discovery_tiers_with(None, &inputs);
-    let (node_version, npm_version) = probe_node_npm_versions(params.force);
+    let (node_version, npm_version) = if include_prereqs
+        && deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(100)
+    {
+        probe_node_npm_versions(params.force)
+    } else {
+        (None, None)
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let probe_timeout = DEFAULT_VERSION_TIMEOUT.min(remaining);
     let mut result = scan_clis_with_tiers(
         root,
         params,
         CLI_CATALOG,
         &tiers,
-        DEFAULT_VERSION_TIMEOUT,
+        probe_timeout,
         Some(key_root),
     )?;
     result.node_version = node_version;
@@ -1386,14 +1421,30 @@ pub(crate) fn scan_clis_with_tiers(
         .collect();
 
     // Run `--version` probes concurrently across all launchable CLIs.
+    // Reuse the pre-resolved tier dirs so probe threads never re-enter
+    // login_shell_path_dirs_cached() or trigger a login-shell storm.
+    // Also append process PATH so tests passing minimal synthetic tiers
+    // still resolve system utilities (e.g. `sleep`) inside probe scripts.
+    let mut probe_dirs: Vec<PathBuf> = tiers
+        .iter()
+        .flat_map(|(_, dirs)| dirs.iter().cloned())
+        .collect();
+    if let Some(proc_path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&proc_path) {
+            if !dir.as_os_str().is_empty() && !probe_dirs.contains(&dir) {
+                probe_dirs.push(dir);
+            }
+        }
+    }
     let probe_results: Vec<Option<ProbeResult>> = if params.include_version {
         std::thread::scope(|scope| {
             let handles: Vec<_> = resolved
                 .iter()
                 .map(|r| {
+                    let probe_dirs = &probe_dirs;
                     r.probe_path
                         .as_ref()
-                        .map(|path| scope.spawn(move || probe_version(path, timeout)))
+                        .map(|path| scope.spawn(move || probe_version_with_dirs(path, timeout, probe_dirs)))
                 })
                 .collect();
             handles
@@ -1950,31 +2001,39 @@ pub(crate) mod process_tree {
     }
 }
 
-/// PATH env for a spawned CLI: its own directory first (sibling node
-/// etc.), then the unified discovery dirs. No second PATH list.
-pub fn discovery_env_path(binary_path: Option<&Path>) -> std::ffi::OsString {
+fn discovery_env_path_from_dirs(
+    binary_path: Option<&Path>,
+    base_dirs: &[PathBuf],
+) -> std::ffi::OsString {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(parent) = binary_path.and_then(|p| p.parent()) {
         if parent.is_dir() {
             dirs.push(parent.to_path_buf());
         }
     }
-    for dir in discovery_path_dirs(None) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
+    for dir in base_dirs {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
         }
     }
     std::env::join_paths(dirs)
         .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
-fn spawn_probe_command(path: &Path) -> std::io::Result<Child> {
+/// PATH env for a spawned CLI: its own directory first (sibling node
+/// etc.), then the unified discovery dirs. No second PATH list.
+pub fn discovery_env_path(binary_path: Option<&Path>) -> std::ffi::OsString {
+    let base_dirs = discovery_path_dirs(None);
+    discovery_env_path_from_dirs(binary_path, &base_dirs)
+}
+
+fn spawn_probe_command_with_dirs(path: &Path, base_dirs: &[PathBuf]) -> std::io::Result<Child> {
     let mut attempt = 0;
     loop {
         let mut cmd = Command::new(path);
         scrub_provider_key_env(&mut cmd);
         cmd.arg("--version")
-            .env("PATH", discovery_env_path(Some(path)))
+            .env("PATH", discovery_env_path_from_dirs(Some(path), base_dirs))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1998,7 +2057,15 @@ fn spawn_probe_command(path: &Path) -> std::io::Result<Child> {
 }
 
 fn probe_version(path: &Path, timeout: Duration) -> ProbeResult {
-    let mut child = match spawn_probe_command(path) {
+    let base_dirs = discovery_path_dirs(None);
+    probe_version_with_dirs(path, timeout, &base_dirs)
+}
+
+fn probe_version_with_dirs(path: &Path, timeout: Duration, base_dirs: &[PathBuf]) -> ProbeResult {
+    if timeout.is_zero() {
+        return ProbeResult::TimedOut;
+    }
+    let mut child = match spawn_probe_command_with_dirs(path, base_dirs) {
         Ok(c) => c,
         Err(err) => return ProbeResult::Failed(format!("Failed to launch binary: {err}")),
     };

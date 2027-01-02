@@ -75,6 +75,15 @@ if [[ ! -x "${CORE_SRC}" ]]; then
   exit 1
 fi
 
+echo "==> Building crevv CLI release binary (default features, no dev-data)"
+(cd "${REPO_ROOT}" && cargo build --release -p crevv-core --bin crevv --locked)
+
+CLI_SRC="${REPO_ROOT}/target/release/crevv"
+if [[ ! -x "${CLI_SRC}" ]]; then
+  echo "ERROR: built crevv binary missing or not executable at ${CLI_SRC}" >&2
+  exit 1
+fi
+
 echo "==> Staging sidecar binary for ${TARGET_TRIPLE}"
 mkdir -p "${BINARIES_DIR}"
 install -m 755 "${CORE_SRC}" "${BINARIES_DIR}/crevv-core-${TARGET_TRIPLE}"
@@ -86,6 +95,13 @@ BUNDLE_DIR="${DESKTOP_DIR}/src-tauri/target/release/bundle"
 APP_SRC="${BUNDLE_DIR}/macos/Crevv.app"
 if [[ ! -d "${APP_SRC}" ]]; then
   echo "ERROR: expected .app bundle not found at ${APP_SRC}" >&2
+  exit 1
+fi
+
+echo "==> Installing crevv CLI into app bundle"
+install -m 755 "${CLI_SRC}" "${APP_SRC}/Contents/MacOS/crevv"
+if [[ ! -x "${APP_SRC}/Contents/MacOS/crevv" ]]; then
+  echo "ERROR: installed crevv CLI missing or not executable at ${APP_SRC}/Contents/MacOS/crevv" >&2
   exit 1
 fi
 

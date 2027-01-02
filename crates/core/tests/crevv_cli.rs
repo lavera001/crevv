@@ -332,3 +332,125 @@ fn restart_missing_core_binary_fails_plainly() {
     assert!(stderr(&out).contains("restart failed"), "{}", stderr(&out));
     std::fs::remove_dir_all(home).ok();
 }
+
+fn pid_alive(pid: &str) -> bool {
+    let Ok(n) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    Command::new("kill")
+        .args(["-0", &n.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[test]
+fn scan_and_doctor_bound_hanging_cli_and_keep_healthy_sibling() {
+    let home = temp_dir("hang-cli");
+    let bin_dir = home.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let pidfile = home.join("grandchild.pid");
+
+    // Hanging fake CLI spawns a same-group grandchild and sleeps past the probe cap.
+    let hanging = bin_dir.join("opencode");
+    std::fs::write(
+        &hanging,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hanging, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Healthy sibling CLI must still be reported as installed.
+    let healthy = bin_dir.join("pi");
+    std::fs::write(&healthy, "#!/bin/sh\necho 'pi 1.2.3-test'\n").unwrap();
+    std::fs::set_permissions(&healthy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let start = std::time::Instant::now();
+    let scan_out = Command::new(crevv_bin())
+        .args(["--json", "scan"])
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .env("SHELL", "/bin/sh")
+        .env_remove("CREVV_SOCKET")
+        .env_remove("CREVV_DATA_DIR")
+        .output()
+        .unwrap();
+    let scan_elapsed = start.elapsed();
+    assert!(
+        scan_elapsed < std::time::Duration::from_secs(12),
+        "crevv scan exceeded 12s budget: {scan_elapsed:?}"
+    );
+    assert_eq!(scan_out.status.code(), Some(0), "{}", stdout(&scan_out));
+    let scan_json: serde_json::Value = serde_json::from_str(&stdout(&scan_out)).unwrap();
+    let clis = scan_json["clis"].as_array().unwrap();
+    let opencode = clis.iter().find(|c| c["cli_id"] == "opencode").unwrap();
+    assert_eq!(opencode["status"], "found_not_launchable", "{opencode}");
+    let pi = clis.iter().find(|c| c["cli_id"] == "pi").unwrap();
+    assert_eq!(pi["status"], "installed", "{pi}");
+    assert_eq!(pi["version"], "pi 1.2.3-test", "{pi}");
+
+    // Same-group grandchild spawned by hanging probe must be dead.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        assert!(!pid_alive(&pid), "orphan grandchild pid {pid} still alive");
+    }
+
+    // Active hanging CLI in doctor must return within 15s and report timeout reason.
+    let data = home.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("engines.json"),
+        r#"{"version":1,"active_engine_id":"cli-opencode","engines":[{"kind":"cli","engine_id":"cli-opencode","cli_id":"opencode","command":"opencode"}]}"#,
+    )
+    .unwrap();
+    let doc_start = std::time::Instant::now();
+    let doc_out = Command::new(crevv_bin())
+        .args(["--json", "doctor", "--data-dir", data.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .env("SHELL", "/bin/sh")
+        .env_remove("CREVV_SOCKET")
+        .output()
+        .unwrap();
+    let doc_elapsed = doc_start.elapsed();
+    assert!(
+        doc_elapsed < std::time::Duration::from_secs(15),
+        "crevv doctor exceeded 15s budget: {doc_elapsed:?}"
+    );
+    assert_eq!(doc_out.status.code(), Some(1), "{}", stdout(&doc_out));
+    let doc_text = stdout(&doc_out);
+    assert!(doc_text.contains("opencode"), "{doc_text}");
+    assert!(doc_text.contains("timed out"), "{doc_text}");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
+fn scan_bounds_hanging_login_shell() {
+    let home = temp_dir("hang-shell");
+    let fake_shell = home.join("zsh");
+    std::fs::write(&fake_shell, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let start = std::time::Instant::now();
+    let out = Command::new(crevv_bin())
+        .args(["--json", "scan"])
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("SHELL", &fake_shell)
+        .env_remove("CREVV_SOCKET")
+        .env_remove("CREVV_DATA_DIR")
+        .output()
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(12),
+        "crevv scan with hanging SHELL exceeded 12s: {elapsed:?}"
+    );
+    let _: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    std::fs::remove_dir_all(home).ok();
+}

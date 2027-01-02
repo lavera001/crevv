@@ -129,6 +129,7 @@ verify_app_bundle() {
   local macos_dir="${bundle}/Contents/MacOS"
   local desktop_bin="${macos_dir}/crevv-desktop"
   local core_bin="${macos_dir}/crevv-core"
+  local cli_bin="${macos_dir}/crevv"
 
   echo "    Contents/MacOS listing:"
   ls -la "${macos_dir}" || fail "missing Contents/MacOS in ${bundle}"
@@ -137,17 +138,30 @@ verify_app_bundle() {
   [[ -x "${desktop_bin}" ]] || fail "not executable: ${desktop_bin}"
   [[ -f "${core_bin}" ]] || fail "missing sidecar binary: ${core_bin}"
   [[ -x "${core_bin}" ]] || fail "sidecar binary is not executable: ${core_bin}"
+  [[ -f "${cli_bin}" ]] || fail "missing crevv CLI binary: ${cli_bin}"
+  [[ -x "${cli_bin}" ]] || fail "crevv CLI binary is not executable: ${cli_bin}"
 
   echo "    Architecture:"
   file "${desktop_bin}"
   lipo -info "${desktop_bin}"
   file "${core_bin}"
   lipo -info "${core_bin}"
+  file "${cli_bin}"
+  lipo -info "${cli_bin}"
 
   echo "    Code signature status:"
   codesign -dv --verbose=2 "${desktop_bin}" 2>&1 | sed 's/^/      /' || true
   codesign -dv --verbose=2 "${core_bin}" 2>&1 | sed 's/^/      /' || true
+  codesign -dv --verbose=2 "${cli_bin}" 2>&1 | sed 's/^/      /' || true
   codesign -dv --verbose=2 "${bundle}" 2>&1 | sed 's/^/      /' || true
+
+  echo "    crevv CLI smoke check (--help):"
+  local cli_help
+  cli_help="$("${cli_bin}" --help)" || fail "crevv CLI --help exited non-zero: ${cli_bin}"
+  for subcmd in status doctor scan; do
+    [[ "${cli_help}" == *"${subcmd}"* ]] || fail "crevv CLI --help missing expected subcommand '${subcmd}'"
+  done
+  echo "      crevv --help OK (status, doctor, scan present)"
 
   local plist="${bundle}/Contents/Info.plist"
   [[ -f "${plist}" ]] || fail "missing Info.plist: ${plist}"

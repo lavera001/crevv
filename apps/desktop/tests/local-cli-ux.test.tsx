@@ -454,7 +454,10 @@ describe("Local CLI UX", () => {
     expect(modelCalls).toBeGreaterThanOrEqual(2);
     expect(settingsView.getByTestId("setCliCard-opencode").textContent).toContain("MODEL · Live (12)");
     const select = settingsView.getByTestId("setCliModel-opencode") as HTMLSelectElement;
-    expect(select.options.length).toBe(13); // CLI default + 12 live models
+    expect(select.options.length).toBe(13); // auto + 12 live models
+    expect(select.options[0]?.value).toBe("");
+    expect(select.options[0]?.textContent).toBe("Auto · model not reported");
+    expect(settingsView.getByTestId("setCliCard-opencode").textContent).not.toContain("CLI default");
 
     const search = settingsView.getByTestId("setCliModelSearch-opencode") as HTMLInputElement;
     await act(async () => {
@@ -463,7 +466,7 @@ describe("Local CLI UX", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(Array.from(select.options).map((o) => o.value)).toEqual([
-      "CLI default",
+      "",
       "opencode/big-pickle",
     ]);
 

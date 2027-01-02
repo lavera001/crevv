@@ -264,4 +264,79 @@ describe("Settings Local CLI selector active highlight", () => {
       expect(statusPill.classList.contains("badge-neutral")).toBe(true);
     }
   });
+
+  it("replaces legacy 'CLI default' on the active CLI card with honest auto label and saves empty model", async () => {
+    const savedPayloads: Array<Record<string, unknown>> = [];
+    const scanRows: CliScanRow[] = [
+      {
+        cli_id: "antigravity",
+        name: "Antigravity",
+        commands: ["antigravity", "agy"],
+        group: "agent",
+        org: "Google Antigravity",
+        install_hint: "Install Antigravity",
+        status: "installed",
+        path: "/opt/local/bin/agy",
+        source: "path",
+        saved: true,
+        engine_id: "cli-antigravity",
+        reason: null,
+        version: "1.6.5",
+        supported: true,
+        builtin_models: [],
+        active: true,
+        model: "CLI default",
+        custom_args: [],
+      },
+    ];
+
+    setInvoke(async (command, args) => {
+      if (command === "bridge_engine_cli_scan") {
+        return {
+          ok: true,
+          result: { scanned_at: "2027-01-02T10:00:00Z", clis: scanRows },
+        } satisfies BridgeResult;
+      }
+      if (command === "bridge_engine_list") {
+        return { ok: true, result: { engines: [] } } satisfies BridgeResult;
+      }
+      if (command === "bridge_engine_cli_models") {
+        return {
+          ok: true,
+          result: { cli_id: "antigravity", models: [], source: "builtin" },
+        } satisfies BridgeResult;
+      }
+      if (command === "bridge_engine_config_save") {
+        savedPayloads.push((args as { params?: Record<string, unknown> } | undefined)?.params ?? {});
+        return { ok: true, result: {} } satisfies BridgeResult;
+      }
+      return { ok: true, result: {} } satisfies BridgeResult;
+    });
+
+    const data = createInitialWorkbenchData();
+    const view = render(
+      <WorkbenchProvider initialData={data}>
+        <SettingsView />
+      </WorkbenchProvider>,
+    );
+    await flush();
+
+    const card = view.getByTestId("setCliCard-antigravity");
+    expect(card.textContent).not.toContain("CLI default");
+    expect(card.textContent).toContain("MODEL · Auto");
+
+    const select = view.getByTestId("setCliModel-antigravity") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(select.options).toHaveLength(1);
+    expect(select.options[0]?.value).toBe("");
+    expect(select.options[0]?.textContent).toBe("Auto · model not reported");
+
+    await act(async () => {
+      select.value = "";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(savedPayloads.length).toBeGreaterThanOrEqual(1);
+    expect(savedPayloads[savedPayloads.length - 1]?.model).toBe("");
+  });
 });
