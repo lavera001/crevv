@@ -1,77 +1,33 @@
-// Window-close wiring tests (AC-DSK-5): closing the window must forward
-// `bridge_shutdown` through the bridge before the window is destroyed.
-// The Tauri window object is a fake; no real runtime involved.
+// CV-144: X minimizes (flush first), never shutdown/destroy. Cmd+Q quits via Rust.
 import { describe, expect, it } from "vitest";
-import { installCloseHandler, type CloseLikeWindow } from "../src/windowClose";
+import { installMinimizeOnClose, type CloseLikeWindow } from "../src/windowClose";
 import { setInvoke } from "../src/bridge";
 
-type FakeWindow = CloseLikeWindow & {
-  handlers: Array<(event: { preventDefault: () => void }) => void>;
-  destroyed: boolean;
-};
-
-function fakeWindow(): FakeWindow {
-  const win: FakeWindow = {
-    handlers: [],
-    destroyed: false,
-    onCloseRequested(handler) {
-      win.handlers.push(handler);
-    },
-    destroy() {
-      win.destroyed = true;
-    },
+function fakeWindow() {
+  const win = {
+    handlers: [] as Array<(e:{preventDefault:()=>void})=>void>,
+    minimized: 0,
+    onCloseRequested(h:(e:{preventDefault:()=>void})=>void){ win.handlers.push(h); },
+    minimize(){ win.minimized++; },
   };
   return win;
 }
-
-function fireClose(win: FakeWindow): void {
-  for (const handler of win.handlers) {
-    let prevented = false;
-    handler({ preventDefault: () => (prevented = true) });
-    void prevented;
-  }
-}
-
-describe("onCloseRequested wiring (AC-DSK-5)", () => {
-  it("sends bridge_shutdown and destroys the window on close", async () => {
+describe("CV-144 minimize on close", () => {
+  it("preventDefault + minimize, no bridge_shutdown", async () => {
     const sent: string[] = [];
-    setInvoke(async (command) => {
-      sent.push(command);
-      return { ok: true, result: null };
-    });
+    setInvoke(async (c) => { sent.push(c); return { ok:true, result:null }; });
     const win = fakeWindow();
-    expect(installCloseHandler(() => win)).toBe(true);
-    fireClose(win);
-    // The handler awaits the bridge call before destroying; drain microtasks.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(win.destroyed).toBe(true);
+    const dispose = installMinimizeOnClose(() => win as unknown as CloseLikeWindow);
+    expect(dispose).not.toBeNull();
+    let prevented=false;
+    win.handlers[0]({ preventDefault: () => { prevented=true; } });
+    await new Promise(r=>setTimeout(r,0));
+    expect(prevented).toBe(true);
+    expect(win.minimized).toBe(1);
+    expect(sent).not.toContain("bridge_shutdown");
+    dispose?.();
   });
-
-  it("forwards the shutdown command through the bridge invoke", async () => {
-    const sent: string[] = [];
-    setInvoke(async (command) => {
-      sent.push(command);
-      return { ok: true, result: null };
-    });
-    const win = fakeWindow();
-    installCloseHandler(() => win);
-    fireClose(win);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(sent).toContain("bridge_shutdown");
-  });
-
-  it("destroys the window even when the bridge call fails", async () => {
-    setInvoke(async () => {
-      throw new Error("core unreachable");
-    });
-    const win = fakeWindow();
-    installCloseHandler(() => win);
-    fireClose(win);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(win.destroyed).toBe(true);
-  });
-
-  it("installs nothing when there is no Tauri window", () => {
-    expect(installCloseHandler(() => null)).toBe(false);
+  it("null when no Tauri window", () => {
+    expect(installMinimizeOnClose(() => null)).toBeNull();
   });
 });

@@ -26,6 +26,21 @@ fn is_allowed_navigation(url: &tauri::Url) -> bool {
     }
 }
 
+/// CV-144: X minimizes the main window; Cmd+Q (ExitRequested) quits.
+/// Returns true when the close was intercepted.
+fn handle_close_requested(
+    label: &str,
+    prevent: &mut dyn FnMut(),
+    minimize: &mut dyn FnMut(),
+) -> bool {
+    if label != "main" {
+        return false;
+    }
+    prevent();
+    minimize();
+    true
+}
+
 fn main() {
     // F1 wiring: ensure the core is up before the UI starts calling it.
     // Runs off the main thread so a slow spawn never blocks window creation;
@@ -94,6 +109,17 @@ fn main() {
                     .body(Vec::new())
                     .expect("fallback response")
             })
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                handle_close_requested(
+                    window.label(),
+                    &mut || api.prevent_close(),
+                    &mut || {
+                        let _ = window.minimize();
+                    },
+                );
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::bridge_ping,
@@ -171,7 +197,16 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
-    app.run(|_app_handle, event| {
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            use tauri::Manager;
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
         if matches!(
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
@@ -183,7 +218,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_navigation;
+    use super::{handle_close_requested, is_allowed_navigation};
 
     fn parse(raw: &str) -> tauri::Url {
         tauri::Url::parse(raw).expect("valid url")
@@ -198,6 +233,28 @@ mod tests {
         assert!(!is_allowed_navigation(&parse("ftp://example.com/file")));
         assert!(!is_allowed_navigation(&parse("javascript:alert(1)")));
         assert!(!is_allowed_navigation(&parse("data:text/html,<h1>hi</h1>")));
+    }
+
+    #[test]
+    fn cv144_main_close_minimizes_and_prevents() {
+        let (mut prevented, mut minimized) = (0, 0);
+        assert!(handle_close_requested(
+            "main",
+            &mut || prevented += 1,
+            &mut || minimized += 1
+        ));
+        assert_eq!((prevented, minimized), (1, 1));
+    }
+
+    #[test]
+    fn cv144_social_login_close_allowed() {
+        let (mut prevented, mut minimized) = (0, 0);
+        assert!(!handle_close_requested(
+            "social-login-x",
+            &mut || prevented += 1,
+            &mut || minimized += 1
+        ));
+        assert_eq!((prevented, minimized), (0, 0));
     }
 
     #[test]

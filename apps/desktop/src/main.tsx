@@ -2,13 +2,13 @@ import { createRoot } from "react-dom/client";
 import { AppWithAuth } from "./components/AppWithAuth";
 import { setInvoke, type BridgeResult } from "./bridge";
 import { installGlobalStyles } from "./styles";
-import { installCloseHandler } from "./windowClose";
+import { installMinimizeOnClose } from "./windowClose";
 import { installDesktopTitlebar } from "./components/desktopTitlebar";
 import { installFileDropGuard } from "./fileDropGuard";
 
 installGlobalStyles();
 installDesktopTitlebar();
-installCloseHandler();
+installMinimizeOnClose();
 installFileDropGuard();
 
 // Wire the Tauri invoke bridge when running inside the desktop host.

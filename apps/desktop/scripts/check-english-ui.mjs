@@ -373,8 +373,8 @@ function checkCapabilitiesAndHtml() {
   const expectedPerms = [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:window:allow-destroy",
     "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
     "core:window:allow-start-dragging",
   ];
   const actualPerms = [...(cap.permissions ?? [])].sort();

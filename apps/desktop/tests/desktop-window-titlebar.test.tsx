@@ -107,8 +107,8 @@ describe("desktop window configuration and capabilities", () => {
     expect([...capabilitiesConfig.permissions].sort()).toEqual([
       "core:event:allow-listen",
       "core:event:allow-unlisten",
-      "core:window:allow-destroy",
       "core:window:allow-internal-toggle-maximize",
+      "core:window:allow-minimize",
       "core:window:allow-start-dragging",
     ]);
   });
