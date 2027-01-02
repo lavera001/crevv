@@ -65,6 +65,71 @@ export function selectActiveCliEngine(engines: EngineListRow[]): EngineListRow |
   return clis.find((e) => e.active) ?? clis[0] ?? null;
 }
 
+function isLocallyRunnable(engine: EngineListRow): boolean {
+  if (engine.kind === "cli") return engine.installed !== false;
+  return engine.keyless === true || engine.key_configured === true;
+}
+
+/**
+ * Resolve a saved engine reference (exact engine_id, cli_id, CLI alias such as
+ * "agy", display name such as "Antigravity CLI", or legacy "Local") against
+ * the single live `useAvailableEngines()` list. Returns null if truly unknown.
+ */
+export function resolveEngineReference(
+  ref: string | null | undefined,
+  engines: EngineListRow[],
+  activeEngineId?: string,
+): EngineListRow | null {
+  const trimmed = String(ref ?? "").trim();
+  if (!trimmed || !engines.length) return null;
+
+  // 1. Exact engine_id
+  const exact = engines.find((e) => e.engine_id === trimmed);
+  if (exact) return exact;
+
+  const lower = trimmed.toLowerCase();
+
+  // 2. Case-insensitive engine_id / cli_id / cli- prefix stripped
+  const byId = engines.find((e) => {
+    const eid = e.engine_id.toLowerCase();
+    const stripped = eid.startsWith("cli-") ? eid.slice(4) : eid;
+    const cid = e.cli_id?.trim().toLowerCase();
+    return eid === lower || stripped === lower || (Boolean(cid) && cid === lower);
+  });
+  if (byId) return byId;
+
+  // 3. CLI_DISPLAY_NAMES alias lookup (e.g. "agy" -> "Antigravity")
+  const aliasDisplay = CLI_DISPLAY_NAMES[lower];
+  if (aliasDisplay) {
+    const aliasLower = aliasDisplay.toLowerCase();
+    const byAlias = engines.find((e) => engineDisplayName(e).toLowerCase() === aliasLower);
+    if (byAlias) return byAlias;
+  }
+
+  // 4. Display name / trailing " CLI" suffix
+  const baseLower = lower.replace(/\s+cli$/, "").trim();
+  const byName = engines.find((e) => {
+    const disp = engineDisplayName(e).toLowerCase();
+    return disp === lower || `${disp} cli` === lower || (Boolean(baseLower) && disp === baseLower);
+  });
+  if (byName) return byName;
+
+  // 5. Legacy "local" prefers runnable / keyless engines
+  if (lower === "local") {
+    const active = selectActiveEngine(engines, activeEngineId);
+    if (active && isLocallyRunnable(active)) return active;
+    const keyless = engines.find((e) => e.kind === "api" && e.keyless === true);
+    if (keyless) return keyless;
+    const activeCli = engines.find((e) => e.kind === "cli" && e.active === true && e.installed !== false);
+    if (activeCli) return activeCli;
+    const anyCli = engines.find((e) => e.kind === "cli" && e.installed !== false);
+    if (anyCli) return anyCli;
+    if (active) return active;
+  }
+
+  return null;
+}
+
 export const ENGINE_MODE_HINT =
   "One engine per generation: uses either the selected Local CLI or one saved API engine, never both. Choosing an API engine keeps your Active CLI selected.";
 
