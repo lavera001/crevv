@@ -127,7 +127,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const pendingPromptRef = useRef("");
   const homeGen = useProjectGeneration(prj?.id);
   const projectStudio = (prj
-    ? (prj.id === wb.activeProjectId ? wb.studio : wb.studioByProject?.[prj.id])
+    ? (wb.studioByProject?.[prj.id] ?? (prj.id === wb.activeProjectId ? wb.studio : undefined))
     : undefined) as StudioMediaState | undefined;
   const boundDraftId = projectStudio?.draftId;
   const syncedDraft = useSyncedDraft(boundDraftId);

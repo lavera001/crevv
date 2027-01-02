@@ -587,7 +587,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           // F18：新建项目带的新画板必须成为当前画板（对照原型 L3848）。
           canvas: { ...store.data.canvas, boards: [board, ...store.data.canvas.boards], activeBoardId: boardId },
           studio: freshStudio,
-          studioByProject: { ...savedStudios, [prjId]: freshStudio },
+          studioByProject: savedStudios,
           activeThreadId: threadId,
           activeProjectId: prjId,
           activeNav: "project",
@@ -1804,7 +1804,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             projects: [{ ...project, threadId }, ...d.projects.filter((p) => p.id !== project.id)],
             canvas: { ...d.canvas, boards, activeBoardId: nextBoardId },
             studio: nextStudio,
-            studioByProject: { ...savedStudios, [project.id]: nextStudio },
+            studioByProject: savedStudios,
             activeProjectId: project.id,
             // Home composer clears after creating a new project so old project chats never stay on Home.
             activeThreadId: "",
@@ -1908,7 +1908,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           chatThreads: threads,
           canvas: { ...store.data.canvas, boards, activeBoardId: board.id },
           studio: nextStudio,
-          studioByProject: { ...savedStudios, [project.id]: nextStudio },
+          studioByProject: savedStudios,
           activeProjectId: project.id,
           activeThreadId: thread.id,
           homeOnboardingDismissed: true,
