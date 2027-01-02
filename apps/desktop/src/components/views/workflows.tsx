@@ -208,6 +208,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const [evPreviewRows, setEvPreviewRows] = useState<ParsedMetricsRow[] | null>(null);
   const [evErrors, setEvErrors] = useState<RowValidationError[]>([]);
   const [evSourceLabel, setEvSourceLabel] = useState("");
+  const evImportGenRef = useRef(0);
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
   const [activeRunWfId, setActiveRunWfId] = useState<string | null>(() => getActiveWorkflowRunId());
@@ -842,6 +843,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               data-testid="wfEvolveManualToggle"
               aria-expanded={evolveMode === "manual"}
               onClick={() => {
+                evImportGenRef.current += 1;
                 setEvErrors([]);
                 setEvPreviewRows(null);
                 setEvSourceLabel("");
@@ -856,6 +858,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
               data-testid="wfEvolveCsvToggle"
               aria-expanded={evolveMode === "csv"}
               onClick={() => {
+                evImportGenRef.current += 1;
                 setEvErrors([]);
                 setEvPreviewRows(null);
                 setEvSourceLabel("");
@@ -873,7 +876,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 <input className="input" data-testid="wfEvolveSavesInput" type="text" inputMode="numeric" placeholder="Saves" value={evSaves} onChange={(e) => { setEvSaves(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "1 1 80px", padding: "6px 10px", fontSize: "12.5px" }} />
                 <input className="input" data-testid="wfEvolveDateInput" type="text" placeholder="YYYY-MM-DD" value={evDate} onChange={(e) => { setEvDate(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "1 1 110px", padding: "6px 10px", fontSize: "12.5px" }} />
               </div>
-              <input className="input" data-testid="wfEvolveInsightInput" type="text" placeholder="Optional note or takeaway..." value={evInsight} onChange={(e) => { setEvInsight(e.target.value); setEvPreviewRows(null); }} style={{ padding: "6px 10px", fontSize: "12.5px" }} />
+              <input className="input" data-testid="wfEvolveInsightInput" type="text" placeholder="Optional note or takeaway..." value={evInsight} onChange={(e) => { setEvInsight(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ padding: "6px 10px", fontSize: "12.5px" }} />
               <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
                 <button
                   type="button"
@@ -898,6 +901,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   className="pill-btn pill-outline pill-sm"
                   data-testid="wfEvolveCancelBtn"
                   onClick={() => {
+                    evImportGenRef.current += 1;
                     setEvolveMode("none");
                     setEvPreviewRows(null);
                     setEvErrors([]);
@@ -920,12 +924,16 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   data-testid="wfEvolveCsvInput"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = "";
                     if (!file) return;
+                    const gen = evImportGenRef.current + 1;
+                    evImportGenRef.current = gen;
                     setEvCsvName(file.name);
                     setEvErrors([]);
                     setEvPreviewRows(null);
                     const reader = new FileReader();
                     reader.onload = () => {
+                      if (evImportGenRef.current !== gen) return;
                       const text = typeof reader.result === "string" ? reader.result : "";
                       const res = parseEvolveCsv(text);
                       if (!res.ok) {
@@ -938,6 +946,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                       setEvPreviewRows(res.rows);
                     };
                     reader.onerror = () => {
+                      if (evImportGenRef.current !== gen) return;
                       setEvErrors([{ row: 0, message: "Failed to read selected CSV file." }]);
                       setEvPreviewRows(null);
                     };
@@ -949,6 +958,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                   className="pill-btn pill-outline pill-sm"
                   data-testid="wfEvolveCancelBtn"
                   onClick={() => {
+                    evImportGenRef.current += 1;
                     setEvolveMode("none");
                     setEvPreviewRows(null);
                     setEvErrors([]);

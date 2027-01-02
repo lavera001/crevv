@@ -58,6 +58,7 @@ export function parseRfc4180Csv(input: string): { ok: true; records: string[][] 
   let row: string[] = [];
   let field = "";
   let inQuotes = false;
+  let justClosedQuote = false;
 
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
@@ -68,11 +69,20 @@ export function parseRfc4180Csv(input: string): { ok: true; records: string[][] 
           i += 1;
         } else {
           inQuotes = false;
+          justClosedQuote = true;
         }
       } else {
         field += ch;
       }
       continue;
+    }
+
+    if (justClosedQuote) {
+      if (ch === "," || ch === "\r" || ch === "\n") {
+        justClosedQuote = false;
+      } else {
+        return { ok: false, error: "Unexpected character after closing quote" };
+      }
     }
 
     if (ch === '"') {

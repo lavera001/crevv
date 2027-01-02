@@ -43,7 +43,7 @@ export const canvasCss = `
 }
 .canvas-hud-scroll {
   flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px;
-  overflow-x: auto; scrollbar-width: none; pointer-events: auto;
+  overflow-x: auto; scrollbar-width: none; pointer-events: none;
 }
 .canvas-hud-scroll::-webkit-scrollbar { display: none; }
 .canvas-hud-scroll > .canvas-hud-pill:last-child { margin-left: auto; }

@@ -133,7 +133,11 @@ describe("CV-147 charLimit helper", () => {
   });
 
   it("counts X weighted length (URL=23, CJK/emoji=2, ASCII=1)", () => {
-    expect(countXWeighted("https://example.com/some/very/long/path/that/exceeds/23")).toBe(23);
+    // URL edge-case parity with crates/core/src/draft_lint.rs:
+    expect(countXWeighted("See https://example.com.")).toBe(28); // trailing '.' trimmed
+    expect(countXWeighted("Visit www.example.com")).toBe(29); // bare www. = 23
+    expect(countXWeighted("Bad https://localhost")).toBe(21); // invalid host counted literally
+    expect(countXWeighted("https://en.wikipedia.org/wiki/Foo_(bar)")).toBe(23); // balanced parens
     expect(countXWeighted("hi 中文")).toBe(3 + 4);
     expect(countXWeighted("a🚀b")).toBe(4);
     const overX = measureForPlatform(`${"a".repeat(260)} https://example.com/x`, "x");
@@ -167,10 +171,16 @@ describe("CV-147 charLimit helper", () => {
     expect(parts.join(" ")).toContain("👨‍👩‍👧‍👦");
   });
 
-  it("picks tightest selected platform target", () => {
+  it("picks tightest selected platform target by remaining capacity across mixed units", () => {
     expect(measureTightestTarget("hello", ["bluesky", "x"]).platform).toBe("x");
     expect(measureTightestTarget("hello", ["bluesky"]).platform).toBe("bluesky");
     expect(measureTightestTarget("hello", []).limit).toBeUndefined();
+    // 120 CJK chars: x=240/280 (40 left) vs farcaster=360/320 (-40 left, over!)
+    expect(measureTightestTarget("中".repeat(120), ["x", "farcaster"])).toMatchObject({
+      platform: "farcaster",
+      over: true,
+      overBy: 40,
+    });
   });
 });
 
@@ -204,6 +214,7 @@ describe("CV-147 evolveImport helper", () => {
   it("rejects empty, missing-header, malformed, and >8 row CSV files wholly", () => {
     expect(parseEvolveCsv("").ok).toBe(false);
     expect(parseEvolveCsv("name,views\nA,10").ok).toBe(false);
+    expect(parseEvolveCsv('title,reads,saves\n"hello"world,10,2').ok).toBe(false);
     expect(parseEvolveCsv("title,reads,saves\nGood,10,1\nBad,-5,x").ok).toBe(false);
     const tooMany = [
       "title,reads,saves",

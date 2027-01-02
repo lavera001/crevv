@@ -1004,10 +1004,14 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                         className="pill-btn pill-light pill-sm"
                         data-testid={`studioSplitCopy-${idx}`}
                         onClick={() => {
-                          if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                            void navigator.clipboard.writeText(seg);
+                          if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+                            act({ type: "ui/toast", text: "Clipboard unavailable — copy this part manually." });
+                            return;
                           }
-                          act({ type: "ui/toast", text: `Copied part ${idx + 1}/${segments.length}` });
+                          navigator.clipboard.writeText(seg).then(
+                            () => act({ type: "ui/toast", text: `Copied part ${idx + 1}/${segments.length}` }),
+                            () => act({ type: "ui/toast", text: "Copy failed — copy this part manually." }),
+                          );
                         }}
                       >
                         Copy

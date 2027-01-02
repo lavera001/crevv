@@ -6,7 +6,7 @@
  * dry-run preflight share one counting/limit source of truth.
  */
 
-import { PLATFORM_CHAR_LIMITS, tightestPlatformTarget } from "./draftSession";
+import { PLATFORM_CHAR_LIMITS } from "./draftSession";
 import { countGraphemes, utf8Bytes } from "./workflowRunner";
 
 export type PlatformLengthUnit = "graphemes" | "weighted" | "bytes";
@@ -70,7 +70,7 @@ function isEmojiCodePoint(u: number): boolean {
   );
 }
 
-function splitGraphemes(text: string): string[] {
+const cachedSegmenter: { segment: (s: string) => Iterable<{ segment: string }> } | null = (() => {
   const segCtor = (
     Intl as unknown as {
       Segmenter?: new (
@@ -79,14 +79,139 @@ function splitGraphemes(text: string): string[] {
       ) => { segment: (s: string) => Iterable<{ segment: string }> };
     }
   ).Segmenter;
-  if (typeof segCtor === "function") {
-    const seg = new segCtor("en", { granularity: "grapheme" });
-    return Array.from(seg.segment(text), (p) => p.segment);
+  return typeof segCtor === "function" ? new segCtor("en", { granularity: "grapheme" }) : null;
+})();
+
+function splitGraphemes(text: string): string[] {
+  if (cachedSegmenter) {
+    return Array.from(cachedSegmenter.segment(text), (p) => p.segment);
   }
   return Array.from(text);
 }
 
-const URL_PATTERN = /https?:\/\/[^\s<>"')\]}]+/gi;
+function isUrlTerminator(ch: string): boolean {
+  return /\s/.test(ch) || ch === "<" || ch === ">" || ch === '"' || ch === "'" || ch === "`";
+}
+
+function countCharInRange(chars: string[], start: number, end: number, target: string): number {
+  let count = 0;
+  for (let i = start; i < end; i += 1) {
+    if (chars[i] === target) count += 1;
+  }
+  return count;
+}
+
+const TRAILING_PUNCT = new Set([
+  ".", ",", ";", ":", "!", "?",
+  "\u3002", "\uFF0C", "\uFF1B", "\uFF1A", "\uFF01", "\uFF1F", "\u3001",
+]);
+
+function trimTrailingPunct(chars: string[], start: number, end: number): number {
+  let e = end;
+  while (e > start) {
+    const c = chars[e - 1];
+    let trim = TRAILING_PUNCT.has(c);
+    if (!trim && c === ")") trim = countCharInRange(chars, start, e, "(") < countCharInRange(chars, start, e, ")");
+    if (!trim && c === "]") trim = countCharInRange(chars, start, e, "[") < countCharInRange(chars, start, e, "]");
+    if (!trim && c === "}") trim = countCharInRange(chars, start, e, "{") < countCharInRange(chars, start, e, "}");
+    if (!trim) break;
+    e -= 1;
+  }
+  return e;
+}
+
+function isValidXUrl(token: string, implicitScheme: boolean): boolean {
+  const rest = implicitScheme ? token : (() => {
+    const pos = token.indexOf("://");
+    return pos === -1 ? "" : token.slice(pos + 3);
+  })();
+  if (!rest || /[\s\u0000-\u001F\u007F]/.test(rest)) return false;
+  const authEnd = rest.search(/[/?#]/);
+  const authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
+  if (!authority) return false;
+  const atIdx = authority.lastIndexOf("@");
+  let hostPort = authority;
+  if (atIdx !== -1) {
+    const userinfo = authority.slice(0, atIdx);
+    if (!userinfo || userinfo.includes("@")) return false;
+    hostPort = authority.slice(atIdx + 1);
+  }
+  if (!hostPort) return false;
+  let host = hostPort;
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close === -1) return false;
+    const ip = hostPort.slice(1, close);
+    const after = hostPort.slice(close + 1);
+    if (!ip || !ip.includes(":") || !/^[0-9a-fA-F:.%]+$/.test(ip)) return false;
+    if (after) {
+      if (!after.startsWith(":")) return false;
+      const port = Number(after.slice(1));
+      if (!/^\d+$/.test(after.slice(1)) || port < 1 || port > 65535) return false;
+    }
+    return true;
+  }
+  const colonIdx = hostPort.indexOf(":");
+  if (colonIdx !== -1) {
+    const portStr = hostPort.slice(colonIdx + 1);
+    if (!/^\d+$/.test(portStr)) return false;
+    const port = Number(portStr);
+    if (port < 1 || port > 65535) return false;
+    host = hostPort.slice(0, colonIdx);
+  }
+  if (!host.includes(".") || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return false;
+  const labels = host.split(".");
+  if (labels.some((l) => !l || l.length > 63 || l.startsWith("-") || l.endsWith("-") || !/^[a-zA-Z0-9-]+$/.test(l))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1];
+  return tld.length >= 2 && /[a-zA-Z]/.test(tld);
+}
+
+function isWwwBoundary(prev: string): boolean {
+  return !/[\p{L}\p{N}_./@]/u.test(prev);
+}
+
+function findValidLinkSpans(text: string): Array<{ start: number; end: number }> {
+  const chars = Array.from(text);
+  const n = chars.length;
+  const spans: Array<{ start: number; end: number }> = [];
+  let i = 0;
+
+  while (i < n) {
+    const slice = chars.slice(i, i + 8).join("").toLowerCase();
+    const scheme = slice.startsWith("https://") ? "https" : slice.startsWith("http://") ? "http" : null;
+    if (scheme) {
+      const from = i + scheme.length + 3;
+      let end = from;
+      while (end < n && !isUrlTerminator(chars[end])) end += 1;
+      end = trimTrailingPunct(chars, i, end);
+      const token = chars.slice(i, end).join("");
+      if (isValidXUrl(token, false)) {
+        spans.push({ start: i, end });
+      }
+      i = Math.max(end, i + 1);
+      continue;
+    }
+    if (
+      i + 3 < n &&
+      slice.startsWith("www.") &&
+      (i === 0 || isWwwBoundary(chars[i - 1]))
+    ) {
+      let end = i + 4;
+      while (end < n && !isUrlTerminator(chars[end])) end += 1;
+      end = trimTrailingPunct(chars, i, end);
+      const token = chars.slice(i, end).join("");
+      if (isValidXUrl(token, true)) {
+        spans.push({ start: i, end });
+        i = end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return spans;
+}
 
 function clusterWeight(cluster: string): number {
   for (const ch of cluster) {
@@ -100,22 +225,26 @@ function clusterWeight(cluster: string): number {
 
 /**
  * Compute X weighted character length matching crates/core/src/draft_lint.rs:732-769
- * (valid http/https URL = 23, CJK/emoji grapheme cluster = 2, rest = 1).
+ * (valid http/https or bare www. URL = 23, CJK/emoji grapheme cluster = 2, rest = 1).
  */
 export function countXWeighted(text: string): number {
   if (!text) return 0;
+  const chars = Array.from(text);
+  const spans = findValidLinkSpans(text);
   let total = 0;
   let cursor = 0;
-  URL_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = URL_PATTERN.exec(text)) !== null) {
-    const before = text.slice(cursor, match.index);
-    for (const g of splitGraphemes(before)) total += clusterWeight(g);
+  for (const span of spans) {
+    if (span.start > cursor) {
+      const before = chars.slice(cursor, span.start).join("");
+      for (const g of splitGraphemes(before)) total += clusterWeight(g);
+    }
     total += 23;
-    cursor = match.index + match[0].length;
+    cursor = span.end;
   }
-  const rest = text.slice(cursor);
-  for (const g of splitGraphemes(rest)) total += clusterWeight(g);
+  if (cursor < chars.length) {
+    const rest = chars.slice(cursor).join("");
+    for (const g of splitGraphemes(rest)) total += clusterWeight(g);
+  }
   return total;
 }
 
@@ -153,10 +282,16 @@ export function measureTightestTarget(
   text: string,
   selectedPlatforms: readonly string[] | undefined,
 ): PlatformMeasurement {
-  const target = tightestPlatformTarget(selectedPlatforms);
-  if (target.platform) {
-    return measureForPlatform(text, target.platform);
+  const ids = (selectedPlatforms ?? []).map((p) => p.trim().toLowerCase()).filter(Boolean);
+  let best: PlatformMeasurement | null = null;
+  for (const pid of ids) {
+    const m = measureForPlatform(text, pid);
+    if (m.limit === undefined || m.remaining === undefined) continue;
+    if (!best || m.remaining < (best.remaining ?? Infinity)) {
+      best = m;
+    }
   }
+  if (best) return best;
   const count = countGraphemes(text);
   return {
     count,
