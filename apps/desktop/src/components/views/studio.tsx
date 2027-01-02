@@ -28,6 +28,13 @@ import {
   type DraftSessionController,
 } from "../../lib/draftSession";
 import {
+  formatUnitLabel,
+  measureForPlatform,
+  measureTightestTarget,
+  measureUnitCount,
+  splitIntoThread,
+} from "../../lib/charLimit";
+import {
   buildGenerationContext,
   stripCharCountAnnotations,
   thinkingStatusLabel,
@@ -305,6 +312,7 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
   const [publishConfirm, setPublishConfirm] = useState(false);
   const [publishTargetDraftId, setPublishTargetDraftId] = useState<string | undefined>(undefined);
   const [publishHint, setPublishHint] = useState<string | null>(null);
+  const [splitPreviewOpen, setSplitPreviewOpen] = useState(false);
   const [publishHistoryRows, setPublishHistoryRows] = useState<PublishHistoryRecordWire[]>([]);
 
   const refreshPublishHistory = useCallback(async (draftId?: string) => {
@@ -916,10 +924,103 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   </button>
                 ))}
               </div>
-              <span id="studioWordCount" className="badge-pill badge-neutral" style={{ fontFamily: "var(--font-mono)" }}>
-                {wc} words · {readMin} min
-              </span>
+              <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+                <span id="studioWordCount" className="badge-pill badge-neutral" style={{ fontFamily: "var(--font-mono)" }}>
+                  {wc} words · {readMin} min
+                </span>
+                {(() => {
+                  const trimmedBody = s.body.trim();
+                  const m = measureTightestTarget(trimmedBody, selected);
+                  const breakdown = selected
+                    .map((pid) => {
+                      const pm = measureForPlatform(trimmedBody, pid);
+                      return pm.limit !== undefined
+                        ? `${pid}: ${pm.count}/${pm.limit} ${formatUnitLabel(pm.unit)}`
+                        : `${pid}: ${pm.count} chars`;
+                    })
+                    .join(" · ");
+                  return (
+                    <>
+                      <span
+                        data-testid="studioCharLimitBadge"
+                        className={`badge-pill ${m.over ? "badge-red" : "badge-neutral"}`}
+                        style={{ fontFamily: "var(--font-mono)" }}
+                        title={breakdown || "No destination selected"}
+                      >
+                        {m.limit !== undefined
+                          ? `${m.platform ? `${m.platform}: ` : ""}${m.count} / ${m.limit}${m.over ? ` (+${m.overBy} over)` : ` (${m.remaining} left)`}`
+                          : `${m.count} chars`}
+                      </span>
+                      {m.over ? (
+                        <span className="od-cluster" data-testid="studioOverLimitActions" style={{ "--od-gap": "4px" } as React.CSSProperties}>
+                          <button
+                            type="button"
+                            className="pill-btn pill-light pill-sm"
+                            data-testid="studioTightenBtn"
+                            onClick={() => applyQuickCraft("tighten")}
+                          >
+                            Tighten
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn pill-sky pill-sm"
+                            data-testid="studioSplitThreadBtn"
+                            aria-expanded={splitPreviewOpen}
+                            onClick={() => setSplitPreviewOpen((v) => !v)}
+                          >
+                            Split into Thread
+                          </button>
+                        </span>
+                      ) : null}
+                    </>
+                  );
+                })()}
+              </div>
             </div>
+            {splitPreviewOpen ? (() => {
+              const target = measureTightestTarget(s.body.trim(), selected);
+              const segments = target.limit !== undefined
+                ? splitIntoThread(s.body, target.platform, target.limit)
+                : [s.body.trim()].filter(Boolean);
+              return (
+                <div className="card-subtle od-stack" data-testid="studioSplitPreview" style={{ "--od-gap": "6px", fontSize: "12px" } as React.CSSProperties}>
+                  <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <strong>Thread Split Preview ({segments.length} {segments.length === 1 ? "part" : "parts"}{target.platform ? ` · ${target.platform}` : ""})</strong>
+                    <button type="button" className="pill-btn pill-outline pill-sm" data-testid="studioSplitCloseBtn" onClick={() => setSplitPreviewOpen(false)}>Close</button>
+                  </div>
+                  <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
+                    Original draft is unchanged. Copy individual parts to post as a thread.
+                  </div>
+                  {segments.map((seg, idx) => (
+                    <div key={idx} className="od-row" data-testid={`studioSplitSegment-${idx}`} style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "8px", padding: "6px 8px", borderRadius: "8px", border: "1px solid var(--rule-light)" }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--ink-muted)", marginBottom: "2px" }}>
+                          {idx + 1}/{segments.length} · {measureUnitCount(seg, target.unit)}{target.limit !== undefined ? ` / ${target.limit}` : ""} {formatUnitLabel(target.unit)}
+                        </div>
+                        <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{seg}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="pill-btn pill-light pill-sm"
+                        data-testid={`studioSplitCopy-${idx}`}
+                        onClick={() => {
+                          if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+                            act({ type: "ui/toast", text: "Clipboard unavailable — copy this part manually." });
+                            return;
+                          }
+                          navigator.clipboard.writeText(seg).then(
+                            () => act({ type: "ui/toast", text: `Copied part ${idx + 1}/${segments.length}` }),
+                            () => act({ type: "ui/toast", text: "Copy failed — copy this part manually." }),
+                          );
+                        }}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })() : null}
             <div className="gen-drawer-card">
               <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                 <strong style={{ fontSize: "12.5px" }}>
@@ -1922,18 +2023,16 @@ export function StudioView({ state = "populated" }: { state?: ViewState }) {
                   ) : selected.map((pid) => {
                     const dest = MOCK_DESTINATIONS.find((d) => d.id === pid);
                     const live = isPlatformLiveConnected(pid, bluesky, xState, socialCtx?.accounts);
-                    const bodyLen = s.body.trim().length;
-                    const maxLen = pid === "x" ? 280 : pid === "bluesky" ? 300 : undefined;
-                    const over = maxLen !== undefined && bodyLen > maxLen;
+                    const m = measureForPlatform(s.body.trim(), pid);
                     return (
                       <div key={pid} className="od-row" style={{ justifyContent: "space-between", gap: "8px" }}>
                         <span>{dest ? dest.id : pid}</span>
                         <span className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
                           <span className={`badge-pill ${live ? "badge-active" : "badge-neutral"}`}>{live ? "Connected" : "Not connected"}</span>
-                          {maxLen !== undefined ? (
-                            <span className={`badge-pill ${over ? "badge-warn" : "badge-neutral"}`}>{bodyLen}/{maxLen} chars</span>
+                          {m.limit !== undefined ? (
+                            <span className={`badge-pill ${m.over ? "badge-red" : "badge-neutral"}`}>{m.count}/{m.limit} {formatUnitLabel(m.unit)}{m.over ? ` (+${m.overBy} over)` : ""}</span>
                           ) : (
-                            <span className="badge-pill badge-neutral">{bodyLen} chars</span>
+                            <span className="badge-pill badge-neutral">{m.count} chars</span>
                           )}
                         </span>
                       </div>

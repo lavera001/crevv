@@ -39,10 +39,15 @@ export const canvasCss = `
 .canvas-hud-top {
   position: absolute; top: 12px; left: 12px; right: 12px; z-index: 22;
   display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none;
-  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  flex-wrap: nowrap;
 }
-.canvas-hud-top::-webkit-scrollbar { display: none; }
-.canvas-hud-top > .canvas-hud-pill:last-child { margin-left: auto; }
+.canvas-hud-scroll {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px;
+  overflow-x: auto; scrollbar-width: none; pointer-events: none;
+}
+.canvas-hud-scroll::-webkit-scrollbar { display: none; }
+.canvas-hud-scroll > .canvas-hud-pill:last-child { margin-left: auto; }
+.canvas-hud-pin { flex: 0 0 auto; pointer-events: auto; }
 .canvas-hud-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.96);

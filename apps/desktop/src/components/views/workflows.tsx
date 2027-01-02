@@ -19,6 +19,15 @@ import { engineDisplayName, resolveEngineReference, useAvailableEngines } from "
 import { STAGE_KIND_BADGE, normalizeWorkflowStepKind, stageKindToTab } from "../../lib/workflowMeta";
 import { parseDisplayCount, perReachFeedback } from "../../lib/evolvePerReach";
 import {
+  buildAnalyticsItem,
+  EVOLVE_MAX_ENTRIES,
+  parseEvolveCsv,
+  todayIsoDate,
+  validateManualMetrics,
+  type ParsedMetricsRow,
+  type RowValidationError,
+} from "../../lib/evolveImport";
+import {
   applyPublishErrorToRun,
   applyPublishSuccessToRun,
   approveWorkflowStep,
@@ -189,6 +198,17 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const moreOpen = ui?.workflowMoreOpen ?? false;
 
   const [signalDraft, setSignalDraft] = useState("");
+  const [evolveMode, setEvolveMode] = useState<"none" | "manual" | "csv">("none");
+  const [evTitle, setEvTitle] = useState("");
+  const [evReads, setEvReads] = useState("");
+  const [evSaves, setEvSaves] = useState("");
+  const [evDate, setEvDate] = useState(() => todayIsoDate());
+  const [evInsight, setEvInsight] = useState("");
+  const [evCsvName, setEvCsvName] = useState("");
+  const [evPreviewRows, setEvPreviewRows] = useState<ParsedMetricsRow[] | null>(null);
+  const [evErrors, setEvErrors] = useState<RowValidationError[]>([]);
+  const [evSourceLabel, setEvSourceLabel] = useState("");
+  const evImportGenRef = useRef(0);
   const [newStepKind, setNewStepKind] = useState("collect");
   const [newStepTitle, setNewStepTitle] = useState("");
   const [activeRunWfId, setActiveRunWfId] = useState<string | null>(() => getActiveWorkflowRunId());
@@ -808,13 +828,219 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                 {(store?.calendar.events ?? []).filter((e) => e.status === "published").length} published · {(store?.calendar.events ?? []).filter((e) => e.status === "scheduled").length} scheduled
               </span>
             </div>
-            <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+            <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+              <span className="badge-pill badge-neutral" data-testid="wfEvolveApiStatus">API sync: Not connected</span>
               <span className="badge-pill badge-neutral" data-testid="wfEvolveAppliedBadge">
                 {cl.analytics.filter((a) => a.applied).length}/{cl.analytics.length} applied
               </span>
               <span className="badge-pill badge-active">Feedback Loop</span>
             </div>
           </div>
+          <div className="od-cluster" style={{ "--od-gap": "6px", flexWrap: "wrap" } as React.CSSProperties}>
+            <button
+              type="button"
+              className={`pill-btn ${evolveMode === "manual" ? "pill-dark" : "pill-light"} pill-sm`}
+              data-testid="wfEvolveManualToggle"
+              aria-expanded={evolveMode === "manual"}
+              onClick={() => {
+                evImportGenRef.current += 1;
+                setEvErrors([]);
+                setEvPreviewRows(null);
+                setEvSourceLabel("");
+                setEvolveMode((m) => (m === "manual" ? "none" : "manual"));
+              }}
+            >
+              Add Metrics
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${evolveMode === "csv" ? "pill-dark" : "pill-light"} pill-sm`}
+              data-testid="wfEvolveCsvToggle"
+              aria-expanded={evolveMode === "csv"}
+              onClick={() => {
+                evImportGenRef.current += 1;
+                setEvErrors([]);
+                setEvPreviewRows(null);
+                setEvSourceLabel("");
+                setEvolveMode((m) => (m === "csv" ? "none" : "csv"));
+              }}
+            >
+              Import CSV
+            </button>
+          </div>
+          {evolveMode === "manual" ? (
+            <div className="card-subtle od-stack" data-testid="wfEvolveManualForm" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div className="od-row" style={{ gap: "6px", flexWrap: "wrap" }}>
+                <input className="input" data-testid="wfEvolveTitleInput" type="text" placeholder="Post title (required)" value={evTitle} onChange={(e) => { setEvTitle(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "2 1 160px", padding: "6px 10px", fontSize: "12.5px" }} />
+                <input className="input" data-testid="wfEvolveReadsInput" type="text" inputMode="numeric" placeholder="Reads" value={evReads} onChange={(e) => { setEvReads(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "1 1 80px", padding: "6px 10px", fontSize: "12.5px" }} />
+                <input className="input" data-testid="wfEvolveSavesInput" type="text" inputMode="numeric" placeholder="Saves" value={evSaves} onChange={(e) => { setEvSaves(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "1 1 80px", padding: "6px 10px", fontSize: "12.5px" }} />
+                <input className="input" data-testid="wfEvolveDateInput" type="text" placeholder="YYYY-MM-DD" value={evDate} onChange={(e) => { setEvDate(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ flex: "1 1 110px", padding: "6px 10px", fontSize: "12.5px" }} />
+              </div>
+              <input className="input" data-testid="wfEvolveInsightInput" type="text" placeholder="Optional note or takeaway..." value={evInsight} onChange={(e) => { setEvInsight(e.target.value); setEvPreviewRows(null); setEvErrors([]); }} style={{ padding: "6px 10px", fontSize: "12.5px" }} />
+              <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                <button
+                  type="button"
+                  className="pill-btn pill-sky pill-sm"
+                  data-testid="wfEvolveManualPreviewBtn"
+                  onClick={() => {
+                    const res = validateManualMetrics({ title: evTitle, reads: evReads, saves: evSaves, date: evDate, insight: evInsight });
+                    if (!res.ok) {
+                      setEvErrors(res.errors);
+                      setEvPreviewRows(null);
+                      return;
+                    }
+                    setEvErrors([]);
+                    setEvSourceLabel("Manual");
+                    setEvPreviewRows(res.rows);
+                  }}
+                >
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn pill-outline pill-sm"
+                  data-testid="wfEvolveCancelBtn"
+                  onClick={() => {
+                    evImportGenRef.current += 1;
+                    setEvolveMode("none");
+                    setEvPreviewRows(null);
+                    setEvErrors([]);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {evolveMode === "csv" ? (
+            <div className="card-subtle od-stack" data-testid="wfEvolveCsvForm" style={{ "--od-gap": "8px" } as React.CSSProperties}>
+              <div style={{ fontSize: "11.5px", color: "var(--ink-muted)" }}>
+                Required CSV headers: <code>title,reads,saves</code> (optional: <code>date,insight</code>). Max {EVOLVE_MAX_ENTRIES} rows per file.
+              </div>
+              <div className="od-cluster" style={{ "--od-gap": "8px", flexWrap: "wrap" } as React.CSSProperties}>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  data-testid="wfEvolveCsvInput"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    const gen = evImportGenRef.current + 1;
+                    evImportGenRef.current = gen;
+                    setEvCsvName(file.name);
+                    setEvErrors([]);
+                    setEvPreviewRows(null);
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (evImportGenRef.current !== gen) return;
+                      const text = typeof reader.result === "string" ? reader.result : "";
+                      const res = parseEvolveCsv(text);
+                      if (!res.ok) {
+                        setEvErrors(res.errors);
+                        setEvPreviewRows(null);
+                        return;
+                      }
+                      setEvErrors([]);
+                      setEvSourceLabel(`CSV: ${file.name}`);
+                      setEvPreviewRows(res.rows);
+                    };
+                    reader.onerror = () => {
+                      if (evImportGenRef.current !== gen) return;
+                      setEvErrors([{ row: 0, message: "Failed to read selected CSV file." }]);
+                      setEvPreviewRows(null);
+                    };
+                    reader.readAsText(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="pill-btn pill-outline pill-sm"
+                  data-testid="wfEvolveCancelBtn"
+                  onClick={() => {
+                    evImportGenRef.current += 1;
+                    setEvolveMode("none");
+                    setEvPreviewRows(null);
+                    setEvErrors([]);
+                    setEvCsvName("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              {evCsvName ? <div style={{ fontSize: "11px", color: "var(--ink-subtle)" }}>Selected: {evCsvName}</div> : null}
+            </div>
+          ) : null}
+          {evErrors.length > 0 ? (
+            <div className="card-subtle od-stack" data-testid="wfEvolveImportError" style={{ "--od-gap": "4px", border: "1px solid rgba(242, 139, 130, 0.35)", fontSize: "12px" } as React.CSSProperties}>
+              <strong style={{ color: "var(--red-ink)" }}>Validation failed — no rows applied</strong>
+              {evErrors.map((err, i) => (
+                <div key={i} style={{ color: "var(--red-ink)", fontSize: "11.5px" }}>
+                  {err.row > 0 ? `Row ${err.row}: ` : ""}{err.message}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {evPreviewRows && evPreviewRows.length > 0 ? (
+            <div className="card-subtle od-stack" data-testid="wfEvolveImportPreview" style={{ "--od-gap": "6px", fontSize: "12px" } as React.CSSProperties}>
+              <div className="od-row" style={{ justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <strong>Preview ({evPreviewRows.length} {evPreviewRows.length === 1 ? "row" : "rows"} · {evSourceLabel})</strong>
+                <div className="od-cluster" style={{ "--od-gap": "6px" } as React.CSSProperties}>
+                  <button
+                    type="button"
+                    className="pill-btn pill-dark pill-sm"
+                    data-testid="wfEvolveConfirmImportBtn"
+                    onClick={() => {
+                      const stamp = Date.now();
+                      const src = evSourceLabel || "Manual";
+                      for (let i = evPreviewRows.length - 1; i >= 0; i -= 1) {
+                        const item = buildAnalyticsItem(evPreviewRows[i], src, `${stamp}-${i}`);
+                        act({ type: "closedLoop/addAnalytics", item });
+                      }
+                      act({ type: "ui/toast", text: `Added ${evPreviewRows.length} metrics row(s) (${src})` });
+                      setEvPreviewRows(null);
+                      setEvErrors([]);
+                      setEvolveMode("none");
+                      setEvTitle("");
+                      setEvReads("");
+                      setEvSaves("");
+                      setEvInsight("");
+                      setEvCsvName("");
+                    }}
+                  >
+                    Confirm &amp; Add
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn pill-outline pill-sm"
+                    data-testid="wfEvolvePreviewCancelBtn"
+                    onClick={() => {
+                      setEvPreviewRows(null);
+                      setEvErrors([]);
+                    }}
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
+              {cl.analytics.length + evPreviewRows.length > EVOLVE_MAX_ENTRIES ? (
+                <div className="badge-pill badge-amber" data-testid="wfEvolveCapWarning">
+                  Evolve keeps the latest {EVOLVE_MAX_ENTRIES} entries; older entries will roll off.
+                </div>
+              ) : null}
+              {evPreviewRows.map((row) => (
+                <div key={row.row} className="od-row" style={{ justifyContent: "space-between", gap: "8px", fontSize: "11.5px" }}>
+                  <span>{row.title} · {row.date}</span>
+                  <span style={{ fontFamily: "var(--font-mono)" }}>{row.reads} reads · {row.saves} saves</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {cl.analytics.length === 0 ? (
+            <div className="card-subtle" data-testid="wfEvolveEmptyState" style={{ fontSize: "12px", color: "var(--ink-muted)" }}>
+              No post metrics recorded yet. Use Add Metrics or Import CSV to start evolving memory from real results.
+            </div>
+          ) : null}
           {cl.analytics.map((an) => (
             <div key={an.id} className="card-subtle od-stack" style={{ "--od-gap": "6px" } as React.CSSProperties}>
               <div className="od-row" style={{ justifyContent: "space-between" }}>

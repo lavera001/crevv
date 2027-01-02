@@ -37,6 +37,9 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
   border-radius: 18px; padding: 14px 16px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
+.composer-card.popover-open, .composer-card:has(.composer-popover) {
+  z-index: 65;
+}
 .composer-card:focus-within {
   border-color: var(--sky-selected);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), 0 0 0 4px rgba(195, 254, 19, 0.10);
@@ -162,7 +165,9 @@ h1, h2, h3, .wordmark, .page-title, .home-hero-title { font-family: var(--font-d
 .popover-label-gap { margin: 10px 0 6px; }
 .engine-kind-badge { padding: 1px 6px; font-size: 10px; }
 .engine-option { align-items: flex-start; flex-direction: column; gap: 2px; }
-.engine-option-head { width: 100%; justify-content: space-between; }
+.engine-option-head { width: 100%; justify-content: space-between; gap: 8px; min-width: 0; }
+.engine-option-head strong { flex-shrink: 0; white-space: nowrap; }
+.engine-option-badge { max-width: 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
 .engine-option-desc { font-size: 11.5px; color: var(--ink-muted); }
 .engine-capsule { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; }
 .engine-capsule-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
