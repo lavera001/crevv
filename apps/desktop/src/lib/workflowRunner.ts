@@ -900,7 +900,7 @@ async function runStepsLoop(params: {
       let upstreamMissing = false;
       for (const upId of stepDef.upstreamStepIds ?? []) {
         const upDef = stepById.get(upId);
-        if (!upDef || !upDef.enabled || upDef.kind === "check") continue;
+        if (!upDef || !upDef.enabled || normalizeWorkflowStepKind(upDef.kind, upDef.title) === "check") continue;
         const upRec = recByStepId.get(upId);
         if (!upRec || upRec.status !== "succeeded") {
           record.steps[i] = {
@@ -1276,13 +1276,14 @@ export async function retryWorkflowFromStep(
   const steps: WorkflowStepRunRecord[] = deps.workflow.steps.map((st, i) => {
     const prev = existing.steps.find((r) => r.stepId === st.id);
     if (i < idx && prev) return { ...prev };
+    const kind = normalizeWorkflowStepKind(st.kind, st.title);
     // Never wipe an unresolved unknown_outcome on a publish step during retry.
-    if (prev && st.kind === "publish" && prev.failureKind === "unknown_outcome") {
+    if (prev && kind === "publish" && prev.failureKind === "unknown_outcome") {
       return { ...prev };
     }
     return {
       stepId: st.id,
-      kind: st.kind,
+      kind,
       title: st.title,
       status: st.enabled ? "waiting" : "cancelled",
       ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
@@ -1359,7 +1360,11 @@ export async function approveWorkflowStep(
   const earlierWaitingPublishIdx =
     !hasPendingEnabledApproval(steps, deps.workflow.steps)
       ? deps.workflow.steps.findIndex(
-          (st, i) => i < idx && st.enabled && st.kind === "publish" && steps[i]?.status === "waiting",
+        (st, i) =>
+          i < idx &&
+          st.enabled &&
+          normalizeWorkflowStepKind(st.kind, st.title) === "publish" &&
+          steps[i]?.status === "waiting",
         )
       : -1;
   const startIndex = earlierWaitingPublishIdx >= 0 ? earlierWaitingPublishIdx : idx + 1;

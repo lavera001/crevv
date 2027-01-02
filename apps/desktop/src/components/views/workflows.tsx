@@ -708,7 +708,9 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
   const isThisWorkflowRunning = activeRunWfId === wf.id;
   const approvalWaitingStep =
-    runRecord?.steps.find((s) => s.kind === "approval" && s.status === "waiting") ?? null;
+    runRecord?.steps.find(
+      (s) => normalizeWorkflowStepKind(s.kind, s.title) === "approval" && s.status === "waiting",
+    ) ?? null;
   const enabledApprovalPending = Boolean(
     approvalWaitingStep &&
       wf.steps.some((s) => s.id === approvalWaitingStep.stepId && s.enabled),

@@ -66,7 +66,7 @@ export function selectActiveCliEngine(engines: EngineListRow[]): EngineListRow |
 }
 
 function isLocallyRunnable(engine: EngineListRow): boolean {
-  if (engine.kind === "cli") return engine.installed !== false;
+  if (engine.kind === "cli") return engine.installed === true;
   return engine.keyless === true || engine.key_configured === true;
 }
 
@@ -98,8 +98,9 @@ export function resolveEngineReference(
   });
   if (byId) return byId;
 
-  // 3. CLI_DISPLAY_NAMES alias lookup (e.g. "agy" -> "Antigravity")
-  const aliasDisplay = CLI_DISPLAY_NAMES[lower];
+  // 3. CLI_DISPLAY_NAMES alias lookup (e.g. "agy" or "agy cli" -> "Antigravity")
+  const baseLower = lower.replace(/\s+cli$/, "").trim();
+  const aliasDisplay = CLI_DISPLAY_NAMES[lower] ?? CLI_DISPLAY_NAMES[baseLower];
   if (aliasDisplay) {
     const aliasLower = aliasDisplay.toLowerCase();
     const byAlias = engines.find((e) => engineDisplayName(e).toLowerCase() === aliasLower);
@@ -107,7 +108,6 @@ export function resolveEngineReference(
   }
 
   // 4. Display name / trailing " CLI" suffix
-  const baseLower = lower.replace(/\s+cli$/, "").trim();
   const byName = engines.find((e) => {
     const disp = engineDisplayName(e).toLowerCase();
     return disp === lower || `${disp} cli` === lower || (Boolean(baseLower) && disp === baseLower);
