@@ -55,16 +55,16 @@ describe("nav / shell actions", () => {
 });
 
 describe("project/switch (S06) — studio 交换", () => {
-  it("切到 prj-2：旧 studio 存回 studioByProject[prj-1]，新 studio 取自 prj-2 或沿用", () => {
+  it("切到 prj-2：旧 studio 存回 studioByProject[prj-1]，无存档时初始化空 studio（CV-145）", () => {
     const s0 = createStore();
     const studio1 = s0.data.studio;
     const s1 = workbenchReducer(s0, { type: "project/switch", projectId: "prj-2" });
     expect(s1.data.activeProjectId).toBe("prj-2");
     expect(s1.data.studioByProject["prj-1"]).toBe(studio1);
-    // prj-2 无存档时沿用当前 studio，并随目标项目 Persona (per-noir) 同步已连接平台。
-    expect(s1.data.studio.title).toBe(studio1.title);
-    expect(s1.data.studio.body).toBe(studio1.body);
-    expect(s1.data.studio.selectedPlatforms).toEqual(["instagram", "rednote", "x"]);
+    // prj-2 无存档时从空 studio 初始化，不泄漏 prj-1 内容；sample fixture 中 per-noir 无已连接平台，selectedPlatforms 保持 []。
+    expect(s1.data.studio.title).toBe("");
+    expect(s1.data.studio.body).toBe("");
+    expect(s1.data.studio.selectedPlatforms).toEqual([]);
     expect(s1.data.activePersonaId).toBe("per-noir");
   });
 

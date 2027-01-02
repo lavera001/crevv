@@ -13,6 +13,7 @@
  */
 
 import type { WorkbenchAction } from "./actions";
+import { createEmptyStudio } from "./initial";
 import type {
   CalendarEventWithDraft,
   CalendarScheduleRunLogEntry,
@@ -88,6 +89,13 @@ function pushHistory(store: WorkbenchStore, label: string): Pick<WorkbenchStore,
   const past = [...store.past, { label, snapshot: snapshotOf(store.data) }];
   if (past.length > UNDO_LIMIT) past.shift();
   return { past, future: [] };
+}
+
+function saveStudioForActiveProject(data: WorkbenchStore["data"]): WorkbenchStore["data"]["studioByProject"] {
+  if (!data.activeProjectId || !data.projects.some((p) => p.id === data.activeProjectId)) {
+    return data.studioByProject;
+  }
+  return { ...data.studioByProject, [data.activeProjectId]: data.studio };
 }
 
 /**
@@ -389,11 +397,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const nextData = { ...d };
       const personaChanged = targetPersonaId !== d.activePersonaId;
       if (target.id !== d.activeProjectId) {
-        nextData.studioByProject = d.activeProjectId
-          ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
-          : d.studioByProject;
-        // O-5=A：studio 回落保留 ?? d.studio（兼容 workbench-state.test.ts:64）。
-        nextData.studio = d.studioByProject[target.id] ?? d.studio;
+        nextData.studioByProject = saveStudioForActiveProject(d);
+        nextData.studio = d.studioByProject[target.id] ?? createEmptyStudio();
         nextData.activeProjectId = target.id;
       }
       // INV-4：项目引用完整——工作区 / 人设 / 画板 / 线程随当前项目同步。
@@ -439,14 +444,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         d.projects.find((p) => p.workspaceId === target.id && (!p.personaId || p.personaId === mappedPersonaId)) ??
         d.projects.find((p) => p.workspaceId === target.id);
       if (first && first.id !== d.activeProjectId) {
-        nextData.studioByProject = d.activeProjectId
-          ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
-          : d.studioByProject;
-        nextData.studio = d.studioByProject[first.id] ?? d.studio;
+        nextData.studioByProject = saveStudioForActiveProject(d);
+        nextData.studio = d.studioByProject[first.id] ?? createEmptyStudio();
         nextData.activeProjectId = first.id;
         if (first.boardId) nextData.canvas = { ...d.canvas, activeBoardId: first.boardId };
         if (first.threadId) nextData.activeThreadId = first.threadId;
       } else if (!first) {
+        nextData.studioByProject = saveStudioForActiveProject(d);
+        nextData.studio = createEmptyStudio();
         nextData.activeProjectId = "";
       }
       return { ...store, data: personaChanged ? syncStudioPlatforms(nextData) : nextData, dirty: true };
@@ -479,14 +484,14 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           d.projects.find((p) => p.personaId === target.id) ??
           d.projects.find((p) => p.workspaceId === targetWorkspaceId);
         if (nextPrj) {
-          nextData.studioByProject = d.activeProjectId
-            ? { ...d.studioByProject, [d.activeProjectId]: d.studio }
-            : d.studioByProject;
-          nextData.studio = d.studioByProject[nextPrj.id] ?? d.studio;
+          nextData.studioByProject = saveStudioForActiveProject(d);
+          nextData.studio = d.studioByProject[nextPrj.id] ?? createEmptyStudio();
           nextData.activeProjectId = nextPrj.id;
           if (nextPrj.boardId) nextData.canvas = { ...d.canvas, activeBoardId: nextPrj.boardId };
           if (nextPrj.threadId) nextData.activeThreadId = nextPrj.threadId;
         } else {
+          nextData.studioByProject = saveStudioForActiveProject(d);
+          nextData.studio = createEmptyStudio();
           nextData.activeProjectId = "";
         }
       }
@@ -571,6 +576,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         frames: [],
         selectedNodeIds: [],
       };
+      const savedStudios = saveStudioForActiveProject(store.data);
+      const freshStudio = createEmptyStudio();
       return {
         ...store,
         data: {
@@ -579,6 +586,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           chatThreads: [thread, ...store.data.chatThreads],
           // F18：新建项目带的新画板必须成为当前画板（对照原型 L3848）。
           canvas: { ...store.data.canvas, boards: [board, ...store.data.canvas.boards], activeBoardId: boardId },
+          studio: freshStudio,
+          studioByProject: { ...savedStudios, [prjId]: freshStudio },
           activeThreadId: threadId,
           activeProjectId: prjId,
           activeNav: "project",
@@ -683,7 +692,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           const fallbackPersonaId = fallback.personaId ?? fallbackWs?.personaId ?? d.activePersonaId;
           nextData = {
             ...nextData,
-            studio: nextData.studioByProject[fallback.id] ?? d.studio,
+            studio: nextData.studioByProject[fallback.id] ?? createEmptyStudio(),
             activeProjectId: fallback.id,
             activeNav: "project",
             activeWorkspaceId: fallback.workspaceId,
@@ -701,6 +710,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         } else {
           nextData = {
             ...nextData,
+            studio: createEmptyStudio(),
             activeProjectId: "",
           };
         }
@@ -1784,6 +1794,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           ? (d.canvas.boards.some((b) => b.id === action.board!.id) ? d.canvas.boards : [action.board, ...d.canvas.boards])
           : d.canvas.boards;
         const nextBoardId = action.board?.id ?? (project.boardId || d.canvas.activeBoardId);
+        const savedStudios = saveStudioForActiveProject(d);
+        const nextStudio = d.studioByProject[project.id] ?? createEmptyStudio();
         return {
           ...store,
           data: {
@@ -1791,6 +1803,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
             chatThreads,
             projects: [{ ...project, threadId }, ...d.projects.filter((p) => p.id !== project.id)],
             canvas: { ...d.canvas, boards, activeBoardId: nextBoardId },
+            studio: nextStudio,
+            studioByProject: { ...savedStudios, [project.id]: nextStudio },
             activeProjectId: project.id,
             // Home composer clears after creating a new project so old project chats never stay on Home.
             activeThreadId: "",
@@ -1884,6 +1898,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const threads = store.data.chatThreads.some((t) => t.id === thread.id)
         ? store.data.chatThreads
         : [...store.data.chatThreads, thread];
+      const savedStudios = saveStudioForActiveProject(store.data);
+      const nextStudio = store.data.studioByProject[project.id] ?? createEmptyStudio();
       return {
         ...store,
         data: {
@@ -1891,6 +1907,8 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           projects,
           chatThreads: threads,
           canvas: { ...store.data.canvas, boards, activeBoardId: board.id },
+          studio: nextStudio,
+          studioByProject: { ...savedStudios, [project.id]: nextStudio },
           activeProjectId: project.id,
           activeThreadId: thread.id,
           homeOnboardingDismissed: true,
@@ -2017,7 +2035,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
       const targetPid = action.projectId ?? store.data.activeProjectId;
       const base =
         targetPid && targetPid !== store.data.activeProjectId
-          ? (store.data.studioByProject[targetPid] ?? store.data.studio)
+          ? (store.data.studioByProject[targetPid] ?? createEmptyStudio())
           : store.data.studio;
       const nextStudio = {
         ...base,
