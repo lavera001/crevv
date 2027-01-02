@@ -15,7 +15,8 @@ import {
   type WorkflowStep,
 } from "../../bridge-contract.draft";
 import { draftRead, type EngineListRow, type PublishHistoryRecordWire } from "../../bridge";
-import { engineDisplayName, useAvailableEngines } from "../../lib/engines";
+import { engineDisplayName, resolveEngineReference, useAvailableEngines } from "../../lib/engines";
+import { STAGE_KIND_BADGE, normalizeWorkflowStepKind, stageKindToTab } from "../../lib/workflowMeta";
 import { parseDisplayCount, perReachFeedback } from "../../lib/evolvePerReach";
 import {
   applyPublishErrorToRun,
@@ -72,16 +73,6 @@ import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./sh
 
 const ERROR = "Failed to load workflow data: retry or restart the core";
 
-const STAGE_KIND_BADGE: Record<string, { label: string; cls: string }> = {
-  collect: { label: "01 Collect", cls: "badge-sky" },
-  analyze: { label: "02 Analyze", cls: "badge-violet" },
-  craft: { label: "03 Draft", cls: "badge-amber" },
-  check: { label: "03b Check", cls: "badge-neutral" },
-  approval: { label: "04a Approval", cls: "badge-amber" },
-  publish: { label: "04 Distribute", cls: "badge-sky" },
-  evolve: { label: "05 Evolve", cls: "badge-active" },
-};
-
 const STAGE_GROUPS = [
   { id: "collect", label: "01 Collect", sub: "Topic" },
   { id: "analyze", label: "02 Analyze", sub: "Prompt" },
@@ -115,7 +106,7 @@ function approvalBadgeLabel(auto: boolean): string {
 }
 
 function workflowGateStep(wf: WorkflowWithRun): WorkflowStep | null {
-  return wf.steps.find((s) => s.kind === "approval" && s.enabled) ?? null;
+  return wf.steps.find((s) => normalizeWorkflowStepKind(s.kind, s.title) === "approval" && s.enabled) ?? null;
 }
 
 function formatRunTime(iso?: string): string {
@@ -239,7 +230,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const publishStepRec =
     runRecord?.steps.find(
       (s) =>
-        s.kind === "publish" &&
+        normalizeWorkflowStepKind(s.kind, s.title) === "publish" &&
         (s.status === "waiting" || (s.status === "failed" && s.failureKind === "unknown_outcome")),
     ) ?? null;
   const activePendingDraftId = pendingPublish?.draftId ?? (publishStepRec?.draftId || undefined);
@@ -386,6 +377,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     return {
       workflow: wf,
       engines,
+      homeEngineId: store?.homeEngineId,
       mediaConfigs,
       getLatestBoards: () => boardsRef.current,
       signals: cl.signals,
@@ -452,7 +444,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   };
 
   const handleRetryStep = async (stepDef: WorkflowStep) => {
-    if (stepDef.kind === "publish") {
+    if (normalizeWorkflowStepKind(stepDef.kind, stepDef.title) === "publish") {
       await openPublishConfirm(stepDef.id);
       return;
     }
@@ -501,12 +493,23 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     const rec = wf.lastRunRecord;
     const targetStep =
       (stepIdOverride ? rec?.steps.find((s) => s.stepId === stepIdOverride) : undefined) ??
-      rec?.steps.find((s) => s.kind === "publish" && (s.status === "waiting" || s.status === "failed"));
+      rec?.steps.find(
+        (s) =>
+          normalizeWorkflowStepKind(s.kind, s.title) === "publish" &&
+          (s.status === "waiting" || s.status === "failed"),
+      );
     if (!rec || !targetStep) return;
 
     // Ensure no enabled approval step is still pending.
     const enabledIds = new Set(wf.steps.filter((s) => s.enabled).map((s) => s.id));
-    if (rec.steps.some((s) => s.kind === "approval" && enabledIds.has(s.stepId) && s.status !== "succeeded")) {
+    if (
+      rec.steps.some(
+        (s) =>
+          normalizeWorkflowStepKind(s.kind, s.title) === "approval" &&
+          enabledIds.has(s.stepId) &&
+          s.status !== "succeeded",
+      )
+    ) {
       act({ type: "ui/toast", text: "Complete the approval step first" });
       return;
     }
@@ -686,12 +689,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const filteredSteps =
     cl.activeStageTab === "all"
       ? wf.steps
-      : wf.steps.filter(
-          (st) =>
-            st.kind === cl.activeStageTab ||
-            (cl.activeStageTab === "craft" && st.kind === "check") ||
-            (cl.activeStageTab === "publish" && st.kind === "approval"),
-        );
+      : wf.steps.filter((st) => stageKindToTab(normalizeWorkflowStepKind(st.kind, st.title)) === cl.activeStageTab);
 
   const stepRecordById = new Map<string, WorkflowStepRunRecord>(
     (runRecord?.steps ?? []).map((sr) => [sr.stepId, sr]),
@@ -705,18 +703,14 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
     : `${wf.steps.length} steps`;
 
   const curStepObj = curRunningIdx >= 0 ? wf.steps[curRunningIdx] : undefined;
-  const curKind = curStepObj
-    ? curStepObj.kind === "check"
-      ? "craft"
-      : curStepObj.kind === "approval"
-        ? "publish"
-        : curStepObj.kind
-    : "";
+  const curKind = curStepObj ? stageKindToTab(normalizeWorkflowStepKind(curStepObj.kind, curStepObj.title)) : "";
   const activeIdx = curKind ? ["collect", "analyze", "craft", "publish", "evolve"].indexOf(curKind) : -1;
 
   const isThisWorkflowRunning = activeRunWfId === wf.id;
   const approvalWaitingStep =
-    runRecord?.steps.find((s) => s.kind === "approval" && s.status === "waiting") ?? null;
+    runRecord?.steps.find(
+      (s) => normalizeWorkflowStepKind(s.kind, s.title) === "approval" && s.status === "waiting",
+    ) ?? null;
   const enabledApprovalPending = Boolean(
     approvalWaitingStep &&
       wf.steps.some((s) => s.id === approvalWaitingStep.stepId && s.enabled),
@@ -1276,11 +1270,17 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
         <div className="od-stack" style={{ "--od-gap": "8px" } as React.CSSProperties} data-testid="wf-steps">
           {filteredSteps.map((st) => {
-            const kb = STAGE_KIND_BADGE[st.kind] ?? STAGE_KIND_BADGE.craft;
+            const effectiveKind = normalizeWorkflowStepKind(st.kind, st.title);
+            const kb = STAGE_KIND_BADGE[effectiveKind];
             const sr = stepRecordById.get(st.id);
-            const isCur = sr?.status === "running" || (sr?.status === "waiting" && (st.kind === "approval" || st.kind === "publish"));
-            const savedEngineKnown = st.kind === "craft" && Boolean(st.provider) && engines.some((e) => e.engine_id === st.provider);
-            const savedEngineRow = savedEngineKnown ? engines.find((e) => e.engine_id === st.provider) : undefined;
+            const isCur =
+              sr?.status === "running" ||
+              (sr?.status === "waiting" && (effectiveKind === "approval" || effectiveKind === "publish"));
+            const savedEngineRow =
+              effectiveKind === "craft" && Boolean(st.provider)
+                ? resolveEngineReference(st.provider, engines, store?.homeEngineId)
+                : null;
+            const savedEngineKnown = Boolean(savedEngineRow);
             const statusMeta = sr ? STEP_STATUS_META[sr.status] : null;
             const canRetry =
               Boolean(sr) &&
@@ -1306,7 +1306,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { title: e.target.value } })}
                         style={{ width: "auto", minWidth: "200px", flex: "1", padding: "4px 8px", fontWeight: 700, fontSize: "13px", ...(st.enabled ? {} : { textDecoration: "line-through", opacity: 0.7 }) }}
                       />
-                      {st.kind === "craft" ? <span className="badge-pill badge-neutral">Optional</span> : null}
+                      {effectiveKind === "craft" ? <span className="badge-pill badge-neutral">Optional</span> : null}
                       {statusMeta ? (
                         <span className={`badge-pill ${statusMeta.cls}`} data-testid={`wfStepStatus-${st.id}`}>
                           {statusMeta.label}
@@ -1324,7 +1324,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     />
                   </div>
                   <div className="od-cluster" style={{ flexWrap: "wrap" } as React.CSSProperties}>
-                    {st.kind === "craft" ? (
+                    {effectiveKind === "craft" ? (
                       <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--ink-muted)" }}>
                         Form
                         <DarkSelect
@@ -1354,11 +1354,11 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                     ) : null}
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--ink-muted)" }}>
                       Runs on
-                      {isLocalStepKind(st.kind) ? (
+                      {isLocalStepKind(effectiveKind) ? (
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>Local step</span>
-                      ) : st.kind === "approval" ? (
+                      ) : effectiveKind === "approval" ? (
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>You (approval)</span>
-                      ) : st.kind === "publish" ? (
+                      ) : effectiveKind === "publish" ? (
                         <span className="badge-pill badge-neutral" data-testid={`wfStepProvider-${st.id}`}>{blueskyStatusLabel}</span>
                       ) : isMediaForm(effectiveStepForm(st)) ? (
                         <DarkSelect
@@ -1384,7 +1384,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                           data-testid={`wfStepProvider-${st.id}`}
                           aria-label={`Runs with, for ${st.title}`}
                           style={{ width: "auto", maxWidth: "220px", padding: "3px 8px", fontSize: "11px" }}
-                          value={st.provider ?? ""}
+                          value={savedEngineRow?.engine_id ?? st.provider ?? ""}
                           onChange={(e) => act({ type: "workflow/updateStep", workflowId: wf.id, stepId: st.id, patch: { provider: e.target.value } })}
                         >
                           <option value="">{enginesLoading ? "Loading engines..." : enginesError ? "Unable to load engines" : "Select engine"}</option>
@@ -1397,7 +1397,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                               {engineOptionLabel(eng)}
                             </option>
                           ))}
-                          {st.provider && !savedEngineKnown ? (
+                          {!enginesLoading && !enginesError && st.provider && !savedEngineKnown ? (
                             <option value={st.provider}>{st.provider} (unavailable)</option>
                           ) : null}
                         </DarkSelect>
@@ -1439,7 +1439,7 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
                         </div>
                       );
                     })}
-                    {sr.draftId && st.kind === "craft" && !isMediaForm(sr.form ?? effectiveStepForm(st)) ? (
+                    {sr.draftId && effectiveKind === "craft" && !isMediaForm(sr.form ?? effectiveStepForm(st)) ? (
                       <>
                         <button type="button" className="pill-btn pill-light pill-sm" data-testid={`wfOpenDraftStudio-${st.id}`} onClick={() => { void openDraftIn(sr.draftId!, "studio"); }}>
                           Open in Studio

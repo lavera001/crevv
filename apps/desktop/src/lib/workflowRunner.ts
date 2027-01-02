@@ -20,6 +20,8 @@ import {
   type PublishHistoryRecordWire,
   type PublishPostResult,
 } from "../bridge";
+import { resolveEngineReference } from "./engines";
+import { normalizeWorkflowStepKind } from "./workflowMeta";
 import { createDraftSession, tightestPlatformTarget, type DraftSessionController, type DraftTransport } from "./draftSession";
 import {
   effectiveStepForm,
@@ -614,6 +616,7 @@ export function cancelPendingPublishInRun(
 export interface RunWorkflowDeps {
   workflow: WorkflowWithRun;
   engines: EngineListRow[];
+  homeEngineId?: string;
   mediaConfigs?: Record<string, MediaProviderConfigEntry>;
   /** Optional getter returning the latest canvas boards so post-run attachment skips deleted nodes. */
   getLatestBoards?: () => CanvasBoardWithFrame[];
@@ -640,21 +643,27 @@ function makeRunId(): string {
 }
 
 function buildInitialSteps(steps: WorkflowStepWithMedia[]): WorkflowStepRunRecord[] {
-  return steps.map((st) => ({
-    stepId: st.id,
-    kind: st.kind,
-    title: st.title,
-    status: st.enabled ? "waiting" : "cancelled",
-    ...(st.kind === "craft" ? { form: effectiveStepForm(st) } : {}),
-    ...(st.sourceNodeId ? { sourceNodeId: st.sourceNodeId } : {}),
-    ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
-  }));
+  return steps.map((st) => {
+    const kind = normalizeWorkflowStepKind(st.kind, st.title);
+    return {
+      stepId: st.id,
+      kind,
+      title: st.title,
+      status: st.enabled ? "waiting" : "cancelled",
+      ...(kind === "craft" ? { form: effectiveStepForm(st) } : {}),
+      ...(st.sourceNodeId ? { sourceNodeId: st.sourceNodeId } : {}),
+      ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
+    };
+  });
 }
 
 function hasPendingEnabledApproval(steps: WorkflowStepRunRecord[], rawSteps: WorkflowStep[]): boolean {
   const enabledIds = new Set(rawSteps.filter((s) => s.enabled).map((s) => s.id));
   return steps.some(
-    (s) => s.kind === "approval" && enabledIds.has(s.stepId) && s.status !== "succeeded",
+    (s) =>
+      normalizeWorkflowStepKind(s.kind, s.title) === "approval" &&
+      enabledIds.has(s.stepId) &&
+      s.status !== "succeeded",
   );
 }
 
@@ -688,7 +697,7 @@ async function runCraftStep(params: {
     engineKind = "api";
     engineId = match.provider_id;
   } else {
-    const engineRow = deps.engines.find((e) => e.engine_id === savedProvider);
+    const engineRow = resolveEngineReference(savedProvider, deps.engines, deps.homeEngineId);
     if (!savedProvider || !engineRow) {
       return { ok: false, error: "Selected writing engine is unavailable. Choose another engine." };
     }
@@ -832,7 +841,8 @@ async function runStepsLoop(params: {
       return record;
     }
 
-    if (stepDef.kind === "collect") {
+    const effectiveKind = normalizeWorkflowStepKind(stepDef.kind, stepDef.title);
+    if (effectiveKind === "collect") {
       const started = nowFn();
       record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined };
       commit();
@@ -855,7 +865,7 @@ async function runStepsLoop(params: {
       continue;
     }
 
-    if (stepDef.kind === "analyze") {
+    if (effectiveKind === "analyze") {
       const started = nowFn();
       record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined };
       commit();
@@ -879,7 +889,7 @@ async function runStepsLoop(params: {
       continue;
     }
 
-    if (stepDef.kind === "craft") {
+    if (effectiveKind === "craft") {
       const started = nowFn();
       const stepForm = effectiveStepForm(stepDef);
       const stepById = new Map(rawSteps.map((st) => [st.id, st]));
@@ -890,7 +900,7 @@ async function runStepsLoop(params: {
       let upstreamMissing = false;
       for (const upId of stepDef.upstreamStepIds ?? []) {
         const upDef = stepById.get(upId);
-        if (!upDef || !upDef.enabled || upDef.kind === "check") continue;
+        if (!upDef || !upDef.enabled || normalizeWorkflowStepKind(upDef.kind, upDef.title) === "check") continue;
         const upRec = recByStepId.get(upId);
         if (!upRec || upRec.status !== "succeeded") {
           record.steps[i] = {
@@ -1017,7 +1027,7 @@ async function runStepsLoop(params: {
       continue;
     }
 
-    if (stepDef.kind === "check") {
+    if (effectiveKind === "check") {
       const started = nowFn();
       record.steps[i] = { ...stepRec, status: "running", startedAt: started, error: undefined, warning: undefined };
       commit();
@@ -1083,7 +1093,7 @@ async function runStepsLoop(params: {
       continue;
     }
 
-    if (stepDef.kind === "approval") {
+    if (effectiveKind === "approval") {
       record.steps[i] = { ...stepRec, status: "waiting", error: undefined };
       record.status = "waiting_confirmation";
       record.finishedAt = undefined;
@@ -1091,11 +1101,15 @@ async function runStepsLoop(params: {
       return record;
     }
 
-    if (stepDef.kind === "publish") {
+    if (effectiveKind === "publish") {
       if (hasPendingEnabledApproval(record.steps, rawSteps)) {
         // An enabled approval step has not yet succeeded; keep publish waiting and do not expose confirm.
         const hasLaterPendingApproval = rawSteps.some(
-          (st, j) => j > i && st.enabled && st.kind === "approval" && record.steps[j]?.status !== "succeeded",
+          (st, j) =>
+            j > i &&
+            st.enabled &&
+            normalizeWorkflowStepKind(st.kind, st.title) === "approval" &&
+            record.steps[j]?.status !== "succeeded",
         );
         if (hasLaterPendingApproval) {
           record.steps[i] = { ...stepRec, status: "waiting", error: undefined };
@@ -1141,7 +1155,7 @@ async function runStepsLoop(params: {
       return record;
     }
 
-    if (stepDef.kind === "evolve") {
+    if (effectiveKind === "evolve") {
       const hasWaitingOrFailedPublish = record.steps.some(
         (s) => s.kind === "publish" && (s.status === "waiting" || s.status === "failed"),
       );
@@ -1262,13 +1276,14 @@ export async function retryWorkflowFromStep(
   const steps: WorkflowStepRunRecord[] = deps.workflow.steps.map((st, i) => {
     const prev = existing.steps.find((r) => r.stepId === st.id);
     if (i < idx && prev) return { ...prev };
+    const kind = normalizeWorkflowStepKind(st.kind, st.title);
     // Never wipe an unresolved unknown_outcome on a publish step during retry.
-    if (prev && st.kind === "publish" && prev.failureKind === "unknown_outcome") {
+    if (prev && kind === "publish" && prev.failureKind === "unknown_outcome") {
       return { ...prev };
     }
     return {
       stepId: st.id,
-      kind: st.kind,
+      kind,
       title: st.title,
       status: st.enabled ? "waiting" : "cancelled",
       ...(st.enabled ? {} : { error: STEP_PAUSED_SENTINEL }),
@@ -1345,7 +1360,11 @@ export async function approveWorkflowStep(
   const earlierWaitingPublishIdx =
     !hasPendingEnabledApproval(steps, deps.workflow.steps)
       ? deps.workflow.steps.findIndex(
-          (st, i) => i < idx && st.enabled && st.kind === "publish" && steps[i]?.status === "waiting",
+        (st, i) =>
+          i < idx &&
+          st.enabled &&
+          normalizeWorkflowStepKind(st.kind, st.title) === "publish" &&
+          steps[i]?.status === "waiting",
         )
       : -1;
   const startIndex = earlierWaitingPublishIdx >= 0 ? earlierWaitingPublishIdx : idx + 1;

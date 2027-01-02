@@ -56,6 +56,7 @@ import {
   saveSyncedDraft,
   setDraftGenerating,
   useDraftDeletion,
+  useDraftSyncReset,
   useSyncedDraft,
 } from "../../lib/draftSync";
 import type { CanvasBoardWithFrame, CanvasNodeWithDraft } from "../state/types";
@@ -85,6 +86,38 @@ import { navigateTo } from "../navigate";
 import { Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
 const ERROR = "Failed to load canvas: retry or restart the core";
+
+// CV-146: Session-scoped dismissed Studio draftIds keyed by boardId so deleting
+// an auto-synced node does not resurrect it across view switches.
+const dismissedStudioDrafts = new Map<string, Set<string>>();
+
+function isStudioDraftDismissed(boardId: string, draftId: string): boolean {
+  if (!boardId || !draftId) return false;
+  return dismissedStudioDrafts.get(boardId)?.has(draftId) ?? false;
+}
+
+function dismissStudioDraft(boardId: string, draftId: string): void {
+  if (!boardId || !draftId) return;
+  let set = dismissedStudioDrafts.get(boardId);
+  if (!set) {
+    set = new Set<string>();
+    dismissedStudioDrafts.set(boardId, set);
+  }
+  set.add(draftId);
+}
+
+function undismissStudioDraft(boardId: string, draftId: string): void {
+  if (!boardId || !draftId) return;
+  dismissedStudioDrafts.get(boardId)?.delete(draftId);
+}
+
+export function clearDismissedStudioDrafts(): void {
+  dismissedStudioDrafts.clear();
+}
+
+export function resetDismissedStudioDraftsForTests(): void {
+  dismissedStudioDrafts.clear();
+}
 
 let idSeq = 0;
 function uid(prefix: string): string {
@@ -739,7 +772,15 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const selNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
   const selFrame = selectedFrameId ? frames.find((f) => f.id === selectedFrameId) ?? null : null;
   const selDraftId = selNode?.draftId;
-  const syncedSelDraft = useSyncedDraft(selDraftId);
+  const studioDraftId = sharedData?.studio?.draftId?.trim() || "";
+  const syncedStudioDraft = useSyncedDraft(studioDraftId || undefined);
+  const syncedOtherSelDraft = useSyncedDraft(
+    selDraftId && selDraftId !== studioDraftId ? selDraftId : undefined,
+  );
+  const syncedSelDraft =
+    selDraftId && selDraftId === studioDraftId ? syncedStudioDraft : syncedOtherSelDraft;
+  const autoCreatedKeyRef = useRef<string>("");
+  useDraftSyncReset(clearDismissedStudioDrafts);
   const contextNodes = selectedIds.length ? upstreamContext({ ...board, nodes }, selectedIds) : [];
 
   // Refs synced each render for event listeners and async callbacks.
@@ -950,6 +991,84 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
     syncedSelDraft.record?.text,
     syncedSelDraft.generating,
     patchNode,
+  ]);
+
+  // CV-146 B3: Auto-materialize and synchronize a write node bound to the active Studio draftId.
+  const studioBody = sharedData?.studio?.body ?? "";
+  const studioTitle = sharedData?.studio?.title?.trim() ?? "";
+  const studioRecord = syncedStudioDraft.record?.draft_id === studioDraftId ? syncedStudioDraft.record : null;
+  const studioSettled =
+    !syncedStudioDraft.deleted &&
+    !syncedStudioDraft.generating &&
+    studioRecord !== null &&
+    studioRecord.status !== "running" &&
+    studioRecord.status !== "queued" &&
+    !isMediaForm(studioRecord.form);
+  const canonicalStudioText = studioRecord ? studioRecord.text : studioBody;
+  const canonicalStudioTitle = studioTitle || defaultTitleFromText(canonicalStudioText, "Draft v1");
+
+  useEffect(() => {
+    if (!hasProvider || !boardId || !studioDraftId || !studioSettled) return;
+    const d = dispatchRef.current;
+    if (!d) return;
+
+    const existing = baseNodes.find((n) => n.draftId === studioDraftId);
+    if (existing) {
+      if (existing.kind !== "write" || isMediaForm(effectiveNodeForm(existing))) return;
+      if (selNode?.id === existing.id && nodeDirtyRef.current) return;
+      const patch: Partial<CanvasNodeWithDraft> = {};
+      if (canonicalStudioText !== existing.body) patch.body = canonicalStudioText;
+      if (existing.title === "Draft v1" && canonicalStudioTitle && canonicalStudioTitle !== existing.title) {
+        patch.title = canonicalStudioTitle;
+      }
+      if (Object.keys(patch).length > 0) {
+        d({ type: "canvas/updateNode", boardId, nodeId: existing.id, patch });
+      }
+      return;
+    }
+
+    if (isStudioDraftDismissed(boardId, studioDraftId)) return;
+    if (canonicalStudioText.trim().length === 0) return;
+    const createKey = `${boardId}::${studioDraftId}`;
+    if (autoCreatedKeyRef.current === createKey) return;
+    autoCreatedKeyRef.current = createKey;
+
+    let x = 160;
+    let y = 130;
+    if (baseNodes.length > 0) {
+      let maxX = -Infinity;
+      let topY = Infinity;
+      for (const n of baseNodes) {
+        maxX = Math.max(maxX, n.x + nodeWidth(n));
+        topY = Math.min(topY, n.y);
+      }
+      x = Math.round(maxX + 60);
+      y = Math.round(topY);
+    }
+
+    const node: CanvasNodeWithDraft = {
+      id: uid("cn"),
+      kind: "write",
+      title: canonicalStudioTitle,
+      x,
+      y,
+      w: 280,
+      locked: false,
+      version: "v1",
+      body: canonicalStudioText,
+      locks: [],
+      draftId: studioDraftId,
+    };
+    d({ type: "canvas/createNode", boardId, node });
+  }, [
+    hasProvider,
+    boardId,
+    studioDraftId,
+    studioSettled,
+    canonicalStudioText,
+    canonicalStudioTitle,
+    baseNodes,
+    selNode?.id,
   ]);
 
   // Consume session-only pending focus node (from Home Send to Canvas or Workflow Source Canvas).
@@ -1326,8 +1445,14 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   const deleteNodeIds = useCallback((ids: string[]) => {
     if (!ids.length) return;
     const drop = new Set(ids);
+    const bid = boardIdRef.current;
+    for (const n of nodesRef.current) {
+      if (drop.has(n.id) && n.draftId) {
+        dismissStudioDraft(bid, n.draftId);
+      }
+    }
     if (dispatchRef.current) {
-      dispatchRef.current({ type: "canvas/removeNodes", boardId: boardIdRef.current, nodeIds: ids });
+      dispatchRef.current({ type: "canvas/removeNodes", boardId: bid, nodeIds: ids });
     } else {
       setLocalBoard((b) => ({
         ...b,
@@ -1653,6 +1778,29 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
   }
 
   function handleStarterNode(kind: CanvasNodeKind): void {
+    if (kind === "write" && studioDraftId && studioSettled && canonicalStudioText.trim().length > 0) {
+      undismissStudioDraft(boardId, studioDraftId);
+      const existing = baseNodes.find((n) => n.draftId === studioDraftId);
+      if (existing) {
+        selectNodes([existing.id]);
+        return;
+      }
+      const node: CanvasNodeWithDraft = {
+        id: uid("cn"),
+        kind: "write",
+        title: canonicalStudioTitle,
+        x: 160,
+        y: 130,
+        w: 280,
+        locked: false,
+        version: "v1",
+        body: canonicalStudioText,
+        locks: [],
+        draftId: studioDraftId,
+      };
+      createCanvasNode(node, true);
+      return;
+    }
     const node = buildDefaultNode(kind, uid("cn"), 160, 130);
     createCanvasNode(node, true);
   }
