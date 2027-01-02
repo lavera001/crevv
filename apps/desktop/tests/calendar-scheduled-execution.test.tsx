@@ -563,10 +563,10 @@ describe("Calendar scheduled execution — reducer guards, undo isolation & logs
     store = workbenchReducer(store, { type: "calendar/deleteEvent", eventId: "ev-1" });
     expect(store.data.calendar.scheduleRuns?.[0].eventDeleted).toBe(true);
 
-    // draft/clearDeleted keeps calendar event draftId intact.
+    // CV-145 B2: draft/clearDeleted removes unlocked calendar events bound to the deleted draft.
     const withDraft = makeStore(makeCalendarData([makeEvent({ id: "ev-d", draftId: "dr-del" })]));
     const afterDel = workbenchReducer(withDraft, { type: "draft/clearDeleted", draftId: "dr-del" });
-    expect(afterDel.data.calendar.events[0].draftId).toBe("dr-del");
+    expect(afterDel.data.calendar.events).toHaveLength(0);
   });
 
   it("never pushes scheduler actions to undo stack and survives undo without reverting scheduleRun", () => {
