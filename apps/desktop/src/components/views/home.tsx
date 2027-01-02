@@ -1547,7 +1547,7 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
         })}
       </div>
 
-      <div className="composer-card" data-testid="composer-card">
+      <div className={`composer-card${popover !== null ? " popover-open" : ""}`} data-testid="composer-card">
         <div className="home-intent-bar">
           <div className="seg-tabs home-intent-tabs">
             <button type="button" className={`seg-tab${intent === "quick" ? " active" : ""}`} data-testid="homeIntentQuick" onClick={() => act({ type: "home/setIntent", intent: "quick" })}>
@@ -1877,7 +1877,10 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           >
                             <div className="od-row engine-option-head">
                               <strong>{engineDisplayName(e)}</strong>
-                              <span className={`badge-pill ${selected ? "badge-active" : "badge-neutral"}`}>
+                              <span
+                                className={`badge-pill engine-option-badge ${selected ? "badge-active" : "badge-neutral"}`}
+                                title={`${engineKindLabel(e)}${explicitModel ? ` · ${explicitModel}` : ""}`}
+                              >
                                 {engineKindLabel(e)}{explicitModel ? ` · ${explicitModel}` : ""}
                               </span>
                             </div>
@@ -1957,7 +1960,12 @@ export function HomeView({ state = "populated" }: { state?: ViewState }) {
                           >
                             <div className="od-row engine-option-head">
                               <strong>{engineDisplayName(e)}</strong>
-                              <span className={`badge-pill ${selected ? "badge-active" : "badge-neutral"}`}>{engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}</span>
+                              <span
+                                className={`badge-pill engine-option-badge ${selected ? "badge-active" : "badge-neutral"}`}
+                                title={`${engineKindLabel(e)}${e.model ? ` · ${e.model}` : ""}`}
+                              >
+                                {engineKindLabel(e)}{e.model ? ` · ${e.model}` : ""}
+                              </span>
                             </div>
                             <span className="engine-option-desc">{apiKeyStatusLabel(e)}</span>
                           </button>

@@ -2612,78 +2612,82 @@ export function CanvasView({ state = "populated" }: { state?: ViewState }) {
         }}
       >
         <div className="canvas-hud-top" data-testid="canvas-hud">
-          <div className="canvas-hud-pill">
-            <DarkSelect
-              className="select hud-board-select"
-              aria-label="Canvas board"
-              value={board.id}
-              onChange={(e) => switchBoard(e.target.value)}
-            >
-              {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </DarkSelect>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={openRenameBoard}>Rename</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={createNewBoard}>+ Board</button>
-            {visibleBoards.length > 1 ? (
-              <button
-                type="button"
-                className="pill-btn pill-danger pill-sm"
-                data-testid="canvasDeleteBoardBtn"
-                onClick={handleDeleteBoard}
+          <div className="canvas-hud-scroll">
+            <div className="canvas-hud-pill">
+              <DarkSelect
+                className="select hud-board-select"
+                aria-label="Canvas board"
+                value={board.id}
+                onChange={(e) => switchBoard(e.target.value)}
               >
-                {deleteBoardArmed ? "Del?" : "Delete"}
-              </button>
-            ) : null}
-            <input className="input hud-search" type="search" value={query} placeholder="Filter nodes..." onChange={(e) => setQuery(e.target.value)} aria-label="Filter nodes" />
-          </div>
-          {renamingBoard ? (
-            <div className="canvas-hud-pill" data-testid="canvasRenameRow">
-              <input
-                ref={renameInputRef}
-                id="canvasBoardRenameInput"
-                className="input hud-search"
-                type="text"
-                value={renameDraft}
-                aria-label="Board name"
-                onChange={(e) => setRenameDraft(e.target.value)}
-                onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    saveRenameBoard();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setRenamingBoard(false);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                id="canvasSaveBoardNameBtn"
-                className="pill-btn pill-dark pill-sm"
-                onClick={saveRenameBoard}
-              >
-                Save
-              </button>
+                {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </DarkSelect>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={openRenameBoard}>Rename</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={createNewBoard}>+ Board</button>
+              {visibleBoards.length > 1 ? (
+                <button
+                  type="button"
+                  className="pill-btn pill-danger pill-sm"
+                  data-testid="canvasDeleteBoardBtn"
+                  onClick={handleDeleteBoard}
+                >
+                  {deleteBoardArmed ? "Del?" : "Delete"}
+                </button>
+              ) : null}
+              <input className="input hud-search" type="search" value={query} placeholder="Filter nodes..." onChange={(e) => setQuery(e.target.value)} aria-label="Filter nodes" />
             </div>
-          ) : null}
-          <div className="canvas-hud-pill">
-            {selectedIds.length > 1 ? (
-              <>
-                <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasWrapFrameBtn" onClick={wrapSelectionInFrame}>Wrap Frame</button>
-                <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasDuplicateBtn" onClick={duplicateSelectedNodes}>Duplicate</button>
-              </>
+            {renamingBoard ? (
+              <div className="canvas-hud-pill" data-testid="canvasRenameRow">
+                <input
+                  ref={renameInputRef}
+                  id="canvasBoardRenameInput"
+                  className="input hud-search"
+                  type="text"
+                  value={renameDraft}
+                  aria-label="Board name"
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveRenameBoard();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenamingBoard(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  id="canvasSaveBoardNameBtn"
+                  className="pill-btn pill-dark pill-sm"
+                  onClick={saveRenameBoard}
+                >
+                  Save
+                </button>
+              </div>
             ) : null}
-            {activeWire ? (
-              <button type="button" className="pill-btn pill-danger pill-sm" data-testid="canvasDisconnectWireBtn" onClick={() => deleteWireById(activeWire)}>Disconnect Wire</button>
-            ) : null}
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("left")}>Align</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("tidy")}>Tidy</button>
-            <button type="button" className={`pill-btn ${snapToGrid ? "pill-sky" : "pill-light"} pill-sm`} onClick={toggleSnap}>Snap</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(-0.15)} aria-label="Zoom out">-</button>
-            <button type="button" className="hud-zoom-badge" title="Reset to 100%" onClick={resetZoom}>{Math.round(zoom * 100)}%</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(0.15)} aria-label="Zoom in">+</button>
-            <button type="button" className="pill-btn pill-light pill-sm" onClick={fit}>Fit</button>
-            <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasDropLibBtn" onClick={openCanvasPicker}>+ Library</button>
+            <div className="canvas-hud-pill">
+              {selectedIds.length > 1 ? (
+                <>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasWrapFrameBtn" onClick={wrapSelectionInFrame}>Wrap Frame</button>
+                  <button type="button" className="pill-btn pill-light pill-sm" data-testid="canvasDuplicateBtn" onClick={duplicateSelectedNodes}>Duplicate</button>
+                </>
+              ) : null}
+              {activeWire ? (
+                <button type="button" className="pill-btn pill-danger pill-sm" data-testid="canvasDisconnectWireBtn" onClick={() => deleteWireById(activeWire)}>Disconnect Wire</button>
+              ) : null}
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("left")}>Align</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => applyLayout("tidy")}>Tidy</button>
+              <button type="button" className={`pill-btn ${snapToGrid ? "pill-sky" : "pill-light"} pill-sm`} onClick={toggleSnap}>Snap</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(-0.15)} aria-label="Zoom out">-</button>
+              <button type="button" className="hud-zoom-badge" title="Reset to 100%" onClick={resetZoom}>{Math.round(zoom * 100)}%</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={() => changeZoom(0.15)} aria-label="Zoom in">+</button>
+              <button type="button" className="pill-btn pill-light pill-sm" onClick={fit}>Fit</button>
+              <button type="button" className="pill-btn pill-sky pill-sm" data-testid="canvasDropLibBtn" onClick={openCanvasPicker}>+ Library</button>
+            </div>
+          </div>
+          <div className="canvas-hud-pill canvas-hud-pin">
             <button type="button" className="pill-btn pill-dark pill-sm" data-testid="canvasToggleInspBtn" onClick={() => setInspectorOpen((v) => !v)}>{inspectorOpen ? "Hide Panel" : "Inspector"}</button>
           </div>
         </div>
