@@ -376,8 +376,8 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
   const activeProjectId = store?.activeProjectId || undefined;
   const projectStudio = (
     activeProjectId && store
-      ? (store.studioByProject?.[activeProjectId] ?? store.studio)
-      : store?.studio
+      ? store.studioByProject?.[activeProjectId]
+      : undefined
   ) as StudioMediaState | undefined;
   const currentProjectHasBoundDraft = Boolean(projectStudio?.draftId);
 

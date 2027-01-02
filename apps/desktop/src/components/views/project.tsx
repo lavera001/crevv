@@ -15,7 +15,7 @@
 import { type Project, type StudioState } from "../../bridge-contract.draft";
 import { readAuthState } from "../AuthGate";
 import { ThinkingPanelMeta } from "../ThinkingPanel";
-import { createInitialWorkbenchData } from "../state/initial";
+import { createEmptyStudio, createInitialWorkbenchData } from "../state/initial";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
 import {
   useWorkbenchDataOptional,
@@ -161,7 +161,7 @@ export function ProjectView({ state = "populated" }: { state?: ViewState }) {
   const linkedWorkflow = board
     ? (wb.workflows ?? []).find((w) => w.sourceBoardId === board.id)
     : undefined;
-  const s: StudioState = projectStudio ?? wb.studio;
+  const s: StudioState = projectStudio ?? createEmptyStudio();
   const liveBody = boundDraftId && syncedDraft.record ? syncedDraft.record.text : s.body;
   const liveTitle = projectStudio?.customTitle
     || (boundDraftId && syncedDraft.record ? defaultTitleFromText(syncedDraft.record.text, s.title || prj.name) : s.title);
