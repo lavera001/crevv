@@ -61,3 +61,21 @@ jobs:
 
       - name: npm run build
         run: npm run build
+
+  desktop-host:
+    name: desktop host (cargo check)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          cargo --version
+          rustc --version
+
+      - name: cargo check desktop host (Tauri shell, all targets)
+        run: |
+          TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+          mkdir -p apps/desktop/src-tauri/host/binaries
+          touch "apps/desktop/src-tauri/host/binaries/crevv-core-${TRIPLE}"
+          cargo check --locked --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -p crevv-desktop

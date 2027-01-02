@@ -7,7 +7,7 @@
 //! running one, spawning one otherwise) so the packaged shell never opens
 //! onto a dead core. Not responsible for UDS framing or socket paths.
 //!
-//! Built only at packaging time; headless CI never compiles this crate.
+//! Compiled in CI by the desktop-host cargo check job; bundled only at packaging time.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
