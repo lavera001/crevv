@@ -483,13 +483,13 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           d.projects.find((p) => p.workspaceId === targetWorkspaceId && (!p.personaId || p.personaId === target.id)) ??
           d.projects.find((p) => p.personaId === target.id) ??
           d.projects.find((p) => p.workspaceId === targetWorkspaceId);
-        if (nextPrj) {
+        if (nextPrj && nextPrj.id !== d.activeProjectId) {
           nextData.studioByProject = saveStudioForActiveProject(d);
           nextData.studio = d.studioByProject[nextPrj.id] ?? createEmptyStudio();
           nextData.activeProjectId = nextPrj.id;
           if (nextPrj.boardId) nextData.canvas = { ...d.canvas, activeBoardId: nextPrj.boardId };
           if (nextPrj.threadId) nextData.activeThreadId = nextPrj.threadId;
-        } else {
+        } else if (!nextPrj) {
           nextData.studioByProject = saveStudioForActiveProject(d);
           nextData.studio = createEmptyStudio();
           nextData.activeProjectId = "";
@@ -1795,7 +1795,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
           : d.canvas.boards;
         const nextBoardId = action.board?.id ?? (project.boardId || d.canvas.activeBoardId);
         const savedStudios = saveStudioForActiveProject(d);
-        const nextStudio = d.studioByProject[project.id] ?? createEmptyStudio();
+        const nextStudio = savedStudios[project.id] ?? createEmptyStudio();
         return {
           ...store,
           data: {
@@ -1899,7 +1899,7 @@ export function workbenchReducer(store: WorkbenchStore, action: WorkbenchAction)
         ? store.data.chatThreads
         : [...store.data.chatThreads, thread];
       const savedStudios = saveStudioForActiveProject(store.data);
-      const nextStudio = store.data.studioByProject[project.id] ?? createEmptyStudio();
+      const nextStudio = savedStudios[project.id] ?? createEmptyStudio();
       return {
         ...store,
         data: {

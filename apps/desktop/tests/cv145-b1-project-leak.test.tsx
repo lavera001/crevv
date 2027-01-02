@@ -262,6 +262,36 @@ describe("CV-145 B1 cross-project studio state isolation", () => {
     expect(s1.data.studio.body).toContain(SENTINEL);
   });
 
+  it("persona/setActive resolving back to the active project does not wipe unsaved studio edits", () => {
+    const s0 = createSeededStore();
+    const unsaved = { ...s0.data.studio, body: "UNSAVED_LIVE_BODY" };
+    const store: WorkbenchStore = {
+      ...s0,
+      data: {
+        ...s0.data,
+        activeProjectId: "prj-1",
+        activeWorkspaceId: "ws-personal",
+        activePersonaId: "per-maya",
+        projects: s0.data.projects.filter((p) => p.id === "prj-1"),
+        personas: [
+          ...s0.data.personas,
+          {
+            ...s0.data.personas[0],
+            id: "per-same-ws",
+            workspaceId: "ws-personal",
+            name: "Same Workspace Persona",
+            accounts: {},
+          },
+        ],
+        studio: unsaved,
+        studioByProject: {},
+      },
+    };
+    const s1 = workbenchReducer(store, { type: "persona/setActive", personaId: "per-same-ws" });
+    expect(s1.data.activeProjectId).toBe("prj-1");
+    expect(s1.data.studio.body).toBe("UNSAVED_LIVE_BODY");
+  });
+
   it("AC4: seeded random-click/action sequence (>=60 steps) stays crash-free with zero cross-project leak", () => {
     let seed = 145202701;
     const nextRand = () => {
