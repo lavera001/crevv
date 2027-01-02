@@ -67,7 +67,6 @@ import type {
   WorkflowWithRun,
 } from "../state/types";
 import { navigateTo } from "../navigate";
-import { WorkflowPlayback } from "../workflowPlayback";
 import { PLATFORM_NAME, PLATFORM_SHORT, UiIcon, PlatformMark } from "../icons";
 import { ActionButton, Block, PageFrame, stateFlags, type ViewState } from "./shared";
 
@@ -744,7 +743,6 @@ export function WorkflowsView({ state = "populated" }: { state?: ViewState }) {
 
   const populated = (
     <div className="od-stack" style={{ "--od-gap": "16px" } as React.CSSProperties}>
-      <WorkflowPlayback name={wf.name} steps={wf.steps.filter((st)=>st.enabled).map((st)=>({id:st.id,label:st.title||st.kind,status:stepRecordById.get(st.id)?.status}))} />
       <div className="od-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }} data-testid="workflow-chips">
         <div className="od-cluster">
           {workflows.map((w) => (
